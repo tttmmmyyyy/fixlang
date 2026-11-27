@@ -1,6 +1,6 @@
 use crate::ast::name::FullName;
 use crate::commands::run::{build_executable, run, run_command, with_temporary_executable};
-use crate::configuration::{BuildConfigType, Configuration};
+use crate::configuration::{BuildConfigType, Configuration, GeneratedSources};
 use crate::constants::{
     DOC_TEST_EXAMPLE_ENV_VAR, PROJECT_FILE_PATH, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
 };
@@ -152,7 +152,9 @@ pub fn test_examples(
     let source_count = sources.len();
     if source_count > 0 {
         let mut merged_config = config.clone();
-        merged_config.example_build = Some(ExampleBuild::merged(sources)?);
+        merged_config.generated_sources = Some(GeneratedSources::Examples(ExampleBuild::merged(
+            sources,
+        )?));
         let built = with_temporary_executable(merged_config, |merged_config, exec_path| {
             // The position in the program of the next example it holds.
             let mut position = 0;
@@ -176,7 +178,9 @@ pub fn test_examples(
             return Ok(());
         }
         let mut sources_config = config.clone();
-        sources_config.example_build = Some(ExampleBuild::without_examples()?);
+        sources_config.generated_sources = Some(GeneratedSources::Examples(
+            ExampleBuild::without_examples()?,
+        ));
         build_executable(sources_config)?;
         if source_count > 1 {
             info_msg(
@@ -222,7 +226,9 @@ fn outcome_in_program(
 fn test_example(config: &Configuration, example: &FixExample) -> ExampleOutcome {
     let config_of = |source: &SourceFile| {
         let mut config = config.clone();
-        config.example_build = Some(ExampleBuild::single(source.clone()));
+        config.generated_sources = Some(GeneratedSources::Examples(ExampleBuild::single(
+            source.clone(),
+        )));
         config
     };
     let failure = match &example.task {

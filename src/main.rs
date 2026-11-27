@@ -59,6 +59,7 @@ use clap::{
 use commands::{
     check, clean, deps, docs,
     lsp::server::launch_language_server,
+    repl::{self, ProjectChoice},
     run,
     test::{self, TestSelection},
 };
@@ -518,6 +519,25 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         .about("Edit source code.")
         .subcommand(edit_explicit_import);
 
+    // "fix repl" subcommand
+    let repl_subc = App::new("repl")
+        .about("(Experimental) Starts an interactive session that evaluates Fix expressions as they are typed.")
+        .arg(opt_level.clone())
+        .arg(
+            Arg::new("project")
+                .long("project")
+                .takes_value(true)
+                .value_name("DIR")
+                .conflicts_with("no-project")
+                .help("Load the Fix project in DIR. By default the project in the current directory is loaded, or else the one `repl_project` of \"~/.fixconfig.toml\" names."),
+        )
+        .arg(
+            Arg::new("no-project")
+                .long("no-project")
+                .takes_value(false)
+                .help("Load no project, so that only `Std` is available."),
+        );
+
     // "fix check" subcommand
     let check_subc = App::new("check")
         .about("Checks whether a Fix project compiles without errors. Type-checks all entities including test code.");
@@ -538,7 +558,8 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         .subcommand(docs_subc)
         .subcommand(init_subc)
         .subcommand(edit_subc)
-        .subcommand(check_subc);
+        .subcommand(check_subc)
+        .subcommand(repl_subc);
 
     /// Every path the option `opt_id` collects, across all of its occurrences.
     fn read_path_list_option(args: &ArgMatches, opt_id: &str) -> Vec<PathBuf> {
@@ -903,7 +924,9 @@ Consecutive line comments immediately preceding an entity declaration in the sou
     // `.fixlang` that is a symbolic link, as a link. A `deps` or `edit` naming no subcommand of its
     // own prints the help.
     let writes_under_dot_fixlang = match matches.subcommand() {
-        Some(("version" | "init" | "clean", _args)) => false,
+        // `fix repl` works in the directory of the project it loads, which it checks once it is
+        // there.
+        Some(("version" | "init" | "clean" | "repl", _args)) => false,
         Some(("build" | "run" | "test" | "check" | "docs" | "language-server", _args)) => true,
         Some(("deps", args)) => args.subcommand_name().is_some_and(|name| name != "list"),
         Some(("edit", args)) => args.subcommand_name().is_some(),
@@ -979,6 +1002,24 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         Some(("check", _args)) => {
             let config = panic_if_err(Configuration::check_mode());
             panic_if_err(check::check(config));
+        }
+        Some(("repl", args)) => {
+            let opt_level = args.get_one::<String>("opt-level").map(|level| {
+                FixOptimizationLevel::from_str(level).unwrap_or_else(|| {
+                    unreachable!(
+                        "the `--opt-level` option accepted the value `{}`, which names no optimization level",
+                        level
+                    )
+                })
+            });
+            let project = if args.contains_id("no-project") {
+                ProjectChoice::None
+            } else if let Some(dir) = args.get_one::<String>("project") {
+                ProjectChoice::Dir(PathBuf::from(dir))
+            } else {
+                ProjectChoice::Default
+            };
+            repl::repl_command(opt_level, project, &fix_config);
         }
         Some(("edit", args)) => match args.subcommand() {
             Some(("explicit-import", _args)) => {

@@ -39,7 +39,7 @@ pub fn generate_docs_for_files(mut config: Configuration) -> Result<(), Errors> 
 
     // Build the file and get the errors.
     let mut program = elaborate_via_config(&config)?;
-    program.flush_warnings_to_stderr();
+    program.flush_warnings_to_stderr(&config.diagnostic_style);
     info_msg("Generating documentation...");
 
     let docs_config = match &config.subcommand {

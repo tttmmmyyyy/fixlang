@@ -30,7 +30,7 @@ pub fn check(mut config: Configuration) -> Result<(), Errors> {
 
     // Surface warnings (e.g. uses of `DEPRECATED` items) to the terminal,
     // even when compilation is otherwise successful.
-    program.flush_warnings_to_stderr();
+    program.flush_warnings_to_stderr(&config.diagnostic_style);
 
     // Check for deferred errors (parse errors and type errors accumulated during diagnostics).
     if program.deferred_errors.has_error() {

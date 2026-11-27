@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::path::PathBuf;
 
 use crate::{
     constants::{DEFAULT_REGISTRY, FIX_CONFIG_FILE_NAME},
@@ -12,12 +13,16 @@ pub struct ConfigFile {
     // The former element is higher priority than the latter.
     #[serde(default)]
     pub registries: Vec<String>,
+    // The project `fix repl` loads when it is started outside a project.
+    #[serde(default)]
+    pub repl_project: Option<PathBuf>,
 }
 
 impl Default for ConfigFile {
     fn default() -> Self {
         Self {
             registries: vec![DEFAULT_REGISTRY.to_string()],
+            repl_project: None,
         }
     }
 }
@@ -65,6 +70,9 @@ impl ConfigFile {
             if !self.registries.contains(reg) {
                 self.registries.push(reg.clone());
             }
+        }
+        if self.repl_project.is_none() {
+            self.repl_project = other.repl_project;
         }
     }
 }

@@ -32,7 +32,7 @@ use crate::elaboration::typecheck::{TypeCheckContext, UnifOrOtherErr};
 use crate::elaboration::typecheckcache::{entity_identity, EntityIdentity, SharedTypeCheckCache};
 use crate::elaboration::typed_modules::{warning_facts, TypedModules, WarningFact};
 use crate::error::{
-    Error, Errors, WARN_DEPRECATED, WARN_MISSING_PATTERN_FIELD, WARN_UNDECLARED_DEPENDENCY,
+    DiagnosticStyle, Error, Errors, WARN_DEPRECATED, WARN_MISSING_PATTERN_FIELD, WARN_UNDECLARED_DEPENDENCY,
 };
 use crate::ffi::{c_entry_point_signature, unpassable_variadic_type_msg, CSignature};
 use crate::fixstd::builtin::{
@@ -2163,13 +2163,13 @@ impl Program {
         errors.to_result()
     }
 
-    /// Write the warning-severity items of `deferred_errors` to stderr and take them out of it,
-    /// leaving the error-severity items in place. Warnings reach the terminal this way even where
-    /// compilation succeeds.
-    pub fn flush_warnings_to_stderr(&mut self) {
+    /// Write the warning-severity items of `deferred_errors` to stderr in the style `style` and take
+    /// them out of it, leaving the error-severity items in place. Warnings reach the terminal this
+    /// way even where compilation succeeds.
+    pub fn flush_warnings_to_stderr(&mut self, style: &DiagnosticStyle) {
         let warnings = self.deferred_errors.take_warnings();
         if warnings.has_diagnostics() {
-            eprint!("{}", warnings.to_string());
+            eprint!("{}", warnings.render(style));
         }
     }
 

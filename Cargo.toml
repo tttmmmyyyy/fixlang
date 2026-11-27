@@ -43,6 +43,8 @@ typetag = "0.2"
 dyn-clone = "1.0"
 pubgrub = "0.4.0"
 memmap2 = "0.9"
+reedline = "0.49.0"
+ctrlc = "3.5.2"
 
 [lib]
 name = "fixlang"

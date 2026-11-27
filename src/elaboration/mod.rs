@@ -147,9 +147,9 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // `IO ()`, as an entry point must. The program calls each `main` as an `IO ()`, which a `main`
     // of a more general type, such as `[m : Monad] m ()`, can be instantiated to; this check makes
     // such an example fail here as it fails when built alone.
-    if let Some(example_build) = &config.example_build {
+    if let Some(generated_sources) = &config.generated_sources {
         let mut errors = Errors::empty();
-        for main in example_build.dispatched_mains() {
+        for main in generated_sources.dispatched_mains() {
             errors.eat_err(program.check_value_has_type(&main, &make_io_unit_ty(), &None));
         }
         errors.to_result()?;
@@ -222,9 +222,9 @@ pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
         });
     }
     for (source, renaming) in config
-        .example_build
+        .generated_sources
         .iter()
-        .flat_map(|example_build| example_build.sources())
+        .flat_map(|generated_sources| generated_sources.sources())
     {
         let parse_result = parse_renamed_source_file(source, renaming, config);
         errors.eat_err_or(parse_result, |parsed_program| {

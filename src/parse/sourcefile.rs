@@ -550,7 +550,9 @@ impl Span {
     ///
     /// * `underline_color` - The color of the `^^^` markers, typically red for an error and yellow
     ///   for a warning.
-    pub fn to_string(&self, underline_color: Color) -> String {
+    /// * `names_location` - Whether the line naming the position and the file heads the quoted
+    ///   lines.
+    pub fn render(&self, underline_color: Color, names_location: bool) -> String {
         let source_string = self.input.string();
         if let Err(_e) = source_string {
             return "".to_string();
@@ -608,14 +610,16 @@ impl Span {
             .unwrap_or(0);
 
         let mut ret: String = String::default();
-        ret += &format!(
-            "{}:{}-{}:{} in \"{}\", \n",
-            start.0,
-            start.1,
-            end.0,
-            end.1,
-            self.input.reported_path().to_str().unwrap().to_string()
-        );
+        if names_location {
+            ret += &format!(
+                "{}:{}-{}:{} in \"{}\", \n",
+                start.0,
+                start.1,
+                end.0,
+                end.1,
+                self.input.reported_path().to_str().unwrap().to_string()
+            );
+        }
         ret += &(" ".repeat(linenum_str_size) + &" | " + "\n");
         for quoted in quoted_lines {
             let linenum_str = quoted.line.to_string();

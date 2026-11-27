@@ -5,10 +5,11 @@ use crate::constants::{
     OPTIMIZATION_LEVEL_BASIC, OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX,
     OPTIMIZATION_LEVEL_NONE, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
 };
+use crate::commands::repl::ReplBuild;
 use crate::doc_test::ExampleBuild;
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
-use crate::error::{panic_if_err, panic_with_msg, Errors};
+use crate::error::{panic_if_err, panic_with_msg, DiagnosticStyle, Error, Errors};
 use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
 use crate::metafiles::project_file::{ProjectName, ProjectOrigin};
@@ -16,7 +17,8 @@ use crate::misc::{
     path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported, warn_msg,
     Map, Set,
 };
-use crate::parse::sourcefile::Span;
+use crate::parse::parser::ModuleRenaming;
+use crate::parse::sourcefile::{SourceFile, Span};
 use crate::preliminary_command::PreliminaryCommand;
 use crate::target_triple::build_target_triple;
 use build_time::build_time_utc;
@@ -492,9 +494,9 @@ pub struct Configuration {
     /// them, the root project and every dependency alike. `ProjectFile::set_config` adds them as it
     /// configures each project.
     pub project_sources: Vec<ProjectSources>,
-    /// The Fix examples of comments the build compiles beside the sources. The value
-    /// `ExampleBuild::entry` names is then the entry point of the program.
-    pub example_build: Option<ExampleBuild>,
+    /// The sources a subcommand assembles and the build compiles beside the program's own. The
+    /// value `GeneratedSources::entry` names is then the entry point of the program.
+    pub generated_sources: Option<GeneratedSources>,
     /// Object files given to the build, linked into the program beside the ones compiled from the
     /// sources.
     pub object_files: Vec<PathBuf>,
@@ -611,6 +613,54 @@ pub struct Configuration {
     pub skip_eval: bool,
     /// How `DEPRECATED` warnings are handled. See `DeprecationMode`.
     pub deprecation_mode: DeprecationMode,
+    /// How the build renders the warnings it writes to the standard error.
+    pub diagnostic_style: DiagnosticStyle,
+}
+
+/// Sources a subcommand assembles, which a build compiles beside the program's own, together with
+/// the value the program then runs.
+#[derive(Clone)]
+pub enum GeneratedSources {
+    /// The Fix examples of comments that `fix test` tests.
+    Examples(ExampleBuild),
+    /// The modules the REPL assembles from what the user typed.
+    Repl(ReplBuild),
+}
+
+impl GeneratedSources {
+    /// The sources the build adds to the program, each with the renaming its module is compiled
+    /// under.
+    pub fn sources(&self) -> Vec<(SourceFile, Option<ModuleRenaming>)> {
+        match self {
+            GeneratedSources::Examples(examples) => examples.sources(),
+            GeneratedSources::Repl(repl) => repl.sources(),
+        }
+    }
+
+    /// The value of type `IO ()` the program runs.
+    pub fn entry(&self) -> FullName {
+        match self {
+            GeneratedSources::Examples(examples) => examples.entry(),
+            GeneratedSources::Repl(repl) => repl.entry(),
+        }
+    }
+
+    /// The values the entry runs as an `IO ()` beside itself, each of which the build checks to
+    /// have that type (see `ExampleBuild::dispatched_mains`).
+    pub fn dispatched_mains(&self) -> Vec<FullName> {
+        match self {
+            GeneratedSources::Examples(examples) => examples.dispatched_mains(),
+            GeneratedSources::Repl(_) => vec![],
+        }
+    }
+
+    /// Whether the build reports the warning `warning`.
+    pub fn reports_warning(&self, warning: &Error) -> bool {
+        match self {
+            GeneratedSources::Examples(examples) => examples.reports_warning(warning),
+            GeneratedSources::Repl(repl) => repl.reports_warning(warning),
+        }
+    }
 }
 
 /// How the compiler reacts to a use of a deprecated item.
@@ -680,7 +730,7 @@ impl Configuration {
             extra_source_files: vec![],
             root_source_files: vec![],
             project_sources: vec![],
-            example_build: None,
+            generated_sources: None,
             object_files: vec![],
             fix_opt_level: env_vars::get_max_opt_level(),
             linked_libraries: vec![],
@@ -719,6 +769,7 @@ impl Configuration {
             check_integer_operations: false,
             skip_eval: false,
             deprecation_mode: DeprecationMode::default(),
+            diagnostic_style: DiagnosticStyle::default(),
         })
     }
 }
@@ -1158,7 +1209,7 @@ impl Configuration {
             extra_source_files: _,
             root_source_files: _,
             project_sources: _,
-            example_build: _,
+            generated_sources: _,
             preliminary_commands: _,
 
             // How the compiler goes about its work, which leaves what it produces alone. How many
@@ -1186,6 +1237,7 @@ impl Configuration {
             emit_rc_ir: _,
             verbose: _,
             deprecation_mode: _,
+            diagnostic_style: _,
 
             // How the built program is run, once it is built.
             run_program_args: _,
@@ -1312,8 +1364,8 @@ impl Configuration {
     /// `elaborate_via_config` instantiates it from: the entry of the Fix examples of a build of
     /// them, `Test::test` for another test build, and `Main::main` otherwise.
     pub fn entry_io_value_name(&self) -> FullName {
-        if let Some(example_build) = &self.example_build {
-            example_build.entry()
+        if let Some(generated_sources) = &self.generated_sources {
+            generated_sources.entry()
         } else if matches!(self.subcommand, SubCommand::Test) {
             FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME)
         } else {
