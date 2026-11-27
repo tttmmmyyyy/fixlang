@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Tool
+
+- #1079: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed or run, and a global value definition or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
+
 ### Changed
 
 #### Tool

@@ -102,6 +102,7 @@
     - [Tests](#tests)
         - [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)
     - [Generating documentation](#generating-documentation)
+    - [REPL (Experimental)](#repl-experimental)
     - [Language Server Protocol](#language-server-protocol)
         - [Specifying parameter list in the documentation comment as a hint to the language server](#specifying-parameter-list-in-the-documentation-comment-as-a-hint-to-the-language-server)
     - [Debugging Fix program](#debugging-fix-program)
@@ -3188,6 +3189,9 @@ registries = [
     "https://second-searched-registry.com/registry.toml",
     "/path/to/my_registry.toml"
 ]
+
+# The directory of the project "fix repl" loads when it is started outside a project (see "REPL (Experimental)").
+repl_project = "/path/to/project"
 ```
 
 ## Registry file
@@ -3392,6 +3396,60 @@ impl MyType : MyTrait  {
     to_number = |mt| mt.@x;
 }
 ```
+
+## REPL (Experimental)
+
+`fix repl` starts a session that evaluates what you type:
+
+```
+$ fix repl
+fix> 1 + 2 * 3
+7
+fix> let x = 10;
+...> x * x
+100
+fix> sq : I64 -> I64 = |n| n * n
+fix> sq(12)
+144
+fix> println("hello")
+hello
+```
+
+Each input is one of the following, written as in a source file. A `;` at its end may be left out.
+
+- An expression. Its value is printed when its type implements `ToString`, and it is run when it is an `IO` action. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
+- A global value definition `name : type = implementation`. The value can be used by the inputs that follow. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one.
+- An import statement `import Module`.
+
+Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
+
+```
+fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform
+fix> text.get_size
+1024
+```
+
+A program runs in the directory the REPL was started in. Pressing Ctrl-C while it runs stops it, and pressing Ctrl-C while typing an input discards the input. Ctrl-D quits.
+
+The REPL loads one project, whose modules can be imported:
+
+- Started in a directory with a project file, it loads that project.
+- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). Add the libraries you use in the REPL to that project with `fix deps add`.
+- With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
+
+The programs are built at the optimization level `max`, which `-O <level>` changes.
+
+The REPL understands these commands:
+
+| Command | What it does |
+| --- | --- |
+| `:type <expr>` | Prints the type of the expression. |
+| `:opt <level>` | Builds at the optimization level `none`, `basic` or `max` from then on. |
+| `:show` | Prints the import statements and the definitions the next input sees. |
+| `:reset` | Forgets every import statement and definition. |
+| `:reload` | Reads the sources of the project again. |
+| `:help` | Prints the help. |
+| `:quit` | Quits. |
 
 ## Language Server Protocol
 
