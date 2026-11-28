@@ -5,6 +5,7 @@ use crate::parse::lexer::{lex_tokens, LexTokenKind};
 use crate::parse::parser::{FixParser, Rule};
 use pest::error::InputLocation;
 use pest::Parser;
+use std::iter;
 
 /// What the user typed at the prompt, once it is complete.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +66,11 @@ pub fn read_input(text: &str) -> Option<Input> {
         .then(|| Input::Expression(text.to_string()))
 }
 
+/// Whether the prompt stops reading at `text`: it is white space alone, or a complete input.
+pub fn is_complete_input(text: &str) -> bool {
+    text.trim().is_empty() || read_input(text).is_some()
+}
+
 /// `text` with the white space that ends it taken off, and then one `;` and the white space before
 /// it.
 fn without_end(text: &str) -> &str {
@@ -83,8 +89,11 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
 /// does. A text of the form `name : type` alone is an expression with a type annotation, so a
 /// definition is told apart by its `=`.
 fn defined_name(text: &str) -> Option<Name> {
-    let head = FixParser::parse(Rule::repl_definition_head, text).ok()?;
-    let name = head.into_iter().next()?.into_inner().next()?;
+    let mut head = FixParser::parse(Rule::repl_definition_head, text).ok()?;
+    let name = head
+        .next()
+        .and_then(|head| head.into_inner().next())
+        .expect("a parsed definition head holds the name it defines");
     Some(name.as_str().to_string())
 }
 
@@ -109,20 +118,19 @@ fn leaves_bracket_open(text: &str) -> bool {
     let masked = lex_tokens(text)
         .into_iter()
         .filter(|token| matches!(token.kind, LexTokenKind::Comment | LexTokenKind::String))
-        .collect::<Vec<_>>();
+        .map(|token| (token.start, token.end));
     let mut depth: i64 = 0;
-    for (offset, c) in text.char_indices() {
-        if masked
-            .iter()
-            .any(|token| token.start <= offset && offset < token.end)
-        {
-            continue;
+    // The tokens come in order and apart, so the text outside them is what lies between them.
+    let mut outside_from = 0;
+    for (start, end) in masked.chain(iter::once((text.len(), text.len()))) {
+        for c in text[outside_from..start].chars() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            }
         }
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
+        outside_from = end;
     }
     depth > 0
 }

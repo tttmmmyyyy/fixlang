@@ -10,7 +10,7 @@ use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
-use input::{read_input, Input};
+use input::{is_complete_input, read_input, Input};
 use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
@@ -257,7 +257,10 @@ impl LineReader {
                 Ok(Signal::Success(text)) => Read::Input(text),
                 Ok(Signal::CtrlC) => Read::Interrupted,
                 Ok(Signal::CtrlD) => Read::End,
-                Ok(_) => Read::Interrupted,
+                Ok(signal) => unreachable!(
+                    "the line editor, given no host command and no break signal, returned {:?}",
+                    signal
+                ),
                 Err(e) => {
                     eprintln!("Failed to read the input: {}", e);
                     Read::End
@@ -273,7 +276,7 @@ impl LineReader {
                         text += "\n";
                     }
                     text += &line;
-                    if text.trim().is_empty() || read_input(&text).is_some() {
+                    if is_complete_input(&text) {
                         return Read::Input(text);
                     }
                 }
@@ -293,7 +296,7 @@ struct CompletenessValidator;
 
 impl Validator for CompletenessValidator {
     fn validate(&self, line: &str) -> ValidationResult {
-        if line.trim().is_empty() || read_input(line).is_some() {
+        if is_complete_input(line) {
             ValidationResult::Complete
         } else {
             ValidationResult::Incomplete

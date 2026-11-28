@@ -305,10 +305,8 @@ impl Session {
             taken.extend(value_names(&parse_file_path(file.clone(), &self.base_config)?));
         }
         taken.extend(self.definitions.iter().map(|definition| definition.name.clone()));
-        let candidates = iter::once(ENTRY_NAME.to_string())
-            .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)));
-        Ok(candidates
-            .into_iter()
+        Ok(iter::once(ENTRY_NAME.to_string())
+            .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)))
             .find(|name| !taken.contains(name))
             .unwrap())
     }
@@ -532,15 +530,15 @@ impl Assembled {
 /// from was last modified: the settings of the project in the current directory where
 /// `loads_project` holds, with its dependencies installed, and the defaults otherwise.
 fn read_base_config(loads_project: bool) -> Result<(Configuration, Option<SystemTime>), Errors> {
-    let modified = if loads_project {
-        project_file_modified()?
+    let (mut config, modified) = if loads_project {
+        // The time is read first, so that an edit made while the file is read is read again.
+        let modified = project_file_modified()?;
+        (
+            Configuration::of_project_in_current_dir(SubCommand::Run)?,
+            modified,
+        )
     } else {
-        None
-    };
-    let mut config = if loads_project {
-        Configuration::of_project_in_current_dir(SubCommand::Run)?
-    } else {
-        Configuration::release_mode(SubCommand::Run)?
+        (Configuration::release_mode(SubCommand::Run)?, None)
     };
     config.run_preliminary_commands()?;
     Ok((config, modified))
