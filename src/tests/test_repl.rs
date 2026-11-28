@@ -49,14 +49,18 @@ mod integration_tests {
         child.wait_with_output().expect("Failed to run fix repl")
     }
 
+    /// The standard output of `output`, as text.
     fn stdout_of(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout).to_string()
     }
 
+    /// The standard error of `output`, as text.
     fn stderr_of(output: &Output) -> String {
         String::from_utf8_lossy(&output.stderr).to_string()
     }
 
+    /// Verifies that a value whose type implements `ToString` is printed, and that an `IO ()`
+    /// action is run.
     #[test]
     fn test_repl_prints_values_and_runs_actions() {
         let env = setup_test_env();
@@ -69,6 +73,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "7\nabc\nhello\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that an expression whose `let` has no body yet is read on over the next lines, and
+    /// that its bindings are unknown to the next input.
     #[test]
     fn test_repl_reads_an_expression_over_several_lines() {
         let env = setup_test_env();
@@ -87,6 +93,8 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a definition typed again hides the earlier one for later inputs and `:show`,
+    /// while a definition typed before it keeps using the earlier one.
     #[test]
     fn test_repl_keeps_definitions_and_a_redefinition_hides_the_earlier_one() {
         let env = setup_test_env();
@@ -109,6 +117,9 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that an error is quoted at the line and the column the user typed, without the text
+    /// the REPL wraps around the input or the file it saved the input in, and that the session goes
+    /// on.
     #[test]
     fn test_repl_reports_an_error_at_the_position_typed() {
         let env = setup_test_env();
@@ -124,6 +135,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "2\n");
     }
 
+    /// Verifies that a value that is neither an `IO` action nor of a type implementing `ToString`
+    /// is reported with its type.
     #[test]
     fn test_repl_reports_a_value_it_cannot_evaluate() {
         let env = setup_test_env();
@@ -146,6 +159,8 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that an `IO` action whose result type implements `ToString` is run and its result
+    /// printed, and that a `()` result is left unprinted.
     #[test]
     fn test_repl_prints_the_result_of_an_io_action() {
         let env = setup_test_env();
@@ -158,6 +173,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "5\nx\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that the program reads an empty standard input, so that reading a line gives the
+    /// empty string and the next input is still read from the REPL's input.
     #[test]
     fn test_repl_runs_a_program_with_an_empty_standard_input() {
         let env = setup_test_env();
@@ -170,6 +187,7 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "\n2\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that a program exiting with a status other than 0 has the status printed.
     #[test]
     fn test_repl_reports_the_exit_status_of_a_program() {
         let env = setup_test_env();
@@ -181,6 +199,8 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that the name in the expression of a definition refers to that definition itself,
+    /// even where an earlier definition of the name exists.
     #[test]
     fn test_repl_redefines_a_recursive_function() {
         let env = setup_test_env();
@@ -195,6 +215,7 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that an `IO` action whose result type is a free type variable is run.
     #[test]
     fn test_repl_runs_an_io_action_whose_result_type_is_left_free() {
         let env = setup_test_env();
@@ -206,6 +227,8 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that an `IO` action whose result type does not implement `ToString` is run, and its
+    /// result dropped without an error.
     #[test]
     fn test_repl_runs_an_io_action_whose_result_cannot_be_printed() {
         let env = setup_test_env();
@@ -223,6 +246,7 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that an error on the second line of an input is quoted at that line.
     #[test]
     fn test_repl_reports_an_error_on_a_later_line_of_an_input() {
         let env = setup_test_env();
@@ -237,6 +261,8 @@ mod integration_tests {
         assert!(stderr.contains("2 | x + y\n  |     ^"), "{}", stderr);
     }
 
+    /// Verifies that a value the user defines as `repl_main` is used as typed, and the REPL gives
+    /// its own entry another name.
     #[test]
     fn test_repl_names_its_entry_apart_from_a_value_typed() {
         let env = setup_test_env();
@@ -249,6 +275,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that an import statement ending in a line comment holds for later inputs, and that
+    /// `:show` writes its `;` before the comment.
     #[test]
     fn test_repl_keeps_an_import_a_line_comment_ends() {
         let env = setup_test_env();
@@ -266,6 +294,7 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that the `main` of the loaded project can be imported and run.
     #[test]
     fn test_repl_runs_the_main_of_a_project() {
         let env = setup_test_env();
@@ -284,6 +313,7 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a value the user defines as `main` can be run.
     #[test]
     fn test_repl_runs_a_main_typed() {
         let env = setup_test_env();
@@ -296,6 +326,7 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that `:type` prints the type of an expression.
     #[test]
     fn test_repl_prints_the_type_of_an_expression() {
         let env = setup_test_env();
@@ -308,6 +339,8 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that `:type` prints a polymorphic value's type with its type variables generalized
+    /// under their constraints.
     #[test]
     fn test_repl_generalizes_the_type_variables_of_a_type() {
         let env = setup_test_env();
@@ -320,6 +353,7 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that `--project` loads the project in the directory it names.
     #[test]
     fn test_repl_loads_the_project_it_is_told_to() {
         let env = setup_test_env();
@@ -333,6 +367,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "49\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that, started outside a project, the REPL loads the project `repl_project` names,
+    /// reading a relative path from the home directory.
     #[test]
     fn test_repl_loads_the_project_the_configuration_file_names() {
         let env = setup_test_env();
@@ -353,6 +389,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "9\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that a program runs in the directory the REPL was started in, even where the
+    /// project is loaded from another directory, so that a relative file path is read from there.
     #[test]
     fn test_repl_runs_a_program_in_the_directory_it_was_started_in() {
         let env = setup_test_env();
@@ -370,6 +408,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "6\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that an edit to the project file made during a session holds from the next input
+    /// on.
     #[test]
     fn test_repl_reads_the_project_file_again_once_it_is_modified() {
         let env = setup_test_env();
@@ -396,6 +436,7 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "8\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that an input cut off by the end of the standard input is reported.
     #[test]
     fn test_repl_reports_an_input_the_end_of_the_standard_input_cuts_off() {
         let env = setup_test_env();

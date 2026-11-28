@@ -793,9 +793,9 @@ impl Configuration {
         Ok(config)
     }
 
-    /// The configuration `subcommand` runs under in the current directory, as `release_mode`
-    /// gives it and as the project file there, if any, then overrides it, with the dependencies
-    /// the project file names installed for the build mode of `subcommand`.
+    /// The configuration `subcommand` runs under in the current directory: the one `release_mode`
+    /// gives, overridden by the project file there, if any, with the dependencies the project file
+    /// names installed for the build mode of `subcommand`.
     pub fn of_project_in_current_dir(subcommand: SubCommand) -> Result<Configuration, Errors> {
         let mode = subcommand.build_mode();
         let mut config = Self::release_mode(subcommand)?;

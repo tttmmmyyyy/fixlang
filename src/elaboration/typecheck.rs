@@ -2180,14 +2180,14 @@ impl TypeCheckContext {
         Ok((expr, Errors::empty()))
     }
 
-    /// The scheme of `expr` that holds wherever `expr` stands, and the expression annotated with
-    /// the types inferred on every subnode: the type of `expr` with each of its type variables
+    /// The expression annotated with the types inferred on every subnode, and the scheme of `expr`
+    /// that holds wherever `expr` stands: the type of `expr` with each of its type variables
     /// generalized, under the trait constraints and the equalities those variables still have to
     /// satisfy.
     ///
-    /// The rest is reported as `check_type` reports it: a hole, a type variable standing in a
-    /// subnode and outside the type of `expr`, which no use of `expr` can determine, and a
-    /// constraint on anything but the type variables of that type.
+    /// Reports as errors, as `check_type` does: a hole; a type variable that appears in a subnode
+    /// but not in the type of `expr`, which no use of `expr` can determine; and a constraint on
+    /// anything other than the type variables of that type.
     ///
     /// # Examples
     /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`.

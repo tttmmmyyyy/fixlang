@@ -43,18 +43,18 @@ alone:
   100
 
 Type `name : type = expression` to define a global value, and `import Module` to import a module.
-Both hold for the inputs that follow. A name defined again hides the definition before it, which
-the definitions typed before keep using. The name stands for the definition itself in its
-expression, so a function may call itself.
+Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
+definitions typed before keep using the earlier one. In its expression, the name stands for the
+definition itself, so a function may call itself.
 
-A global value is evaluated once in a run, the first time it is used, so a file read once can be
-processed by later expressions:
+Each input builds and runs the program anew, so a global value is evaluated again for each input.
+To process the content of a file in several inputs, define it as a global value with
+`unsafe_perform`:
 
   fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform
 
-Each input runs the program anew, so the global values are evaluated again for each input. Make a
-global value of an `IO` action with `unsafe_perform` only where running the action again gives the
-same result, as reading a file does. The program runs with an empty standard input.
+Do this only with an `IO` action that gives the same result each time it runs, such as reading a
+file. The program runs with an empty standard input.
 
 The sources of the project, and its project file, are read again for each input, so an edit to
 them holds from the next input on.
@@ -138,8 +138,8 @@ pub fn repl_command(
         if text.trim().is_empty() {
             continue;
         }
-        // The prompt reads on until an input is complete, so an input cut off is one the end of
-        // the standard input cut.
+        // The prompt reads until an input is complete, so an input still cut off here is one the
+        // end of the standard input cut off.
         let Some(input) = read_input(&text) else {
             eprintln!("error: The input ends before it is complete.");
             continue;
@@ -154,7 +154,9 @@ pub fn repl_command(
 
 /// Whether the session goes on after an input.
 enum Continue {
+    /// The session reads the next input.
     Yes,
+    /// The session ends.
     No,
 }
 
@@ -223,7 +225,7 @@ fn no_project_work_dir() -> Result<PathBuf, Errors> {
 
 /// What reading the next input gives.
 enum Read {
-    /// The text of a complete input, or of an input the end of the standard input cut off.
+    /// The text of a complete input, or of an input cut off by the end of the standard input.
     Input(String),
     /// The input being typed was thrown away by a Ctrl-C.
     Interrupted,
@@ -234,11 +236,15 @@ enum Read {
 /// Where the inputs come from: the terminal, edited at a prompt, or the standard input read line by
 /// line where it is not a terminal.
 enum LineReader {
+    /// A line editor that shows the prompt and reads on while the input is cut off.
     Terminal(Box<Reedline>),
+    /// The lines of the standard input, read without a prompt.
     Piped(io::Lines<io::StdinLock<'static>>),
 }
 
 impl LineReader {
+    /// The reader of the terminal where the standard input is one, and of the piped lines
+    /// otherwise.
     fn new() -> LineReader {
         if io::stdin().is_terminal() {
             LineReader::Terminal(Box::new(

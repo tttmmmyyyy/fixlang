@@ -34,8 +34,9 @@ use std::time::SystemTime;
 /// The prefix of the names of the modules a session compiles what the user typed as.
 const REPL_MODULE_PREFIX: &str = "Repl.Input";
 
-/// The name the value a program of the session runs takes, where no value the program can see
-/// takes it already. Otherwise the first of the names it gives with a number appended does.
+/// The name of the value a program of the session runs. Where a value the program can see already
+/// has this name, the value takes the first name not taken among this name with `1`, `2`, ...
+/// appended.
 const ENTRY_NAME: &str = "repl_main";
 
 /// The sources a build of the REPL compiles beside the program's own: the module of each
@@ -83,7 +84,7 @@ struct Definition {
     module: Name,
     /// What the user typed, without the `;` that ends it.
     text: String,
-    /// The module it is compiled in.
+    /// The source of the module it is compiled in.
     source: SourceFile,
 }
 
@@ -101,7 +102,7 @@ enum Evaluation {
 }
 
 impl Evaluation {
-    /// The text written before and after the expression, which the two make the body of an
+    /// The text written before and after the expression, which together make it the body of an
     /// `IO ()`.
     fn wrapping(self) -> (&'static str, &'static str) {
         match self {
@@ -124,7 +125,7 @@ pub struct Session {
     /// The configuration every build of the session starts from: the settings of the project the
     /// session loaded, at the optimization level the user chose.
     base_config: Configuration,
-    /// When the project file `base_config` was read from was last modified, as it was then.
+    /// The modification time the project file had when `base_config` was read from it.
     project_file_modified: Option<SystemTime>,
     /// The names of the values `Std` declares.
     std_value_names: Set<Name>,
@@ -163,8 +164,7 @@ impl Session {
     }
 
     /// Reads the project file again where it was modified since it was read, keeping the
-    /// optimization level the user chose. The sources of the project need no such step, since
-    /// every build reads them.
+    /// optimization level the user chose. Every build reads the sources of the project anew.
     pub fn read_project_file_if_modified(&mut self) -> Result<(), Errors> {
         if !self.loads_project || project_file_modified()? == self.project_file_modified {
             return Ok(());
@@ -246,8 +246,8 @@ impl Session {
     /// The scheme of the expression `text`, with every type variable it leaves generalized.
     pub fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        // The expression is the body of the entry, whose declared type the inference ignores, so
-        // no body is checked against its declared type.
+        // The inference ignores the declared type of the entry, whose body is the expression, so
+        // the program is elaborated with no body checked.
         let program = self.elaborate(&assembled, vec![])?;
         let entry_loc = BodyLocation {
             val_name: assembled.entry().unwrap(),
@@ -298,9 +298,9 @@ impl Session {
         visible
     }
 
-    /// The name of the entry of a new module: `ENTRY_NAME`, or a name it gives with a number
-    /// appended, chosen apart from every value the program can see, so that no name the user
-    /// writes means the entry.
+    /// The name of the entry of a new module: `ENTRY_NAME`, or `ENTRY_NAME` with a number
+    /// appended, chosen to differ from every value the program can see, so that no name the user
+    /// writes refers to the entry.
     fn entry_name(&self) -> Result<Name, Errors> {
         let mut taken = self.std_value_names.clone();
         for file in self.base_config.source_files() {

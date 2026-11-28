@@ -268,9 +268,9 @@ impl SourceFile {
 /// // pure()
 /// // ```
 /// ~~~
-/// has the origin `{ names_file: true, lines: [Written { line: 7, column: 4, width: 6 }, Taken { line: 8, shift: 3,
-/// inserted: None }, Written { line: 9, column: 4, width: 3 }] }`, and the `p` of `pure` is
-/// reported at line 8, column 4.
+/// has the origin `{ names_file: true, lines: [Written { line: 7, column: 4, width: 6 },
+/// Taken { line: 8, shift: 3, inserted: None }, Written { line: 9, column: 4, width: 3 }] }`, and
+/// the `p` of `pure` is reported at line 8, column 4.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Debug)]
 pub struct SourceOrigin {
     /// The file the lines were taken from.

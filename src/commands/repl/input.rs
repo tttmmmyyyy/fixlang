@@ -22,10 +22,9 @@ pub enum Input {
     Expression(String),
 }
 
-/// What the user typed at the prompt, which is `text` with the white space and the one `;` that
-/// may end it taken off: `None` while it is cut off before its end, and the input it is once it
-/// is complete. Text with nothing but white space in it is the empty expression, which the caller
-/// skips.
+/// Reads `text`, what the user typed at the prompt, as an input, with the white space and the one
+/// `;` that may end it taken off. Answers `None` while the input is cut off before its end. Text of
+/// white space alone is read as the empty expression.
 ///
 /// An input is cut off when the parser reaches its end before the input is over: an expression
 /// whose last `let` has no body after it, a bracket left open, a definition with nothing after its
@@ -147,16 +146,21 @@ fn error_offset(location: &InputLocation) -> usize {
 mod tests {
     use super::{read_input, Input};
 
+    /// The expression input holding `text`.
     fn expression(text: &str) -> Option<Input> {
         Some(Input::Expression(text.to_string()))
     }
 
+    /// Verifies that an expression, including one with a type annotation, is read with its text
+    /// unchanged.
     #[test]
     fn an_expression_is_read_as_it_is_typed() {
         assert_eq!(read_input("1 + 2 * 3"), expression("1 + 2 * 3"));
         assert_eq!(read_input("x : I64"), expression("x : I64"));
     }
 
+    /// Verifies that a `let` with nothing after it is cut off, and that the expression after it
+    /// completes the input.
     #[test]
     fn a_let_without_a_body_waits_for_more() {
         assert_eq!(read_input("let x = 10;"), None);
@@ -167,6 +171,9 @@ mod tests {
         );
     }
 
+    /// Verifies that a bracket left open cuts the input off, even where the parser stops before
+    /// the end, and that the brackets in a string literal
+    /// are left out of the count.
     #[test]
     fn an_open_bracket_waits_for_more() {
         assert_eq!(read_input("(1 + 2"), None);
@@ -175,12 +182,16 @@ mod tests {
         assert_eq!(read_input("\"(\" + 1"), expression("\"(\" + 1"));
     }
 
+    /// Verifies that an input the parser stops in the middle of is complete, so that its error is
+    /// reported.
     #[test]
     fn a_syntax_error_in_the_middle_is_complete() {
         assert_eq!(read_input("1 + * 2"), expression("1 + * 2"));
         assert_eq!(read_input("1 )"), expression("1 )"));
     }
 
+    /// Verifies that a definition is read with the name it defines, and that one with nothing or a
+    /// cut-off expression after its `=` waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
@@ -194,6 +205,9 @@ mod tests {
         assert_eq!(read_input("sq : I64 -> I64 = |n|"), None);
     }
 
+    /// Verifies that the `=` of a definition tells it from an expression: a definition with a
+    /// syntax error in its expression is still a definition, and `x : Bool == true` is an
+    /// expression.
     #[test]
     fn a_definition_with_a_syntax_error_is_read_as_a_definition() {
         assert_eq!(
@@ -206,6 +220,9 @@ mod tests {
         assert_eq!(read_input("x : Bool == true"), expression("x : Bool == true"));
     }
 
+    /// Verifies that an import statement is read without its `;`, keeps a line comment that ends
+    /// it, waits for more while a brace is open, and that a name beginning with `import` is an
+    /// expression.
     #[test]
     fn an_import_is_read_without_its_semicolon() {
         assert_eq!(
@@ -220,6 +237,8 @@ mod tests {
         assert_eq!(read_input("imports"), expression("imports"));
     }
 
+    /// Verifies that a command is split into its name and its trimmed argument, which is empty
+    /// where none is given.
     #[test]
     fn a_command_carries_its_argument() {
         assert_eq!(

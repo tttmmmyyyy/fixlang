@@ -2186,9 +2186,9 @@ impl Program {
         errors.to_result()
     }
 
-    /// Write the warning-severity items of `deferred_errors` to stderr in the style `style` and take
-    /// them out of it, leaving the error-severity items in place. Warnings reach the terminal this
-    /// way even where compilation succeeds.
+    /// Write the warning-severity items of `deferred_errors` to stderr and take them out of it,
+    /// leaving the error-severity items in place. Warnings reach the terminal this way even where
+    /// compilation succeeds.
     pub fn flush_warnings_to_stderr(&mut self) {
         let warnings = self.deferred_errors.take_warnings();
         if warnings.has_diagnostics() {

@@ -12,8 +12,8 @@ pub struct ConfigFile {
     // The former element is higher priority than the latter.
     #[serde(default)]
     pub registries: Vec<String>,
-    // The project `fix repl` loads when it is started outside a project. A relative path is read
-    // from the home directory, where the file is.
+    /// The directory of the project `fix repl` loads when it is started outside a project. A
+    /// relative path is read from the home directory, where the file is.
     #[serde(default)]
     pub repl_project: Option<PathBuf>,
 }
