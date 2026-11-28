@@ -2,8 +2,7 @@
 
 use crate::ast::name::Name;
 use crate::parse::lexer::{lex_tokens, LexTokenKind};
-use crate::parse::parser::{FixParser, Rule};
-use pest::error::InputLocation;
+use crate::parse::parser::{error_offset, FixParser, Rule};
 use pest::Parser;
 use std::iter;
 
@@ -108,7 +107,7 @@ fn is_cut_off(rule: Rule, source: &str, end: usize) -> bool {
             Ok(pairs) => pairs
                 .flatten()
                 .any(|pair| pair.as_rule() == Rule::hole && pair.as_span().start() >= end),
-            Err(e) => error_offset(&e.location) >= end,
+            Err(e) => error_offset(&e) >= end,
         }
 }
 
@@ -134,14 +133,6 @@ fn leaves_bracket_open(text: &str) -> bool {
         outside_from = end;
     }
     depth > 0
-}
-
-/// The byte offset a parse error is reported at.
-fn error_offset(location: &InputLocation) -> usize {
-    match location {
-        InputLocation::Pos(pos) => *pos,
-        InputLocation::Span((start, _)) => *start,
-    }
 }
 
 #[cfg(test)]
