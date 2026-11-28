@@ -188,11 +188,65 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) }\n\
-             fact : I64 -> I64 = |n| if n <= 1 { 1 } else { n * fact(n - 1) }\n\
+            "fact : I64 -> I64 = |n| 0\n\
+             fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) }\n\
              fact(5)\n",
         );
         assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
+    }
+
+    #[test]
+    fn test_repl_runs_an_io_action_whose_result_type_is_left_free() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], "exit(3)\n");
+        assert!(
+            stderr_of(&output).contains("The program exited with status 3."),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_runs_an_io_action_whose_result_cannot_be_printed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "println(\"ran\").map(|_| stdout)\n",
+        );
+        assert_eq!(stdout_of(&output), "ran\n", "{}", stderr_of(&output));
+        assert!(
+            !stderr_of(&output).contains("error"),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_reports_an_error_on_a_later_line_of_an_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "let x = 1;\nx + y\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("Unknown name `y`"), "{}", stderr);
+        assert!(stderr.contains("2 | x + y\n  |     ^"), "{}", stderr);
+    }
+
+    #[test]
+    fn test_repl_names_its_entry_apart_from_a_value_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "repl_main : IO () = println(\"typed\")\nrepl_main\n",
+        );
+        assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
 
     #[test]
