@@ -353,7 +353,9 @@ trait_member_type_impl = { "type" ~ sep+ ~ type_expr ~ sep* ~ "=" ~ sep* ~ type_
 trait_alias_defn = { "trait" ~ sep+ ~ trait_name ~ sep* ~ "=" ~ sep* ~ trait_fullname ~ (sep* ~ "+" ~ sep* ~ trait_fullname)* ~ sep* ~ semicolon }
 
 // === Global names ===
-global_name_type_sign = { (name | underscore_capital_value) ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
+// The name and the type a global value is declared with.
+global_name_type_head = _{ (name | underscore_capital_value) ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* }
+global_name_type_sign = { global_name_type_head ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
 
 global_name_defn = { (name | underscore_capital_value) ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
 
@@ -489,7 +491,7 @@ repl_import = { SOI ~ sep* ~ import_statement ~ sep* ~ EOI }
 
 // The beginning of a global value definition, up to the `=` that tells it from an expression with a
 // type annotation.
-repl_definition_head = { SOI ~ sep* ~ (name | underscore_capital_value) ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ "=" ~ !"=" }
+repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
 
 // === Lexer for semantic-token syntax highlighting ===
 //
