@@ -79,11 +79,7 @@ use metafiles::{config_file::ConfigFile, project_file::ProjectFile};
 use mimalloc::MiMalloc;
 use misc::{disable_colored_no_tty, spawn_compiler_thread, warn_msg};
 use project_fs::check_dot_fixlang_is_not_symlink;
-use std::{
-    fs,
-    path::PathBuf,
-    process,
-};
+use std::{fs, path::PathBuf, process};
 
 /// The allocator the compiler process itself runs on. A program the compiler builds allocates
 /// through the Fix runtime instead.

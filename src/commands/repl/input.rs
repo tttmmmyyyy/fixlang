@@ -41,7 +41,9 @@ pub enum Input {
 pub fn read_input(text: &str) -> Option<Input> {
     let text = without_end(text);
     if let Some(command) = text.trim_start().strip_prefix(':') {
-        let (name, argument) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        let (name, argument) = command
+            .split_once(char::is_whitespace)
+            .unwrap_or((command, ""));
         return Some(Input::Command {
             name: name.to_string(),
             argument: argument.trim().to_string(),
@@ -217,7 +219,10 @@ mod tests {
                 text: "sq : I64 -> I64 = |n| n * * n".to_string()
             })
         );
-        assert_eq!(read_input("x : Bool == true"), expression("x : Bool == true"));
+        assert_eq!(
+            read_input("x : Bool == true"),
+            expression("x : Bool == true")
+        );
     }
 
     /// Verifies that an import statement is read without its `;`, keeps a line comment that ends
@@ -232,7 +237,9 @@ mod tests {
         assert_eq!(read_input("import Std::{Array"), None);
         assert_eq!(
             read_input("import Std::{Array} // the arrays"),
-            Some(Input::Import("import Std::{Array} // the arrays".to_string()))
+            Some(Input::Import(
+                "import Std::{Array} // the arrays".to_string()
+            ))
         );
         assert_eq!(read_input("imports"), expression("imports"));
     }

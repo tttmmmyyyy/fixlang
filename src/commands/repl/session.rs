@@ -254,7 +254,11 @@ impl Session {
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        program.infer_body_scheme(&entry_loc, &program.create_name_resolution_env(), &typechecker)
+        program.infer_body_scheme(
+            &entry_loc,
+            &program.create_name_resolution_env(),
+            &typechecker,
+        )
     }
 
     /// Checks the definition `text` of `name` and adds it to the session, where it hides any
@@ -304,9 +308,16 @@ impl Session {
     fn entry_name(&self) -> Result<Name, Errors> {
         let mut taken = self.std_value_names.clone();
         for file in self.base_config.source_files() {
-            taken.extend(value_names(&parse_file_path(file.clone(), &self.base_config)?));
+            taken.extend(value_names(&parse_file_path(
+                file.clone(),
+                &self.base_config,
+            )?));
         }
-        taken.extend(self.definitions.iter().map(|definition| definition.name.clone()));
+        taken.extend(
+            self.definitions
+                .iter()
+                .map(|definition| definition.name.clone()),
+        );
         Ok(iter::once(ENTRY_NAME.to_string())
             .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)))
             .find(|name| !taken.contains(name))
@@ -504,7 +515,10 @@ impl Session {
                 report_status(status);
                 Ok(())
             }
-            Err(e) => Err(Errors::from_msg(format!("Failed to run the program: {}", e))),
+            Err(e) => Err(Errors::from_msg(format!(
+                "Failed to run the program: {}",
+                e
+            ))),
         }
     }
 }
@@ -583,11 +597,7 @@ fn ended_by_semicolon(statement: &str) -> String {
         })
         .map(|token| token.start);
     match comment_start {
-        Some(start) => format!(
-            "{}; {}",
-            statement[..start].trim_end(),
-            &statement[start..]
-        ),
+        Some(start) => format!("{}; {}", statement[..start].trim_end(), &statement[start..]),
         None => format!("{};", statement),
     }
 }

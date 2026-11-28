@@ -70,7 +70,12 @@ mod integration_tests {
             &["--no-project"],
             "1 + 2 * 3\n\"abc\"\nprintln(\"hello\")\n",
         );
-        assert_eq!(stdout_of(&output), "7\nabc\nhello\n", "{}", stderr_of(&output));
+        assert_eq!(
+            stdout_of(&output),
+            "7\nabc\nhello\n",
+            "{}",
+            stderr_of(&output)
+        );
     }
 
     /// Verifies that an expression whose `let` has no body yet is read on over the next lines, and
@@ -191,7 +196,12 @@ mod integration_tests {
     #[test]
     fn test_repl_reports_the_exit_status_of_a_program() {
         let env = setup_test_env();
-        let output = run_repl(env.path(), env.path(), &["--no-project"], "exit(3) : IO ()\n");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "exit(3) : IO ()\n",
+        );
         assert!(
             stderr_of(&output).contains("The program exited with status 3."),
             "{}",
@@ -344,7 +354,12 @@ mod integration_tests {
     #[test]
     fn test_repl_generalizes_the_type_variables_of_a_type() {
         let env = setup_test_env();
-        let output = run_repl(env.path(), env.path(), &["--no-project"], ":type to_string\n");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type to_string\n",
+        );
         assert_eq!(
             stdout_of(&output),
             "[a : Std::ToString] a -> Std::String\n",
@@ -420,9 +435,10 @@ mod integration_tests {
         )
         .unwrap();
         let project_file = library.join("fixproj.toml");
-        let modified = fs::read_to_string(&project_file)
-            .unwrap()
-            .replace("files = [\"lib.fix\"]", "files = [\"lib.fix\", \"more.fix\"]");
+        let modified = fs::read_to_string(&project_file).unwrap().replace(
+            "files = [\"lib.fix\"]",
+            "files = [\"lib.fix\", \"more.fix\"]",
+        );
         let output = run_repl(
             env.path(),
             env.path(),

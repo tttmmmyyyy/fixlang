@@ -667,7 +667,11 @@ fn assemble_example(
             origin.lines.len(),
             "an assembled example has a line for each line its origin records"
         );
-        save_assembled_source(&format!("{}\n", source_lines.join("\n")), "doc_test", origin)
+        save_assembled_source(
+            &format!("{}\n", source_lines.join("\n")),
+            "doc_test",
+            origin,
+        )
     };
 
     // An example that begins with a `module` declaration is the source of the module.

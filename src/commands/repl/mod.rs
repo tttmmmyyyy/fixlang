@@ -3,7 +3,6 @@
 mod input;
 mod session;
 
-pub use session::ReplBuild;
 use crate::configuration::FixOptimizationLevel;
 use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
@@ -13,6 +12,7 @@ use input::{is_complete_input, read_input, Input};
 use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
+pub use session::ReplBuild;
 use session::Session;
 use std::borrow::Cow;
 use std::env;

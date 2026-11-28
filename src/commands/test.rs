@@ -152,9 +152,8 @@ pub fn test_examples(
     let source_count = sources.len();
     if source_count > 0 {
         let mut merged_config = config.clone();
-        merged_config.generated_sources = Some(GeneratedSources::Examples(ExampleBuild::merged(
-            sources,
-        )?));
+        merged_config.generated_sources =
+            Some(GeneratedSources::Examples(ExampleBuild::merged(sources)?));
         let built = with_temporary_executable(merged_config, |merged_config, exec_path| {
             // The position in the program of the next example it holds.
             let mut position = 0;
@@ -178,9 +177,8 @@ pub fn test_examples(
             return Ok(());
         }
         let mut sources_config = config.clone();
-        sources_config.generated_sources = Some(GeneratedSources::Examples(
-            ExampleBuild::without_examples()?,
-        ));
+        sources_config.generated_sources =
+            Some(GeneratedSources::Examples(ExampleBuild::without_examples()?));
         build_executable(sources_config)?;
         if source_count > 1 {
             info_msg(

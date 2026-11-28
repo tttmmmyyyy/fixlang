@@ -1,11 +1,11 @@
 use crate::ast::name::FullName;
 use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
+use crate::commands::repl::ReplBuild;
 use crate::constants::{
     DEFAULT_COMPILATION_UNIT_SIZE, MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, MAX_SPLIT_SCALARS,
     OPTIMIZATION_LEVEL_BASIC, OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX,
     OPTIMIZATION_LEVEL_NONE, PROJECT_FILE_PATH, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
 };
-use crate::commands::repl::ReplBuild;
 use crate::doc_test::ExampleBuild;
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;

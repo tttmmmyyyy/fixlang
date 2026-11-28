@@ -629,7 +629,12 @@ impl Span {
             .unwrap_or(0);
 
         let mut ret: String = String::default();
-        if self.input.origin.as_ref().map_or(true, |origin| origin.names_file) {
+        if self
+            .input
+            .origin
+            .as_ref()
+            .map_or(true, |origin| origin.names_file)
+        {
             ret += &format!(
                 "{}:{}-{}:{} in \"{}\", \n",
                 start.0,
