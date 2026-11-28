@@ -24,6 +24,8 @@ use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin};
 use std::fs;
 use std::iter;
 use std::mem;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -593,11 +595,8 @@ fn ended_by_semicolon(statement: &str) -> String {
 /// Reports a program that a signal ended, or that exited with a status other than 0.
 fn report_status(status: ExitStatus) {
     #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            eprintln!("The program was ended by signal {}.", signal);
-        }
+    if let Some(signal) = status.signal() {
+        eprintln!("The program was ended by signal {}.", signal);
     }
     if let Some(code) = status.code().filter(|code| *code != 0) {
         eprintln!("The program exited with status {}.", code);

@@ -4,7 +4,6 @@ mod input;
 mod session;
 
 pub use session::ReplBuild;
-
 use crate::configuration::FixOptimizationLevel;
 use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};

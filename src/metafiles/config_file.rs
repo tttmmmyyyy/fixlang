@@ -1,6 +1,5 @@
 use serde::Deserialize;
 use std::path::PathBuf;
-
 use crate::{
     constants::{DEFAULT_REGISTRY, FIX_CONFIG_FILE_NAME},
     error::Errors,

@@ -145,7 +145,7 @@ fn error_offset(location: &InputLocation) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{read_input, Input};
 
     fn expression(text: &str) -> Option<Input> {
         Some(Input::Expression(text.to_string()))
