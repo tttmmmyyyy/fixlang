@@ -37,7 +37,7 @@ pub enum Input {
 /// "let x = 10;"              -> None
 /// "sq : I64 -> I64 = |n| n * n;" -> Some(Definition { name: "sq", text: "sq : I64 -> I64 = |n| n * n" })
 /// ```
-pub fn read_input(text: &str) -> Option<Input> {
+pub fn parse_input(text: &str) -> Option<Input> {
     let text = without_end(text);
     if let Some(command) = text.trim_start().strip_prefix(':') {
         let (name, argument) = command
@@ -68,7 +68,7 @@ pub fn read_input(text: &str) -> Option<Input> {
 
 /// Whether the prompt stops reading at `text`: it is white space alone, or a complete input.
 pub fn is_complete_input(text: &str) -> bool {
-    text.trim().is_empty() || read_input(text).is_some()
+    text.trim().is_empty() || parse_input(text).is_some()
 }
 
 /// `text` with the white space that ends it taken off, and then one `;` and the white space before
@@ -137,7 +137,7 @@ fn leaves_bracket_open(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_input, Input};
+    use super::{parse_input, Input};
 
     /// The expression input holding `text`.
     fn expression(text: &str) -> Option<Input> {
@@ -148,18 +148,18 @@ mod tests {
     /// unchanged.
     #[test]
     fn an_expression_is_read_as_it_is_typed() {
-        assert_eq!(read_input("1 + 2 * 3"), expression("1 + 2 * 3"));
-        assert_eq!(read_input("x : I64"), expression("x : I64"));
+        assert_eq!(parse_input("1 + 2 * 3"), expression("1 + 2 * 3"));
+        assert_eq!(parse_input("x : I64"), expression("x : I64"));
     }
 
     /// Verifies that a `let` with nothing after it is cut off, and that the expression after it
     /// completes the input.
     #[test]
     fn a_let_without_a_body_waits_for_more() {
-        assert_eq!(read_input("let x = 10;"), None);
-        assert_eq!(read_input("let x = 10;\nlet y = 3;"), None);
+        assert_eq!(parse_input("let x = 10;"), None);
+        assert_eq!(parse_input("let x = 10;\nlet y = 3;"), None);
         assert_eq!(
-            read_input("let x = 10;\nx + 1"),
+            parse_input("let x = 10;\nx + 1"),
             expression("let x = 10;\nx + 1")
         );
     }
@@ -169,18 +169,18 @@ mod tests {
     /// are left out of the count.
     #[test]
     fn an_open_bracket_waits_for_more() {
-        assert_eq!(read_input("(1 + 2"), None);
-        assert_eq!(read_input("[1, 2"), None);
-        assert_eq!(read_input("match x { 1 => 2"), None);
-        assert_eq!(read_input("\"(\" + 1"), expression("\"(\" + 1"));
+        assert_eq!(parse_input("(1 + 2"), None);
+        assert_eq!(parse_input("[1, 2"), None);
+        assert_eq!(parse_input("match x { 1 => 2"), None);
+        assert_eq!(parse_input("\"(\" + 1"), expression("\"(\" + 1"));
     }
 
     /// Verifies that an input the parser stops in the middle of is complete, so that its error is
     /// reported.
     #[test]
     fn a_syntax_error_in_the_middle_is_complete() {
-        assert_eq!(read_input("1 + * 2"), expression("1 + * 2"));
-        assert_eq!(read_input("1 )"), expression("1 )"));
+        assert_eq!(parse_input("1 + * 2"), expression("1 + * 2"));
+        assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
     /// Verifies that a definition is read with the name it defines, and that one with nothing or a
@@ -188,14 +188,14 @@ mod tests {
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
-            read_input("sq : I64 -> I64 = |n| n * n;"),
+            parse_input("sq : I64 -> I64 = |n| n * n;"),
             Some(Input::Definition {
                 name: "sq".to_string(),
                 text: "sq : I64 -> I64 = |n| n * n".to_string()
             })
         );
-        assert_eq!(read_input("sq : I64 -> I64 ="), None);
-        assert_eq!(read_input("sq : I64 -> I64 = |n|"), None);
+        assert_eq!(parse_input("sq : I64 -> I64 ="), None);
+        assert_eq!(parse_input("sq : I64 -> I64 = |n|"), None);
     }
 
     /// Verifies that the `=` of a definition tells it from an expression: a definition with a
@@ -204,14 +204,14 @@ mod tests {
     #[test]
     fn a_definition_with_a_syntax_error_is_read_as_a_definition() {
         assert_eq!(
-            read_input("sq : I64 -> I64 = |n| n * * n"),
+            parse_input("sq : I64 -> I64 = |n| n * * n"),
             Some(Input::Definition {
                 name: "sq".to_string(),
                 text: "sq : I64 -> I64 = |n| n * * n".to_string()
             })
         );
         assert_eq!(
-            read_input("x : Bool == true"),
+            parse_input("x : Bool == true"),
             expression("x : Bool == true")
         );
     }
@@ -222,17 +222,17 @@ mod tests {
     #[test]
     fn an_import_is_read_without_its_semicolon() {
         assert_eq!(
-            read_input("import Std::{Array};"),
+            parse_input("import Std::{Array};"),
             Some(Input::Import("import Std::{Array}".to_string()))
         );
-        assert_eq!(read_input("import Std::{Array"), None);
+        assert_eq!(parse_input("import Std::{Array"), None);
         assert_eq!(
-            read_input("import Std::{Array} // the arrays"),
+            parse_input("import Std::{Array} // the arrays"),
             Some(Input::Import(
                 "import Std::{Array} // the arrays".to_string()
             ))
         );
-        assert_eq!(read_input("imports"), expression("imports"));
+        assert_eq!(parse_input("imports"), expression("imports"));
     }
 
     /// Verifies that a command is split into its name and its trimmed argument, which is empty
@@ -240,14 +240,14 @@ mod tests {
     #[test]
     fn a_command_carries_its_argument() {
         assert_eq!(
-            read_input(":type 1 + 2"),
+            parse_input(":type 1 + 2"),
             Some(Input::Command {
                 name: "type".to_string(),
                 argument: "1 + 2".to_string()
             })
         );
         assert_eq!(
-            read_input(":quit"),
+            parse_input(":quit"),
             Some(Input::Command {
                 name: "quit".to_string(),
                 argument: String::new()

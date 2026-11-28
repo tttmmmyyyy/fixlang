@@ -8,7 +8,7 @@ use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
-use input::{is_complete_input, read_input, Input};
+use input::{is_complete_input, parse_input, Input};
 use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
@@ -131,16 +131,16 @@ pub fn repl_command(
     let mut reader = LineReader::new();
     loop {
         let text = match reader.read() {
-            Read::Input(text) => text,
-            Read::Interrupted => continue,
-            Read::End => break,
+            ReadOutcome::Input(text) => text,
+            ReadOutcome::Interrupted => continue,
+            ReadOutcome::End => break,
         };
         if text.trim().is_empty() {
             continue;
         }
         // The prompt reads until an input is complete, so an input still cut off here is one the
         // end of the standard input cut off.
-        let Some(input) = read_input(&text) else {
+        let Some(input) = parse_input(&text) else {
             eprintln!("error: The input ends before it is complete.");
             continue;
         };
@@ -224,7 +224,7 @@ fn no_project_work_dir() -> Result<PathBuf, Errors> {
 }
 
 /// What reading the next input gives.
-enum Read {
+enum ReadOutcome {
     /// The text of a complete input, or of an input cut off by the end of the standard input.
     Input(String),
     /// The input being typed was thrown away by a Ctrl-C.
@@ -256,19 +256,19 @@ impl LineReader {
     }
 
     /// Reads the next input, the lines it spans joined by line breaks.
-    fn read(&mut self) -> Read {
+    fn read(&mut self) -> ReadOutcome {
         match self {
             LineReader::Terminal(editor) => match editor.read_line(&ReplPrompt) {
-                Ok(Signal::Success(text)) => Read::Input(text),
-                Ok(Signal::CtrlC) => Read::Interrupted,
-                Ok(Signal::CtrlD) => Read::End,
+                Ok(Signal::Success(text)) => ReadOutcome::Input(text),
+                Ok(Signal::CtrlC) => ReadOutcome::Interrupted,
+                Ok(Signal::CtrlD) => ReadOutcome::End,
                 Ok(signal) => unreachable!(
                     "the line editor, given no host command and no break signal, returned {:?}",
                     signal
                 ),
                 Err(e) => {
                     eprintln!("Failed to read the input: {}", e);
-                    Read::End
+                    ReadOutcome::End
                 }
             },
             LineReader::Piped(lines) => {
@@ -282,13 +282,13 @@ impl LineReader {
                     }
                     text += &line;
                     if is_complete_input(&text) {
-                        return Read::Input(text);
+                        return ReadOutcome::Input(text);
                     }
                 }
                 if text.is_empty() {
-                    Read::End
+                    ReadOutcome::End
                 } else {
-                    Read::Input(text)
+                    ReadOutcome::Input(text)
                 }
             }
         }

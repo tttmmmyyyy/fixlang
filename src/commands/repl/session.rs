@@ -125,7 +125,7 @@ pub struct Session {
     /// session loaded, at the optimization level the user chose.
     base_config: Configuration,
     /// The modification time the project file had when `base_config` was read from it.
-    project_file_modified: Option<SystemTime>,
+    project_file_modified_time: Option<SystemTime>,
     /// The directory the programs the session runs are run in: the one the REPL was started in.
     run_dir: PathBuf,
     /// The import statements typed so far, in order, each without the `;` that ends it.
@@ -134,7 +134,7 @@ pub struct Session {
     /// included.
     definitions: Vec<Definition>,
     /// The number the module of the next input is named after.
-    next_input: usize,
+    next_input_number: usize,
 }
 
 impl Session {
@@ -145,29 +145,29 @@ impl Session {
         opt_level: FixOptimizationLevel,
         run_dir: PathBuf,
     ) -> Result<Session, Errors> {
-        let (mut base_config, project_file_modified) = read_base_config(loads_project)?;
+        let (mut base_config, project_file_modified_time) = read_base_config(loads_project)?;
         base_config.set_fix_opt_level(opt_level);
         Ok(Session {
             loads_project,
             base_config,
-            project_file_modified,
+            project_file_modified_time,
             run_dir,
             imports: vec![],
             definitions: vec![],
-            next_input: 1,
+            next_input_number: 1,
         })
     }
 
     /// Reads the project file again where it was modified since it was read, keeping the
     /// optimization level the user chose. Every build reads the sources of the project anew.
     pub fn read_project_file_if_modified(&mut self) -> Result<(), Errors> {
-        if !self.loads_project || project_file_modified()? == self.project_file_modified {
+        if !self.loads_project || project_file_modified_time()? == self.project_file_modified_time {
             return Ok(());
         }
         let (mut config, modified) = read_base_config(true)?;
         config.set_fix_opt_level(self.base_config.fix_opt_level());
         self.base_config = config;
-        self.project_file_modified = modified;
+        self.project_file_modified_time = modified;
         Ok(())
     }
 
@@ -344,8 +344,8 @@ impl Session {
         entry: Option<Name>,
     ) -> Result<Assembled, Errors> {
         let typed_source = save_temporary_source(typed, "repl_input")?;
-        let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input);
-        self.next_input += 1;
+        let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input_number);
+        self.next_input_number += 1;
 
         let mut header = vec![format!("module {};", module)];
         for import in &self.imports {
@@ -521,7 +521,7 @@ impl Assembled {
 fn read_base_config(loads_project: bool) -> Result<(Configuration, Option<SystemTime>), Errors> {
     let (mut config, modified) = if loads_project {
         // The time is read first, so that an edit made while the file is read is read again.
-        let modified = project_file_modified()?;
+        let modified = project_file_modified_time()?;
         (
             Configuration::of_project_in_current_dir(SubCommand::Run)?,
             modified,
@@ -534,7 +534,7 @@ fn read_base_config(loads_project: bool) -> Result<(Configuration, Option<System
 }
 
 /// When the project file in the current directory was last modified.
-fn project_file_modified() -> Result<Option<SystemTime>, Errors> {
+fn project_file_modified_time() -> Result<Option<SystemTime>, Errors> {
     let metadata = fs::metadata(PROJECT_FILE_PATH).map_err(|e| {
         Errors::from_msg(format!("Failed to read \"{}\": {}", PROJECT_FILE_PATH, e))
     })?;
