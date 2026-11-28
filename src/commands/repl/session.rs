@@ -16,10 +16,9 @@ use crate::configuration::{
 use crate::constants::PROJECT_FILE_PATH;
 use crate::elaboration::elaborate_via_config;
 use crate::error::{Error, Errors};
-use crate::fixstd::stdlib::make_std_mod;
-use crate::misc::{save_assembled_source, save_temporary_source, Map, Set};
+use crate::misc::{save_assembled_source, save_temporary_source, Map};
 use crate::parse::lexer::{lex_tokens, LexTokenKind};
-use crate::parse::parser::{parse_file_path, ModuleRenaming};
+use crate::parse::parser::ModuleRenaming;
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin};
 use std::fs;
 use std::iter;
@@ -34,9 +33,9 @@ use std::time::SystemTime;
 /// The prefix of the names of the modules a session compiles what the user typed as.
 const REPL_MODULE_PREFIX: &str = "Repl.Input";
 
-/// The name of the value a program of the session runs. Where a value the program can see already
-/// has this name, the value takes the first name not taken among this name with `1`, `2`, ...
-/// appended.
+/// The name of the value a program of the session runs. Where the text the user typed contains
+/// this name, the value takes the first name among this name with `1`, `2`, ... appended that the
+/// text does not contain.
 const ENTRY_NAME: &str = "repl_main";
 
 /// The sources a build of the REPL compiles beside the program's own: the module of each
@@ -127,8 +126,6 @@ pub struct Session {
     base_config: Configuration,
     /// The modification time the project file had when `base_config` was read from it.
     project_file_modified: Option<SystemTime>,
-    /// The names of the values `Std` declares.
-    std_value_names: Set<Name>,
     /// The directory the programs the session runs are run in: the one the REPL was started in.
     run_dir: PathBuf,
     /// The import statements typed so far, in order, each without the `;` that ends it.
@@ -150,12 +147,10 @@ impl Session {
     ) -> Result<Session, Errors> {
         let (mut base_config, project_file_modified) = read_base_config(loads_project)?;
         base_config.set_fix_opt_level(opt_level);
-        let std_value_names = value_names(&make_std_mod(&base_config)?);
         Ok(Session {
             loads_project,
             base_config,
             project_file_modified,
-            std_value_names,
             run_dir,
             imports: vec![],
             definitions: vec![],
@@ -282,7 +277,7 @@ impl Session {
     pub fn import(&mut self, text: &str) -> Result<(), Errors> {
         // A module imports its own namespace, which has to hold an entity, so the module checked
         // defines the entry beside the import.
-        let entry = self.entry_name()?;
+        let entry = entry_name(text);
         let entry_definition = format!("{} : ::Std::IO () = ::Std::Monad::pure();", entry);
         let assembled = self.assemble(text, None, "", &[";", &entry_definition], Some(entry))?;
         self.check(&assembled)?;
@@ -302,35 +297,13 @@ impl Session {
         visible
     }
 
-    /// The name of the entry of a new module: `ENTRY_NAME`, or `ENTRY_NAME` with a number
-    /// appended, chosen to differ from every value the program can see, so that no name the user
-    /// writes refers to the entry.
-    fn entry_name(&self) -> Result<Name, Errors> {
-        let mut taken = self.std_value_names.clone();
-        for file in self.base_config.source_files() {
-            taken.extend(value_names(&parse_file_path(
-                file.clone(),
-                &self.base_config,
-            )?));
-        }
-        taken.extend(
-            self.definitions
-                .iter()
-                .map(|definition| definition.name.clone()),
-        );
-        Ok(iter::once(ENTRY_NAME.to_string())
-            .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)))
-            .find(|name| !taken.contains(name))
-            .unwrap())
-    }
-
     /// The module whose entry evaluates the expression `typed` as `evaluation` says.
     fn assemble_evaluation(
         &mut self,
         typed: &str,
         evaluation: Evaluation,
     ) -> Result<Assembled, Errors> {
-        let entry = self.entry_name()?;
+        let entry = entry_name(typed);
         let (before, after) = evaluation.wrapping();
         self.assemble(
             typed,
@@ -568,20 +541,14 @@ fn project_file_modified() -> Result<Option<SystemTime>, Errors> {
     Ok(metadata.modified().ok())
 }
 
-/// The names of the values `program` declares: its global values and the members of its traits.
-fn value_names(program: &Program) -> Set<Name> {
-    program
-        .global_values
-        .keys()
-        .map(|name| name.name.clone())
-        .chain(
-            program
-                .trait_env
-                .traits
-                .values()
-                .flat_map(|trait_| trait_.members.iter().map(|member| member.name.clone())),
-        )
-        .collect()
+/// The name of the entry of a module assembled around `typed`: `ENTRY_NAME`, or `ENTRY_NAME` with a
+/// number appended, chosen so that `typed` does not contain it. A name `typed` does not contain is
+/// one no name in `typed` refers to, and the program refers to the entry by its full name.
+fn entry_name(typed: &str) -> Name {
+    iter::once(ENTRY_NAME.to_string())
+        .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)))
+        .find(|name| !typed.contains(name.as_str()))
+        .unwrap()
 }
 
 /// The statement `statement` with the `;` that ends it, written before the line comment that ends
