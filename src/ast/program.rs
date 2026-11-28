@@ -1324,7 +1324,7 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<CheckedBody, Errors> {
-        let (te, req_scm, _def_mod) = self.body_at(loc);
+        let (te, req_scm, def_mod) = self.body_at(loc);
         if let Some(impl_idx) = loc.impl_idx {
             let gv = &self.global_values[&loc.val_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
@@ -1349,7 +1349,7 @@ impl Program {
             }
         }
 
-        let (mut te, mut nrctx, mut tc) = self.resolve_body(loc, nrenv, tc)?;
+        let (mut te, mut nrctx, mut tc) = self.resolve_body(te, &def_mod, nrenv, tc)?;
         let (typed_expr, diagnostics) = tc.check_type(te.expr.clone(), req_scm.clone())?;
         te.expr = typed_expr;
         // Fill in the concrete rhs for opaque type resolutions set up during desugaring.
@@ -1379,21 +1379,23 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<Arc<Scheme>, Errors> {
-        let (te, _nrctx, mut tc) = self.resolve_body(loc, nrenv, tc)?;
+        let (te, _req_scm, def_mod) = self.body_at(loc);
+        let (te, _nrctx, mut tc) = self.resolve_body(te, &def_mod, nrenv, tc)?;
         let (_typed_expr, scheme) = tc.infer_scheme(te.expr)?;
         Ok(scheme)
     }
 
-    /// The body at `loc` with the names and the type aliases in it resolved in its module, the
-    /// context the names were resolved in, and a copy of `tc` that checks a body of that module.
+    /// The body `te` of the module `def_mod` with the names and the type aliases in it resolved in
+    /// that module, the context the names were resolved in, and a copy of `tc` that checks a body
+    /// of that module.
     fn resolve_body(
         &self,
-        loc: &BodyLocation,
+        te: &TypedExpr,
+        def_mod: &Name,
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
-        let (te, _scm, def_mod) = self.body_at(loc);
-        let def_mod = self.find_mod(&def_mod).unwrap();
+        let def_mod = self.find_mod(def_mod).unwrap();
         let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
         let mut te = te.clone();
         te.expr = te.expr.resolve_namespace(&mut nrctx)?;
