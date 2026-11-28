@@ -89,8 +89,8 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
 /// does. A text of the form `name : type` alone is an expression with a type annotation, so a
 /// definition is told apart by its `=`.
 fn defined_name(text: &str) -> Option<Name> {
-    let mut head = FixParser::parse(Rule::repl_definition_head, text).ok()?;
-    let name = head
+    let mut pairs = FixParser::parse(Rule::repl_definition_head, text).ok()?;
+    let name = pairs
         .next()
         .and_then(|head| head.into_inner().next())
         .expect("a parsed definition head holds the name it defines");

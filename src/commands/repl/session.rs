@@ -209,29 +209,29 @@ impl Session {
     /// The program printing the value is built first, which is what most inputs ask for. Where it
     /// fails to build, the type of the expression decides what is done next.
     pub fn evaluate(&mut self, text: &str) -> Result<(), Errors> {
-        let printed = self.assemble_evaluation(text, Evaluation::Print)?;
-        let print_errors = match self.build_and_run(&printed) {
+        let print_module = self.assemble_evaluation(text, Evaluation::Print)?;
+        let print_errors = match self.build_and_run(&print_module) {
             Ok(()) => return Ok(()),
             Err(errors) => errors,
         };
         let scheme = self.type_of(text)?;
         if scheme.ty.is_io() {
-            let result = scheme.ty.collect_type_arguments().pop().unwrap();
-            if result.is_unit() || result.is_tyvar() {
-                let run = self.assemble_evaluation(text, Evaluation::Run)?;
-                return self.build_and_run(&run);
+            let result_ty = scheme.ty.collect_type_arguments().pop().unwrap();
+            if result_ty.is_unit() || result_ty.is_tyvar() {
+                let run_module = self.assemble_evaluation(text, Evaluation::Run)?;
+                return self.build_and_run(&run_module);
             }
-            let run = self.assemble_evaluation(text, Evaluation::RunAndPrint)?;
-            return match self.build_and_run(&run) {
+            let run_module = self.assemble_evaluation(text, Evaluation::RunAndPrint)?;
+            return match self.build_and_run(&run_module) {
                 Ok(()) => Ok(()),
-                Err(_) if !self.type_checks(&run) => {
-                    let run = self.assemble_evaluation(text, Evaluation::RunAndForget)?;
-                    self.build_and_run(&run)
+                Err(_) if !self.type_checks(&run_module) => {
+                    let run_module = self.assemble_evaluation(text, Evaluation::RunAndForget)?;
+                    self.build_and_run(&run_module)
                 }
                 Err(errors) => Err(errors),
             };
         }
-        if self.type_checks(&printed) {
+        if self.type_checks(&print_module) {
             return Err(print_errors);
         }
         Err(Errors::from_msg(format!(
@@ -247,12 +247,12 @@ impl Session {
         // The expression is the body of the entry, whose declared type the inference ignores, so
         // no body is checked against its declared type.
         let program = self.elaborate(&assembled, vec![])?;
-        let entry = BodyLocation {
+        let entry_loc = BodyLocation {
             val_name: assembled.entry().unwrap(),
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        program.infer_body_scheme(&entry, &program.create_name_resolution_env(), &typechecker)
+        program.infer_body_scheme(&entry_loc, &program.create_name_resolution_env(), &typechecker)
     }
 
     /// Checks the definition `text` of `name` and adds it to the session, where it hides any
@@ -277,8 +277,8 @@ impl Session {
         // A module imports its own namespace, which has to hold an entity, so the module checked
         // defines the entry beside the import.
         let entry = self.entry_name()?;
-        let definition = format!("{} : ::Std::IO () = ::Std::Monad::pure();", entry);
-        let assembled = self.assemble(text, None, "", &[";", &definition], Some(entry))?;
+        let entry_definition = format!("{} : ::Std::IO () = ::Std::Monad::pure();", entry);
+        let assembled = self.assemble(text, None, "", &[";", &entry_definition], Some(entry))?;
         self.check(&assembled)?;
         self.imports.push(text.to_string());
         Ok(())
