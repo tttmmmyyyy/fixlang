@@ -34,7 +34,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::iter;
 use std::mem;
 use std::sync::Arc;
 
@@ -2211,7 +2210,7 @@ impl TypeCheckContext {
         }
         let ty = self.substitute_and_reduce_type(&ty)?;
         let gen_vars = ty.free_vars_vec();
-        let generalizes = |vars: Vec<Arc<TyVar>>| {
+        let generalizes = |vars: &[Arc<TyVar>]| {
             vars.iter()
                 .all(|var| gen_vars.iter().any(|gen_var| gen_var.name == var.name))
         };
@@ -2226,7 +2225,11 @@ impl TypeCheckContext {
         }
         if let Some(pred) = predicates
             .iter()
-            .find(|pred| !generalizes(pred.ty.free_vars_vec()))
+            .find(|pred| {
+                let mut vars = vec![];
+                pred.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
         {
             let e = UnificationErr::Unsatisfiable(pred.clone());
             return Err(Errors::from_err(self.undeducible_error(e, &src)));
@@ -2235,15 +2238,14 @@ impl TypeCheckContext {
         for eq in &mut equalities {
             self.substitute_equality(eq);
         }
-        if let Some(eq) = equalities.iter().find(|eq| {
-            !generalizes(
-                eq.args
-                    .iter()
-                    .chain(iter::once(&eq.value))
-                    .flat_map(|ty| ty.free_vars_vec())
-                    .collect(),
-            )
-        }) {
+        if let Some(eq) = equalities
+            .iter()
+            .find(|eq| {
+                let mut vars = vec![];
+                eq.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+        {
             let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
             return Err(Errors::from_err(self.undeducible_error(e, &src)));
         }
