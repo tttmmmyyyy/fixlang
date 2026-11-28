@@ -7,7 +7,6 @@ use std::{
     fmt::{self, Display, Formatter},
     mem, panic,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// Diagnostic code for "use of a deprecated item".
@@ -39,26 +38,6 @@ impl Severity {
             Severity::Error => ("error".red().bold().to_string(), Color::Red),
             Severity::Warning => ("warning".yellow().bold().to_string(), Color::Yellow),
         }
-    }
-}
-
-/// How diagnostics are rendered as text.
-///
-/// The default renders every diagnostic as the compiler prints it: each quoted source excerpt is
-/// headed by the line naming its file and the positions it covers.
-#[derive(Clone, Default)]
-pub struct DiagnosticStyle {
-    /// The files whose excerpts are quoted without the line naming the file and the positions,
-    /// keyed by the path a span reports (`SourceFile::reported_path`). The REPL lists the files
-    /// holding what the user typed, which the user knows by no name.
-    pub unnamed_files: Arc<Set<PathBuf>>,
-}
-
-impl DiagnosticStyle {
-    /// Whether the excerpt of `span` is headed by the line naming its file and the positions it
-    /// covers.
-    pub fn names_location(&self, span: &Span) -> bool {
-        !self.unnamed_files.contains(span.input.reported_path())
     }
 }
 
@@ -209,16 +188,10 @@ impl Errors {
     /// Renders every diagnostic as the compiler prints it, each on its own lines. A diagnostic
     /// whose rendering repeats one already written is left out.
     pub fn to_string(&self) -> String {
-        self.render(&DiagnosticStyle::default())
-    }
-
-    /// Renders every diagnostic in the style `style`, each on its own lines. A diagnostic whose
-    /// rendering repeats one already written is left out.
-    pub fn render(&self, style: &DiagnosticStyle) -> String {
         let mut msg_set = Set::default();
         let mut rendered = String::default();
         for err in &self.errs {
-            let msg = err.render(style);
+            let msg = err.to_string();
             if msg_set.contains(&msg) {
                 continue;
             }
@@ -334,11 +307,6 @@ impl Error {
     /// then each attached location as its description followed by the quoted source with the
     /// span underlined in the severity's color.
     pub fn to_string(&self) -> String {
-        self.render(&DiagnosticStyle::default())
-    }
-
-    /// Renders this diagnostic as `to_string` does, quoting each source in the style `style`.
-    pub fn render(&self, style: &DiagnosticStyle) -> String {
         let mut rendered = String::default();
         let (label, underline_color) = self.severity.label_and_underline_color();
         rendered += &label;
@@ -352,7 +320,7 @@ impl Error {
                 rendered += "\n";
             }
             rendered += "\n";
-            rendered += &src.render(underline_color, style.names_location(src));
+            rendered += &src.to_string(underline_color);
         }
         rendered
     }

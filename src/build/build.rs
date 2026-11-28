@@ -186,7 +186,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
             .deferred_errors
             .retain_warnings(|warning| generated_sources.reports_warning(warning));
     }
-    program.flush_warnings_to_stderr(&config.diagnostic_style);
+    program.flush_warnings_to_stderr();
     // Surface any errors that were deferred to the diagnostic stage —
     // most importantly, deprecation diagnostics promoted to errors by
     // `--deny-deprecated`.

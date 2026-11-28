@@ -4,7 +4,6 @@ use crate::ast::name::Name;
 use crate::parse::lexer::{lex_tokens, LexTokenKind};
 use crate::parse::parser::{FixParser, Rule};
 use pest::error::InputLocation;
-use pest::iterators::Pair;
 use pest::Parser;
 
 /// What the user typed at the prompt, once it is complete.
@@ -49,22 +48,21 @@ pub fn read_input(text: &str) -> Option<Input> {
         });
     }
     if starts_with_keyword(text, "import") {
-        return (!import_is_cut_off(text)).then(|| Input::Import(text.to_string()));
+        let statement = format!("{}\n;", text);
+        return (!is_cut_off(Rule::repl_import, &statement, text.len()))
+            .then(|| Input::Import(text.to_string()));
     }
-    match read_definition(text) {
-        DefinitionRead::Complete(name) => {
-            return Some(Input::Definition {
+    if let Some(name) = defined_name(text) {
+        let statement = format!("{}\n;", text);
+        return (!is_cut_off(Rule::global_name_type_sign, &statement, text.len())).then(|| {
+            Input::Definition {
                 name,
                 text: text.to_string(),
-            })
-        }
-        DefinitionRead::CutOff => return None,
-        DefinitionRead::NotADefinition => {}
+            }
+        });
     }
-    if expression_is_cut_off(text) {
-        return None;
-    }
-    Some(Input::Expression(text.to_string()))
+    (!is_cut_off(Rule::repl_expression, text, text.len()))
+        .then(|| Input::Expression(text.to_string()))
 }
 
 /// `text` with the white space that ends it taken off, and then one `;` and the white space before
@@ -81,58 +79,33 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// What reading `text` as a global value definition finds.
-enum DefinitionRead {
-    /// A definition that defines the name it carries.
-    Complete(Name),
-    /// The beginning of a definition, which is cut off before its end.
-    CutOff,
-    /// Anything else.
-    NotADefinition,
+/// The name `text` defines, where it begins as a global value definition `name : type = ...`
+/// does. A text of the form `name : type` alone is an expression with a type annotation, so a
+/// definition is told apart by its `=`.
+fn defined_name(text: &str) -> Option<Name> {
+    let head = FixParser::parse(Rule::repl_definition_head, text).ok()?;
+    let name = head.into_iter().next()?.into_inner().next()?;
+    Some(name.as_str().to_string())
 }
 
-/// Reads `text` as a global value definition `name : type = implementation`, the form a Fix source
-/// writes at its top level. A text of the form `name : type` alone is an expression with a type
-/// annotation, so a definition is told apart by its `=`.
-fn read_definition(text: &str) -> DefinitionRead {
-    let statement = format!("{}\n;", text);
-    match FixParser::parse(Rule::global_name_type_sign, &statement) {
-        Ok(mut pairs) => {
-            let pair = pairs.next().unwrap();
-            if pair.as_span().end() != statement.len() || !has_implementation(&pair) {
-                return DefinitionRead::NotADefinition;
-            }
-            if has_empty_implementation(&pair) {
-                return DefinitionRead::CutOff;
-            }
-            let name = pair.into_inner().next().unwrap().as_str().to_string();
-            DefinitionRead::Complete(name)
+/// Whether `source`, whose first `end` bytes are what the user typed, is cut off before its end
+/// as an input of the form `rule`: the text leaves a bracket open, or the parser reaches the end of
+/// the text before the input is over. The parser reads an expression missing at the end of the
+/// text as a hole there, as it does `let x = 10;` with nothing after it.
+fn is_cut_off(rule: Rule, source: &str, end: usize) -> bool {
+    leaves_bracket_open(&source[..end])
+        || match FixParser::parse(rule, source) {
+            Ok(pairs) => pairs
+                .flatten()
+                .any(|pair| pair.as_rule() == Rule::hole && pair.as_span().start() >= end),
+            Err(e) => error_offset(&e.location) >= end,
         }
-        Err(e) if error_offset(&e.location) >= text.len() && begins_with_typed_name(text) => {
-            DefinitionRead::CutOff
-        }
-        Err(_) => DefinitionRead::NotADefinition,
-    }
 }
 
-/// Whether the parsed `global_name_type_sign` gives the name an implementation after `=`. An `=`
-/// with nothing after it reads as a hole there, which is the definition cut off before its end.
-fn has_implementation(pair: &Pair<Rule>) -> bool {
-    pair.clone()
-        .into_inner()
-        .any(|inner| inner.as_rule() == Rule::expr_or_hole)
-}
-
-/// Whether the parsed `global_name_type_sign` has an `=` with nothing after it.
-fn has_empty_implementation(pair: &Pair<Rule>) -> bool {
-    pair.clone()
-        .into_inner()
-        .any(|inner| inner.as_rule() == Rule::expr_or_hole && inner.as_str().trim().is_empty())
-}
-
-/// Whether the import statement `text` is cut off before its end: a `{` of its list of names is
-/// left open.
-fn import_is_cut_off(text: &str) -> bool {
+/// Whether `text` opens more brackets than it closes, outside its comments and its literals. The
+/// parser can stop at an open bracket well before the end of the text, as it does in
+/// `match x { 1 => 2`, so the brackets are counted apart from it.
+fn leaves_bracket_open(text: &str) -> bool {
     let masked = lex_tokens(text)
         .into_iter()
         .filter(|token| matches!(token.kind, LexTokenKind::Comment | LexTokenKind::String))
@@ -146,35 +119,12 @@ fn import_is_cut_off(text: &str) -> bool {
             continue;
         }
         match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
             _ => {}
         }
     }
     depth > 0
-}
-
-/// Whether `text` begins with a name, a `:`, and has a `=` somewhere after them, which is how a
-/// definition cut off before its end begins.
-fn begins_with_typed_name(text: &str) -> bool {
-    let Ok(mut pairs) = FixParser::parse(Rule::name, text) else {
-        return false;
-    };
-    let rest = &text[pairs.next().unwrap().as_span().end()..];
-    rest.trim_start()
-        .strip_prefix(':')
-        .is_some_and(|rest| rest.contains('='))
-}
-
-/// Whether the expression `text` is cut off before its end: parsing it as the body of a `main`
-/// reaches the end of `text` before the expression is over.
-fn expression_is_cut_off(text: &str) -> bool {
-    let head = "module Main; main : IO () = (\n";
-    let source = format!("{}{}\n);", head, text);
-    match FixParser::parse(Rule::file, &source) {
-        Ok(_) => false,
-        Err(e) => error_offset(&e.location) >= head.len() + text.len(),
-    }
 }
 
 /// The byte offset a parse error is reported at.
@@ -213,11 +163,14 @@ mod tests {
     fn an_open_bracket_waits_for_more() {
         assert_eq!(read_input("(1 + 2"), None);
         assert_eq!(read_input("[1, 2"), None);
+        assert_eq!(read_input("match x { 1 => 2"), None);
+        assert_eq!(read_input("\"(\" + 1"), expression("\"(\" + 1"));
     }
 
     #[test]
     fn a_syntax_error_in_the_middle_is_complete() {
         assert_eq!(read_input("1 + * 2"), expression("1 + * 2"));
+        assert_eq!(read_input("1 )"), expression("1 )"));
     }
 
     #[test]
@@ -230,6 +183,19 @@ mod tests {
             })
         );
         assert_eq!(read_input("sq : I64 -> I64 ="), None);
+        assert_eq!(read_input("sq : I64 -> I64 = |n|"), None);
+    }
+
+    #[test]
+    fn a_definition_with_a_syntax_error_is_read_as_a_definition() {
+        assert_eq!(
+            read_input("sq : I64 -> I64 = |n| n * * n"),
+            Some(Input::Definition {
+                name: "sq".to_string(),
+                text: "sq : I64 -> I64 = |n| n * * n".to_string()
+            })
+        );
+        assert_eq!(read_input("x : Bool == true"), expression("x : Bool == true"));
     }
 
     #[test]
@@ -239,6 +205,10 @@ mod tests {
             Some(Input::Import("import Std::{Array}".to_string()))
         );
         assert_eq!(read_input("import Std::{Array"), None);
+        assert_eq!(
+            read_input("import Std::{Array} // the arrays"),
+            Some(Input::Import("import Std::{Array} // the arrays".to_string()))
+        );
         assert_eq!(read_input("imports"), expression("imports"));
     }
 

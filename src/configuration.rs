@@ -3,16 +3,16 @@ use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
 use crate::constants::{
     DEFAULT_COMPILATION_UNIT_SIZE, MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, MAX_SPLIT_SCALARS,
     OPTIMIZATION_LEVEL_BASIC, OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX,
-    OPTIMIZATION_LEVEL_NONE, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
+    OPTIMIZATION_LEVEL_NONE, PROJECT_FILE_PATH, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
 };
 use crate::commands::repl::ReplBuild;
 use crate::doc_test::ExampleBuild;
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
-use crate::error::{panic_if_err, panic_with_msg, DiagnosticStyle, Error, Errors};
+use crate::error::{panic_if_err, panic_with_msg, Error, Errors};
 use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
-use crate::metafiles::project_file::{ProjectName, ProjectOrigin};
+use crate::metafiles::project_file::{ProjectFile, ProjectName, ProjectOrigin};
 use crate::misc::{
     path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported, warn_msg,
     Map, Set,
@@ -613,8 +613,6 @@ pub struct Configuration {
     pub skip_eval: bool,
     /// How `DEPRECATED` warnings are handled. See `DeprecationMode`.
     pub deprecation_mode: DeprecationMode,
-    /// How the build renders the warnings it writes to the standard error.
-    pub diagnostic_style: DiagnosticStyle,
 }
 
 /// Sources a subcommand assembles, which a build compiles beside the program's own, together with
@@ -637,10 +635,11 @@ impl GeneratedSources {
         }
     }
 
-    /// The value of type `IO ()` the program runs.
-    pub fn entry(&self) -> FullName {
+    /// The value of type `IO ()` the program runs, where the sources name one. Sources compiled
+    /// only to be type-checked may name none.
+    pub fn entry(&self) -> Option<FullName> {
         match self {
-            GeneratedSources::Examples(examples) => examples.entry(),
+            GeneratedSources::Examples(examples) => Some(examples.entry()),
             GeneratedSources::Repl(repl) => repl.entry(),
         }
     }
@@ -769,7 +768,6 @@ impl Configuration {
             check_integer_operations: false,
             skip_eval: false,
             deprecation_mode: DeprecationMode::default(),
-            diagnostic_style: DiagnosticStyle::default(),
         })
     }
 }
@@ -792,6 +790,20 @@ impl Configuration {
     pub fn release_mode(subcommand: SubCommand) -> Result<Configuration, Errors> {
         let mut config = Self::new(subcommand)?;
         config.num_worker_thread = num_cpus::get();
+        Ok(config)
+    }
+
+    /// The configuration `subcommand` runs under in the current directory, as `release_mode`
+    /// gives it and as the project file there, if any, then overrides it, with the dependencies
+    /// the project file names installed for the build mode of `subcommand`.
+    pub fn of_project_in_current_dir(subcommand: SubCommand) -> Result<Configuration, Errors> {
+        let mode = subcommand.build_mode();
+        let mut config = Self::release_mode(subcommand)?;
+        if Path::new(PROJECT_FILE_PATH).exists() {
+            let project_file = ProjectFile::read_root_file()?;
+            project_file.set_config(&mut config)?;
+            project_file.install_dependencies(&mut config, mode)?;
+        }
         Ok(config)
     }
 
@@ -1237,7 +1249,6 @@ impl Configuration {
             emit_rc_ir: _,
             verbose: _,
             deprecation_mode: _,
-            diagnostic_style: _,
 
             // How the built program is run, once it is built.
             run_program_args: _,
@@ -1361,11 +1372,15 @@ impl Configuration {
     }
 
     /// The value of type `IO ()` the entry point of the program runs, which is what
-    /// `elaborate_via_config` instantiates it from: the entry of the Fix examples of a build of
-    /// them, `Test::test` for another test build, and `Main::main` otherwise.
+    /// `elaborate_via_config` instantiates it from: the entry the generated sources name, if they
+    /// name one, `Test::test` for another test build, and `Main::main` otherwise.
     pub fn entry_io_value_name(&self) -> FullName {
-        if let Some(generated_sources) = &self.generated_sources {
-            generated_sources.entry()
+        if let Some(entry) = self
+            .generated_sources
+            .as_ref()
+            .and_then(|generated_sources| generated_sources.entry())
+        {
+            entry
         } else if matches!(self.subcommand, SubCommand::Test) {
             FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME)
         } else {

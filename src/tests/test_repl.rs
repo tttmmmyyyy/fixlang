@@ -125,7 +125,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_repl_reports_a_value_it_cannot_print() {
+    fn test_repl_reports_a_value_it_cannot_evaluate() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
@@ -135,15 +135,111 @@ mod integration_tests {
         );
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains("A value of type `Std::I64 -> Std::I64` cannot be printed"),
+            stderr.contains("A value of type `Std::I64 -> Std::I64` cannot be evaluated"),
             "{}",
             stderr
         );
         assert!(
-            stderr.contains("A value of type `Std::IO::IOHandle` cannot be printed"),
+            stderr.contains("A value of type `Std::IO::IOHandle` cannot be evaluated"),
             "{}",
             stderr
         );
+    }
+
+    #[test]
+    fn test_repl_prints_the_result_of_an_io_action() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "pure(5) : IO I64\nprintln(\"x\")\n",
+        );
+        assert_eq!(stdout_of(&output), "5\nx\n", "{}", stderr_of(&output));
+    }
+
+    #[test]
+    fn test_repl_runs_a_program_with_an_empty_standard_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "read_line(stdin).try(exit_with_msg(1))\n1 + 1\n",
+        );
+        assert_eq!(stdout_of(&output), "\n2\n", "{}", stderr_of(&output));
+    }
+
+    #[test]
+    fn test_repl_reports_the_exit_status_of_a_program() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], "exit(3) : IO ()\n");
+        assert!(
+            stderr_of(&output).contains("The program exited with status 3."),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_redefines_a_recursive_function() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) }\n\
+             fact : I64 -> I64 = |n| if n <= 1 { 1 } else { n * fact(n - 1) }\n\
+             fact(5)\n",
+        );
+        assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
+    }
+
+    #[test]
+    fn test_repl_keeps_an_import_a_line_comment_ends() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{IO, I64, ToString} // what the inputs use\n3\n:show\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "3\nimport Std::{IO, I64, ToString}; // what the inputs use\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_runs_the_main_of_a_project() {
+        let env = setup_test_env();
+        let app = env.path().join("app");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", app.to_str().unwrap()],
+            "import Main\nmain\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "the main of the project\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_runs_a_main_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "main : IO () = println(\"typed\")\nmain\n",
+        );
+        assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
 
     #[test]
@@ -153,6 +249,18 @@ mod integration_tests {
         assert_eq!(
             stdout_of(&output),
             "Std::Array Std::I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    #[test]
+    fn test_repl_generalizes_the_type_variables_of_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], ":type to_string\n");
+        assert_eq!(
+            stdout_of(&output),
+            "[a : Std::ToString] a -> Std::String\n",
             "{}",
             stderr_of(&output)
         );
@@ -174,10 +282,10 @@ mod integration_tests {
     #[test]
     fn test_repl_loads_the_project_the_configuration_file_names() {
         let env = setup_test_env();
-        let library = env.path().join("library");
+        // A relative path is read from the home directory.
         fs::write(
             env.path().join(".fixconfig.toml"),
-            format!("repl_project = {:?}\n", library.to_str().unwrap()),
+            "repl_project = \"library\"\n",
         )
         .unwrap();
         let elsewhere = env.path().join("elsewhere");
@@ -206,6 +314,32 @@ mod integration_tests {
              text.get_size\n",
         );
         assert_eq!(stdout_of(&output), "6\n", "{}", stderr_of(&output));
+    }
+
+    #[test]
+    fn test_repl_reads_the_project_file_again_once_it_is_modified() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        fs::write(
+            library.join("more.fix"),
+            "module More;\n\ncube_volume : I64 -> I64 = |side| side * side * side;\n",
+        )
+        .unwrap();
+        let project_file = library.join("fixproj.toml");
+        let modified = fs::read_to_string(&project_file)
+            .unwrap()
+            .replace("files = [\"lib.fix\"]", "files = [\"lib.fix\", \"more.fix\"]");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "write_file_string({:?}, {:?}).try(exit_with_msg(1))\nimport More\ncube_volume(2)\n",
+                project_file.to_str().unwrap(),
+                modified
+            ),
+        );
+        assert_eq!(stdout_of(&output), "8\n", "{}", stderr_of(&output));
     }
 
     #[test]

@@ -5,11 +5,10 @@ mod session;
 
 pub use session::ReplBuild;
 
-use crate::configuration::{BuildConfigType, Configuration, FixOptimizationLevel, SubCommand};
+use crate::configuration::FixOptimizationLevel;
 use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
-use crate::metafiles::project_file::ProjectFile;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
 use input::{read_input, Input};
 use reedline::{
@@ -36,16 +35,18 @@ pub enum ProjectChoice {
 /// The text `:help` prints.
 const HELP: &str = "\
 Type an expression to evaluate it. A value whose type implements `ToString` is printed, and an
-`IO` action is run. An expression may span several lines, and `let` bindings in it hold for that
-expression alone:
+`IO` action is run, its result printed where the type of the result implements `ToString` and is
+not `()`. An expression may span several lines, and `let` bindings in it hold for that expression
+alone:
 
   fix> let x = 10;
   ...> x * x
   100
 
-Type `name : type = implementation` to define a global value, and `import Module` to import a
-module. Both hold for the inputs that follow. A name defined again hides the definition before it,
-which the definitions typed before keep using.
+Type `name : type = expression` to define a global value, and `import Module` to import a module.
+Both hold for the inputs that follow. A name defined again hides the definition before it, which
+the definitions typed before keep using. The name stands for the definition itself in its
+expression, so a function may call itself.
 
 A global value is evaluated once in a run, the first time it is used, so a file read once can be
 processed by later expressions:
@@ -54,14 +55,16 @@ processed by later expressions:
 
 Each input runs the program anew, so the global values are evaluated again for each input. Make a
 global value of an `IO` action with `unsafe_perform` only where running the action again gives the
-same result, as reading a file does.
+same result, as reading a file does. The program runs with an empty standard input.
+
+The sources of the project, and its project file, are read again for each input, so an edit to
+them holds from the next input on.
 
 Commands:
-  :type <expr>     Print the type of the expression.
+  :type <expr>     Print the type of the expression, its type variables generalized.
   :opt <level>     Build at the optimization level: none, basic or max.
   :show            Print the imports and the definitions the next input sees.
   :reset           Forget every import and definition.
-  :reload          Read the sources of the project again.
   :help            Print this help.
   :quit            Quit. Ctrl-D quits as well.";
 
@@ -116,16 +119,16 @@ pub fn repl_command(
     }));
     panic_if_err(check_dot_fixlang_is_not_symlink());
 
-    let loads_project = project_dir.is_some();
-    let mut config = panic_if_err(base_config(loads_project));
-    config.set_fix_opt_level(opt_level.unwrap_or(FixOptimizationLevel::Max));
-    match &project_dir {
-        Some(dir) => eprintln!("Loaded the project in \"{}\".", dir.to_string_lossy()),
-        None => {}
+    let mut session = panic_if_err(Session::new(
+        project_dir.is_some(),
+        opt_level.unwrap_or(FixOptimizationLevel::Max),
+        run_dir,
+    ));
+    if let Some(dir) = &project_dir {
+        eprintln!("Loaded the project in \"{}\".", dir.to_string_lossy());
     }
     eprintln!("Fix REPL (experimental). Type `:help` for help.");
 
-    let mut session = Session::new(config, run_dir);
     let mut reader = LineReader::new();
     loop {
         let text = match reader.read() {
@@ -142,10 +145,10 @@ pub fn repl_command(
             eprintln!("error: The input ends before it is complete.");
             continue;
         };
-        match run_input(&mut session, input, loads_project) {
+        match run_input(&mut session, input) {
             Ok(Continue::Yes) => {}
             Ok(Continue::No) => break,
-            Err(errors) => eprint!("{}", errors.render(&session.diagnostic_style())),
+            Err(errors) => eprint!("{}", errors.to_string()),
         }
     }
 }
@@ -157,23 +160,19 @@ enum Continue {
 }
 
 /// Does what the input `input` asks of `session`.
-fn run_input(session: &mut Session, input: Input, loads_project: bool) -> Result<Continue, Errors> {
+fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
+    session.read_project_file_if_modified()?;
     match input {
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, text } => session.define(&name, &text)?,
         Input::Import(text) => session.import(&text)?,
-        Input::Command { name, argument } => return run_command(session, &name, &argument, loads_project),
+        Input::Command { name, argument } => return run_command(session, &name, &argument),
     }
     Ok(Continue::Yes)
 }
 
 /// Runs the command `:name argument`.
-fn run_command(
-    session: &mut Session,
-    name: &str,
-    argument: &str,
-    loads_project: bool,
-) -> Result<Continue, Errors> {
+fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
     match name {
         "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
         "opt" => match FixOptimizationLevel::from_str(argument) {
@@ -192,7 +191,6 @@ fn run_command(
             }
         }
         "reset" => session.reset(),
-        "reload" => session.replace_base_config(base_config(loads_project)?),
         "help" => println!("{}", HELP),
         "quit" | "q" => return Ok(Continue::No),
         _ => {
@@ -203,20 +201,6 @@ fn run_command(
         }
     }
     Ok(Continue::Yes)
-}
-
-/// The configuration the builds of a session start from: the settings of the project in the
-/// current directory where `loads_project` holds, with its dependencies installed, and the
-/// defaults otherwise.
-fn base_config(loads_project: bool) -> Result<Configuration, Errors> {
-    let mut config = Configuration::release_mode(SubCommand::Run)?;
-    if loads_project {
-        let project_file = ProjectFile::read_root_file()?;
-        project_file.set_config(&mut config)?;
-        project_file.install_dependencies(&mut config, BuildConfigType::Build)?;
-    }
-    config.run_preliminary_commands()?;
-    Ok(config)
 }
 
 /// The directory a session loading no project works in, where it keeps its build caches. It is

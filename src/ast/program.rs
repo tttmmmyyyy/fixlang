@@ -32,7 +32,7 @@ use crate::elaboration::typecheck::{TypeCheckContext, UnifOrOtherErr};
 use crate::elaboration::typecheckcache::{entity_identity, EntityIdentity, SharedTypeCheckCache};
 use crate::elaboration::typed_modules::{warning_facts, TypedModules, WarningFact};
 use crate::error::{
-    DiagnosticStyle, Error, Errors, WARN_DEPRECATED, WARN_MISSING_PATTERN_FIELD, WARN_UNDECLARED_DEPENDENCY,
+    Error, Errors, WARN_DEPRECATED, WARN_MISSING_PATTERN_FIELD, WARN_UNDECLARED_DEPENDENCY,
 };
 use crate::ffi::{c_entry_point_signature, unpassable_variadic_type_msg, CSignature};
 use crate::fixstd::builtin::{
@@ -1324,7 +1324,7 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<CheckedBody, Errors> {
-        let (te, req_scm, def_mod) = self.body_at(loc);
+        let (te, req_scm, _def_mod) = self.body_at(loc);
         if let Some(impl_idx) = loc.impl_idx {
             let gv = &self.global_values[&loc.val_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
@@ -1349,19 +1349,7 @@ impl Program {
             }
         }
 
-        let def_mod = self.find_mod(&def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
-        let mut te = te.clone();
-
-        // Perform namespace inference.
-        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
-
-        // Resolve type aliases in expression.
-        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
-
-        // Perform type-checking.
-        let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
+        let (mut te, mut nrctx, mut tc) = self.resolve_body(loc, nrenv, tc)?;
         let (typed_expr, diagnostics) = tc.check_type(te.expr.clone(), req_scm.clone())?;
         te.expr = typed_expr;
         // Fill in the concrete rhs for opaque type resolutions set up during desugaring.
@@ -1378,6 +1366,41 @@ impl Program {
             diagnostics,
             error_tolerant: tc.error_tolerant,
         })
+    }
+
+    /// The scheme the body at `loc` has, inferred with no regard to the type the value is declared
+    /// with (see `TypeCheckContext::infer_scheme`).
+    ///
+    /// # Arguments
+    /// * `nrenv` — the environment `create_name_resolution_env` gives.
+    pub fn infer_body_scheme(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<Arc<Scheme>, Errors> {
+        let (te, _nrctx, mut tc) = self.resolve_body(loc, nrenv, tc)?;
+        let (_typed_expr, scheme) = tc.infer_scheme(te.expr)?;
+        Ok(scheme)
+    }
+
+    /// The body at `loc` with the names and the type aliases in it resolved in its module, the
+    /// context the names were resolved in, and a copy of `tc` that checks a body of that module.
+    fn resolve_body(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
+        let (te, _scm, def_mod) = self.body_at(loc);
+        let def_mod = self.find_mod(&def_mod).unwrap();
+        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
+        let mut te = te.clone();
+        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
+        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
+        let mut tc = tc.clone();
+        tc.current_module = Some(def_mod.clone());
+        Ok((te, nrctx, tc))
     }
 
     /// Checks the bodies at `locs` on the compiler threads, answering with the result of each in
@@ -2166,10 +2189,10 @@ impl Program {
     /// Write the warning-severity items of `deferred_errors` to stderr in the style `style` and take
     /// them out of it, leaving the error-severity items in place. Warnings reach the terminal this
     /// way even where compilation succeeds.
-    pub fn flush_warnings_to_stderr(&mut self, style: &DiagnosticStyle) {
+    pub fn flush_warnings_to_stderr(&mut self) {
         let warnings = self.deferred_errors.take_warnings();
         if warnings.has_diagnostics() {
-            eprint!("{}", warnings.render(style));
+            eprint!("{}", warnings.to_string());
         }
     }
 

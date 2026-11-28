@@ -70,7 +70,7 @@ use configuration::{
 use constants::{
     DEFAULT_COMPILATION_UNIT_SIZE_STR, DEFAULT_REGISTRY, DOT_FIXLANG, OPTIMIZATION_LEVEL_BASIC,
     OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX, OPTIMIZATION_LEVEL_NONE,
-    PROJECT_FILE_PATH, WHOLE_PROGRAM_IN_ONE_UNIT, WHOLE_PROGRAM_IN_ONE_UNIT_STR,
+    WHOLE_PROGRAM_IN_ONE_UNIT, WHOLE_PROGRAM_IN_ONE_UNIT_STR,
 };
 use edit::edit_explicit_import;
 use error::{panic_if_err, Errors};
@@ -81,7 +81,7 @@ use misc::{disable_colored_no_tty, spawn_compiler_thread, warn_msg};
 use project_fs::check_dot_fixlang_is_not_symlink;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process,
 };
 
@@ -743,21 +743,9 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         }
 
         // Set `opt_level`.
-        if args.contains_id("opt-level") {
-            // These lines should be after calling `set_debug_info`; otherwise, user cannot specify the optimization level while generating debug information.
-            let opt_level = args.get_one::<String>("opt-level").unwrap();
-            match opt_level.as_str() {
-                OPTIMIZATION_LEVEL_NONE => config.set_fix_opt_level(FixOptimizationLevel::None),
-                OPTIMIZATION_LEVEL_BASIC => config.set_fix_opt_level(FixOptimizationLevel::Basic),
-                OPTIMIZATION_LEVEL_MAX => config.set_fix_opt_level(FixOptimizationLevel::Max),
-                OPTIMIZATION_LEVEL_EXPERIMENTAL => {
-                    config.set_fix_opt_level(FixOptimizationLevel::Experimental)
-                }
-                _ => unreachable!(
-                    "the `--opt-level` option accepted the value `{}`, which names no optimization level",
-                    opt_level
-                ),
-            }
+        // This line should be after calling `set_debug_info`; otherwise, user cannot specify the optimization level while generating debug information.
+        if let Some(opt_level) = read_opt_level_option(args) {
+            config.set_fix_opt_level(opt_level);
         }
 
         // Set `output_file_path`.
@@ -880,20 +868,24 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         Ok(())
     }
 
+    /// The optimization level the `--opt-level` option names, if it is given.
+    fn read_opt_level_option(args: &ArgMatches) -> Option<FixOptimizationLevel> {
+        args.get_one::<String>("opt-level").map(|level| {
+            FixOptimizationLevel::from_str(level).unwrap_or_else(|| {
+                unreachable!(
+                    "the `--opt-level` option accepted the value `{}`, which names no optimization level",
+                    level
+                )
+            })
+        })
+    }
+
     /// Create configuration from the command line arguments and the project file, and run the
     /// preliminary commands the project files list, so that every build the subcommand makes reads
     /// what they write. The project file's settings are laid down first, so an option on the
     /// command line overrides them.
     fn create_config(subcommand: SubCommand, args: &ArgMatches) -> Configuration {
-        let mode = subcommand.build_mode();
-        let mut config = panic_if_err(Configuration::release_mode(subcommand));
-
-        // Set up configuration from the project file if it exists.
-        if Path::new(PROJECT_FILE_PATH).exists() {
-            let proj_file = panic_if_err(ProjectFile::read_root_file());
-            panic_if_err(proj_file.set_config(&mut config));
-            panic_if_err(proj_file.install_dependencies(&mut config, mode));
-        }
+        let mut config = panic_if_err(Configuration::of_project_in_current_dir(subcommand));
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));
@@ -1004,14 +996,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             panic_if_err(check::check(config));
         }
         Some(("repl", args)) => {
-            let opt_level = args.get_one::<String>("opt-level").map(|level| {
-                FixOptimizationLevel::from_str(level).unwrap_or_else(|| {
-                    unreachable!(
-                        "the `--opt-level` option accepted the value `{}`, which names no optimization level",
-                        level
-                    )
-                })
-            });
+            let opt_level = read_opt_level_option(args);
             let project = if args.contains_id("no-project") {
                 ProjectChoice::None
             } else if let Some(dir) = args.get_one::<String>("project") {

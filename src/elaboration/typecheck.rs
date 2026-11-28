@@ -34,6 +34,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::iter;
 use std::mem;
 use std::sync::Arc;
 
@@ -2076,36 +2077,11 @@ impl TypeCheckContext {
     ) -> Result<(Arc<ExprNode>, Errors), Errors> {
         self.assert_freshness();
 
-        /// Build the error reported when a constraint required by the
-        /// inference cannot be deduced from the assumptions, attaching
-        /// source-location notes for the type variables it mentions.
-        fn make_error(
-            tc: &TypeCheckContext,
-            unif_err: UnificationErr,
-            src: &Option<Span>,
-        ) -> Error {
-            let unif_err = tc.substitution.substitute_unification_error(&unif_err);
-            let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
-            let printed_err = names.rename_unification_error(&unif_err);
-            let mut error = Error::from_msg_srcs(
-                printed_err.message_with_note(format!(
-                    "`{}` is required in the type inference of this expression but cannot be deduced from assumptions.",
-                    printed_err.to_constraint_string()
-                )),
-                &[src],
-            );
-            error.add_srcs(
-                tc.tyvar_sources
-                    .create_location_messages(names.vars(), &names, None),
-            );
-            error
-        }
-
         let specified_ty = UnifOrOtherErr::extract_others(
             self.instantiate_scheme(&expect_scm, InstantiationMode::Assume),
         )?;
         if let Err(e) = specified_ty {
-            return Err(Errors::from_err(make_error(self, e, &expr.source)));
+            return Err(Errors::from_err(self.undeducible_error(e, &expr.source)));
         }
         let specified_ty = specified_ty.ok().unwrap();
 
@@ -2186,22 +2162,112 @@ impl TypeCheckContext {
         // failure (return `Err` from `check_type`, not just a
         // tolerated error).
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
         if self.predicates.len() > 0 {
             let pred = &self.predicates[0];
             let e = UnificationErr::Unsatisfiable(pred.clone());
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
 
         // Layer 4: equalities.
         if self.equalities.len() > 0 {
             let eq = &self.equalities[0];
             let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
 
         Ok((expr, Errors::empty()))
+    }
+
+    /// The scheme of `expr` that holds wherever `expr` stands, and the expression annotated with
+    /// the types inferred on every subnode: the type of `expr` with each of its type variables
+    /// generalized, under the trait constraints and the equalities those variables still have to
+    /// satisfy.
+    ///
+    /// The rest is reported as `check_type` reports it: a hole, a type variable standing in a
+    /// subnode and outside the type of `expr`, which no use of `expr` can determine, and a
+    /// constraint on anything but the type variables of that type.
+    ///
+    /// # Examples
+    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`.
+    pub fn infer_scheme(
+        &mut self,
+        expr: Arc<ExprNode>,
+    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
+        self.assert_freshness();
+        let src = expr.source.clone();
+        let ty = self.fresh_ty_with_src(&src);
+        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
+        let expr = self.fix_types(expr)?;
+        let hole_errors = collect_hole_errors(&expr, self);
+        if hole_errors.has_diagnostics() {
+            return Err(hole_errors);
+        }
+        // The constraints are reduced while the type variables are free to be bound, so that an
+        // instance deduces a constraint on a type built of them.
+        if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
+            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+        }
+        let ty = self.substitute_and_reduce_type(&ty)?;
+        let gen_vars = ty.free_vars_vec();
+        let generalizes = |vars: Vec<Arc<TyVar>>| {
+            vars.iter()
+                .all(|var| gen_vars.iter().any(|gen_var| gen_var.name == var.name))
+        };
+        // The variables of the type stand for themselves in the subnodes, as those of a declared
+        // scheme do in a body `check_type` checks.
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        self.check_types_are_fixed(&expr)?;
+
+        let mut predicates = mem::take(&mut self.predicates);
+        for pred in &mut predicates {
+            self.substitute_predicate(pred);
+        }
+        if let Some(pred) = predicates
+            .iter()
+            .find(|pred| !generalizes(pred.ty.free_vars_vec()))
+        {
+            let e = UnificationErr::Unsatisfiable(pred.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+        }
+        let mut equalities = mem::take(&mut self.equalities);
+        for eq in &mut equalities {
+            self.substitute_equality(eq);
+        }
+        if let Some(eq) = equalities.iter().find(|eq| {
+            !generalizes(
+                eq.args
+                    .iter()
+                    .chain(iter::once(&eq.value))
+                    .flat_map(|ty| ty.free_vars_vec())
+                    .collect(),
+            )
+        }) {
+            let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+        }
+        Ok((expr, Scheme::generalize(&[], predicates, equalities, ty)))
+    }
+
+    /// The error reported when a constraint the inference requires cannot be deduced from the
+    /// assumptions, with a note on where each type variable it mentions arose.
+    fn undeducible_error(&self, unif_err: UnificationErr, src: &Option<Span>) -> Error {
+        let unif_err = self.substitution.substitute_unification_error(&unif_err);
+        let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
+        let printed_err = names.rename_unification_error(&unif_err);
+        let mut error = Error::from_msg_srcs(
+            printed_err.message_with_note(format!(
+                "`{}` is required in the type inference of this expression but cannot be deduced from assumptions.",
+                printed_err.to_constraint_string()
+            )),
+            &[src],
+        );
+        error.add_srcs(
+            self.tyvar_sources
+                .create_location_messages(names.vars(), &names, None),
+        );
+        error
     }
 
     /// Composes `subst` into the accumulated substitution, then re-examines the

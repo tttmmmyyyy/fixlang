@@ -3417,8 +3417,8 @@ hello
 
 Each input is one of the following, written as in a source file. A `;` at its end may be left out.
 
-- An expression. Its value is printed when its type implements `ToString`, and it is run when it is an `IO` action. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
-- A global value definition `name : type = implementation`. The value can be used by the inputs that follow. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one.
+- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
+- A global value definition `name : type = expression`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
 - An import statement `import Module`.
 
 Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
@@ -3429,13 +3429,15 @@ fix> text.get_size
 1024
 ```
 
-A program runs in the directory the REPL was started in. Pressing Ctrl-C while it runs stops it, and pressing Ctrl-C while typing an input discards the input. Ctrl-D quits.
+A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl-C while it runs stops it, and pressing Ctrl-C while typing an input discards the input. Ctrl-D quits.
 
 The REPL loads one project, whose modules can be imported:
 
 - Started in a directory with a project file, it loads that project.
-- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). Add the libraries you use in the REPL to that project with `fix deps add`.
+- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). A relative path there is read from the home directory. Add the libraries you use in the REPL to that project with `fix deps add`.
 - With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
+
+Each input reads the sources of the project and its project file again, so an edit to them holds from the next input on.
 
 The programs are built at the optimization level `max`, which `-O <level>` changes.
 
@@ -3443,11 +3445,10 @@ The REPL understands these commands:
 
 | Command | What it does |
 | --- | --- |
-| `:type <expr>` | Prints the type of the expression. |
+| `:type <expr>` | Prints the type of the expression, with its type variables generalized, as in `[a : Std::ToString] a -> Std::String`. |
 | `:opt <level>` | Builds at the optimization level `none`, `basic` or `max` from then on. |
 | `:show` | Prints the import statements and the definitions the next input sees. |
 | `:reset` | Forgets every import statement and definition. |
-| `:reload` | Reads the sources of the project again. |
 | `:help` | Prints the help. |
 | `:quit` | Quits. |
 
