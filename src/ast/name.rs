@@ -523,14 +523,14 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    /// The hash a map would take of `value`.
+    /// The hash `value` gets from `DefaultHasher`.
     fn hash_of<T: Hash>(value: &T) -> u64 {
         let mut hasher = DefaultHasher::new();
         value.hash(&mut hasher);
         hasher.finish()
     }
 
-    /// A path or a name written with a leading `::` is the one written without it: equality,
+    /// A path or a name written with a leading `::` equals the one written without it: equality,
     /// hashing and the order all leave `is_absolute` out, so a set, a map or a sorted list keyed by
     /// names holds the two as one.
     #[test]
