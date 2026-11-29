@@ -4,12 +4,12 @@ Remove type annotations from the AST.
 This simplifies the AST and makes it easier to implement optimizations.
 */
 
-use std::sync::Arc;
 use crate::ast::{
     expr::ExprNode,
     program::{Program, Symbol},
     traverse::{EndVisitResult, ExprVisitor, VisitState},
 };
+use std::sync::Arc;
 
 pub fn run(prg: &mut Program) {
     for (_name, sym) in &mut prg.symbols {

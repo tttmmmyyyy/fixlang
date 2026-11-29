@@ -1,10 +1,10 @@
-use std::sync::Arc;
 use crate::ast::equality::Equality;
 use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::{AssocTypeKindInfo, KindSignature, TraitId};
 use crate::ast::types::{AssocType, Kind, TyCon, Type, TypeNode};
 use crate::misc::Map;
+use std::sync::Arc;
 
 // Kind environment.
 #[derive(Default, Clone)]

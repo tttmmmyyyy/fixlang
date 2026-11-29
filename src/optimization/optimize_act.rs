@@ -18,7 +18,6 @@ Therefore, to achieve maximum effect, it must be applied before global symbol in
 
 */
 
-use std::{collections::HashMap, mem::replace, sync::Arc};
 use crate::{
     ast::{
         expr::expr_var_typed,
@@ -35,6 +34,7 @@ use crate::{
     fixstd::builtin::make_tuple_name_abs,
     misc::info_msg,
 };
+use std::{collections::HashMap, mem::replace, sync::Arc};
 
 pub fn run(prg: &mut Program, config: &Configuration) {
     match run_internal(prg, config) {

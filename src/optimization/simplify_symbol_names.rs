@@ -6,7 +6,6 @@ This pass simplifies symbol names such as "Std::func#{something_added_by_compile
 Used to make the symbol file more readable.
 */
 
-use std::{mem, sync::Arc};
 use crate::{
     ast::{
         expr::ExprNode,
@@ -17,6 +16,7 @@ use crate::{
     constants::{GENERATED_NAME_PREFIX, INSTANCIATED_NAME_SEPARATOR},
     misc::{insert_to_map_vec, Map},
 };
+use std::{mem, sync::Arc};
 
 pub fn run(prg: &mut Program) {
     // Get all names and unique them.
