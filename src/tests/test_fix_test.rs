@@ -369,13 +369,15 @@ TEST[passes];
 "#;
     let dir = project_dir(&[("lib.fix", lib)], &[]);
     let output = fix_test(&dir, &[]);
-    let again = fs::read_to_string(dir.path().join("again.txt")).unwrap_or_default();
-    let status = fs::read_to_string(dir.path().join("status.txt")).unwrap_or_default();
+    let again_output = fs::read_to_string(dir.path().join("again.txt")).unwrap_or_default();
+    let again_status = fs::read_to_string(dir.path().join("status.txt")).unwrap_or_default();
     assert!(
-        output.status.success() && status.trim() == "1" && again.contains(TEST_INDEX_ENV_VAR),
+        output.status.success()
+            && again_status.trim() == "1"
+            && again_output.contains(TEST_INDEX_ENV_VAR),
         "the program run again exits with status 1 and names the variable\nstatus.txt: {}\nagain.txt:\n{}\n{}",
-        status,
-        again,
+        again_status,
+        again_output,
         streams(&output)
     );
 }
