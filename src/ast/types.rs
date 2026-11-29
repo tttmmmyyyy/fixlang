@@ -3240,17 +3240,17 @@ mod tests {
     fn test_a_type_written_at_two_places_is_one_type() {
         let here = array_of_i64_written_at(0);
         let further_down = array_of_i64_written_at(7);
-        let of_bool = type_tyapp(make_array_ty(), make_bool_ty());
+        let array_of_bool = type_tyapp(make_array_ty(), make_bool_ty());
 
         assert!(
             here == further_down,
             "`Array I64` written twice is one type"
         );
         assert!(
-            here != of_bool,
+            here != array_of_bool,
             "`Array I64` and `Array Bool` are two types"
         );
-        let set: Set<_> = [here, further_down, of_bool].into_iter().collect();
+        let set: Set<_> = [here, further_down, array_of_bool].into_iter().collect();
         assert_eq!(set.len(), 2);
     }
 
