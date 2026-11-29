@@ -226,7 +226,7 @@ mod tests {
         let mut second = Predicate::make(eq.clone(), make_i64_ty());
         second.src = span(15, 23);
         second.trait_src = span(21, 23);
-        let other_constraint = Predicate::make(
+        let other_trait = Predicate::make(
             TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
             make_i64_ty(),
         );
@@ -237,11 +237,11 @@ mod tests {
             "`I64 : Eq` written twice is one constraint"
         );
         assert!(
-            first != other_constraint,
+            first != other_trait,
             "`I64 : Eq` and `I64 : ToString` are two"
         );
         assert!(first != other_type, "`I64 : Eq` and `Bool : Eq` are two");
-        let set: Set<Predicate> = [first, second, other_constraint, other_type]
+        let set: Set<Predicate> = [first, second, other_trait, other_type]
             .into_iter()
             .collect();
         assert_eq!(set.len(), 3);
