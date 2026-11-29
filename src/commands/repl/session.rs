@@ -463,22 +463,22 @@ impl Session {
     /// has.
     fn recheck_definition(&self, definition: &mut Definition) -> Result<(), Errors> {
         let seen = &definition.assembled.scope;
-        let imports = self.imports().collect::<Set<_>>();
-        let modules = self
+        let held_imports = self.imports().collect::<Set<_>>();
+        let held_modules = self
             .definitions()
-            .map(|definition| &definition.assembled.module)
+            .map(|held| &held.assembled.module)
             .collect::<Set<_>>();
         let scope = Scope {
             imports: seen
                 .imports
                 .iter()
-                .filter(|import| imports.contains(import))
+                .filter(|import| held_imports.contains(import))
                 .cloned()
                 .collect(),
             definitions: seen
                 .definitions
                 .iter()
-                .filter(|(_, module)| modules.contains(module))
+                .filter(|(_, module)| held_modules.contains(module))
                 .map(|(name, module)| (name.clone(), module.clone()))
                 .collect(),
         };

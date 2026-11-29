@@ -3476,7 +3476,7 @@ impl UserSourceFiles {
     /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
     /// exists) is dropped, so a span in a file removed after it was parsed is outside them.
     fn of(config: &Configuration) -> Self {
-        let generated = config
+        let generated_files = config
             .generated_sources
             .iter()
             .flat_map(|generated| generated.sources())
@@ -3486,7 +3486,7 @@ impl UserSourceFiles {
                 .root_source_files
                 .iter()
                 .cloned()
-                .chain(generated)
+                .chain(generated_files)
                 .filter_map(|p| to_absolute_path(&p).ok())
                 .collect(),
         )
