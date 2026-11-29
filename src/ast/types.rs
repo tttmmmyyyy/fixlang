@@ -538,8 +538,8 @@ impl PartialEq for TypeNode {
 impl Eq for TypeNode {}
 
 impl TypeNode {
-    /// The fields that equality and hashing read. `PartialEq` compares this and `type_hash` hashes
-    /// it, so they read the same fields.
+    /// The fields that equality and hashing read. `PartialEq` compares this, as `type_node_eq` does
+    /// for the nodes inside a type, and `type_hash` hashes it, so they read the same fields.
     ///
     /// The pattern names every field, so that a field added to `TypeNode` stops the build here.
     /// Before naming the new field in the pattern, read where values of `TypeNode` are compared and
@@ -1903,7 +1903,7 @@ pub enum Type {
 /// Whether two nodes hold the same type expression. Two occurrences of one node are the same type
 /// without looking inside, which is what keeps comparing a type that shares a subterm cheap.
 fn type_node_eq(lhs: &Arc<TypeNode>, rhs: &Arc<TypeNode>) -> bool {
-    Arc::ptr_eq(lhs, rhs) || lhs.ty == rhs.ty
+    Arc::ptr_eq(lhs, rhs) || lhs.eq_key() == rhs.eq_key()
 }
 
 impl PartialEq for Type {

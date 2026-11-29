@@ -57,11 +57,9 @@ impl PartialOrd for NameSpace {
 }
 
 impl Ord for NameSpace {
-    /// Orders by the rendered path, such as `Std::Iterator`, built from `eq_key` so that the order
-    /// reads the fields equality reads.
+    /// Orders by `order_key`, the rendered path, such as `Std::Iterator`.
     fn cmp(&self, other: &Self) -> Ordering {
-        let rendered = |path: &NameSpace| path.eq_key().join(NAMESPACE_SEPARATOR);
-        rendered(self).cmp(&rendered(other))
+        self.order_key().cmp(&other.order_key())
     }
 }
 
@@ -82,6 +80,12 @@ impl NameSpace {
             is_absolute: _,
         } = self;
         names
+    }
+
+    /// The string `Ord` compares: the names of `eq_key` joined by `::`, which is the rendered path.
+    /// Built from `eq_key`, so that the order reads the fields equality reads.
+    fn order_key(&self) -> String {
+        self.eq_key().join(NAMESPACE_SEPARATOR)
     }
 
     /// The empty path, which a name written with no qualification carries.
@@ -113,7 +117,7 @@ impl NameSpace {
     /// Whether the path holds exactly `names`, the outermost first. `is_absolute` is ignored, as in
     /// equality. Same as comparing with `NameSpace::from_strs(names)`, without building it.
     pub fn is(&self, names: &[&str]) -> bool {
-        self.names == names
+        self.eq_key() == names
     }
 
     /// Whether the path holds no name, as the path of a name written with no qualification does.
@@ -302,18 +306,10 @@ impl PartialOrd for FullName {
 }
 
 impl Ord for FullName {
-    /// Orders by the rendered full name, such as `Std::Iterator::empty`; `is_absolute` takes no
-    /// part.
-    ///
-    /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
-    /// two names it calls equal are kept as one by a `BTreeMap`. The pattern names every field, so
-    /// that a field added to `FullName` stops the build here until the order reads it as well.
+    /// Orders by `order_key`, the rendered full name, such as `Std::Iterator::empty`;
+    /// `is_absolute` takes no part.
     fn cmp(&self, other: &Self) -> Ordering {
-        let FullName {
-            namespace: _,
-            name: _,
-        } = self;
-        self.to_string().cmp(&other.to_string())
+        self.order_key().cmp(&other.order_key())
     }
 }
 
@@ -329,6 +325,22 @@ impl FullName {
     /// The name `name` under the namespace `ns` spells out, the outermost name first.
     pub fn from_strs(ns: &[&str], name: &str) -> Self {
         Self::new(&NameSpace::from_strs(ns), name)
+    }
+
+    /// The string `Ord` compares: the rendered full name, built from the namespace's `order_key`
+    /// and the name.
+    ///
+    /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
+    /// a `BTreeMap` keeps two names the order calls equal as one. The pattern names every field, so
+    /// that a field added to `FullName` stops the build here until the order reads it as well.
+    fn order_key(&self) -> String {
+        let FullName { namespace, name } = self;
+        let namespace = namespace.order_key();
+        if namespace.is_empty() {
+            name.clone()
+        } else {
+            namespace + NAMESPACE_SEPARATOR + name
+        }
     }
 
     /// Whether this is the name `name` in the namespace that `ns` spells out. `is_absolute` is
