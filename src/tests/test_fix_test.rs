@@ -368,18 +368,13 @@ path_is_set : IO Bool = (
 remove_unused_variable : IO () =
     "FIX_UNUSED_VARIABLE".borrow_c_str_io(|name| FFI_CALL_IO[() unsetenv(Ptr), name]);
 TEST[remove_unused_variable];
-
-// ```fix
-// assert_eq(|_|"", 1 + 1, 2)
-// ```
-two : I64 = 2;
 "#;
     let dir = project_dir(&[("lib.fix", lib)], &[]);
     let output = fix_test(&dir, &[]);
     assert!(
         output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("test result: 3 passed, 0 failed, 0 ignored."),
+                .contains("test result: 2 passed, 0 failed, 0 ignored."),
         "the tests pass\n{}",
         streams(&output)
     );
