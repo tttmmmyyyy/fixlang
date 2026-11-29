@@ -54,17 +54,8 @@ impl PartialEq for TyVar {
     /// Every place the compiler compares two type variables by hand reads the name alone, and the
     /// kind a variable carries is set later than the variable itself, so reading it here answers a
     /// question about kinds with whichever value happened to be stored.
-    ///
-    /// The pattern names every field, so that a field added to `TyVar` stops the build here and in
-    /// `Hash`. Before naming the new field in the patterns, read where this equality and this hash
-    /// are used — the `==` comparisons, and the sets and maps keyed by `TyVar` — and judge from
-    /// those uses whether two values differing only in the new field have to count as different. A
-    /// field that records where a value was written, or that keeps a result to save computing it
-    /// again, stays out; a field that tells two different values apart takes part, in both impls
-    /// alike.
     fn eq(&self, other: &Self) -> bool {
-        let TyVar { name, kind: _ } = self;
-        *name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -72,16 +63,27 @@ impl Eq for TyVar {}
 
 impl Hash for TyVar {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`: the name is what decides
-    /// which variable this is, and the kind is an attribute the variable carries. The pattern names
-    /// every field, as the one in `eq` does; the note there says how to decide on a field added to
-    /// the type.
+    /// which variable this is, and the kind is an attribute the variable carries.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let TyVar { name, kind: _ } = self;
-        name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl TyVar {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TyVar` stops the build here. Before
+    /// naming the new field in the pattern, read where values of `TyVar` are compared and hashed —
+    /// the `==` comparisons, and the sets and maps keyed by `TyVar` — and judge from those uses
+    /// whether two values differing only in the new field have to count as different. A field that
+    /// records where a value was written, or that keeps a result to save computing it again, stays
+    /// out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Name {
+        let TyVar { name, kind: _ } = self;
+        name
+    }
+
     /// A copy of this type variable carrying `kind`, leaving this one as it is.
     pub fn set_kind(&self, kind: Arc<Kind>) -> Arc<TyVar> {
         let mut ret = self.clone();
@@ -110,33 +112,36 @@ pub struct AssocType {
 impl PartialEq for AssocType {
     /// Compares the name alone, which is what decides which associated type this is; where the
     /// name was written stays out of the comparison.
-    ///
-    /// The pattern names every field, so that a field added to `AssocType` stops the build here and
-    /// in `Hash`. Before naming the new field in the patterns, read where this equality and this
-    /// hash are used — the `==` comparisons, and the sets and maps keyed by `AssocType` — and judge
-    /// from those uses whether two values differing only in the new field have to count as
-    /// different. A field that records where a value was written, or that keeps a result to save
-    /// computing it again, stays out; a field that tells two different values apart takes part, in
-    /// both impls alike.
     fn eq(&self, other: &Self) -> bool {
-        let AssocType { name, src: _ } = self;
-        *name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
 impl Eq for AssocType {}
 
 impl Hash for AssocType {
-    /// Hashes the name alone, agreeing with the equality of `PartialEq`. The pattern names every
-    /// field, as the one in `eq` does; the note there says how to decide on a field added to the
-    /// type.
+    /// Hashes the name alone, agreeing with the equality of `PartialEq`.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let AssocType { name, src: _ } = self;
-        name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl AssocType {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `AssocType` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `AssocType` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `AssocType` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> &FullName {
+        let AssocType { name, src: _ } = self;
+        name
+    }
+
     /// Gives this associated type's name its full name, read in the context `ctx` carries.
     ///
     /// # Arguments
@@ -525,15 +530,24 @@ pub struct TypeNode {
 impl PartialEq for TypeNode {
     /// Compares the type expressions; the source information a node carries stays out of the
     /// comparison.
-    ///
-    /// The pattern names every field, so that a field added to `TypeNode` stops the build here and
-    /// in `type_hash`. Before naming the new field in the patterns, read where this equality and
-    /// this hash are used — the `==` comparisons, and the sets and maps keyed by `TypeNode` — and
-    /// judge from those uses whether two values differing only in the new field have to count as
-    /// different. A field that records where a value was written, or that keeps a result to save
-    /// computing it again, stays out; a field that tells two different values apart takes part, in
-    /// both alike.
     fn eq(&self, other: &Self) -> bool {
+        self.eq_key() == other.eq_key()
+    }
+}
+
+impl Eq for TypeNode {}
+
+impl TypeNode {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `type_hash` hashes
+    /// it, so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TypeNode` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `TypeNode` are compared and
+    /// hashed — the `==` comparisons, and the sets and maps keyed by `TypeNode` — and judge from
+    /// those uses whether two values differing only in the new field have to count as different. A
+    /// field that records where a value was written, or that keeps a result to save computing it
+    /// again, stays out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Type {
         let TypeNode {
             ty,
             info: _,
@@ -541,31 +555,17 @@ impl PartialEq for TypeNode {
             ground_cache: _,
             depth_cache: _,
         } = self;
-        *ty == other.ty
+        ty
     }
-}
 
-impl Eq for TypeNode {}
-
-impl TypeNode {
     /// The hash of the type expression, which is what `PartialEq` compares; the source information
     /// the node carries stays out of both. The answer is kept on the node (`hash_cache`), so hashing
     /// a type that shares a subterm many times costs one visit per node rather than one per
     /// occurrence.
-    ///
-    /// The pattern names every field, as the one in `eq` does; the note there says how to decide on
-    /// a field added to the type.
     pub fn type_hash(&self) -> u64 {
-        let TypeNode {
-            ty,
-            info: _,
-            hash_cache,
-            ground_cache: _,
-            depth_cache: _,
-        } = self;
-        *hash_cache.get_or_init(|| {
+        *self.hash_cache.get_or_init(|| {
             let mut hasher = DefaultHasher::new();
-            ty.hash(&mut hasher);
+            self.eq_key().hash(&mut hasher);
             hasher.finish()
         })
     }
@@ -1925,7 +1925,7 @@ impl PartialEq for Type {
                         .zip(rhs_args.iter())
                         .all(|(lhs, rhs)| type_node_eq(lhs, rhs))
             }
-            _ => false,
+            (Type::TyVar(_) | Type::TyCon(_) | Type::TyApp(..) | Type::AssocTy(..), _) => false,
         }
     }
 }

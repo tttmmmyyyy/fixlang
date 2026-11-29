@@ -34,34 +34,16 @@ pub struct NameSpace {
 }
 
 impl Hash for NameSpace {
-    /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality. The
-    /// pattern names every field, as the one in `eq` does; the note there says how to decide on a
-    /// field added to the type.
+    /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let NameSpace {
-            names,
-            is_absolute: _,
-        } = self;
-        names.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl PartialEq for NameSpace {
     /// Whether the two paths hold the same names; `is_absolute` takes no part.
-    ///
-    /// The pattern names every field, so that a field added to `NameSpace` stops the build here and
-    /// in `Hash`. Before naming the new field in the patterns, read where this equality and this
-    /// hash are used — the `==` comparisons, and the sets and maps keyed by `NameSpace` — and judge
-    /// from those uses whether two values differing only in the new field have to count as
-    /// different. A field that records where a value was written, or that keeps a result to save
-    /// computing it again, stays out; a field that tells two different values apart takes part, in
-    /// both impls alike.
     fn eq(&self, other: &Self) -> bool {
-        let NameSpace {
-            names,
-            is_absolute: _,
-        } = self;
-        *names == other.names
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -70,18 +52,38 @@ impl Eq for NameSpace {}
 impl PartialOrd for NameSpace {
     /// Orders by the rendered path, such as `Std::Iterator`.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.to_string().cmp(&other.to_string()))
+        Some(self.cmp(other))
     }
 }
 
 impl Ord for NameSpace {
-    /// Orders by the rendered path, such as `Std::Iterator`.
+    /// Orders by the rendered path, such as `Std::Iterator`, built from `eq_key` so that the order
+    /// reads the fields equality reads.
     fn cmp(&self, other: &Self) -> Ordering {
-        self.to_string().cmp(&other.to_string())
+        let rendered = |path: &NameSpace| path.eq_key().join(NAMESPACE_SEPARATOR);
+        rendered(self).cmp(&rendered(other))
     }
 }
 
 impl NameSpace {
+    /// The fields that equality and hashing read. `PartialEq` compares this, `Hash` hashes it and
+    /// `Ord` orders by it, so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `NameSpace` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `NameSpace` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `NameSpace` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> &Vec<String> {
+        let NameSpace {
+            names,
+            is_absolute: _,
+        } = self;
+        names
+    }
+
     /// The empty path, which a name written with no qualification carries.
     pub fn local() -> Self {
         Self {
@@ -295,14 +297,22 @@ impl PartialOrd for FullName {
     /// Orders by the rendered full name, such as `Std::Iterator::empty`; `is_absolute` takes no
     /// part.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.to_string().cmp(&other.to_string()))
+        Some(self.cmp(other))
     }
 }
 
 impl Ord for FullName {
     /// Orders by the rendered full name, such as `Std::Iterator::empty`; `is_absolute` takes no
     /// part.
+    ///
+    /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
+    /// two names it calls equal are kept as one by a `BTreeMap`. The pattern names every field, so
+    /// that a field added to `FullName` stops the build here until the order reads it as well.
     fn cmp(&self, other: &Self) -> Ordering {
+        let FullName {
+            namespace: _,
+            name: _,
+        } = self;
         self.to_string().cmp(&other.to_string())
     }
 }
