@@ -523,3 +523,43 @@ impl FullName {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FullName, NameSpace};
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    /// The hash a map would take of `value`.
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// A path or a name written with a leading `::` is the one written without it: equality,
+    /// hashing and the order all leave `is_absolute` out, so a set, a map or a sorted list keyed by
+    /// names holds the two as one.
+    #[test]
+    fn test_a_leading_double_colon_leaves_a_name_as_it_is() {
+        let relative = NameSpace::from_strs(&["Std", "Iterator"]);
+        let mut absolute = relative.clone();
+        absolute.set_absolute();
+        assert!(absolute == relative);
+        assert_eq!(hash_of(&absolute), hash_of(&relative));
+        assert_eq!(absolute.cmp(&relative), Ordering::Equal);
+
+        let relative = FullName::from_strs(&["Std", "Iterator"], "empty");
+        let mut absolute = relative.clone();
+        absolute.set_absolute();
+        assert!(absolute.is_absolute());
+        assert_eq!(absolute, relative);
+        assert_eq!(hash_of(&absolute), hash_of(&relative));
+        assert_eq!(absolute.cmp(&relative), Ordering::Equal);
+
+        let other = FullName::from_strs(&["Std", "Iterator"], "range");
+        assert_ne!(absolute, other);
+        assert_ne!(absolute.cmp(&other), Ordering::Equal);
+    }
+}

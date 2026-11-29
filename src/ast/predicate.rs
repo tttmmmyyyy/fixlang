@@ -193,3 +193,53 @@ impl Predicate {
         Some(EndNode::Trait(self.trait_id.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Predicate;
+    use crate::ast::name::FullName;
+    use crate::ast::traits::TraitId;
+    use crate::fixstd::builtin::make_i64_ty;
+    use crate::misc::Set;
+    use crate::parse::sourcefile::{SourceFile, Span};
+    use std::path::PathBuf;
+
+    /// Two copies of one constraint written at different places are one constraint, and a set of
+    /// constraints holds them as one.
+    #[test]
+    fn test_a_constraint_written_at_two_places_is_one_constraint() {
+        let source = SourceFile::from_file_path_and_content(
+            PathBuf::from("written_here.fix"),
+            "f : [I64 : Eq, I64 : Eq] I64;\n".to_string(),
+        );
+        let span = |start: usize, end: usize| {
+            Some(Span {
+                input: source.clone(),
+                start,
+                end,
+            })
+        };
+        let eq = TraitId::from_fullname(FullName::from_strs(&["Std"], "Eq"));
+        let mut first = Predicate::make(eq.clone(), make_i64_ty());
+        first.src = span(5, 13);
+        first.trait_src = span(11, 13);
+        let mut second = Predicate::make(eq, make_i64_ty());
+        second.src = span(15, 23);
+        second.trait_src = span(21, 23);
+        let other_trait = Predicate::make(
+            TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
+            make_i64_ty(),
+        );
+
+        assert!(
+            first == second,
+            "`I64 : Eq` written twice is one constraint"
+        );
+        assert!(
+            first != other_trait,
+            "`I64 : Eq` and `I64 : ToString` are two"
+        );
+        let set: Set<Predicate> = [first, second, other_trait].into_iter().collect();
+        assert_eq!(set.len(), 2);
+    }
+}

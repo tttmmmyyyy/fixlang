@@ -3139,9 +3139,12 @@ pub struct OpaqueTyConResolution {
 
 #[cfg(test)]
 mod tests {
-    use super::{kind_arrow, kind_star, make_tyvar, type_tyapp, type_tyvar_star, TypeNode};
+    use super::{
+        kind_arrow, kind_star, make_tyvar, type_tyapp, type_tyvar_star, AssocType, TypeNode,
+    };
+    use crate::ast::name::FullName;
     use crate::constants::TYPE_WILDCARD_VAR_PREFIX;
-    use crate::fixstd::builtin::{make_array_ty, make_i64_ty, make_tuple_ty};
+    use crate::fixstd::builtin::{make_array_ty, make_bool_ty, make_i64_ty, make_tuple_ty};
     use crate::misc::Set;
     use crate::parse::sourcefile::{SourceFile, Span};
     use std::path::PathBuf;
@@ -3229,5 +3232,54 @@ mod tests {
         );
         assert_eq!(two_wildcards.to_string_as_written(), "(_, _)");
         assert_eq!(one_wildcard_twice.to_string_as_written(), "(_, _)");
+    }
+
+    /// Where a type was written stays out of which type it is: `Array I64` with its element
+    /// written at two places is one type, and a set of types holds it once.
+    #[test]
+    fn test_a_type_written_at_two_places_is_one_type() {
+        let here = array_of_i64_written_at(0);
+        let further_down = array_of_i64_written_at(7);
+        let of_bool = type_tyapp(make_array_ty(), make_bool_ty());
+
+        assert!(
+            here == further_down,
+            "`Array I64` written twice is one type"
+        );
+        assert!(
+            here != of_bool,
+            "`Array I64` and `Array Bool` are two types"
+        );
+        let set: Set<_> = [here, further_down, of_bool].into_iter().collect();
+        assert_eq!(set.len(), 2);
+    }
+
+    /// Where an associated type's name was written stays out of which associated type it is.
+    #[test]
+    fn test_an_associated_type_written_at_two_places_is_one() {
+        let item = FullName::from_strs(&["Std", "Iterator"], "Item");
+        let here = AssocType {
+            name: item.clone(),
+            src: span_at(0),
+        };
+        let further_down = AssocType {
+            name: item,
+            src: span_at(7),
+        };
+        let other = AssocType {
+            name: FullName::from_strs(&["Std", "Functor"], "Item"),
+            src: span_at(0),
+        };
+
+        assert!(
+            here == further_down,
+            "`Item` written twice is one associated type"
+        );
+        assert!(
+            here != other,
+            "`Item` of two traits are two associated types"
+        );
+        let set: Set<_> = [here, further_down, other].into_iter().collect();
+        assert_eq!(set.len(), 2);
     }
 }
