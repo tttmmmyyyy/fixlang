@@ -9495,6 +9495,49 @@ pub fn test_type_alias_higher_kinded_argument() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// A signature may name a type variable that only an argument of an alias dropping its parameter
+/// holds: `f : Ignore a -> I64` stands for `I64 -> I64`, and the program compiles.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_leaves_the_signature_valid() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> I64;
+    f = |x| x + 1;
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), 2);
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The type variable that expanding `Ignore a` drops stands nowhere in the type of `f`, so the
+/// body of `f` cannot name it.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_is_unknown_in_the_body() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> I64;
+    f = |x| (
+        let y : Array a = [];
+        x + y.@size
+    );
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), 1);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Unknown type variable `a`.",
+    );
+}
+
 /// A type alias used as its own argument, `MyArray (MyArray I64)`, expands to `Array (Array
 /// I64)` and compiles.
 #[test]

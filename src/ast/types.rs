@@ -2685,18 +2685,20 @@ impl Scheme {
         // offending position.
         let occurrences = self.all_tyvar_occurrences_with_span();
         for gen_var in &self.gen_vars {
+            // `resolve_type_aliases` drops from `gen_vars` the variables that expanding an alias
+            // removes from the body, so each generalized variable stands somewhere in it.
+            let (_, span) = occurrences
+                .iter()
+                .find(|(tv, _)| tv == gen_var)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the generalized variable `{}` stands nowhere in the scheme",
+                        gen_var.name
+                    )
+                });
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
-            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv == gen_var) else {
-                // A generalized variable can be absent from the body:
-                // `gen_vars` is determined when the scheme is generalized, and
-                // expanding a type alias that drops a parameter (`type Ignore
-                // a = I64;` used as `f : Ignore a -> I64;`) afterwards removes
-                // the variable from the body. Such a variable constrains
-                // nothing at a use site, so there is no ambiguity to report.
-                continue;
-            };
             return Err(unfixed_type_variable_error(
                 &gen_var.name,
                 "outside of any associated type application",
@@ -2951,6 +2953,10 @@ impl Scheme {
     }
 
     /// The scheme with every type alias standing in its constraints and in its type expanded.
+    ///
+    /// An alias that leaves a parameter out of the type it stands for (`type Ignore a = I64;`)
+    /// drops the variables of that argument from the scheme, and those leave `gen_vars` as well,
+    /// so that the scheme generalizes over the variables still standing in it.
     pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
         let mut res = self.clone();
         for p in &mut res.predicates {
@@ -2960,6 +2966,8 @@ impl Scheme {
             eq.resolve_type_aliases(type_env)?;
         }
         res.ty = res.ty.resolve_type_aliases(type_env)?;
+        let remaining = collect_free_vars(&res.predicates, &res.equalities, &res.ty);
+        res.gen_vars.retain(|tv| remaining.contains(tv));
         Ok(Arc::new(res))
     }
 

@@ -2025,6 +2025,24 @@ pub fn test_opaque_nested_trait_chain() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// The type variable that expanding `Ignore a` drops leaves the type arguments of the opaque type
+/// `?it` as well, so a use of `f` decides every one of them and compiles.
+#[test]
+pub fn test_opaque_beside_a_type_variable_an_alias_drops() {
+    let source = r#"
+        module Main;
+
+        type Ignore a = I64;
+
+        f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it;
+        f = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_|"", f(3).fold(0, |e, s| s + e), 3);
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A trait alias written as the constraint on an opaque type, `?v : Additive`, constrains it by the
 /// traits the alias stands for, `Add` and `Zero`.
 #[test]
