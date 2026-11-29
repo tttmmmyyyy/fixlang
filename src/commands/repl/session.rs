@@ -317,7 +317,8 @@ impl Session {
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
     pub fn define(&mut self, name: &Name, text: &str) -> Result<(), Errors> {
-        let assembled = self.assemble(text, Some(name), "", &[";"], None)?;
+        let module = self.new_module_name();
+        let assembled = assemble_definition(module, self.scope(Some(name)), text)?;
         self.check_defines_one_value(&assembled)?;
         let program = self.check(&assembled)?;
         let references = self.references(&program, &assembled, name)?;
@@ -475,14 +476,8 @@ impl Session {
                 .collect(),
         };
         if scope != *seen {
-            definition.assembled = assemble(
-                definition.assembled.module.clone(),
-                scope,
-                &definition.text,
-                "",
-                &[";"],
-                None,
-            )?;
+            definition.assembled =
+                assemble_definition(definition.assembled.module.clone(), scope, &definition.text)?;
         }
         let program = self.type_check(&definition.assembled)?;
         let references = self.references(&program, &definition.assembled, &definition.name)?;
@@ -512,7 +507,7 @@ impl Session {
             Some(_) => vec![";", &entry_definition],
             None => vec![entry_definition.as_str()],
         };
-        self.assemble(typed, None, "", &tail, Some(entry))
+        self.assemble(typed, "", &tail, Some(entry))
     }
 
     /// The module whose entry evaluates the expression `typed` as `evaluation` says.
@@ -525,26 +520,29 @@ impl Session {
         let (before, after) = evaluation.wrapping();
         self.assemble(
             typed,
-            None,
             &format!("{} : ::Std::IO () = {}", entry, before),
             &[&format!("{};", after)],
             Some(entry),
         )
     }
 
-    /// A new module assembled around `typed` by `assemble`, which sees what a new input sees other
-    /// than the definitions of `hidden`.
+    /// A new module assembled around `typed` by `assemble`, which sees what a new input sees.
     fn assemble(
         &mut self,
         typed: &str,
-        hidden: Option<&Name>,
         head: &str,
         tail: &[&str],
         entry: Option<Name>,
     ) -> Result<Assembled, Errors> {
+        let module = self.new_module_name();
+        assemble(module, self.scope(None), typed, head, tail, entry)
+    }
+
+    /// The name of the module of a new input, one no module of the session has.
+    fn new_module_name(&mut self) -> Name {
         let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input_number);
         self.next_input_number += 1;
-        assemble(module, self.scope(hidden), typed, head, tail, entry)
+        module
     }
 
     /// The configuration of a build of the subcommand `subcommand` that compiles `assembled`
@@ -756,6 +754,11 @@ fn assemble(
         entry,
         source,
     })
+}
+
+/// The module `module` of the definition `text`, which sees `scope`.
+fn assemble_definition(module: Name, scope: Scope, text: &str) -> Result<Assembled, Errors> {
+    assemble(module, scope, text, "", &[";"], None)
 }
 
 /// The configuration the builds of a session start from: the settings of the project in the
