@@ -1375,11 +1375,11 @@ double = |x| 2 * x;
     );
 }
 
-/// A library that calls the C function `getenv` at a signature of its own has its Fix examples
-/// tested: the program the examples are built into reads which example to run without declaring
-/// `getenv` itself.
+/// A library that calls the C functions `getenv` and `unsetenv` at signatures of its own has its Fix
+/// examples tested: the program the examples are built into reads and removes the variable naming
+/// which example to run without declaring `getenv` or `unsetenv` itself.
 #[test]
-fn test_examples_of_a_library_declaring_getenv_its_own_way() {
+fn test_examples_of_a_library_declaring_getenv_and_unsetenv_its_own_way() {
     let lib = r#"module Lib;
 
 // Whether the environment variable `PATH` is set.
@@ -1392,6 +1392,14 @@ path_is_set : IO Bool = (
     pure(value != 0_U64)
 );
 
+// Removes the environment variable `FIX_UNUSED_VARIABLE`.
+//
+// ```fix
+// remove_unused_variable
+// ```
+remove_unused_variable : IO () =
+    "FIX_UNUSED_VARIABLE".borrow_c_str_io(|name| FFI_CALL_IO[() unsetenv(Ptr), name]);
+
 // ```fix
 // assert_eq(|_|"", 1 + 1, 2)
 // ```
@@ -1402,8 +1410,8 @@ two : I64 = 2;
     assert!(
         output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("doc tests: 2 passed, 0 failed, 0 ignored."),
-        "both examples pass\n{}",
+                .contains("doc tests: 3 passed, 0 failed, 0 ignored."),
+        "the examples pass\n{}",
         streams(&output)
     );
 }
