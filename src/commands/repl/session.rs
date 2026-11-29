@@ -198,6 +198,13 @@ impl Session {
         if self.everything_held_holds() {
             return Ok(vec![]);
         }
+        Ok(self.remove_what_no_longer_compiles())
+    }
+
+    /// Checks the import statements and the definitions the session holds, in the order they were
+    /// typed, removes each that no longer compiles or that now refers to another value than it
+    /// did, and answers with what was removed. Each is checked beside those kept before it.
+    fn remove_what_no_longer_compiles(&mut self) -> Vec<Removed> {
         let mut removed = vec![];
         for statement in mem::take(&mut self.statements) {
             match statement {
@@ -219,7 +226,7 @@ impl Session {
                 }
             }
         }
-        Ok(removed)
+        removed
     }
 
     /// Whether the session loads a project.
