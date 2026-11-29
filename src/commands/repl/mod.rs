@@ -61,7 +61,7 @@ them holds from the next input on.
 
 Commands:
   :type <expr>     Print the type of the expression, its type variables generalized.
-  :opt <level>     Build at the optimization level: none, basic or max.
+  :opt <level>     Build at the optimization level: none, basic, max or experimental.
   :show            Print the imports and the definitions the next input sees.
   :reset           Forget every import and definition.
   :help            Print this help.
@@ -180,7 +180,7 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             Some(level) => session.set_opt_level(level),
             None => {
                 return Err(Errors::from_msg(format!(
-                    "`{}` is not an optimization level. The levels are `none`, `basic` and `max`.",
+                    "`{}` is not an optimization level. The levels are `none`, `basic`, `max` and `experimental`.",
                     argument
                 )))
             }
