@@ -695,21 +695,29 @@ impl Program {
             })
     }
 
-    /// The names of the modules declared in `files`, compared by absolute path. A file that
-    /// declares no module of this program contributes no name.
-    pub fn modules_from_files(&self, files: &[PathBuf]) -> Result<Vec<Name>, Errors> {
-        let mut abs_files = vec![];
-        for f in files {
-            abs_files.push(to_absolute_path(f)?);
-        }
-        let mut mod_names = vec![];
-        for mod_info in &self.modules {
-            let mod_file = mod_info.absolute_source_path()?;
-            if abs_files.contains(&mod_file) {
-                mod_names.push(mod_info.name.clone());
+    /// The modules declared in `files`, compared by absolute path, in the order of
+    /// `self.modules`. A file that declares no module of this program contributes no module.
+    pub fn modules_in_files(&self, files: &[PathBuf]) -> Result<Vec<&ModuleInfo>, Errors> {
+        let files = files
+            .iter()
+            .map(|file| to_absolute_path(file))
+            .collect::<Result<Set<_>, _>>()?;
+        let mut modules = vec![];
+        for module in &self.modules {
+            if files.contains(&module.absolute_source_path()?) {
+                modules.push(module);
             }
         }
-        Ok(mod_names)
+        Ok(modules)
+    }
+
+    /// The names of the modules declared in `files`, as `modules_in_files` finds them.
+    pub fn modules_from_files(&self, files: &[PathBuf]) -> Result<Vec<Name>, Errors> {
+        Ok(self
+            .modules_in_files(files)?
+            .into_iter()
+            .map(|module| module.name.clone())
+            .collect())
     }
 
     /// A program made of the one module `mod_info`, which declares nothing yet and imports itself

@@ -12,7 +12,7 @@ use crate::{
     constants::{DOC_TEST_MODULE_NAME, MAIN_FUNCTION_NAME, STD_NAME, TEST_IGNORE_MARK},
     error::Errors,
     hash::md5_hex,
-    misc::{save_temporary_source, to_absolute_path, Set},
+    misc::save_temporary_source,
     parse::{
         parser::{comment_ranges, parse_source_module_defn, start_of_code_after_import_statements},
         sourcefile::{line_comment_text, Insertion, LineOrigin, SourceFile, SourceOrigin, Span},
@@ -168,16 +168,9 @@ impl FixExample {
 /// stand in it. `program` is a program loaded from sources that `files` are among, and each file is
 /// read as the source of the module it declares.
 pub fn collect_examples(program: &Program, files: &[PathBuf]) -> Result<Vec<FixExample>, Errors> {
-    let files = files
-        .iter()
-        .map(|file| to_absolute_path(file))
-        .collect::<Result<Set<_>, _>>()?;
     let mut examples = vec![];
     let mut errors = Errors::empty();
-    for module in &program.modules {
-        if !files.contains(&module.absolute_source_path()?) {
-            continue;
-        }
+    for module in program.modules_in_files(files)? {
         for comment in comments_of(&module.source.input)? {
             errors.eat_err_or(examples_in_text(&comment, &module.name), |found| {
                 examples.extend(found)
