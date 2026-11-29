@@ -263,6 +263,33 @@ TEST[leaves_a_process];
     );
 }
 
+/// A test sees the environment `fix test` was started in: the variable the program of the tests
+/// reads which test to run by is removed before the test runs.
+#[test]
+fn test_a_test_sees_the_environment_fix_test_was_started_in() {
+    let lib = r#"module Lib;
+
+sees_no_index : IO ();
+sees_no_index = (
+    let value = *"FIX_TEST_INDEX".borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
+    assert_eq(|_|"the variable is removed", value, nullptr)
+);
+TEST[sees_no_index];
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &[]);
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("test Lib::sees_no_index ... ok"),
+        "the test does not see the variable\n{}",
+        streams(&output)
+    );
+}
+
 /// `-o` builds the one test the options select, runs it, and keeps its executable, which runs the
 /// test. It is an error where the options select several tests, or one marked `ignore`.
 #[test]

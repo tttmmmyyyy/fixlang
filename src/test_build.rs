@@ -199,7 +199,8 @@ impl TestBuild {
 }
 
 /// The source of the module `DocTest.Dispatcher`, whose `main` runs the value of `values` whose
-/// index the environment variable `TEST_INDEX_ENV_VAR` gives.
+/// index the environment variable `TEST_INDEX_ENV_VAR` gives. It removes the variable before it
+/// runs the value, so that the test sees the environment it sees in a build of its own.
 ///
 /// Each value is read inside a function, so that a run reads only the value it runs: a global value
 /// is evaluated when it is first read, and the evaluation of a value of type `IO ()` can panic
@@ -215,7 +216,8 @@ fn dispatcher_source(values: &[FullName]) -> String {
 
 {main} : IO () = (
     let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr fixruntime_getenv(Ptr), name]);
-    let index : I64 = String::unsafe_from_c_str_ptr(value).from_string.as_ok;
+    let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
+    let _ = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
     let entries : Array (() -> IO ()) = [
 {entries}
     ];
