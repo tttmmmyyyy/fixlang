@@ -175,6 +175,11 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
 /// Runs the command `:name argument`.
 fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
     match name {
+        "type" if argument.is_empty() => {
+            return Err(Errors::from_msg(
+                "`:type` takes an expression: `:type <expr>`.".to_string(),
+            ))
+        }
         "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
         "opt" => match FixOptimizationLevel::from_str(argument) {
             Some(level) => session.set_opt_level(level),
@@ -274,8 +279,12 @@ impl LineReader {
             LineReader::Piped(lines) => {
                 let mut text = String::new();
                 for line in lines {
-                    let Ok(line) = line else {
-                        break;
+                    let line = match line {
+                        Ok(line) => line,
+                        Err(e) => {
+                            eprintln!("Failed to read the input: {}", e);
+                            return ReadOutcome::End;
+                        }
                     };
                     if !text.is_empty() {
                         text += "\n";
