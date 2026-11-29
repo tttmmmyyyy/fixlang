@@ -1221,7 +1221,7 @@ impl TraitEnv {
             for used_tv in assoc_ty_impl.value.free_vars_vec() {
                 if allowed_tyvars
                     .iter()
-                    .all(|allowed_tv| allowed_tv.name != used_tv.name)
+                    .all(|allowed_tv| *allowed_tv != used_tv)
                 {
                     return Err(Errors::from_msg_srcs(
                         format!("Unknown type variable `{}`.", used_tv.name),
@@ -1244,7 +1244,7 @@ impl TraitEnv {
                 for (used_tv, tv_src) in collect_annotation_tyvars(&member_expr) {
                     if allowed_tyvars
                         .iter()
-                        .all(|allowed_tv| allowed_tv.name != used_tv.name)
+                        .all(|allowed_tv| **allowed_tv != *used_tv)
                     {
                         return Err(Errors::from_msg_srcs(
                             format!("Unknown type variable `{}`.", used_tv.name),

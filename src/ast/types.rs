@@ -51,9 +51,8 @@ impl PartialEq for TyVar {
     /// Compares the name alone, which is what decides which variable this is; see the note on
     /// `Hash`.
     ///
-    /// Every place the compiler compares two type variables by hand reads the name alone, and the
-    /// kind a variable carries is set later than the variable itself, so reading it here answers a
-    /// question about kinds with whichever value happened to be stored.
+    /// The kind a variable carries is set later than the variable itself, so reading it here would
+    /// answer a question about kinds with whichever value happened to be stored.
     fn eq(&self, other: &Self) -> bool {
         self.eq_key() == other.eq_key()
     }
@@ -2340,7 +2339,7 @@ impl TypeNode {
     pub fn free_vars_to_vec(self: &Arc<TypeNode>, buf: &mut Vec<Arc<TyVar>>) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|tv0| tv0.name == tv.name) {
+                if buf.iter().any(|tv0| tv0 == tv) {
                     return;
                 }
                 buf.push(tv.clone())
@@ -2366,7 +2365,7 @@ impl TypeNode {
     ) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|(tv0, _)| tv0.name == tv.name) {
+                if buf.iter().any(|(tv0, _)| tv0 == tv) {
                     return;
                 }
                 buf.push((tv.clone(), self.get_source().clone()))
@@ -2694,7 +2693,7 @@ impl Scheme {
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
-            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv.name == gen_var.name) else {
+            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv == gen_var) else {
                 // A generalized variable can be absent from the body:
                 // `gen_vars` is determined when the scheme is generalized, and
                 // expanding a type alias that drops a parameter (`type Ignore
