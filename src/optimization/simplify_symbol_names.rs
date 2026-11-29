@@ -7,7 +7,6 @@ Used to make the symbol file more readable.
 */
 
 use std::{mem, sync::Arc};
-
 use crate::{
     ast::{
         expr::ExprNode,

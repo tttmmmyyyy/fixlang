@@ -5,7 +5,6 @@ This simplifies the AST and makes it easier to implement optimizations.
 */
 
 use std::sync::Arc;
-
 use crate::ast::{
     expr::ExprNode,
     program::{Program, Symbol},

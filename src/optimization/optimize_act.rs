@@ -19,7 +19,6 @@ Therefore, to achieve maximum effect, it must be applied before global symbol in
 */
 
 use std::{collections::HashMap, mem::replace, sync::Arc};
-
 use crate::{
     ast::{
         expr::expr_var_typed,
