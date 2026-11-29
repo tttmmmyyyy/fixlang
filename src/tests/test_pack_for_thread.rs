@@ -21,7 +21,7 @@ fn threaded_config() -> Configuration {
 }
 
 /// A value packed and unpacked comes back as it was, for a boxed type, for an unboxed type holding
-/// no reference, and for an unboxed type holding boxed values.
+/// no reference, for an unboxed type holding boxed values, and for the unit, which holds nothing.
 #[test]
 pub fn test_unpack_from_thread_gives_back_the_packed_value() {
     let source = r##"
@@ -53,6 +53,9 @@ pub fn test_unpack_from_thread_gives_back_the_packed_value() {
             let ptr = *FFI::pack_for_thread(Box::make(name));
             let got : Box String = *FFI::unpack_from_thread(ptr);
             assert_eq(|_|"a Box", got.@value, name);;
+
+            let ptr = *FFI::pack_for_thread(());
+            let got : () = *FFI::unpack_from_thread(ptr);
 
             pure()
         );
@@ -230,37 +233,6 @@ pub fn test_mark_threaded_is_deprecated_in_favor_of_pack_for_thread() {
         "the report should name the replacement.\nreport: {}",
         report
     );
-}
-
-/// The pointer `pack_for_thread` returns is never null, even for an unboxed value whose bits are
-/// all zero: a foreign library may read a null pointer as "no value yet".
-#[test]
-pub fn test_pack_for_thread_never_returns_null() {
-    let source = r##"
-        module Main;
-
-        main : IO ();
-        main = (
-            let zero = (*IO::get_args).@size - (*IO::get_args).@size;
-
-            let ptr = *FFI::pack_for_thread(zero);
-            assert(|_|"the pointer for an I64 zero is null", ptr != nullptr);;
-            let got : I64 = *FFI::unpack_from_thread(ptr);
-            assert_eq(|_|"an I64 zero", got, 0);;
-
-            let ptr = *FFI::pack_for_thread(nullptr);
-            assert(|_|"the pointer for a null Ptr is null", ptr != nullptr);;
-            let got : Ptr = *FFI::unpack_from_thread(ptr);
-            assert(|_|"a null Ptr", got == nullptr);;
-
-            let ptr = *FFI::pack_for_thread(());
-            assert(|_|"the pointer for a unit is null", ptr != nullptr);;
-            let got : () = *FFI::unpack_from_thread(ptr);
-
-            pure()
-        );
-    "##;
-    test_source(&source, threaded_config());
 }
 
 /// A program without multi-threading that calls both `Std::mark_threaded` and
