@@ -31,18 +31,36 @@ pub struct Predicate {
 impl PartialEq for Predicate {
     /// Compares `trait_id` and `ty`. The spans and `required_by` take no part, so two copies of one
     /// constraint, written or required at different places, compare equal.
+    ///
+    /// The pattern names every field, so that a field added to `Predicate` stops the build here
+    /// until it is decided whether the field takes part.
     fn eq(&self, other: &Self) -> bool {
-        self.trait_id == other.trait_id && self.ty == other.ty
+        let Predicate {
+            trait_id,
+            ty,
+            src: _,
+            trait_src: _,
+            required_by: _,
+        } = self;
+        *trait_id == other.trait_id && *ty == other.ty
     }
 }
 
 impl Eq for Predicate {}
 
 impl Hash for Predicate {
-    /// Hashes the trait and the type, agreeing with the equality of `PartialEq`.
+    /// Hashes the trait and the type, agreeing with the equality of `PartialEq`. The pattern names
+    /// every field, as the one in `eq` does.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.trait_id.hash(state);
-        self.ty.hash(state);
+        let Predicate {
+            trait_id,
+            ty,
+            src: _,
+            trait_src: _,
+            required_by: _,
+        } = self;
+        trait_id.hash(state);
+        ty.hash(state);
     }
 }
 

@@ -35,15 +35,27 @@ pub struct NameSpace {
 
 impl Hash for NameSpace {
     /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality.
+    /// The pattern names every field, as the one in `eq` does.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.names.hash(state);
+        let NameSpace {
+            names,
+            is_absolute: _,
+        } = self;
+        names.hash(state);
     }
 }
 
 impl PartialEq for NameSpace {
     /// Whether the two paths hold the same names; `is_absolute` takes no part.
+    ///
+    /// The pattern names every field, so that a field added to `NameSpace` stops the build here
+    /// until it is decided whether the field takes part.
     fn eq(&self, other: &Self) -> bool {
-        self.names == other.names
+        let NameSpace {
+            names,
+            is_absolute: _,
+        } = self;
+        *names == other.names
     }
 }
 
@@ -253,20 +265,12 @@ impl NameSpace {
 
 /// An entity's name together with the path it is written under: `Std::Iterator::empty` is the name
 /// `empty` under the namespace `Std::Iterator`.
-#[derive(Eq, PartialEq, Clone, Serialize, Deserialize)]
+#[derive(Eq, PartialEq, Hash, Clone, Serialize, Deserialize)]
 pub struct FullName {
     /// The path the entity is written under.
     pub namespace: NameSpace,
     /// The name of the entity itself.
     pub name: String,
-}
-
-impl Hash for FullName {
-    /// Hashes the names of the namespace and the entity's name; `is_absolute` takes no part.
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.namespace.names.hash(state);
-        self.name.hash(state);
-    }
 }
 
 impl Debug for FullName {

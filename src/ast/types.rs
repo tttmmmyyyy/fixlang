@@ -54,8 +54,12 @@ impl PartialEq for TyVar {
     /// Every place the compiler compares two type variables by hand reads the name alone, and the
     /// kind a variable carries is set later than the variable itself, so reading it here answers a
     /// question about kinds with whichever value happened to be stored.
+    ///
+    /// The pattern names every field, so that a field added to `TyVar` stops the build here until
+    /// it is decided whether the field takes part.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        let TyVar { name, kind: _ } = self;
+        *name == other.name
     }
 }
 
@@ -63,9 +67,11 @@ impl Eq for TyVar {}
 
 impl Hash for TyVar {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`: the name is what decides
-    /// which variable this is, and the kind is an attribute the variable carries.
+    /// which variable this is, and the kind is an attribute the variable carries. The pattern
+    /// names every field, as the one in `eq` does.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        let TyVar { name, kind: _ } = self;
+        name.hash(state);
     }
 }
 
@@ -98,17 +104,23 @@ pub struct AssocType {
 impl PartialEq for AssocType {
     /// Compares the name alone, which is what decides which associated type this is; where the
     /// name was written stays out of the comparison.
+    ///
+    /// The pattern names every field, so that a field added to `AssocType` stops the build here
+    /// until it is decided whether the field takes part.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        let AssocType { name, src: _ } = self;
+        *name == other.name
     }
 }
 
 impl Eq for AssocType {}
 
 impl Hash for AssocType {
-    /// Hashes the name alone, agreeing with the equality of `PartialEq`.
+    /// Hashes the name alone, agreeing with the equality of `PartialEq`. The pattern names every
+    /// field, as the one in `eq` does.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        let AssocType { name, src: _ } = self;
+        name.hash(state);
     }
 }
 
@@ -501,8 +513,18 @@ pub struct TypeNode {
 impl PartialEq for TypeNode {
     /// Compares the type expressions; the source information a node carries stays out of the
     /// comparison.
+    ///
+    /// The pattern names every field, so that a field added to `TypeNode` stops the build here
+    /// until it is decided whether the field takes part.
     fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty
+        let TypeNode {
+            ty,
+            info: _,
+            hash_cache: _,
+            ground_cache: _,
+            depth_cache: _,
+        } = self;
+        *ty == other.ty
     }
 }
 
@@ -513,10 +535,19 @@ impl TypeNode {
     /// the node carries stays out of both. The answer is kept on the node (`hash_cache`), so hashing
     /// a type that shares a subterm many times costs one visit per node rather than one per
     /// occurrence.
+    ///
+    /// The pattern names every field, as the one in `eq` does.
     pub fn type_hash(&self) -> u64 {
-        *self.hash_cache.get_or_init(|| {
+        let TypeNode {
+            ty,
+            info: _,
+            hash_cache,
+            ground_cache: _,
+            depth_cache: _,
+        } = self;
+        *hash_cache.get_or_init(|| {
             let mut hasher = DefaultHasher::new();
-            self.ty.hash(&mut hasher);
+            ty.hash(&mut hasher);
             hasher.finish()
         })
     }
