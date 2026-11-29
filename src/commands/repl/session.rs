@@ -718,8 +718,10 @@ fn assemble(
     }
 
     let typed_lines = typed.lines().collect::<Vec<_>>();
-    let last_line = typed_lines.len();
-    let last_line_width = typed_lines.last().map_or(0, |line| line.chars().count());
+    // The tail is reported at the end of the typed text, which is the first column of the first
+    // line when the text is empty.
+    let end_line = typed_lines.len().max(1);
+    let end_column = typed_lines.last().map_or(0, |line| line.chars().count()) + 1;
     let origin = SourceOrigin {
         file_path: typed_source.file_path.clone(),
         names_file: false,
@@ -731,15 +733,15 @@ fn assemble(
             },
             header.len(),
         )
-        .chain((1..=last_line).map(|line| LineOrigin::Taken {
+        .chain((1..=typed_lines.len()).map(|line| LineOrigin::Taken {
             line,
             shift: 0,
             inserted: None,
         }))
         .chain(iter::repeat_n(
             LineOrigin::Written {
-                line: last_line,
-                column: last_line_width + 1,
+                line: end_line,
+                column: end_column,
                 width: 1,
             },
             tail.len(),
