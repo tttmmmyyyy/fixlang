@@ -736,7 +736,7 @@ struct CacheHashSources {
 }
 
 impl Configuration {
-    /// This configuration, building the tests `build` beside the sources.
+    /// A copy of this configuration that compiles the tests `build` beside the sources.
     pub fn with_test_build(&self, build: TestBuild) -> Configuration {
         let mut config = self.clone();
         config.test_build = Some(build);

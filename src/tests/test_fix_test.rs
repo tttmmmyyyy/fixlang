@@ -317,8 +317,8 @@ TEST[leaves_a_process];
     );
 }
 
-/// A test sees the environment `fix test` was started in: the variable the program of the tests
-/// reads which test to run by is removed before the test runs.
+/// A test sees the environment `fix test` was started in: the program of the tests reads from an
+/// environment variable which test to run, and removes the variable before the test runs.
 #[test]
 fn test_a_test_sees_the_environment_fix_test_was_started_in() {
     let lib = format!(
@@ -426,9 +426,9 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     );
 }
 
-/// `-o` with a Fix example selected reports a compile error of the sources as the error it is, and
-/// stops, as `fix test` does without `-o`; it reports an example that does not compile where the
-/// sources do as a failed test.
+/// With a Fix example selected, `-o` reports a compile error of the sources once and runs no test,
+/// as `fix test` does without `-o`, and reports an example that does not compile where the sources
+/// do as a failed test.
 #[test]
 fn test_output_option_tells_a_compile_error_of_the_sources_from_one_of_an_example() {
     let lib = |value: &str, example: &str| {

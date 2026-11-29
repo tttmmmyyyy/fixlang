@@ -46,7 +46,7 @@ pub struct TestOptions {
     /// The kinds of test that run.
     pub selection: TestSelection,
     /// The texts the `--filter` options give. Where there is one, a test runs when its name
-    /// contains one of them, or is one of them where `exact` holds.
+    /// contains one of them, or, where `exact` holds, is one of them.
     pub filters: Vec<String>,
     /// Whether a filter selects the test of its name alone, as `--exact` asks.
     pub exact: bool,
@@ -569,9 +569,9 @@ fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8
 
 /// Tests the one test of `tests` under `config`, built alone, and keeps the executable it was built
 /// into at `out_path`. `report` is handed the index of the test with its outcome. Where the build
-/// fails, the error is returned if it is the sources': where the test is a declared test, or where
-/// the sources fail to build without the Fix example too, as `run_tests` tells. A Fix example that
-/// fails to build where the sources build is reported as a failed test.
+/// fails, the error is returned when it lies in the sources: for a declared test, and for a Fix
+/// example when the sources fail to build without the example too. A Fix example that fails to
+/// build where the sources build is reported as a failed test.
 fn test_keeping_executable(
     config: Configuration,
     tests: &[TestCase],
