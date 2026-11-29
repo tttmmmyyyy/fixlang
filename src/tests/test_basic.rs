@@ -9495,8 +9495,8 @@ pub fn test_type_alias_higher_kinded_argument() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A signature may name a type variable that only an argument of an alias dropping its parameter
-/// holds: `f : Ignore a -> I64` stands for `I64 -> I64`, and the program compiles.
+/// A signature may name a type variable that stands only in an argument the alias drops:
+/// `f : Ignore a -> I64` stands for `I64 -> I64`, and the program compiles.
 #[test]
 pub fn test_a_type_variable_an_alias_drops_leaves_the_signature_valid() {
     let source = r##"

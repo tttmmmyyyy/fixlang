@@ -2675,14 +2675,12 @@ impl Scheme {
             }
         }
 
-        // Each generalized type variable must be "fixed" in the sense of
-        // `Fixv` from the section "Well-formed programs" of "Associated Type
-        // Synonyms". A variable is fixed iff it
-        // appears outside of any associated type application, either in the
-        // main type or on the right-hand side of an equality constraint. A
-        // variable that only appears under an associated type application (or
-        // only in a class predicate) would not be determined by unification at
-        // a use site, which would make the scheme ambiguous.
+        // Each generalized type variable must be "fixed" in the sense of `Fixv` from the section
+        // "Well-formed programs" of "Associated Type Synonyms". A variable is fixed iff it appears
+        // outside of any associated type application, either in the main type or on the
+        // right-hand side of an equality constraint. A variable that only appears under an
+        // associated type application (or only in a class predicate) would not be determined by
+        // unification at a use site, which would make the scheme ambiguous.
         let fixed_vars = self.fixed_vars();
         // First occurrence wins, which gives a useful span pointing at the
         // offending position.
@@ -2957,9 +2955,9 @@ impl Scheme {
 
     /// The scheme with every type alias standing in its constraints and in its type expanded.
     ///
-    /// An alias that leaves a parameter out of the type it stands for (`type Ignore a = I64;`)
-    /// drops the variables of that argument from the scheme, and those leave `gen_vars` as well,
-    /// so that the scheme generalizes over the variables still standing in it.
+    /// When an alias leaves a parameter out of the type it stands for (`type Ignore a = I64;`),
+    /// the variables of that argument disappear from the scheme. They are removed from `gen_vars`
+    /// too, so the scheme generalizes only over the variables still standing in it.
     pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
         let mut res = self.clone();
         for p in &mut res.predicates {
