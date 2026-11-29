@@ -164,13 +164,6 @@ impl Equality {
         format!("{} = {}", self.lhs().to_string(), self.value.to_string())
     }
 
-    pub fn free_vars_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
-        for arg in &self.args {
-            arg.free_vars_to_vec(buf);
-        }
-        self.value.free_vars_to_vec(buf);
-    }
-
     // Get the type of the left-hand side of the equality.
     pub fn lhs(&self) -> Arc<TypeNode> {
         type_assocty(self.assoc_type.clone(), self.args.clone())
@@ -178,10 +171,7 @@ impl Equality {
 
     pub fn generalize(&self) -> EqualityScheme {
         let mut tyvars = vec![];
-        for arg in &self.args {
-            arg.free_vars_to_vec(&mut tyvars);
-        }
-        self.value.free_vars_to_vec(&mut tyvars);
+        self.free_vars_to_vec(&mut tyvars);
         EqualityScheme {
             gen_vars: tyvars,
             equality: self.clone(),

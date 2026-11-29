@@ -55,7 +55,7 @@ impl QualPred {
             pred.ty.free_vars_to_vec(buf);
         }
         for eq in &self.eq_constraints {
-            eq.free_vars_vec(buf);
+            eq.free_vars_to_vec(buf);
         }
         self.predicate.ty.free_vars_to_vec(buf);
         apply_kind_signs(buf, &self.kind_constraints);
