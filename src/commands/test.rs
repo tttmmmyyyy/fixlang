@@ -14,7 +14,8 @@ use std::io::{self, Read};
 use std::mem::take;
 use std::path::Path;
 use std::process::{self, Command, ExitStatus, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -553,8 +554,8 @@ fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let read = match receiver.recv_timeout(left) {
             Ok(read) => read,
-            Err(mpsc::RecvTimeoutError::Timeout) => break,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => {
                 unreachable!("the reader sends the end of the pipe before it stops")
             }
         };
