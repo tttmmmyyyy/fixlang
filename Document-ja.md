@@ -3408,7 +3408,7 @@ test result: 2 passed, 1 failed, 1 ignored.
 
 - `--doc`とするとFixの例だけが、`--no-doc`とすると`Test::test`と`TEST[...]`のテストだけが実行されます。
 - `--filter <文字列>`とすると、名前にその文字列を含むテストだけが実行されます（例：`fix test --filter Lib::parse_`）。何度も書くと、どれかの文字列を名前に含むテストが実行されます。
-- `--exact`を付けると、`--filter <文字列>`は、名前がその文字列と一致するテストだけを実行します（例：`fix test --filter Lib::parse --exact`は`Lib::parse_empty`を実行しません）。
+- `--exact`を付けると、名前が`--filter`の文字列と一致するテストだけが実行されます（例：`fix test --filter Lib::parse --exact`では、`Lib::parse_empty`は実行されません）。
 - `--test-threads <n>`とすると、`<n>`個のテストを同時に実行します。既定はCPUの数です。同じファイルに書き込むテスト同士は、同時に実行すると互いを乱します。テストごとに別のファイルを使うか、`--test-threads 1`で実行してください。
 - `fix test -- arg1 arg2`のように`--`の後に書いた引数は、すべてのテストに渡されます。
 - `-o <パス>`とすると、オプションが選ぶ1つのテストだけをビルドして実行し、その実行ファイルを`<パス>`に残します。残った実行ファイルは、オプションなしで実行するとそのテストを実行します。テストは名前で選びます（例：`fix test --filter Lib::parse_empty --exact -o a.out`）。
