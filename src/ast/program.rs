@@ -501,13 +501,27 @@ pub struct ModuleInfo {
     pub name: Name,
     /// The `module` declaration the module is defined by.
     pub source: Span,
+    /// The path of the file the module is declared in, canonicalized when the module was parsed,
+    /// or the error canonicalizing it gave. It holds while the file is renamed or removed after the
+    /// parse, as it is for a program the REPL keeps parsed.
+    absolute_source_path: Result<PathBuf, Errors>,
 }
 
 impl ModuleInfo {
+    /// The module `name` declared by the `module` declaration at `source`.
+    pub fn new(name: Name, source: Span) -> ModuleInfo {
+        let absolute_source_path = to_absolute_path(&source.input.file_path);
+        ModuleInfo {
+            name,
+            source,
+            absolute_source_path,
+        }
+    }
+
     /// The path of the file the module is declared in, canonicalized so that two paths leading to
     /// that file give one path.
     pub fn absolute_source_path(&self) -> Result<PathBuf, Errors> {
-        to_absolute_path(&self.source.input.file_path)
+        self.absolute_source_path.clone()
     }
 }
 

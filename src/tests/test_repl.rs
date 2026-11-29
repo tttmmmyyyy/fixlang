@@ -664,6 +664,35 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "9\n90\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that a source of the project renamed during a session leaves the session compiling
+    /// the project as it read it, a definition and `:type` included.
+    #[test]
+    fn test_repl_compiles_the_project_it_read_after_a_source_is_renamed() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n\
+                 {:?}.borrow_c_str_io(|from| {:?}.borrow_c_str_io(|to| \
+                 FFI_CALL_IO[I32 rename(Ptr, Ptr), from, to])).forget\n\
+                 area : I64 = square_area(4)\n\
+                 area\n\
+                 :type square_area\n",
+                library.join("lib.fix").to_str().unwrap(),
+                library.join("renamed.fix").to_str().unwrap()
+            ),
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "16\nStd::I64 -> Std::I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
     /// Verifies that a reload whose project fails to compile leaves the session with the project it
     /// read before.
     #[test]

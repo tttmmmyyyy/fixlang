@@ -1807,10 +1807,7 @@ fn parse_module_defn(pair: Pair<Rule>, ctx: &mut ParseContext) -> ModuleInfo {
     assert_eq!(pair.as_rule(), Rule::module_defn);
     let span = Span::from_pair(&ctx.source, &pair);
     let mod_name = ctx.compiled_module_name(pair.into_inner().next().unwrap().as_str());
-    ModuleInfo {
-        name: mod_name,
-        source: span,
-    }
+    ModuleInfo::new(mod_name, span)
 }
 
 fn parse_type_defn(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<TypeDefn, Errors> {
