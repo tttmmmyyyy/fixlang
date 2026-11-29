@@ -18,7 +18,7 @@
 use crate::misc::{function_name, platform_thread_sanitizer_supported};
 use crate::tests::test_util::{copy_dir_recursive, fix_command};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 use tempfile::TempDir;
 
 /// The argument that asks a program sharing a value with eight threads to hand the value over the
@@ -46,18 +46,18 @@ fn setup_test_env(project: &str) -> (TempDir, PathBuf) {
     (temp_dir, project_dir)
 }
 
-/// Builds the project at `project_dir` at `opt_level` under the sanitizer named by `sanitizer`,
-/// runs it with `program_args`, and returns what it produced, through `fix run`.
+/// The command that builds the project at `project_dir` at `opt_level` under the sanitizer named by
+/// `sanitizer` and runs it with `program_args`, through `fix run`.
 ///
 /// Going through `fix run` puts the compiler's own way of starting an instrumented program under
 /// test: the sanitizer maps its shadow memory to addresses derived from the program's own, so it
 /// needs the address space laid out the same way on every run, and `fix run` is what arranges that.
-fn run_harness(
+fn harness_command(
     project_dir: &Path,
     opt_level: &str,
     sanitizer: &str,
     program_args: &[&str],
-) -> Output {
+) -> Command {
     let mut command = fix_command();
     command
         .arg("run")
@@ -68,8 +68,29 @@ fn run_harness(
     if !program_args.is_empty() {
         command.arg("--").args(program_args);
     }
+    command.current_dir(project_dir);
     command
-        .current_dir(project_dir)
+}
+
+/// Runs the command `harness_command` makes and returns what it produced.
+fn run_harness(
+    project_dir: &Path,
+    opt_level: &str,
+    sanitizer: &str,
+    program_args: &[&str],
+) -> Output {
+    harness_command(project_dir, opt_level, sanitizer, program_args)
+        .output()
+        .expect("Failed to execute fix run")
+}
+
+/// Runs the command `harness_command` makes under ThreadSanitizer for a program expected to race,
+/// and returns what it produced. ThreadSanitizer stops the program at the first race it reports: a
+/// race on a reference count can free an object another thread still uses, and the program may
+/// then run on without end.
+fn run_racing_harness(project_dir: &Path, opt_level: &str, program_args: &[&str]) -> Output {
+    harness_command(project_dir, opt_level, "thread", program_args)
+        .env("TSAN_OPTIONS", "halt_on_error=1")
         .output()
         .expect("Failed to execute fix run")
 }
@@ -123,7 +144,7 @@ fn assert_shared_reference_counting_is_race_free(project: &str, opt_level: &str)
 
     // The same program handing the value over through `Std::FFI::boxed_to_retained_ptr`, which leaves
     // it in single-threaded mode. A race reported here is what gives the run above its weight.
-    let unmarked = run_harness(&project_dir, opt_level, "thread", &[]);
+    let unmarked = run_racing_harness(&project_dir, opt_level, &[]);
     assert!(
         races_reported(&unmarked) > 0,
         "sharing a value that was never handed over through `Std::FFI::pack_for_thread` should be \
@@ -230,7 +251,7 @@ fn test_instrumentation_is_not_taken_from_an_uninstrumented_build() {
         String::from_utf8_lossy(&plain.stderr)
     );
 
-    let checked = run_harness(&project_dir, "none", "thread", &[]);
+    let checked = run_racing_harness(&project_dir, "none", &[]);
     assert!(
         races_reported(&checked) > 0,
         "a build that asks for the instrumentation after one built without it should carry the \
