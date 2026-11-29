@@ -523,7 +523,7 @@ impl FullName {
 
 #[cfg(test)]
 mod tests {
-    use super::{FullName, NameSpace};
+    use super::{FullName, Name, NameSpace};
     use std::cmp::Ordering;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -558,5 +558,34 @@ mod tests {
         let other = FullName::from_strs(&["Std", "Iterator"], "range");
         assert_ne!(absolute, other);
         assert_ne!(absolute.cmp(&other), Ordering::Equal);
+    }
+
+    /// `is` answers as equality with a path built from the names it is given does, so a path or a
+    /// name written with a leading `::` is the one its names spell out.
+    #[test]
+    fn test_is_leaves_a_leading_double_colon_out() {
+        let mut path = NameSpace::from_strs(&["Std", "Iterator"]);
+        path.set_absolute();
+        assert!(
+            path.is(&["Std", "Iterator"]),
+            "`::Std::Iterator` is `Std::Iterator`"
+        );
+        let names: Vec<Name> = vec!["Std".to_string(), "Iterator".to_string()];
+        assert!(
+            path.is(&names),
+            "`::Std::Iterator` is `Std::Iterator` given as `Name`s"
+        );
+        assert!(!path.is(&["Std"]), "`::Std::Iterator` is not `Std`");
+
+        let mut name = FullName::from_strs(&["Std", "Iterator"], "empty");
+        name.set_absolute();
+        assert!(
+            name.is(&["Std", "Iterator"], "empty"),
+            "`::Std::Iterator::empty` is `Std::Iterator::empty`"
+        );
+        assert!(
+            !name.is(&["Std", "Iterator"], "range"),
+            "`::Std::Iterator::empty` is not `Std::Iterator::range`"
+        );
     }
 }

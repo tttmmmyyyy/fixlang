@@ -199,7 +199,7 @@ mod tests {
     use super::Predicate;
     use crate::ast::name::FullName;
     use crate::ast::traits::TraitId;
-    use crate::fixstd::builtin::make_i64_ty;
+    use crate::fixstd::builtin::{make_bool_ty, make_i64_ty};
     use crate::misc::Set;
     use crate::parse::sourcefile::{SourceFile, Span};
     use std::path::PathBuf;
@@ -223,13 +223,14 @@ mod tests {
         let mut first = Predicate::make(eq.clone(), make_i64_ty());
         first.src = span(5, 13);
         first.trait_src = span(11, 13);
-        let mut second = Predicate::make(eq, make_i64_ty());
+        let mut second = Predicate::make(eq.clone(), make_i64_ty());
         second.src = span(15, 23);
         second.trait_src = span(21, 23);
         let other_constraint = Predicate::make(
             TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
             make_i64_ty(),
         );
+        let other_type = Predicate::make(eq, make_bool_ty());
 
         assert!(
             first == second,
@@ -239,7 +240,10 @@ mod tests {
             first != other_constraint,
             "`I64 : Eq` and `I64 : ToString` are two"
         );
-        let set: Set<Predicate> = [first, second, other_constraint].into_iter().collect();
-        assert_eq!(set.len(), 2);
+        assert!(first != other_type, "`I64 : Eq` and `Bool : Eq` are two");
+        let set: Set<Predicate> = [first, second, other_constraint, other_type]
+            .into_iter()
+            .collect();
+        assert_eq!(set.len(), 3);
     }
 }
