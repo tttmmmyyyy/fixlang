@@ -450,17 +450,17 @@ passes = pure();
 TEST[passes];
 "#;
     let lib_without_tests = "module Lib;\nvalue : I64;\nvalue = 1;\n";
-    let test_function = [("test.fix", TEST_ANNOUNCING_ITSELF)];
+    let test_function_files = [("test.fix", TEST_ANNOUNCING_ITSELF)];
     for reserved in ["DocTest", "DocTest.Dispatcher"] {
         let reserved_module = module.replace("module DocTest;", &format!("module {};", reserved));
         for (lib, test_files, args) in [
-            (LIB_WITH_PASSING_EXAMPLES, &test_function[..], vec![]),
+            (LIB_WITH_PASSING_EXAMPLES, &test_function_files[..], vec![]),
             (
                 LIB_WITH_PASSING_EXAMPLES,
-                &test_function[..],
+                &test_function_files[..],
                 vec!["--no-doc"],
             ),
-            (lib_without_examples, &test_function[..], vec![]),
+            (lib_without_examples, &test_function_files[..], vec![]),
             (lib_without_tests, &[][..], vec![]),
         ] {
             let dir = project_dir(
