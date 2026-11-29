@@ -34,8 +34,9 @@ pub struct NameSpace {
 }
 
 impl Hash for NameSpace {
-    /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality.
-    /// The pattern names every field, as the one in `eq` does.
+    /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality. The
+    /// pattern names every field, as the one in `eq` does; the note there says how to decide on a
+    /// field added to the type.
     fn hash<H: Hasher>(&self, state: &mut H) {
         let NameSpace {
             names,
@@ -48,8 +49,13 @@ impl Hash for NameSpace {
 impl PartialEq for NameSpace {
     /// Whether the two paths hold the same names; `is_absolute` takes no part.
     ///
-    /// The pattern names every field, so that a field added to `NameSpace` stops the build here
-    /// until it is decided whether the field takes part.
+    /// The pattern names every field, so that a field added to `NameSpace` stops the build here and
+    /// in `Hash`. Before naming the new field in the patterns, read where this equality and this
+    /// hash are used — the `==` comparisons, and the sets and maps keyed by `NameSpace` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart takes part, in
+    /// both impls alike.
     fn eq(&self, other: &Self) -> bool {
         let NameSpace {
             names,

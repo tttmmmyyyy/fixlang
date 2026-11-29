@@ -55,8 +55,13 @@ impl PartialEq for TyVar {
     /// kind a variable carries is set later than the variable itself, so reading it here answers a
     /// question about kinds with whichever value happened to be stored.
     ///
-    /// The pattern names every field, so that a field added to `TyVar` stops the build here until
-    /// it is decided whether the field takes part.
+    /// The pattern names every field, so that a field added to `TyVar` stops the build here and in
+    /// `Hash`. Before naming the new field in the patterns, read where this equality and this hash
+    /// are used — the `==` comparisons, and the sets and maps keyed by `TyVar` — and judge from
+    /// those uses whether two values differing only in the new field have to count as different. A
+    /// field that records where a value was written, or that keeps a result to save computing it
+    /// again, stays out; a field that tells two different values apart takes part, in both impls
+    /// alike.
     fn eq(&self, other: &Self) -> bool {
         let TyVar { name, kind: _ } = self;
         *name == other.name
@@ -67,8 +72,9 @@ impl Eq for TyVar {}
 
 impl Hash for TyVar {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`: the name is what decides
-    /// which variable this is, and the kind is an attribute the variable carries. The pattern
-    /// names every field, as the one in `eq` does.
+    /// which variable this is, and the kind is an attribute the variable carries. The pattern names
+    /// every field, as the one in `eq` does; the note there says how to decide on a field added to
+    /// the type.
     fn hash<H: Hasher>(&self, state: &mut H) {
         let TyVar { name, kind: _ } = self;
         name.hash(state);
@@ -105,8 +111,13 @@ impl PartialEq for AssocType {
     /// Compares the name alone, which is what decides which associated type this is; where the
     /// name was written stays out of the comparison.
     ///
-    /// The pattern names every field, so that a field added to `AssocType` stops the build here
-    /// until it is decided whether the field takes part.
+    /// The pattern names every field, so that a field added to `AssocType` stops the build here and
+    /// in `Hash`. Before naming the new field in the patterns, read where this equality and this
+    /// hash are used — the `==` comparisons, and the sets and maps keyed by `AssocType` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart takes part, in
+    /// both impls alike.
     fn eq(&self, other: &Self) -> bool {
         let AssocType { name, src: _ } = self;
         *name == other.name
@@ -117,7 +128,8 @@ impl Eq for AssocType {}
 
 impl Hash for AssocType {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`. The pattern names every
-    /// field, as the one in `eq` does.
+    /// field, as the one in `eq` does; the note there says how to decide on a field added to the
+    /// type.
     fn hash<H: Hasher>(&self, state: &mut H) {
         let AssocType { name, src: _ } = self;
         name.hash(state);
@@ -514,8 +526,13 @@ impl PartialEq for TypeNode {
     /// Compares the type expressions; the source information a node carries stays out of the
     /// comparison.
     ///
-    /// The pattern names every field, so that a field added to `TypeNode` stops the build here
-    /// until it is decided whether the field takes part.
+    /// The pattern names every field, so that a field added to `TypeNode` stops the build here and
+    /// in `type_hash`. Before naming the new field in the patterns, read where this equality and
+    /// this hash are used — the `==` comparisons, and the sets and maps keyed by `TypeNode` — and
+    /// judge from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart takes part, in
+    /// both alike.
     fn eq(&self, other: &Self) -> bool {
         let TypeNode {
             ty,
@@ -536,7 +553,8 @@ impl TypeNode {
     /// a type that shares a subterm many times costs one visit per node rather than one per
     /// occurrence.
     ///
-    /// The pattern names every field, as the one in `eq` does.
+    /// The pattern names every field, as the one in `eq` does; the note there says how to decide on
+    /// a field added to the type.
     pub fn type_hash(&self) -> u64 {
         let TypeNode {
             ty,

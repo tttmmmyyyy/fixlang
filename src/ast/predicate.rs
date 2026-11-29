@@ -32,8 +32,13 @@ impl PartialEq for Predicate {
     /// Compares `trait_id` and `ty`. The spans and `required_by` take no part, so two copies of one
     /// constraint, written or required at different places, compare equal.
     ///
-    /// The pattern names every field, so that a field added to `Predicate` stops the build here
-    /// until it is decided whether the field takes part.
+    /// The pattern names every field, so that a field added to `Predicate` stops the build here and
+    /// in `Hash`. Before naming the new field in the patterns, read where this equality and this
+    /// hash are used — the `==` comparisons, and the sets and maps keyed by `Predicate` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart takes part, in
+    /// both impls alike.
     fn eq(&self, other: &Self) -> bool {
         let Predicate {
             trait_id,
@@ -50,7 +55,8 @@ impl Eq for Predicate {}
 
 impl Hash for Predicate {
     /// Hashes the trait and the type, agreeing with the equality of `PartialEq`. The pattern names
-    /// every field, as the one in `eq` does.
+    /// every field, as the one in `eq` does; the note there says how to decide on a field added to
+    /// the type.
     fn hash<H: Hasher>(&self, state: &mut H) {
         let Predicate {
             trait_id,
