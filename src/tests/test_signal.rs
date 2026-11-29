@@ -2,8 +2,10 @@
 mod tests {
     use crate::{
         commands::run::run, configuration::Configuration, error::panic_if_err,
-        misc::save_temporary_source, tests::test_util::SIGABRT,
+        misc::save_temporary_source,
+        tests::test_util::{fix_command, SIGABRT},
     };
+    use std::fs;
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
@@ -37,6 +39,29 @@ mod tests {
             Some(SIGABRT),
             "Expected SIGABRT, but got signal: {:?}",
             signal
+        );
+    }
+
+    /// Verifies that `fix run` reports a program a signal ends with the signal, in the wording
+    /// `fix test` uses.
+    #[test]
+    fn test_fix_run_reports_a_program_a_signal_ends() {
+        let temp = tempfile::TempDir::new().unwrap();
+        fs::write(
+            temp.path().join("main.fix"),
+            "module Main;\n\nmain : IO ();\nmain = println(undefined(\"reached\"));\n",
+        )
+        .unwrap();
+        let output = fix_command()
+            .args(["run", "--file", "main.fix"])
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("The program ended with signal: 6 (SIGABRT)"),
+            "{}",
+            stderr
         );
     }
 }

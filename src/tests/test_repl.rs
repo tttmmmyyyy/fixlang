@@ -866,4 +866,99 @@ mod integration_tests {
             stderr_of(&output)
         );
     }
+
+    /// Verifies that an input defining a type or a trait alias after the global value it defines is
+    /// reported and left out of the session.
+    #[test]
+    fn test_repl_reports_an_input_defining_a_type_or_a_trait_alias_beside_a_value() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "a : I64 = 0; type T = unbox struct { x : I64 }\n\
+             b : I64 = 0; trait Shown = ToString\n\
+             :show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert_eq!(
+            stderr.matches("An input defines one global value.").count(),
+            2,
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that `:type` with no expression is reported as such, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_type_command_without_an_expression() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], ":type\n1 + 1\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+        assert!(
+            stderr.contains("`:type` takes an expression"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a reload whose project parses but fails to type-check leaves the session with
+    /// the project it read before and with the import statements and the definitions it held.
+    #[test]
+    fn test_repl_keeps_what_it_held_when_the_project_reloaded_fails_to_type_check() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\narea : I64 = square_area(3)\n{}:reload\narea + square_area(1)\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side + \"a\";\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "10\n", "{}", stderr);
+        assert!(
+            stderr.contains("The project was not reloaded."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a reload removes an import statement that no longer compiles and a definition
+    /// that uses it, and keeps a definition typed after the import that does not use it.
+    #[test]
+    fn test_repl_removes_an_import_that_no_longer_compiles_on_reload() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n\
+                 area : I64 = square_area(2)\n\
+                 kept : I64 = 5\n\
+                 {}:reload\nkept\n:show\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Shapes;\nsquare_area : I64 -> I64 = |side| side * side;\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "5\nkept : I64 = 5;\n", "{}", stderr);
+        assert!(stderr.contains("`import Geometry` is removed."), "{}", stderr);
+        assert!(
+            stderr.contains("The definition of `area` is removed."),
+            "{}",
+            stderr
+        );
+    }
 }
