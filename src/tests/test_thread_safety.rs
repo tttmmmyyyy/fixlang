@@ -177,8 +177,8 @@ fn test_shared_unboxed_value_is_race_free_optimized() {
     assert_shared_reference_counting_is_race_free(HAMMER_UNBOXED_PROJECT, "max");
 }
 
-/// The project that shares a pair of a closure capturing an array and an optional box with eight
-/// threads.
+/// The project that shares with eight threads a pair of two values: a closure that captures an
+/// array, and an optional box.
 const HAMMER_CLOSURE_PROJECT: &str = "hammer_closure";
 
 /// Verifies that the values a closure captures and the payload of an unboxed union, handed to eight

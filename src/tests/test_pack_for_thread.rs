@@ -136,7 +136,7 @@ pub fn test_funptrs_for_thread_count_the_object_the_pointer_names() {
 
 /// `pack_for_thread` puts its value into multi-threaded mode, which a build without
 /// multi-threading lacks, so such a build is refused at the call. The report names that call
-/// alone: the call of `_pack_for_thread_ios` in the body of `pack_for_thread` is part of it.
+/// alone, and leaves out the call of `_pack_for_thread_ios` in the body of `pack_for_thread`.
 #[test]
 pub fn test_pack_for_thread_requires_multi_threading() {
     let source = r##"
