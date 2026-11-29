@@ -1066,8 +1066,7 @@ namespace FFI {
     // Hand the pointer to a threading library such as pthread, and take the value in the other thread with `unpack_from_thread`.
     // A value reaches another thread safely only through a pointer this function returns.
     //
-    // The pointer is never null. For a value of a boxed type, it points to the object of the value.
-    // A value of an unboxed type is wrapped in a `Std::Box`, and the pointer points to the box.
+    // A value of any type can be handed over.
     // To release or retain the pointer in a foreign language, call the function pointer obtained by `get_funptr_release_for_thread` or `get_funptr_retain_for_thread` on it.
     //
     // To send on a value that came from another thread, call this function on it again.
