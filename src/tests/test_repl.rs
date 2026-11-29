@@ -461,10 +461,20 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "6\n", "{}", stderr_of(&output));
     }
 
-    /// Verifies that an edit to the project file made during a session holds from the next input
-    /// on.
+    /// The input that writes `content` to the file at `path`, for a test that edits the project
+    /// during a session.
+    fn write_file_input(path: &Path, content: &str) -> String {
+        format!(
+            "write_file_string({:?}, {:?}).try(exit_with_msg(1))\n",
+            path.to_str().unwrap(),
+            content
+        )
+    }
+
+    /// Verifies that `:reload` reads an edited project file, so that a source it adds can be
+    /// imported.
     #[test]
-    fn test_repl_reads_the_project_file_again_once_it_is_modified() {
+    fn test_repl_reads_the_project_file_again_on_reload() {
         let env = setup_test_env();
         let library = env.path().join("library");
         fs::write(
@@ -482,12 +492,113 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "write_file_string({:?}, {:?}).try(exit_with_msg(1))\nimport More\ncube_volume(2)\n",
-                project_file.to_str().unwrap(),
-                modified
+                "{}:reload\nimport More\ncube_volume(2)\n",
+                write_file_input(&project_file, &modified)
             ),
         );
         assert_eq!(stdout_of(&output), "8\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that the session compiles the sources of the project as it read them, so that an
+    /// edit to a source holds from the `:reload` after it on.
+    #[test]
+    fn test_repl_holds_the_project_it_read_until_it_is_reloaded() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n{}square_area(3)\n:reload\nsquare_area(3)\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side * side * 10;\n"
+                )
+            ),
+        );
+        assert_eq!(stdout_of(&output), "9\n90\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a reload whose project fails to compile leaves the session with the project it
+    /// read before.
+    #[test]
+    fn test_repl_keeps_the_project_a_failed_reload_reads() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n{}:reload\nsquare_area(3)\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side +;\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+        assert!(
+            stderr.contains("The project was not reloaded."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a reload removes a definition that no longer compiles and a definition that
+    /// uses it, and keeps a definition typed after them that uses neither.
+    #[test]
+    fn test_repl_removes_what_no_longer_compiles_on_reload() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n\
+                 area : I64 -> I64 = |n| square_area(n) + 1\n\
+                 twice : I64 -> I64 = |n| area(n) * 2\n\
+                 kept : I64 = 5\n\
+                 {}:reload\nkept\n:show\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nrectangle_area : I64 -> I64 -> I64 = |w, h| w * h;\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "5\nimport Geometry;\nkept : I64 = 5;\n",
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("The definition of `area` no longer compiles, so it is removed."),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("The definition of `twice` no longer compiles, so it is removed."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that `:reload` in a session loading no project is reported.
+    #[test]
+    fn test_repl_reports_a_reload_without_a_project() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], ":reload\n");
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("No project is loaded, so there is nothing to reload."),
+            "{}",
+            stderr
+        );
     }
 
     /// Verifies that an input cut off by the end of the standard input is reported.

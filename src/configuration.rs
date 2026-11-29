@@ -1,4 +1,5 @@
 use crate::ast::name::FullName;
+use crate::ast::program::Program;
 use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
 use crate::commands::repl::ReplBuild;
 use crate::constants::{
@@ -497,6 +498,9 @@ pub struct Configuration {
     /// The sources a subcommand assembles and the build compiles beside the program's own. The
     /// value `GeneratedSources::entry` names is then the entry point of the program.
     pub generated_sources: Option<GeneratedSources>,
+    /// The programs parsed from the files `source_files` names, in its order, which a build links
+    /// in place of parsing the files. `None` has the build parse the files as they stand on disk.
+    pub parsed_source_files: Option<Arc<Vec<Program>>>,
     /// Object files given to the build, linked into the program beside the ones compiled from the
     /// sources.
     pub object_files: Vec<PathBuf>,
@@ -730,6 +734,7 @@ impl Configuration {
             root_source_files: vec![],
             project_sources: vec![],
             generated_sources: None,
+            parsed_source_files: None,
             object_files: vec![],
             fix_opt_level: env_vars::get_max_opt_level(),
             linked_libraries: vec![],
@@ -1222,6 +1227,7 @@ impl Configuration {
             root_source_files: _,
             project_sources: _,
             generated_sources: _,
+            parsed_source_files: _,
             preliminary_commands: _,
 
             // How the compiler goes about its work, which leaves what it produces alone. How many

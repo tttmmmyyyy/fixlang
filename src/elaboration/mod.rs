@@ -204,15 +204,11 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     Ok(content)
 }
 
-/// Load all source files specified in the configuration, together with the Fix examples it
-/// carries, link them, and return the resulting `Program`.
-pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
+/// Parses each file `config.source_files` names into the program of the module it declares.
+/// Answers with the programs of the files that parse, in that order, and the errors of the ones
+/// that do not, or with the error that a file the projects list is missing.
+pub fn parse_source_files(config: &Configuration) -> Result<(Vec<Program>, Errors), Errors> {
     config.check_listed_source_files_exist()?;
-
-    // Create `Std` module.
-    let mut program = make_std_mod(config)?;
-
-    // Parse all source files.
     let mut parsed_programs = vec![];
     let mut errors = Errors::empty();
     for file_path in config.source_files() {
@@ -221,6 +217,21 @@ pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
             parsed_programs.push(parsed_program)
         });
     }
+    Ok((parsed_programs, errors))
+}
+
+/// Load all source files specified in the configuration, together with the Fix examples it
+/// carries, link them, and return the resulting `Program`.
+pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
+    let (mut parsed_programs, mut errors) = match &config.parsed_source_files {
+        Some(parsed) => (parsed.as_ref().clone(), Errors::empty()),
+        None => parse_source_files(config)?,
+    };
+
+    // Create `Std` module.
+    let mut program = make_std_mod(config)?;
+
+    // Parse the sources the subcommand assembled.
     for (source, renaming) in config
         .generated_sources
         .iter()

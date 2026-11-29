@@ -3437,7 +3437,7 @@ The REPL loads one project, whose modules can be imported:
 - Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). A relative path there is read from the home directory. Add the libraries you use in the REPL to that project with `fix deps add`.
 - With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
 
-Each input reads the sources of the project and its project file again, so an edit to them holds from the next input on.
+The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reload` to read it again. If the project read again fails to compile, the REPL keeps the version it read before. An import statement or a definition that no longer compiles against the project read again is removed, together with the definitions that use it.
 
 The programs are built at the optimization level `max`, which `-O <level>` changes.
 
@@ -3449,6 +3449,7 @@ The REPL understands these commands:
 | `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
 | `:show` | Prints the import statements and the definitions the next input sees. |
 | `:reset` | Forgets every import statement and definition. |
+| `:reload` | Reads the project again. |
 | `:help` | Prints the help. |
 | `:quit`, `:q` | Quits. |
 

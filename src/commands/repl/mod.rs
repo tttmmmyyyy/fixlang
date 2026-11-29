@@ -13,7 +13,7 @@ use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
 pub use session::ReplBuild;
-use session::Session;
+use session::{Removed, Session};
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -56,14 +56,16 @@ To process the content of a file in several inputs, define it as a global value 
 Do this only with an `IO` action that gives the same result each time it runs, such as reading a
 file. The program runs with an empty standard input.
 
-The sources of the project, and its project file, are read again for each input, so an edit to
-them holds from the next input on.
+The project is read when the REPL starts. After editing its sources or its project file, type
+`:reload` to read it again. An import or a definition that no longer compiles against the project
+read again is removed, together with the definitions using it.
 
 Commands:
   :type <expr>     Print the type of the expression, its type variables generalized.
   :opt <level>     Build at the optimization level: none, basic, max or experimental.
   :show            Print the imports and the definitions the next input sees.
   :reset           Forget every import and definition.
+  :reload          Read the project again.
   :help            Print this help.
   :quit, :q        Quit. Ctrl-D quits as well.";
 
@@ -162,7 +164,6 @@ enum Continue {
 
 /// Does what the input `input` asks of `session`.
 fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
-    session.read_project_file_if_modified()?;
     match input {
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, text } => session.define(&name, &text)?,
@@ -197,6 +198,12 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             }
         }
         "reset" => session.reset(),
+        "reload" if !session.loads_project() => {
+            return Err(Errors::from_msg(
+                "No project is loaded, so there is nothing to reload.".to_string(),
+            ))
+        }
+        "reload" => reload(session),
         "help" => println!("{}", HELP),
         "quit" | "q" => return Ok(Continue::No),
         _ => {
@@ -207,6 +214,35 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
         }
     }
     Ok(Continue::Yes)
+}
+
+/// Reads the project of `session` again, and reports what the reload removed, or the errors that
+/// kept it from reloading.
+fn reload(session: &mut Session) {
+    let removed = match session.reload() {
+        Ok(removed) => removed,
+        Err(errors) => {
+            eprint!("{}", errors.to_string());
+            eprintln!("The project was not reloaded. The session keeps the version read before.");
+            return;
+        }
+    };
+    for removed in removed {
+        match removed {
+            Removed::Import { text, errors } => {
+                eprintln!("`{}` no longer compiles, so it is removed.", text);
+                eprint!("{}", errors.to_string());
+            }
+            Removed::Definition { name, errors } => {
+                eprintln!(
+                    "The definition of `{}` no longer compiles, so it is removed.",
+                    name
+                );
+                eprint!("{}", errors.to_string());
+            }
+        }
+    }
+    eprintln!("Reloaded the project.");
 }
 
 /// The directory a session loading no project works in, where it keeps its build caches. It is

@@ -110,6 +110,7 @@ pub struct GlobalValueDefn {
 }
 
 /// The global value, which is either a value or trait method.
+#[derive(Clone)]
 pub struct GlobalValue {
     /// Type of this symbol.
     /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is `[a : Show] a -> String`.
@@ -515,6 +516,7 @@ impl ModuleInfo {
 ///
 /// A program of a single module is what parsing one source produces, and `link` joins such a program
 /// into the one being built.
+#[derive(Clone)]
 pub struct Program {
     /* AST */
     /// Every global value the program declares, by its full name. A value is defined either by one
