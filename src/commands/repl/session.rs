@@ -195,7 +195,7 @@ impl Session {
             return Err(errors);
         }
         self.statements = statements;
-        if self.everything_held_holds() {
+        if self.everything_held_compiles_unchanged() {
             return Ok(vec![]);
         }
         Ok(self.remove_what_no_longer_compiles())
@@ -327,7 +327,7 @@ impl Session {
         let module = self.new_module_name();
         let assembled = assemble_definition(module, self.scope(Some(name)), text)?;
         self.check_defines_one_value(&assembled)?;
-        let program = self.check(&assembled)?;
+        let program = self.check_reporting_warnings(&assembled)?;
         let references = self.references(&program, &assembled, name)?;
         self.statements.push(Statement::Definition(Definition {
             name: name.clone(),
@@ -341,7 +341,7 @@ impl Session {
     /// Checks the import statement `text` and adds it to the session.
     pub fn import(&mut self, text: &str) -> Result<(), Errors> {
         let assembled = self.assemble_beside_idle_entry(Some(text))?;
-        self.check(&assembled)?;
+        self.check_reporting_warnings(&assembled)?;
         self.statements.push(Statement::Import(text.to_string()));
         Ok(())
     }
@@ -438,7 +438,7 @@ impl Session {
     /// definition refers to the values it referred to, checked in one program. A definition sees
     /// only the statements typed before it and declares its type, so that the whole compiles
     /// exactly where each compiles beside those typed before it.
-    fn everything_held_holds(&mut self) -> bool {
+    fn everything_held_compiles_unchanged(&mut self) -> bool {
         let Ok(assembled) = self.assemble_beside_idle_entry(None) else {
             return false;
         };
@@ -514,7 +514,7 @@ impl Session {
             Some(_) => vec![";", &entry_definition],
             None => vec![entry_definition.as_str()],
         };
-        self.assemble(typed, "", &tail, Some(entry))
+        self.assemble_new_input(typed, "", &tail, Some(entry))
     }
 
     /// The module whose entry evaluates the expression `typed` as `evaluation` says.
@@ -525,7 +525,7 @@ impl Session {
     ) -> Result<Assembled, Errors> {
         let entry = entry_name(typed);
         let (before, after) = evaluation.wrapping();
-        self.assemble(
+        self.assemble_new_input(
             typed,
             &format!("{} : ::Std::IO () = {}", entry, before),
             &[&format!("{};", after)],
@@ -537,7 +537,7 @@ impl Session {
     /// `head` before it and `tail` after it. It sees the import statements the session holds and
     /// the newest definition of each name. `entry` names the entry the module defines, if it
     /// defines one.
-    fn assemble(
+    fn assemble_new_input(
         &mut self,
         typed: &str,
         head: &str,
@@ -588,7 +588,7 @@ impl Session {
 
     /// Type-checks `assembled`, writes the warnings found in it to the standard error, and answers
     /// with the program checked.
-    fn check(&self, assembled: &Assembled) -> Result<Program, Errors> {
+    fn check_reporting_warnings(&self, assembled: &Assembled) -> Result<Program, Errors> {
         let mut program = self.type_check(assembled)?;
         program.flush_warnings_to_stderr();
         Ok(program)

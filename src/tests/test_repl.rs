@@ -716,7 +716,7 @@ mod integration_tests {
     /// Verifies that a reload whose project fails to compile leaves the session with the project it
     /// read before.
     #[test]
-    fn test_repl_keeps_the_project_a_failed_reload_reads() {
+    fn test_repl_keeps_the_project_it_read_before_a_failed_reload() {
         let env = setup_test_env();
         let library = env.path().join("library");
         let output = run_repl(
