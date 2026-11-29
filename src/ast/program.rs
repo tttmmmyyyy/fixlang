@@ -2239,8 +2239,8 @@ impl Program {
             return Errors::empty();
         }
         // The symbols are held in a map, so an order is chosen here to keep the report the same from
-        // one build to the next.
-        uses.sort_by(|a, b| a.0.cmp(b.0));
+        // one build to the next: by symbol, and within a symbol by position in the source.
+        uses.sort();
         let srcs = uses.iter().map(|(_, src)| src).collect::<Vec<_>>();
         Errors::from_msg_srcs(
             format!(
