@@ -1931,6 +1931,7 @@ impl Program {
                         let scm = trait_impl.member_scheme(&member.name, trait_);
                         let scm_via_defn = trait_impl.member_scheme_by_defn(&member.name, trait_);
                         let expr = trait_impl.member_expr(&member.name);
+                        // An implementation the compiler builds records no entry.
                         let lhs_srcs = trait_impl
                             .member_lhs_srcs
                             .get(&member.name)

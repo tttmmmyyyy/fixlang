@@ -499,7 +499,8 @@ pub struct TraitImpl {
     pub members: Map<Name, Arc<ExprNode>>,
     /// The source spans of each left-hand side naming a member: in
     /// `impl MyType : ToString { to_string : MyType -> String; to_string = ...; }`, both
-    /// occurrences of `to_string`.
+    /// occurrences of `to_string`. An implementation the compiler builds is written in no source
+    /// and records no entry for its members.
     pub member_lhs_srcs: Map<Name, Vec<Span>>,
     /// The type signatures the implementation writes for its members, by the member's local name.
     pub member_sigs: Map<Name, QualType>,
