@@ -152,8 +152,7 @@ TEST[parse_empty];
     let output = fix_test(&dir, &["--filter", "parse", "--exact"]);
     assert!(
         !output.status.success()
-            && String::from_utf8_lossy(&output.stderr)
-                .contains("No test to run is named `parse`."),
+            && String::from_utf8_lossy(&output.stderr).contains("No test to run is named `parse`."),
         "a filter naming no test is an error\n{}",
         streams(&output)
     );
@@ -310,7 +309,8 @@ TEST[leaves_a_process];
     let output = fix_test(&dir, &[]);
     assert!(
         output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("test Lib::leaves_a_process ... ok")
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("test Lib::leaves_a_process ... ok")
             && !dir.path().join("done").exists(),
         "the test is reported before the process it started ends\n{}",
         streams(&output)
@@ -432,11 +432,17 @@ fn test_output_option_keeps_the_executable_of_one_test() {
 #[test]
 fn test_output_option_tells_a_compile_error_of_the_sources_from_one_of_an_example() {
     let lib = |value: &str, example: &str| {
-        format!("module Lib;\n\n// ```fix\n// {}\n// ```\nvalue : I64;\nvalue = {};\n", example, value)
+        format!(
+            "module Lib;\n\n// ```fix\n// {}\n// ```\nvalue : I64;\nvalue = {};\n",
+            example, value
+        )
     };
     let kept = "kept.out";
 
-    let dir = project_dir(&[("lib.fix", &lib("\"one\"", "assert_eq(|_|\"\", value, 1)"))], &[]);
+    let dir = project_dir(
+        &[("lib.fix", &lib("\"one\"", "assert_eq(|_|\"\", value, 1)"))],
+        &[],
+    );
     let output = fix_test(&dir, &["--filter", "lib.fix:3", "-o", kept]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -450,7 +456,10 @@ fn test_output_option_tells_a_compile_error_of_the_sources_from_one_of_an_exampl
         streams(&output)
     );
 
-    let dir = project_dir(&[("lib.fix", &lib("1", "assert_eq(|_|\"\", value, \"one\")"))], &[]);
+    let dir = project_dir(
+        &[("lib.fix", &lib("1", "assert_eq(|_|\"\", value, \"one\")"))],
+        &[],
+    );
     let output = fix_test(&dir, &["--filter", "lib.fix:3", "-o", kept]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

@@ -58,13 +58,10 @@ impl TestOptions {
     /// Whether the `--filter` options let the test `test` run.
     fn filters_pass(&self, test: &TestCase) -> bool {
         self.filters.is_empty()
-            || self
-                .filters
-                .iter()
-                .any(|filter| match self.exact {
-                    true => test.name == *filter,
-                    false => test.name.contains(filter.as_str()),
-                })
+            || self.filters.iter().any(|filter| match self.exact {
+                true => test.name == *filter,
+                false => test.name.contains(filter.as_str()),
+            })
     }
 }
 
@@ -396,7 +393,9 @@ pub fn run_tests(
                 let BuiltTest::Example(source) = example else {
                     unreachable!("the tests left after the values are the examples")
                 };
-                match TemporaryExecutable::build(config.with_test_build(TestBuild::of_example(source, false))) {
+                match TemporaryExecutable::build(
+                    config.with_test_build(TestBuild::of_example(source, false)),
+                ) {
                     Err(errors) => report(index, TestOutcome::Failed(errors.to_string())),
                     Ok(_) if !to_run => report(index, TestOutcome::Passed),
                     Ok(executable) => {
