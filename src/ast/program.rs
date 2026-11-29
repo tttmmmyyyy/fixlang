@@ -3106,8 +3106,8 @@ impl Program {
     }
 
     /// Joins `other` into this program: its modules, its import statements, and everything it
-    /// declares — types, traits, global values, export and deprecation statements, and the tuple
-    /// sizes it uses.
+    /// declares — types, traits, global values, export, deprecation and test statements, and the
+    /// tuple sizes it uses.
     ///
     /// # Arguments
     /// * `extend` — when true, a module of `other` that this program already holds extends that
@@ -3340,8 +3340,8 @@ impl Program {
     }
 
     /// The smallest node of the program covering `pos`, searched over the global values, the type
-    /// definitions, the traits, the names written in the `FFI_EXPORT`, `DEPRECATED` and `TEST` pragmas, and
-    /// the import statements of the module the position's file declares.
+    /// definitions, the traits, the names written in the `FFI_EXPORT`, `DEPRECATED` and `TEST`
+    /// pragmas, and the import statements of the module the position's file declares.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         for (name, gv) in &self.global_values {
             let node = gv.find_node_at(name, pos);
