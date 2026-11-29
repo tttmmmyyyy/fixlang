@@ -455,7 +455,7 @@ impl Substitution {
                         return Ok(None);
                     }
                 }
-                if fixed_tyvars.iter().any(|tv| tv == v1) {
+                if fixed_tyvars.contains(v1) {
                     if ty1 == ty2 {
                         return Ok(Some(Self::default()));
                     } else {
@@ -1949,7 +1949,7 @@ impl TypeCheckContext {
             let mut own_tvs = vec![];
             scm.free_vars_to_vec(&mut own_tvs);
             e.free_vars_to_vec(&mut own_tvs);
-            own_tvs.retain(|tv| !expected_tvs.iter().any(|etv| etv == tv));
+            own_tvs.retain(|tv| !expected_tvs.contains(tv));
             let names = line_names(&own_tvs);
             lines.push(format!(
                 "- ({}) `{}` of type `{}`: {}",
@@ -2127,7 +2127,7 @@ impl TypeCheckContext {
             let given_a_type = ty
                 .free_vars_vec()
                 .iter()
-                .all(|fv| instance_vars.iter().any(|iv| iv == fv));
+                .all(|fv| instance_vars.contains(fv));
             if !given_a_type {
                 if !is_opaque_tyvar(&tv.name) {
                     return None;
@@ -2501,7 +2501,7 @@ impl TypeCheckContext {
         for _ in 0..2 {
             match &ty1.ty {
                 Type::TyVar(var1) => {
-                    if !self.fixed_tyvars.iter().any(|fixed_tv| fixed_tv == var1) {
+                    if !self.fixed_tyvars.contains(var1) {
                         return self.unify_tyvar(var1.clone(), ty2.clone());
                     }
                 }
@@ -2638,7 +2638,7 @@ impl TypeCheckContext {
         tyvar1: Arc<TyVar>,
         ty2: Arc<TypeNode>,
     ) -> Result<(), UnifOrOtherErr> {
-        assert!(!self.fixed_tyvars.iter().any(|fixed_tv| *fixed_tv == tyvar1));
+        assert!(!self.fixed_tyvars.contains(&tyvar1));
 
         match &ty2.ty {
             Type::TyVar(tyvar2) => {
@@ -2873,9 +2873,7 @@ impl TypeCheckContext {
         ty: &Arc<TypeNode>,
     ) -> Option<Errors> {
         let tvs = ty.free_vars_vec();
-        let fv = tvs
-            .iter()
-            .find(|fv| !self.fixed_tyvars.iter().any(|tv| tv == *fv))?;
+        let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
         let names = ReportTyVarNames::new(&tvs);
         // Must stay in sync with the same message in program.rs (instantiate_expr).
         let mut err = Error::from_msg_srcs(

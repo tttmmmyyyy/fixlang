@@ -2339,7 +2339,7 @@ impl TypeNode {
     pub fn free_vars_to_vec(self: &Arc<TypeNode>, buf: &mut Vec<Arc<TyVar>>) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|tv0| tv0 == tv) {
+                if buf.contains(tv) {
                     return;
                 }
                 buf.push(tv.clone())
