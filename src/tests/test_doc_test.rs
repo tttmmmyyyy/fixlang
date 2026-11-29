@@ -436,10 +436,10 @@ double = |x| 2 * x;
     );
 }
 
-/// `fix test` rejects a module named `DocTest` or with a name beginning with `DocTest.`, the names
-/// of the modules it adds to the program, at its declaration, whichever tests it runs, and where it
-/// has no test to run. A module whose name ends in `DocTest`, and a namespace, a type or a trait
-/// named `DocTest`, are accepted.
+/// `fix test` reserves the names of the modules it adds to the program: it rejects a module named
+/// `DocTest` or with a name beginning with `DocTest.` at its declaration, whichever tests it runs,
+/// and also when the project has no test. A module whose name ends in `DocTest`, and a namespace, a
+/// type or a trait named `DocTest`, are accepted.
 #[test]
 fn test_the_module_name_doc_test_is_reserved() {
     let module = "module DocTest;\nvalue : I64;\nvalue = 1;\n";
