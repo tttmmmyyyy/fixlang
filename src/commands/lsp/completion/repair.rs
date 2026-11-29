@@ -273,7 +273,8 @@ fn is_ascii_whitespace(b: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{apply_a0, repair_for_completion};
+    use crate::parse::parser::probe_parse_for_completion_repair;
 
     #[test]
     fn a0_replaces_cursor_at_end_of_post_dot_id() {
