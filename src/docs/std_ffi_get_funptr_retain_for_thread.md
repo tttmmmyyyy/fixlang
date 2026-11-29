@@ -1,7 +1,7 @@
-Returns a pointer to the function of type `void (*)(void*)` that retains a pointer that `pack_for_thread` returned for a value of type `a`.
+Returns a pointer to a function of type `void (*)(void*)`. The function retains a pointer that `pack_for_thread` returned for a value of type `a`.
 
-For why this function takes a value of type `Lazy a`, see the document of `get_funptr_release`.
+The document of `get_funptr_release` explains why this function takes a value of type `Lazy a`.
 
 # Parameters
 
-* `lazy_value` - A lazy value whose type `a` is the type of the value the pointer was made from.
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the value the pointer was made from.

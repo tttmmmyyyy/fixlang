@@ -2656,7 +2656,7 @@ Fixの値は、ポインタとして他のスレッドに渡ります。値を�
 
 - `Std::FFI::pack_for_thread : a -> IO Ptr`は、渡された値から到達可能なすべての値の参照カウンタをマルチスレッドモードに変換してアトミックに更新されるようにし、その値へのretainedポインタを返します。`FFI_CALL_IO`でスレッドライブラリにポインタを渡します。どの型の値も渡せます。
 - スレッドのエントリポイントから、`FFI_EXPORT`でエクスポートしたFixの関数を呼び出し、ポインタを渡します。`Std::FFI::unpack_from_thread : Ptr -> IO a`は、ポインタから値を取り出します。
-- 外部言語がポインタを保持して解放やretainをするときは、`Std::FFI::get_funptr_release_for_thread`と`Std::FFI::get_funptr_retain_for_thread`が返す関数ポインタを通して、解放やretainの関数を呼び出します。
+- 外部言語でポインタを解放またはretainするときは、`Std::FFI::get_funptr_release_for_thread`と`Std::FFI::get_funptr_retain_for_thread`が返す関数ポインタを呼び出します。
 - 他のスレッドから受け取った値をさらに別のスレッドへ送るときも、`Std::FFI::pack_for_thread`を通します。他のスレッドから受け取った値は、受け取った時点ではマルチスレッドモードですが、このスレッドでの操作によってシングルスレッドモードに戻ることがあるからです。
 
 ポインタは、[外部言語でFixのボックス型の値を管理する](#外部言語でfixのボックス型の値を管理する)で説明した参照カウントの責任を伴います。
