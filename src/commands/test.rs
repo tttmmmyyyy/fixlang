@@ -194,6 +194,8 @@ impl TestOutcome {
 /// its executable is kept at that path.
 pub fn test_command(mut config: Configuration, options: TestOptions) {
     let program = panic_if_err(load_source_files(&config));
+    // The modules a build adds have names reserved for them (see `is_reserved_module_name`).
+    panic_if_err(check_doc_test_module_names_are_free(&program));
     let tests = panic_if_err(collect_tests(&program, &config, options.selection))
         .into_iter()
         .filter(|test| options.filters_pass(test))
@@ -201,8 +203,6 @@ pub fn test_command(mut config: Configuration, options: TestOptions) {
     if tests.is_empty() {
         panic_if_err::<()>(Err(no_test_error(&options)));
     }
-    // The modules a build adds have names reserved for them (see `is_reserved_module_name`).
-    panic_if_err(check_doc_test_module_names_are_free(&program));
 
     let args = take(&mut config.run_program_args);
     let mut report = Report::new(&tests);

@@ -437,8 +437,9 @@ double = |x| 2 * x;
 }
 
 /// `fix test` rejects a module named `DocTest` or with a name beginning with `DocTest.`, the names
-/// of the modules it adds to the program, at its declaration, whichever tests it runs. A module
-/// whose name ends in `DocTest` and a namespace, a type or a trait named `DocTest` are accepted.
+/// of the modules it adds to the program, at its declaration, whichever tests it runs, and where it
+/// has no test to run. A module whose name ends in `DocTest`, and a namespace, a type or a trait
+/// named `DocTest`, are accepted.
 #[test]
 fn test_the_module_name_doc_test_is_reserved() {
     let module = "module DocTest;\nvalue : I64;\nvalue = 1;\n";
@@ -448,16 +449,23 @@ passes : IO ();
 passes = pure();
 TEST[passes];
 "#;
+    let lib_without_tests = "module Lib;\nvalue : I64;\nvalue = 1;\n";
+    let test_function = [("test.fix", TEST_ANNOUNCING_ITSELF)];
     for reserved in ["DocTest", "DocTest.Dispatcher"] {
         let reserved_module = module.replace("module DocTest;", &format!("module {};", reserved));
-        for (lib, args) in [
-            (LIB_WITH_PASSING_EXAMPLES, vec![]),
-            (LIB_WITH_PASSING_EXAMPLES, vec!["--no-doc"]),
-            (lib_without_examples, vec![]),
+        for (lib, test_files, args) in [
+            (LIB_WITH_PASSING_EXAMPLES, &test_function[..], vec![]),
+            (
+                LIB_WITH_PASSING_EXAMPLES,
+                &test_function[..],
+                vec!["--no-doc"],
+            ),
+            (lib_without_examples, &test_function[..], vec![]),
+            (lib_without_tests, &[][..], vec![]),
         ] {
             let dir = project_dir(
                 &[("lib.fix", lib), ("doc_test.fix", &reserved_module)],
-                &[("test.fix", TEST_ANNOUNCING_ITSELF)],
+                test_files,
             );
             let output = fix_test(&dir, &args);
             let stderr = String::from_utf8_lossy(&output.stderr);
