@@ -1924,6 +1924,7 @@ impl PartialEq for Type {
                         .zip(rhs_args.iter())
                         .all(|(lhs, rhs)| type_node_eq(lhs, rhs))
             }
+            // The arm names every variant, so that a variant added to `Type` stops the build here.
             (Type::TyVar(_) | Type::TyCon(_) | Type::TyApp(..) | Type::AssocTy(..), _) => false,
         }
     }

@@ -65,8 +65,8 @@ impl Ord for NameSpace {
 
 impl NameSpace {
     /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
-    /// so they read the same fields. `Ord` orders by `to_string`, so that the order agrees with
-    /// equality only while `to_string` tells apart every two values this tells apart.
+    /// so they read the same fields. `Ord` orders by `to_string`, so the order agrees with equality
+    /// only while `to_string` tells apart every two values this tells apart.
     ///
     /// The pattern names every field, so that a field added to `NameSpace` stops the build here.
     /// Before naming the new field in the pattern, read where values of `NameSpace` are compared
@@ -310,8 +310,8 @@ impl Ord for FullName {
     ///
     /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
     /// a `BTreeMap` keeps two names the order calls equal as one. The pattern names every field, so
-    /// that a field added to `FullName` stops the build here until `to_string` tells apart every
-    /// two values that differ in it.
+    /// that a field added to `FullName` stops the build here. Before naming the new field in the
+    /// pattern, make `to_string` tell apart every two values that differ in it.
     fn cmp(&self, other: &Self) -> Ordering {
         let FullName {
             namespace: _,
@@ -338,7 +338,7 @@ impl FullName {
     /// Whether this is the name `name` in the namespace that `ns` spells out. `is_absolute` is
     /// ignored, as in equality. Same as comparing with `FullName::from_strs(ns, name)`, without
     /// building it. The pattern names every field, so that a field added to `FullName` stops the
-    /// build here until this reads it as equality does.
+    /// build here. Before naming the new field in the pattern, read it here as equality does.
     pub fn is(&self, ns: &[&str], name: &str) -> bool {
         let FullName {
             namespace,
