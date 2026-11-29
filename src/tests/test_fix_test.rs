@@ -1,6 +1,7 @@
 //! Tests of how `fix test` finds, runs and reports its tests: the values the `TEST[...]` pragma
 //! declares, `Test::test`, and the Fix examples of the comments.
 
+use crate::constants::TEST_INDEX_ENV_VAR;
 use crate::tests::test_util::{fix_test, project_dir, run_fix, streams};
 use std::fs;
 use std::process::Command;
@@ -320,11 +321,12 @@ TEST[leaves_a_process];
 /// reads which test to run by is removed before the test runs.
 #[test]
 fn test_a_test_sees_the_environment_fix_test_was_started_in() {
-    let lib = r#"module Lib;
+    let lib = format!(
+        r#"module Lib;
 
 sees_no_index : IO ();
 sees_no_index = (
-    let value = *"FIX_TEST_INDEX".borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
+    let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
     assert_eq(|_|"the variable is removed", value, nullptr)
 );
 TEST[sees_no_index];
@@ -332,8 +334,10 @@ TEST[sees_no_index];
 passes : IO ();
 passes = pure();
 TEST[passes];
-"#;
-    let dir = project_dir(&[("lib.fix", lib)], &[]);
+"#,
+        var = TEST_INDEX_ENV_VAR
+    );
+    let dir = project_dir(&[("lib.fix", &lib)], &[]);
     let output = fix_test(&dir, &[]);
     assert!(
         output.status.success()

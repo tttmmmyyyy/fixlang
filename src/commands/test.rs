@@ -538,7 +538,10 @@ fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8
     thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         loop {
-            let read = reader.read(&mut chunk);
+            let read = match reader.read(&mut chunk) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                read => read,
+            };
             let end = matches!(read, Ok(0) | Err(_));
             if sender.send(read.map(|n| chunk[..n].to_vec())).is_err() || end {
                 break;
