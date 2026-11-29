@@ -1,5 +1,7 @@
 use crate::ast::name::FullName;
-use crate::commands::run::{build_executable, run, run_command, with_temporary_executable};
+use crate::commands::run::{
+    build_executable, program_end_report, run, run_command, with_temporary_executable,
+};
 use crate::configuration::{BuildConfigType, Configuration, GeneratedSources};
 use crate::constants::{
     DOC_TEST_EXAMPLE_ENV_VAR, PROJECT_FILE_PATH, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
@@ -259,8 +261,8 @@ fn run_failure(output: Result<Output, io::Error>) -> Option<String> {
         Err(e) => Some(format!("Failed to run the program: {}", e)),
         Ok(output) if output.status.success() => None,
         Ok(output) => Some(format!(
-            "The program ended with {}.\n{}",
-            output.status,
+            "{}\n{}",
+            program_end_report(output.status),
             String::from_utf8_lossy(&output.stderr)
         )),
     }

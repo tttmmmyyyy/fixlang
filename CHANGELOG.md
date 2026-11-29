@@ -12,6 +12,7 @@
 
 #### Tool
 
+- #1079: `fix run` now reports a program that a signal ends as `fix test` does, as in `The program ended with signal: 11 (SIGSEGV).`, where it said `Program terminated by signal 11`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed

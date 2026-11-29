@@ -9,7 +9,7 @@
 use crate::ast::name::{FullName, Name};
 use crate::ast::program::{BodyLocation, Program};
 use crate::ast::types::Scheme;
-use crate::commands::run::with_temporary_executable;
+use crate::commands::run::{program_end_report, with_temporary_executable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
@@ -21,8 +21,6 @@ use crate::parse::parser::ModuleRenaming;
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin};
 use std::iter;
 use std::mem;
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -693,11 +691,7 @@ fn ended_by_semicolon(statement: &str) -> String {
 
 /// Reports a program that a signal ended, or that exited with a status other than 0.
 fn report_status(status: ExitStatus) {
-    #[cfg(unix)]
-    if let Some(signal) = status.signal() {
-        eprintln!("The program was ended by signal {}.", signal);
-    }
-    if let Some(code) = status.code().filter(|code| *code != 0) {
-        eprintln!("The program exited with status {}.", code);
+    if !status.success() {
+        eprintln!("{}", program_end_report(status));
     }
 }

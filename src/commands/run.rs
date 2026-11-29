@@ -7,10 +7,8 @@ use rand::{thread_rng, Rng};
 use std::fs;
 use std::io;
 use std::mem;
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Output, Stdio};
+use std::process::{self, ExitStatus, Output, Stdio};
 
 /// Builds the program as an executable under `RUN_PATH` and runs it, passing it the arguments
 /// `config.run_program_args` carries. The executable is then moved to the path
@@ -115,16 +113,16 @@ pub fn run_command(config: &Configuration) {
     }
     let output = output.unwrap();
 
-    if output.status.code().is_none() {
-        #[cfg(unix)]
-        {
-            if let Some(signal) = output.status.signal() {
-                panic_with_msg(&format!("Program terminated by signal {}", signal));
-            }
-        }
-        panic_with_msg("Program terminated by signal");
+    match output.status.code() {
+        Some(code) => process::exit(code),
+        None => panic_with_msg(&program_end_report(output.status)),
     }
-    let code = output.status.code().unwrap();
+}
 
-    process::exit(code);
+/// The sentence reporting that a program ended with `status`, a status other than success.
+///
+/// # Examples
+/// `The program ended with exit status: 3.`, or `The program ended with signal: 11 (SIGSEGV).`
+pub fn program_end_report(status: ExitStatus) -> String {
+    format!("The program ended with {}.", status)
 }

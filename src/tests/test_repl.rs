@@ -203,7 +203,7 @@ mod integration_tests {
             "exit(3) : IO ()\n",
         );
         assert!(
-            stderr_of(&output).contains("The program exited with status 3."),
+            stderr_of(&output).contains("The program ended with exit status: 3."),
             "{}",
             stderr_of(&output)
         );
@@ -231,7 +231,7 @@ mod integration_tests {
         let env = setup_test_env();
         let output = run_repl(env.path(), env.path(), &["--no-project"], "exit(3)\n");
         assert!(
-            stderr_of(&output).contains("The program exited with status 3."),
+            stderr_of(&output).contains("The program ended with exit status: 3."),
             "{}",
             stderr_of(&output)
         );
