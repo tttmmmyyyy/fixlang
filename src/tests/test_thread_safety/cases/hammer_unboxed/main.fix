@@ -30,7 +30,7 @@ main = (
 
     // One box for all the threads: `pack_for_thread` wraps the unboxed pair in it once, and the
     // function `get_funptr_retain_for_thread` points to takes one more reference for each further
-    // thread. With `mark` as the argument, the pair goes through `pack_for_thread`. Without it, it
+    // thread. An argument sends the pair through `pack_for_thread`. Run without one, the pair
     // goes through `boxed_to_retained_ptr` of a box of the same layout, which leaves the counts in
     // single-threaded mode, so the run has a race to report.
     let pair = (Box::make(n), n);
