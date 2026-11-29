@@ -1,6 +1,7 @@
 use crate::ast::name::FullName;
 use crate::commands::run::{
-    build_executable, program_end_report, run, run_command, with_temporary_executable,
+    build_executable, program_end_report, program_run_failure_report, run, run_command,
+    with_temporary_executable,
 };
 use crate::configuration::{BuildConfigType, Configuration, GeneratedSources};
 use crate::constants::{
@@ -258,7 +259,7 @@ fn doc_test_files() -> Result<Vec<PathBuf>, Errors> {
 /// wrote to the standard error where that was collected, or `None` where it exited with status 0.
 fn run_failure(output: Result<Output, io::Error>) -> Option<String> {
     match output {
-        Err(e) => Some(format!("Failed to run the program: {}", e)),
+        Err(e) => Some(program_run_failure_report(&e)),
         Ok(output) if output.status.success() => None,
         Ok(output) => Some(format!(
             "{}\n{}",

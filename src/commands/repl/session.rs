@@ -9,7 +9,9 @@
 use crate::ast::name::{FullName, Name};
 use crate::ast::program::{BodyLocation, Program};
 use crate::ast::types::Scheme;
-use crate::commands::run::{program_end_report, with_temporary_executable};
+use crate::commands::run::{
+    program_end_report, program_run_failure_report, with_temporary_executable,
+};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
@@ -623,10 +625,7 @@ impl Session {
                 report_status(status);
                 Ok(())
             }
-            Err(e) => Err(Errors::from_msg(format!(
-                "Failed to run the program: {}",
-                e
-            ))),
+            Err(e) => Err(Errors::from_msg(program_run_failure_report(&e))),
         }
     }
 }
