@@ -3407,8 +3407,8 @@ impl Program {
     }
 
     /// A type checker for this program: the trait, type and kind environments it declares, the
-    /// modules each module imports, the cache the settings name, and the declared type of every
-    /// global value.
+    /// modules each module imports, and the declared type of every global value. It runs on the
+    /// number of worker threads `config` names.
     ///
     /// The checker tolerates a type error where the `diagnostics` subcommand asks it to, so that an
     /// editor is given a typed expression for a file that does not check; every other subcommand
