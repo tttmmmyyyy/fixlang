@@ -267,14 +267,11 @@ fn reload(session: &mut Session) {
     for removed in removed {
         match removed {
             Removed::Import { text, errors } => {
-                eprintln!("`{}` no longer compiles, so it is removed.", text);
+                eprintln!("`{}` is removed.", text);
                 eprint!("{}", errors.to_string());
             }
             Removed::Definition { name, errors } => {
-                eprintln!(
-                    "The definition of `{}` no longer compiles, so it is removed.",
-                    name
-                );
+                eprintln!("The definition of `{}` is removed.", name);
                 eprint!("{}", errors.to_string());
             }
         }

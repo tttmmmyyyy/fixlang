@@ -147,6 +147,26 @@ mod integration_tests {
         assert_eq!(stderr.matches("error:").count(), 2, "{}", stderr);
     }
 
+    /// Verifies that an input defining a second global value after the first is reported and left
+    /// out of the session.
+    #[test]
+    fn test_repl_reports_an_input_defining_two_values() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "a : I64 = 0; b : I64 = 41\n:show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("An input defines one global value."),
+            "{}",
+            stderr
+        );
+    }
+
     /// Verifies that `:reset` forgets the definitions and the import statements, and that `:quit`
     /// ends the session before the inputs after it.
     #[test]
@@ -750,12 +770,73 @@ mod integration_tests {
             stderr
         );
         assert!(
-            stderr.contains("The definition of `area` no longer compiles, so it is removed."),
+            stderr.contains("The definition of `area` is removed."),
             "{}",
             stderr
         );
         assert!(
-            stderr.contains("The definition of `twice` no longer compiles, so it is removed."),
+            stderr.contains("The definition of `twice` is removed."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a reload removes a definition that would refer to a value of the project in
+    /// place of a definition the reload removed.
+    #[test]
+    fn test_repl_removes_a_definition_whose_reference_a_reload_changes() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n\
+                 f : I64 -> I64 = |n| square_area(n)\n\
+                 y : I64 = f(3)\n\
+                 {}:reload\n:show\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nf : I64 -> I64 = |n| n + 1000;\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "import Geometry;\n", "{}", stderr);
+        assert!(
+            stderr.contains("The definition no longer refers to the definition of `f`."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a reload checks an import statement beside the definitions typed before it, so
+    /// that an import naming the module of one of them is kept.
+    #[test]
+    fn test_repl_keeps_an_import_of_a_definition_typed_before_it_on_reload() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry\n\
+                 foo : I64 = 1\n\
+                 import Repl.Input3::{{foo}}\n\
+                 bad : I64 = square_area(2)\n\
+                 {}:reload\n:show\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\narea : I64 -> I64 = |s| s * s;\n"
+                )
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "import Geometry;\nimport Repl.Input3::{foo};\nfoo : I64 = 1;\n",
             "{}",
             stderr
         );
