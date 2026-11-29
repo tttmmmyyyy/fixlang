@@ -348,18 +348,18 @@ TEST[passes];
 }
 
 /// The program of the tests, started without the environment variable that chooses the test,
-/// reports that the variable is not set and exits with a failure status: a test starts the program
-/// it runs in again, after the variable has been removed.
+/// exits with status 1 and names the variable in what it reports: a test starts the program it runs
+/// in again, after the variable has been removed, and records the exit status the shell sees.
 #[test]
-fn test_program_of_the_tests_reports_a_missing_test_index() {
+fn test_program_of_the_tests_exits_with_status_1_without_a_test_index() {
     let lib = r#"module Lib;
 
 runs_its_program_again : IO ();
 runs_its_program_again = (
     let program = (*get_arg(0)).as_some;
-    let command = "'" + program + "' > again.txt 2>&1";
+    let command = "'" + program + "' > again.txt 2>&1; echo $? > status.txt";
     let status = *command.borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
-    assert(|_|"the program fails without the variable", status != 0.to_CInt)
+    assert_eq(|_|"the shell runs the command", status, 0.to_CInt)
 );
 TEST[runs_its_program_again];
 
@@ -370,13 +370,11 @@ TEST[passes];
     let dir = project_dir(&[("lib.fix", lib)], &[]);
     let output = fix_test(&dir, &[]);
     let again = fs::read_to_string(dir.path().join("again.txt")).unwrap_or_default();
+    let status = fs::read_to_string(dir.path().join("status.txt")).unwrap_or_default();
     assert!(
-        output.status.success()
-            && again.contains(&format!(
-                "the one the environment variable `{}` chooses, and the variable is not set.",
-                TEST_INDEX_ENV_VAR
-            )),
-        "the program run again reports the missing variable\nagain.txt:\n{}\n{}",
+        output.status.success() && status.trim() == "1" && again.contains(TEST_INDEX_ENV_VAR),
+        "the program run again exits with status 1 and names the variable\nstatus.txt: {}\nagain.txt:\n{}\n{}",
+        status,
         again,
         streams(&output)
     );
