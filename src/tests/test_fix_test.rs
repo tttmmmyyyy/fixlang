@@ -105,6 +105,24 @@ fn test_filter_selects_the_tests_by_their_names() {
     );
 }
 
+/// `--exact` is an error without `--filter`, and no test runs.
+#[test]
+fn test_exact_without_a_filter_is_an_error() {
+    let lib = r#"module Lib;
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--exact"]);
+    assert!(
+        !output.status.success() && !String::from_utf8_lossy(&output.stderr).contains(" ... "),
+        "`--exact` without `--filter` is an error, and no test runs\n{}",
+        streams(&output)
+    );
+}
+
 /// With `--exact`, `--filter` selects the test whose name is the text, leaving out a test whose name
 /// contains it, and it is an error where no test has the name.
 #[test]
