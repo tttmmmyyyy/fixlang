@@ -498,9 +498,10 @@ pub struct Configuration {
     /// The sources a subcommand assembles and the build compiles beside the program's own. The
     /// value `GeneratedSources::entry` names is then the entry point of the program.
     pub generated_sources: Option<GeneratedSources>,
-    /// The programs parsed from the files `source_files` names, in its order, which a build links
-    /// in place of parsing the files. `None` has the build parse the files as they stand on disk.
-    pub parsed_source_files: Option<Arc<Vec<Program>>>,
+    /// Programs parsed from some of the files `source_files` names, by the path it names each by.
+    /// A build links the program held for a file in place of parsing it, and parses the others as
+    /// they stand on disk.
+    pub parsed_source_files: Arc<Map<PathBuf, Program>>,
     /// Object files given to the build, linked into the program beside the ones compiled from the
     /// sources.
     pub object_files: Vec<PathBuf>,
@@ -734,7 +735,7 @@ impl Configuration {
             root_source_files: vec![],
             project_sources: vec![],
             generated_sources: None,
-            parsed_source_files: None,
+            parsed_source_files: Arc::default(),
             object_files: vec![],
             fix_opt_level: env_vars::get_max_opt_level(),
             linked_libraries: vec![],
@@ -908,7 +909,7 @@ impl Configuration {
     pub fn check_listed_source_files_exist(&self) -> Result<(), Errors> {
         let mut errors = Errors::empty();
         for file in self.listed_source_files() {
-            if file.path.exists() {
+            if file.path.exists() || self.parsed_source_files.contains_key(&file.path) {
                 continue;
             }
             errors.append(Errors::from_msg_srcs(

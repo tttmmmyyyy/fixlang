@@ -15,7 +15,7 @@ use crate::parse::parser::{parse_file_path, parse_renamed_source_file};
 use crate::tool::stopwatch::StopWatch;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Perform validations and type checking on the program, and return the updated program.
 /// Changes made to the program include instantiation of symbols and setting of entry points.
@@ -204,17 +204,23 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     Ok(content)
 }
 
-/// Parses each file `config.source_files` names into the program of the module it declares.
-/// Answers with the programs of the files that parse, in that order, and the errors of the ones
+/// The program of the module each file `config.source_files` names declares: the one
+/// `config.parsed_source_files` holds for the file, or else the one parsed from the file. Answers
+/// with the files that parse, in that order, each with its program, and the errors of the ones
 /// that do not, or with the error that a file the projects list is missing.
-pub fn parse_source_files(config: &Configuration) -> Result<(Vec<Program>, Errors), Errors> {
+pub fn parse_source_files(
+    config: &Configuration,
+) -> Result<(Vec<(PathBuf, Program)>, Errors), Errors> {
     config.check_listed_source_files_exist()?;
     let mut parsed_programs = vec![];
     let mut errors = Errors::empty();
     for file_path in config.source_files() {
-        let parse_result = parse_file_path(file_path.clone(), config);
+        let parse_result = match config.parsed_source_files.get(file_path) {
+            Some(parsed) => Ok(parsed.clone()),
+            None => parse_file_path(file_path.clone(), config),
+        };
         errors.eat_err_or(parse_result, |parsed_program| {
-            parsed_programs.push(parsed_program)
+            parsed_programs.push((file_path.clone(), parsed_program))
         });
     }
     Ok((parsed_programs, errors))
@@ -223,10 +229,11 @@ pub fn parse_source_files(config: &Configuration) -> Result<(Vec<Program>, Error
 /// Load all source files specified in the configuration, together with the Fix examples it
 /// carries, link them, and return the resulting `Program`.
 pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
-    let (mut parsed_programs, mut errors) = match &config.parsed_source_files {
-        Some(parsed) => (parsed.as_ref().clone(), Errors::empty()),
-        None => parse_source_files(config)?,
-    };
+    let (parsed_programs, mut errors) = parse_source_files(config)?;
+    let mut parsed_programs = parsed_programs
+        .into_iter()
+        .map(|(_, parsed_program)| parsed_program)
+        .collect::<Vec<_>>();
 
     // Create `Std` module.
     let mut program = make_std_mod(config)?;

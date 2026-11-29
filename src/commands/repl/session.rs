@@ -657,7 +657,7 @@ fn read_base_config(loads_project: bool) -> Result<Configuration, Errors> {
     config.run_preliminary_commands()?;
     let (parsed, mut errors) = parse_source_files(&config)?;
     errors.to_result()?;
-    config.parsed_source_files = Some(Arc::new(parsed));
+    config.parsed_source_files = Arc::new(parsed.into_iter().collect());
     Ok(config)
 }
 
