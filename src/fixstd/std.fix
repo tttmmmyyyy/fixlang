@@ -1069,8 +1069,6 @@ namespace FFI {
     // A value of any type can be handed over.
     // To release or retain the pointer in a foreign language, call the function pointer obtained by `get_funptr_release_for_thread` or `get_funptr_retain_for_thread` on it.
     //
-    // To send on a value that came from another thread, call this function on it again.
-    //
     // Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built. A library that calls this function is used by turning multi-threading on there.
     //
     // # Parameters
