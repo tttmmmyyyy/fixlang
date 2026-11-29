@@ -7,6 +7,7 @@ mod tests {
     };
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
+    use tempfile::TempDir;
 
     #[test]
     fn test_signal_number_on_abort() {
@@ -46,7 +47,7 @@ mod tests {
     /// `fix test` uses.
     #[test]
     fn test_fix_run_reports_a_program_a_signal_ends() {
-        let temp = tempfile::TempDir::new().unwrap();
+        let temp = TempDir::new().unwrap();
         fs::write(
             temp.path().join("main.fix"),
             "module Main;\n\nmain : IO ();\nmain = println(undefined(\"reached\"));\n",
