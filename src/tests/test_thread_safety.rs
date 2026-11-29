@@ -72,7 +72,8 @@ fn harness_command(
     command
 }
 
-/// Runs the command `harness_command` makes and returns what it produced.
+/// Builds the project at `project_dir` at `opt_level` under the sanitizer named by `sanitizer`,
+/// runs it with `program_args` through `fix run`, and returns what it produced.
 fn run_harness(
     project_dir: &Path,
     opt_level: &str,
@@ -84,10 +85,11 @@ fn run_harness(
         .expect("Failed to execute fix run")
 }
 
-/// Runs the command `harness_command` makes under ThreadSanitizer for a program expected to race,
-/// and returns what it produced. ThreadSanitizer stops the program at the first race it reports: a
-/// race on a reference count can free an object another thread still uses, and the program may
-/// then run on without end.
+/// Builds the project at `project_dir` at `opt_level` under ThreadSanitizer, runs it with
+/// `program_args` through `fix run`, and returns what it produced, for a program expected to race.
+///
+/// ThreadSanitizer stops the program at the first race it reports: a race on a reference count can
+/// free an object another thread still uses, and the program may then run on without end.
 fn run_racing_harness(project_dir: &Path, opt_level: &str, program_args: &[&str]) -> Output {
     harness_command(project_dir, opt_level, "thread", program_args)
         .env("TSAN_OPTIONS", "halt_on_error=1")
