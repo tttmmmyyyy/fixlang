@@ -2479,6 +2479,9 @@ impl TypeNode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
+    ///
+    /// Each of them stands in the constraints or in the type: `Scheme::generalize` takes them from
+    /// there, and `Scheme::resolve_type_aliases` drops those that expanding an alias removes.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2672,9 +2675,9 @@ impl Scheme {
             }
         }
 
-        // Each generalized type variable that appears in the scheme body must
-        // be "fixed" in the sense of `Fixv` from the section "Well-formed
-        // programs" of "Associated Type Synonyms". A variable is fixed iff it
+        // Each generalized type variable must be "fixed" in the sense of
+        // `Fixv` from the section "Well-formed programs" of "Associated Type
+        // Synonyms". A variable is fixed iff it
         // appears outside of any associated type application, either in the
         // main type or on the right-hand side of an equality constraint. A
         // variable that only appears under an associated type application (or
