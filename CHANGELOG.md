@@ -6,18 +6,18 @@
 
 #### Language
 
-- #1078: The pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs and reports under its full name. `TEST[f, ignore];` has `fix test` report the test as ignored without running it.
+- #1078, #1098: The pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs and reports under its full name. `TEST[f, ignore];` has `fix test` report the test as ignored without running it.
 
 #### Tool
 
-- #1078: `fix test --filter <text>` runs the tests whose names contain `<text>`, or with `--exact` the test named `<text>`, and `fix test --test-threads <n>` runs `<n>` tests at once, where the default is the number of CPUs.
+- #1078, #1098: `fix test --filter <text>` runs the tests whose names contain `<text>`, or with `--exact` the test named `<text>`, and `fix test --test-threads <n>` runs `<n>` tests at once, where the default is the number of CPUs.
 
 ### Changed
 
 #### Tool
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
-- #1078: `fix test` runs `Test::test`, the tests `TEST[...]` declares and the Fix examples alike: each in a process of its own, several at once, with a line reporting it as it ends. What a test writes is shown, after every test has ended, only when it fails, and the counts of the tests now cover `Test::test`. `fix test` fails when the options select no test, and accepts `-o` only when they select one test, whose executable `-o` keeps. A module named `DocTest` or with a name beginning with `DocTest.` is now rejected by every run of `fix test`.
+- #1078, #1098: `fix test` runs `Test::test`, the tests `TEST[...]` declares and the Fix examples alike: each in a process of its own, several at once, with a line reporting it as it ends. What a test writes is shown, after every test has ended, only when it fails, and the counts of the tests now cover `Test::test`. `fix test` fails when the options select no test, and accepts `-o` only when they select one test, whose executable `-o` keeps. A module named `DocTest` or with a name beginning with `DocTest.` is now rejected by every run of `fix test`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed
