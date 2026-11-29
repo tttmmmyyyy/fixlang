@@ -2043,6 +2043,42 @@ pub fn test_opaque_beside_a_type_variable_an_alias_drops() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// An equality whose constrained type becomes an opaque type variable once its alias is expanded,
+/// `Rebuild (Id ?c) b`, is an equality on `?c`: `b` stays out of the generalized variables, as it
+/// does in `Rebuild ?c b`, and a use of `from_array` compiles.
+#[test]
+pub fn test_opaque_equality_reached_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Elem (Array a) = a;
+            type Rebuild (Array a) b = Array b;
+            rebuild = |f, arr| arr.map(f);
+        }
+
+        type Id x = x;
+
+        from_array : [?c : Rebuildable, Elem ?c = a, Rebuild (Id ?c) b = Array b] Array a -> ?c;
+        from_array = |arr| arr;
+
+        main : IO ();
+        main = (
+            let c = Main::from_array([1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x.to_string), ["1", "2", "3"])
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A trait alias written as the constraint on an opaque type, `?v : Additive`, constrains it by the
 /// traits the alias stands for, `Add` and `Zero`.
 #[test]

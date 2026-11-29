@@ -2481,7 +2481,7 @@ pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
     ///
     /// Each of them stands in the constraints or in the type: `Scheme::generalize` takes them from
-    /// there, and `Scheme::resolve_type_aliases` drops those that expanding an alias removes.
+    /// there, and `Scheme::resolve_type_aliases` generalizes the expanded scheme again.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2686,8 +2686,8 @@ impl Scheme {
         // offending position.
         let occurrences = self.all_tyvar_occurrences_with_span();
         for gen_var in &self.gen_vars {
-            // `resolve_type_aliases` drops from `gen_vars` the variables that expanding an alias
-            // removes from the body, so each generalized variable stands somewhere in it.
+            // `resolve_type_aliases` generalizes the expanded scheme again, so each generalized
+            // variable stands somewhere in it.
             let (_, span) = occurrences
                 .iter()
                 .find(|(tv, _)| tv == gen_var)
@@ -2955,21 +2955,22 @@ impl Scheme {
 
     /// The scheme with every type alias standing in its constraints and in its type expanded.
     ///
-    /// When an alias leaves a parameter out of the type it stands for (`type Ignore a = I64;`),
-    /// the variables of that argument disappear from the scheme. They are removed from `gen_vars`
-    /// too, so the scheme generalizes only over the variables still standing in it.
+    /// The expanded scheme is generalized again, as `Scheme::generalize` does, since expanding an
+    /// alias changes what stands in the scheme. An alias that leaves a parameter out of the type
+    /// it stands for (`type Ignore a = I64;`) removes the variables of that argument, and an alias
+    /// can bring an opaque type variable into an equality's argument, where it makes the
+    /// equality one on an opaque type variable.
     pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
-        let mut res = self.clone();
-        for p in &mut res.predicates {
+        let mut predicates = self.predicates.clone();
+        for p in &mut predicates {
             p.resolve_type_aliases(type_env)?;
         }
-        for eq in &mut res.equalities {
+        let mut equalities = self.equalities.clone();
+        for eq in &mut equalities {
             eq.resolve_type_aliases(type_env)?;
         }
-        res.ty = res.ty.resolve_type_aliases(type_env)?;
-        let remaining = res.all_vars();
-        res.gen_vars.retain(|tv| remaining.contains(tv));
-        Ok(Arc::new(res))
+        let ty = self.ty.resolve_type_aliases(type_env)?;
+        Ok(Scheme::generalize(&self.kind_signs, predicates, equalities, ty))
     }
 
     /// Find the minimum node which includes the specified source code position.
