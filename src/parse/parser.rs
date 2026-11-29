@@ -1050,7 +1050,9 @@ fn parse_global_defns(
                 items.trait_aliases.push(parse_trait_alias(pair, ctx));
             }
             Rule::trait_impl => {
-                errors.eat_err_or(parse_trait_impl(pair, ctx), |trait_impl| items.trait_impls.push(trait_impl));
+                errors.eat_err_or(parse_trait_impl(pair, ctx), |trait_impl| {
+                    items.trait_impls.push(trait_impl)
+                });
             }
             Rule::export_statement => {
                 items

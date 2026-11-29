@@ -517,7 +517,11 @@ fn test_the_module_name_doc_test_is_reserved_in_a_dependency() {
         "[general]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"dep.fix\", \"doc_test.fix\"]\n",
     )
     .unwrap();
-    fs::write(dep_dir.join("dep.fix"), "module Dep;\n\nvalue : I64;\nvalue = 1;\n").unwrap();
+    fs::write(
+        dep_dir.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
     fs::write(
         dep_dir.join("doc_test.fix"),
         "module DocTest;\n\nvalue : I64;\nvalue = 1;\n",
