@@ -65,8 +65,8 @@ impl Ord for NameSpace {
 
 impl NameSpace {
     /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
-    /// so they read the same fields. `Ord` orders by `to_string`, which has to render every field
-    /// returned here, so that the order agrees with equality.
+    /// so they read the same fields. `Ord` orders by `to_string`, so that the order agrees with
+    /// equality only while `to_string` tells apart every two values this tells apart.
     ///
     /// The pattern names every field, so that a field added to `NameSpace` stops the build here.
     /// Before naming the new field in the pattern, read where values of `NameSpace` are compared
@@ -109,10 +109,14 @@ impl NameSpace {
         Self::new(names.iter().map(|s| s.to_string()).collect())
     }
 
-    /// Whether the path holds exactly `names`, the outermost first. `is_absolute` is ignored, as in
-    /// equality. Same as comparing with `NameSpace::from_strs(names)`, without building it.
-    pub fn is(&self, names: &[&str]) -> bool {
-        self.eq_key() == names
+    /// Whether the path holds exactly `names`, the outermost first, given as `&str`s or `Name`s.
+    /// `is_absolute` is ignored, as in equality. Same as comparing with a path built from `names`,
+    /// without building it.
+    pub fn is<N>(&self, names: &[N]) -> bool
+    where
+        String: PartialEq<N>,
+    {
+        self.eq_key().as_slice() == names
     }
 
     /// Whether the path holds no name, as the path of a name written with no qualification does.
@@ -306,7 +310,8 @@ impl Ord for FullName {
     ///
     /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
     /// a `BTreeMap` keeps two names the order calls equal as one. The pattern names every field, so
-    /// that a field added to `FullName` stops the build here until `to_string` renders it as well.
+    /// that a field added to `FullName` stops the build here until `to_string` tells apart every
+    /// two values that differ in it.
     fn cmp(&self, other: &Self) -> Ordering {
         let FullName {
             namespace: _,
