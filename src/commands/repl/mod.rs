@@ -7,6 +7,7 @@ use crate::configuration::FixOptimizationLevel;
 use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
+use crate::misc::to_absolute_path;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
 use input::{is_complete_input, parse_input, Input};
 use reedline::{
@@ -141,7 +142,7 @@ fn start_default_session(
         fix_config
             .repl_project
             .iter()
-            .filter(|dir| dir.as_path() != run_dir)
+            .filter(|dir| to_absolute_path(dir).ok() != to_absolute_path(run_dir).ok())
             .cloned(),
     );
     for dir in &project_dirs {
