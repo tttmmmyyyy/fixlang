@@ -347,9 +347,9 @@ TEST[passes];
     );
 }
 
-/// The program of the tests, started without the environment variable that chooses the test,
-/// exits with status 1 and names the variable in what it reports: a test starts the program it runs
-/// in again, after the variable has been removed, and records the exit status the shell sees.
+/// Verifies that the program of the tests, started without the environment variable that chooses
+/// the test, exits with status 1 and names the variable in its message. A test starts the program it
+/// runs in again, after the variable has been removed, and records the exit status.
 #[test]
 fn test_program_of_the_tests_exits_with_status_1_without_a_test_index() {
     let lib = r#"module Lib;
