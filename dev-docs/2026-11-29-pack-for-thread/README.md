@@ -1,5 +1,7 @@
 # `Std::FFI::pack_for_thread` の正しさ
 
+論証の対象のコード: fixlang のブランチ `pack-for-thread` の commit `dd57e37cd`。この文書はその commit での論証の記録で、後の変更に合わせては直さない。
+
 ## 対象
 
 ```
@@ -36,6 +38,27 @@ unpack_from_thread : Ptr -> IO a;
 - **(d)** P4 により、参照カウントの操作は毎回 `refcnt_state` を読む。P3 により、オブジェクトの子もマルチスレッドモードなので、子を数えるときもアトミックである。
 
 受け取った側のスレッドでは、参照カウントが 1 になれば、一意性検査がシングルスレッドモードに戻す。これは、そのオブジェクトをそのスレッドだけが持っているときに限られるので、正しい振る舞いである。さらに別のスレッドへ送るときは、改めて `pack_for_thread` を通す。
+
+## マルチスレッドが必要かの検査
+
+`--threaded` なしのビルドでは、生成するコードがマルチスレッドモードを扱わない。そのため、`Std::mark_threaded`、`Std::FFI::pack_for_thread`、`Std::FFI::_pack_for_thread_ios` (`pack_for_thread` を書くのに使う内部の関数) を使うプログラムのビルドは、エラーで止める。検査は `src/ast/program.rs` の `check_multi_threading_requirement` と `report_calls_requiring_multi_threading` が行う。
+
+示す性質: 利用者のコード (この 3 つの名前の本体の外) がこの 3 つのどれかを使うとき、そしてそのときだけ、エラーを報告する。エラーは利用者が書いた使用箇所を位置つきで引用し、`pack_for_thread` の本体の中の `_pack_for_thread_ios` の使用は引用しない。
+
+前提:
+
+- **Q1.** 検査は、プログラムが到達する値の具体化 (型ごとの instance の生成) の後、最適化の前に走る。`src/build/build.rs` の `build` の呼び出しの順序だけが、これを保つ。
+- **Q2.** `Program::symbols` は、プログラムが到達する instance をちょうど持つ。
+- **Q3.** `walk_var_uses` は、呼び出しに限らず、変数のすべての使用を訪れる。
+- **Q4.** Std の中で `_pack_for_thread_ios` を使うのは、`pack_for_thread` の本体だけである。
+
+論証:
+
+- 名前の instance があるのは、到達する本体のどれかがそれを使うときだけである (Q2)。
+- 最適化の前なので、`pack_for_thread` の本体の中の使用は、その symbol 自身の式の中にある (Q1、Q4)。検査は 3 つの名前の本体を飛ばすので、この使用は数えない。
+- 残りの使用 (Q3) が 1 つもなければ、報告は空である。1 つでもあれば、その位置をすべて引用する。
+
+前提のうち、検査でなく慣習だけが保つのは Q1 と Q4 である。
 
 ## 既知の反例
 
