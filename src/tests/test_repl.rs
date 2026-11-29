@@ -897,11 +897,7 @@ mod integration_tests {
         let output = run_repl(env.path(), env.path(), &["--no-project"], ":type\n1 + 1\n");
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
-        assert!(
-            stderr.contains("`:type` takes an expression"),
-            "{}",
-            stderr
-        );
+        assert!(stderr.contains("`:type` takes an expression"), "{}", stderr);
     }
 
     /// Verifies that a reload whose project parses but fails to type-check leaves the session with
@@ -954,7 +950,11 @@ mod integration_tests {
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "5\nkept : I64 = 5;\n", "{}", stderr);
-        assert!(stderr.contains("`import Geometry` is removed."), "{}", stderr);
+        assert!(
+            stderr.contains("`import Geometry` is removed."),
+            "{}",
+            stderr
+        );
         assert!(
             stderr.contains("The definition of `area` is removed."),
             "{}",

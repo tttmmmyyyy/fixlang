@@ -1,7 +1,9 @@
 #[cfg(unix)]
 mod tests {
     use crate::{
-        commands::run::run, configuration::Configuration, error::panic_if_err,
+        commands::run::run,
+        configuration::Configuration,
+        error::panic_if_err,
         misc::save_temporary_source,
         tests::test_util::{fix_command, SIGABRT},
     };
