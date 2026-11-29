@@ -551,8 +551,12 @@ fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8
     // The deadline is checked before each chunk, since `recv_timeout` hands over a chunk already
     // queued however late it is called.
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        let Ok(read) = receiver.recv_timeout(left) else {
-            break;
+        let read = match receiver.recv_timeout(left) {
+            Ok(read) => read,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                unreachable!("the reader sends the end of the pipe before it stops")
+            }
         };
         match read? {
             chunk if chunk.is_empty() => break,
