@@ -517,6 +517,8 @@ const OUTPUT_GRACE_PERIOD: Duration = Duration::from_millis(100);
 ///
 /// The run ends when the program exits. The output is what reached the pipe until the pipe closed,
 /// or until `OUTPUT_GRACE_PERIOD` after the exit where a process the program started keeps it open.
+/// The pipe is read on a thread of its own, so the output the program wrote just before it exited
+/// is left out too where that thread is not scheduled within `OUTPUT_GRACE_PERIOD`.
 fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
     let (mut reader, writer) = io::pipe()?;
     command
@@ -546,7 +548,12 @@ fn run_collecting_output(mut command: Command) -> io::Result<(ExitStatus, Vec<u8
     let status = child.wait()?;
     let deadline = Instant::now() + OUTPUT_GRACE_PERIOD;
     let mut output = vec![];
-    while let Ok(read) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    // The deadline is checked before each chunk, since `recv_timeout` hands over a chunk already
+    // queued however late it is called.
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(read) = receiver.recv_timeout(left) else {
+            break;
+        };
         match read? {
             chunk if chunk.is_empty() => break,
             chunk => output.extend(chunk),
