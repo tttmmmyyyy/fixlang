@@ -3450,7 +3450,7 @@ The REPL understands these commands:
 | `:show` | Prints the import statements and the definitions the next input sees. |
 | `:reset` | Forgets every import statement and definition. |
 | `:help` | Prints the help. |
-| `:quit` | Quits. |
+| `:quit`, `:q` | Quits. |
 
 ## Language Server Protocol
 

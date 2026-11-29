@@ -65,7 +65,7 @@ Commands:
   :show            Print the imports and the definitions the next input sees.
   :reset           Forget every import and definition.
   :help            Print this help.
-  :quit            Quit. Ctrl-D quits as well.";
+  :quit, :q        Quit. Ctrl-D quits as well.";
 
 /// Runs the REPL until the user quits.
 ///
