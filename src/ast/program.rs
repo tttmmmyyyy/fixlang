@@ -3451,19 +3451,27 @@ pub enum EndNode {
     InferredType(Arc<TypeNode>),
 }
 
-/// The files of the user's own code, `Configuration.root_source_files`, as absolute paths. The
-/// diagnostics about what the user writes are scoped to these files.
+/// The files of the user's own code, as absolute paths: `Configuration.root_source_files`, and the
+/// files the sources a subcommand assembles report their spans in, such as the input typed at the
+/// REPL. The diagnostics about what the user writes are scoped to these files.
 struct UserSourceFiles(Set<PathBuf>);
 
 impl UserSourceFiles {
     /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
     /// exists) is dropped: no span can lie in it.
     fn of(config: &Configuration) -> Self {
+        let generated = config
+            .generated_sources
+            .iter()
+            .flat_map(|generated| generated.sources())
+            .map(|(source, _)| source.reported_path().clone());
         UserSourceFiles(
             config
                 .root_source_files
                 .iter()
-                .filter_map(|p| to_absolute_path(p).ok())
+                .cloned()
+                .chain(generated)
+                .filter_map(|p| to_absolute_path(&p).ok())
                 .collect(),
         )
     }

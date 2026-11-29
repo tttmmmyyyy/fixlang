@@ -285,6 +285,44 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that a warning in an input is reported, and that a warning in a definition is
+    /// reported once, when the definition is typed.
+    #[test]
+    fn test_repl_reports_the_warnings_of_what_was_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "[1, 2].get_size\nn : I64 = [1].get_size\nn + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n2\n", "{}", stderr);
+        assert_eq!(stderr.matches("is deprecated").count(), 2, "{}", stderr);
+    }
+
+    /// Verifies that a warning in a source of the project is not reported.
+    #[test]
+    fn test_repl_reports_no_warning_of_the_project() {
+        let env = setup_test_env();
+        let project = env.path().join("warned");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("fixproj.toml"),
+            "[general]\nname = \"warned\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"lib.fix\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("lib.fix"),
+            "module Lib;\nsize : I64 = [1, 2, 3].get_size;\n",
+        )
+        .unwrap();
+        let output = run_repl(&project, env.path(), &[], "import Lib\nsize\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(!stderr.contains("is deprecated"), "{}", stderr);
+    }
+
     /// Verifies that an import statement ending in a line comment holds for later inputs, and that
     /// `:show` writes its `;` before the comment.
     #[test]
