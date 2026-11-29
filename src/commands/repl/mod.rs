@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 /// Which project `fix repl` loads.
 pub enum ProjectChoice {
-    /// The first that loads of the project in the current directory and the one `repl_project` of
-    /// the configuration file names, or else none.
+    /// The first of these projects that loads: the one in the current directory, and the one
+    /// `repl_project` of the configuration file names. Where neither loads, no project.
     Default,
     /// The project in the directory.
     Dir(PathBuf),
@@ -127,7 +127,7 @@ pub fn repl_command(
 /// Starts a session on the first of these projects that loads: the project in `run_dir`, the
 /// directory the REPL was started in, and the project `repl_project` of `fix_config` names. Where
 /// neither loads, the session loads no project. A project that fails to load is reported, and
-/// the session goes on to the next.
+/// the next one is tried.
 fn start_default_session(
     opt_level: FixOptimizationLevel,
     run_dir: &Path,

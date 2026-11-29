@@ -502,8 +502,8 @@ pub struct ModuleInfo {
     /// The `module` declaration the module is defined by.
     pub source: Span,
     /// The path of the file the module is declared in, canonicalized when the module was parsed,
-    /// or the error canonicalizing it gave. It holds while the file is renamed or removed after the
-    /// parse, as it is for a program the REPL keeps parsed.
+    /// or the error canonicalizing it gave. It stays valid when the file is renamed or removed after
+    /// the parse, so a program kept parsed still names the file it was read from.
     absolute_source_path: Result<PathBuf, Errors>,
 }
 
@@ -3468,8 +3468,8 @@ pub enum EndNode {
 }
 
 /// The files of the user's own code, as absolute paths: `Configuration.root_source_files`, and the
-/// files the sources a subcommand assembles report their spans in, such as the input typed at the
-/// REPL. The diagnostics about what the user writes are scoped to these files.
+/// files that the diagnostics of `Configuration.generated_sources` point into, such as the input
+/// typed at the REPL. The diagnostics about what the user writes are scoped to these files.
 struct UserSourceFiles(Set<PathBuf>);
 
 impl UserSourceFiles {

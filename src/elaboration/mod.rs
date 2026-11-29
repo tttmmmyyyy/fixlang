@@ -204,10 +204,13 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     Ok(content)
 }
 
-/// The program of the module each file `config.source_files` names declares: the one
-/// `config.parsed_source_files` holds for the file, or else the one parsed from the file. Answers
-/// with the files that parse, in that order, each with its program, and the errors of the ones
-/// that do not, or with the error that a file the projects list is missing.
+/// The program of each file `config.source_files` names: the one `config.parsed_source_files`
+/// holds for the file, or else the one parsed from the file.
+///
+/// # Returns
+/// The files that parse, in the order `config.source_files` names them, each with its program,
+/// together with the errors of the files that fail to parse. A file the projects list that is
+/// missing is the error of the whole call.
 pub fn parse_source_files(
     config: &Configuration,
 ) -> Result<(Vec<(PathBuf, Program)>, Errors), Errors> {

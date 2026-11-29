@@ -122,7 +122,8 @@ pub fn run_command(config: &Configuration) {
 /// The sentence reporting that a program ended with `status`, a status other than success.
 ///
 /// # Examples
-/// `The program ended with exit status: 3.`, or `The program ended with signal: 11 (SIGSEGV).`
+/// The exit status 3 gives `The program ended with exit status: 3.`, and the signal 11 gives
+/// `The program ended with signal: 11 (SIGSEGV).`
 pub fn program_end_report(status: ExitStatus) -> String {
     format!("The program ended with {}.", status)
 }

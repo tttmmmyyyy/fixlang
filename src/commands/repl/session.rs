@@ -90,12 +90,13 @@ enum Statement {
     Definition(Definition),
 }
 
-/// An import statement or a definition that a reload removed from the session, with the errors it
-/// compiles with against the project read again.
+/// An import statement or a definition that a reload removed from the session.
 pub enum Removed {
-    /// An import statement, without the `;` that ends it.
+    /// The import statement `text`, without the `;` that ends it, and the errors it compiles with
+    /// against the project read again.
     Import { text: String, errors: Errors },
-    /// A definition of the name `name`.
+    /// The definition of the name `name`, and the errors it compiles with against the project read
+    /// again.
     Definition { name: Name, errors: Errors },
 }
 
@@ -532,7 +533,10 @@ impl Session {
         )
     }
 
-    /// A new module assembled around `typed` by `assemble`, which sees what a new input sees.
+    /// A new module, under a name no module of the session has, assembled around `typed` with
+    /// `head` before it and `tail` after it. It sees the import statements the session holds and
+    /// the newest definition of each name. `entry` names the entry the module defines, if it
+    /// defines one.
     fn assemble(
         &mut self,
         typed: &str,
