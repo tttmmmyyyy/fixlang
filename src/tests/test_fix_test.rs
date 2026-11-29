@@ -347,6 +347,41 @@ TEST[passes];
     );
 }
 
+/// The program of the tests, started without the environment variable that chooses the test,
+/// reports that the variable is not set and exits with a failure status: a test starts the program
+/// it runs in again, after the variable has been removed.
+#[test]
+fn test_program_of_the_tests_reports_a_missing_test_index() {
+    let lib = r#"module Lib;
+
+runs_its_program_again : IO ();
+runs_its_program_again = (
+    let program = (*get_arg(0)).as_some;
+    let command = "'" + program + "' > again.txt 2>&1";
+    let status = *command.borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
+    assert(|_|"the program fails without the variable", status != 0.to_CInt)
+);
+TEST[runs_its_program_again];
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &[]);
+    let again = fs::read_to_string(dir.path().join("again.txt")).unwrap_or_default();
+    assert!(
+        output.status.success()
+            && again.contains(&format!(
+                "the one the environment variable `{}` chooses, and the variable is not set.",
+                TEST_INDEX_ENV_VAR
+            )),
+        "the program run again reports the missing variable\nagain.txt:\n{}\n{}",
+        again,
+        streams(&output)
+    );
+}
+
 /// A library that calls the C functions `getenv` and `unsetenv` at signatures of its own has its
 /// tests run: the program the tests are built into reads and removes the variable naming which test
 /// to run without declaring `getenv` or `unsetenv` itself.

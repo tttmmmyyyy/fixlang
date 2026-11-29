@@ -200,7 +200,9 @@ impl TestBuild {
 
 /// The source of the module `DocTest.Dispatcher`, whose `main` runs the value of `values` whose
 /// index the environment variable `TEST_INDEX_ENV_VAR` gives. It removes the variable before it
-/// runs the value, so that the test sees the environment it sees in a build of its own.
+/// runs the value, so that the test sees the environment it sees in a build of its own. Where the
+/// variable is not set, as when someone starts the program by hand, it reports that and exits with
+/// status 1.
 ///
 /// Each value is read inside a function, so that a run reads only the value it runs: a global value
 /// is evaluated when it is first read, and the evaluation of a value of type `IO ()` can panic
@@ -216,6 +218,9 @@ fn dispatcher_source(values: &[FullName]) -> String {
 
 {main} : IO () = (
     let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr fixruntime_getenv(Ptr), name]);
+    if value == nullptr {{
+        exit_with_msg(1, "This program runs one of the tests `fix test` builds into it, the one the environment variable `{var}` chooses, and the variable is not set.\nHINT: Run the tests with `fix test`. `fix test --filter <name> --exact -o <path>` keeps an executable that runs one test by itself.")
+    }};
     let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
     let res = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
     assert_eq(|_|"the environment variable {var} is removed", res, 0.to_CInt);;
