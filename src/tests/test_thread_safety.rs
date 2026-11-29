@@ -97,10 +97,12 @@ fn run_racing_harness(project_dir: &Path, opt_level: &str, program_args: &[&str]
         .expect("Failed to execute fix run")
 }
 
-/// How many data races ThreadSanitizer reported in `output`.
-fn races_reported(output: &Output) -> usize {
+/// How many reports ThreadSanitizer wrote to `output`, of any kind. A race on a reference count is
+/// reported as a data race, or as a use after free when one of the two accesses is the `free` of
+/// the object, and a racing run halted at its first report may have written only the latter.
+fn thread_sanitizer_reports(output: &Output) -> usize {
     String::from_utf8_lossy(&output.stderr)
-        .matches("WARNING: ThreadSanitizer: data race")
+        .matches("WARNING: ThreadSanitizer: ")
         .count()
 }
 
@@ -127,7 +129,7 @@ fn assert_shared_reference_counting_is_race_free(project: &str, opt_level: &str)
     // `Std::FFI::pack_for_thread`, so the counts are updated atomically and nothing races.
     let marked = run_harness(&project_dir, opt_level, "thread", &[MARK_ARGUMENT]);
     assert_eq!(
-        races_reported(&marked),
+        thread_sanitizer_reports(&marked),
         0,
         "counting a value handed over through `Std::FFI::pack_for_thread` should race nowhere at \
          -O {}.\
@@ -148,7 +150,7 @@ fn assert_shared_reference_counting_is_race_free(project: &str, opt_level: &str)
     // it in single-threaded mode. A race reported here is what gives the run above its weight.
     let unmarked = run_racing_harness(&project_dir, opt_level, &[]);
     assert!(
-        races_reported(&unmarked) > 0,
+        thread_sanitizer_reports(&unmarked) > 0,
         "sharing a value that was never handed over through `Std::FFI::pack_for_thread` should be \
          reported at -O {}, and nothing was.\nstdout: {}\nstderr: {}",
         opt_level,
@@ -247,7 +249,7 @@ fn test_instrumentation_is_not_taken_from_an_uninstrumented_build() {
         String::from_utf8_lossy(&plain.stderr),
     );
     assert_eq!(
-        races_reported(&plain),
+        thread_sanitizer_reports(&plain),
         0,
         "a program built without the instrumentation reports nothing, whatever it does.\nstderr: {}",
         String::from_utf8_lossy(&plain.stderr)
@@ -255,7 +257,7 @@ fn test_instrumentation_is_not_taken_from_an_uninstrumented_build() {
 
     let checked = run_racing_harness(&project_dir, "none", &[]);
     assert!(
-        races_reported(&checked) > 0,
+        thread_sanitizer_reports(&checked) > 0,
         "a build that asks for the instrumentation after one built without it should carry the \
          instrumentation, and this one reported nothing.\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&checked.stdout),
@@ -270,7 +272,7 @@ fn assert_first_read_from_threads_is_safe(opt_level: &str, sanitizer: &str) {
     let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
     let output = run_harness(&project_dir, opt_level, sanitizer, &[]);
     assert_eq!(
-        races_reported(&output),
+        thread_sanitizer_reports(&output),
         0,
         "reading a global value from threads during and after its initialization should race \
          nowhere at -O {}.\nstderr: {}",
