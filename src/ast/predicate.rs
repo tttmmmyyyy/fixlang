@@ -32,7 +32,7 @@ impl PartialEq for Predicate {
     /// Compares `trait_id` and `ty`. The spans and `required_by` take no part, so two copies of one
     /// constraint, written or required at different places, compare equal.
     fn eq(&self, other: &Self) -> bool {
-        self.trait_id == other.trait_id && self.ty == other.ty
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -41,12 +41,32 @@ impl Eq for Predicate {}
 impl Hash for Predicate {
     /// Hashes the trait and the type, agreeing with the equality of `PartialEq`.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.trait_id.hash(state);
-        self.ty.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl Predicate {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `Predicate` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `Predicate` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `Predicate` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> (&TraitId, &Arc<TypeNode>) {
+        let Predicate {
+            trait_id,
+            ty,
+            src: _,
+            trait_src: _,
+            required_by: _,
+        } = self;
+        (trait_id, ty)
+    }
+
     /// Appends to `buf` the type variables standing in the constrained type, in order of
     /// appearance.
     pub fn free_vars_to_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
@@ -171,5 +191,59 @@ impl Predicate {
             return node;
         }
         Some(EndNode::Trait(self.trait_id.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Predicate;
+    use crate::ast::name::FullName;
+    use crate::ast::traits::TraitId;
+    use crate::fixstd::builtin::{make_bool_ty, make_i64_ty};
+    use crate::misc::Set;
+    use crate::parse::sourcefile::{SourceFile, Span};
+    use std::path::PathBuf;
+
+    /// Two copies of one constraint written at different places are one constraint, and a set of
+    /// constraints holds them as one.
+    #[test]
+    fn test_a_constraint_written_at_two_places_is_one_constraint() {
+        let source = SourceFile::from_file_path_and_content(
+            PathBuf::from("written_here.fix"),
+            "f : [I64 : Eq, I64 : Eq] I64;\n".to_string(),
+        );
+        let span = |start: usize, end: usize| {
+            Some(Span {
+                input: source.clone(),
+                start,
+                end,
+            })
+        };
+        let eq = TraitId::from_fullname(FullName::from_strs(&["Std"], "Eq"));
+        let mut first = Predicate::make(eq.clone(), make_i64_ty());
+        first.src = span(5, 13);
+        first.trait_src = span(11, 13);
+        let mut second = Predicate::make(eq.clone(), make_i64_ty());
+        second.src = span(15, 23);
+        second.trait_src = span(21, 23);
+        let other_trait = Predicate::make(
+            TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
+            make_i64_ty(),
+        );
+        let other_type = Predicate::make(eq, make_bool_ty());
+
+        assert!(
+            first == second,
+            "`I64 : Eq` written twice is one constraint"
+        );
+        assert!(
+            first != other_trait,
+            "`I64 : Eq` and `I64 : ToString` are two"
+        );
+        assert!(first != other_type, "`I64 : Eq` and `Bool : Eq` are two");
+        let set: Set<Predicate> = [first, second, other_trait, other_type]
+            .into_iter()
+            .collect();
+        assert_eq!(set.len(), 3);
     }
 }

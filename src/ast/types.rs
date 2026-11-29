@@ -51,11 +51,10 @@ impl PartialEq for TyVar {
     /// Compares the name alone, which is what decides which variable this is; see the note on
     /// `Hash`.
     ///
-    /// Every place the compiler compares two type variables by hand reads the name alone, and the
-    /// kind a variable carries is set later than the variable itself, so reading it here answers a
-    /// question about kinds with whichever value happened to be stored.
+    /// The kind a variable carries is set later than the variable itself, so reading it here would
+    /// answer a question about kinds with whichever value happened to be stored.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -65,11 +64,25 @@ impl Hash for TyVar {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`: the name is what decides
     /// which variable this is, and the kind is an attribute the variable carries.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl TyVar {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TyVar` stops the build here. Before
+    /// naming the new field in the pattern, read where values of `TyVar` are compared and hashed —
+    /// the `==` comparisons, and the sets and maps keyed by `TyVar` — and judge from those uses
+    /// whether two values differing only in the new field have to count as different. A field that
+    /// records where a value was written, or that keeps a result to save computing it again, stays
+    /// out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Name {
+        let TyVar { name, kind: _ } = self;
+        name
+    }
+
     /// A copy of this type variable carrying `kind`, leaving this one as it is.
     pub fn set_kind(&self, kind: Arc<Kind>) -> Arc<TyVar> {
         let mut ret = self.clone();
@@ -99,7 +112,7 @@ impl PartialEq for AssocType {
     /// Compares the name alone, which is what decides which associated type this is; where the
     /// name was written stays out of the comparison.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -108,11 +121,26 @@ impl Eq for AssocType {}
 impl Hash for AssocType {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl AssocType {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `AssocType` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `AssocType` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `AssocType` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> &FullName {
+        let AssocType { name, src: _ } = self;
+        name
+    }
+
     /// Gives this associated type's name its full name, read in the context `ctx` carries.
     ///
     /// # Arguments
@@ -502,13 +530,33 @@ impl PartialEq for TypeNode {
     /// Compares the type expressions; the source information a node carries stays out of the
     /// comparison.
     fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty
+        self.eq_key() == other.eq_key()
     }
 }
 
 impl Eq for TypeNode {}
 
 impl TypeNode {
+    /// The fields that equality and hashing read. `PartialEq` compares this, as `type_node_eq` does
+    /// for the nodes inside a type, and `type_hash` hashes it, so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TypeNode` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `TypeNode` are compared and
+    /// hashed — the `==` comparisons, and the sets and maps keyed by `TypeNode` — and judge from
+    /// those uses whether two values differing only in the new field have to count as different. A
+    /// field that records where a value was written, or that keeps a result to save computing it
+    /// again, stays out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Type {
+        let TypeNode {
+            ty,
+            info: _,
+            hash_cache: _,
+            ground_cache: _,
+            depth_cache: _,
+        } = self;
+        ty
+    }
+
     /// The hash of the type expression, which is what `PartialEq` compares; the source information
     /// the node carries stays out of both. The answer is kept on the node (`hash_cache`), so hashing
     /// a type that shares a subterm many times costs one visit per node rather than one per
@@ -516,7 +564,7 @@ impl TypeNode {
     pub fn type_hash(&self) -> u64 {
         *self.hash_cache.get_or_init(|| {
             let mut hasher = DefaultHasher::new();
-            self.ty.hash(&mut hasher);
+            self.eq_key().hash(&mut hasher);
             hasher.finish()
         })
     }
@@ -1857,7 +1905,7 @@ pub enum Type {
 /// Whether two nodes hold the same type expression. Two occurrences of one node are the same type
 /// without looking inside, which is what keeps comparing a type that shares a subterm cheap.
 fn type_node_eq(lhs: &Arc<TypeNode>, rhs: &Arc<TypeNode>) -> bool {
-    Arc::ptr_eq(lhs, rhs) || lhs.ty == rhs.ty
+    Arc::ptr_eq(lhs, rhs) || lhs.eq_key() == rhs.eq_key()
 }
 
 impl PartialEq for Type {
@@ -1879,7 +1927,8 @@ impl PartialEq for Type {
                         .zip(rhs_args.iter())
                         .all(|(lhs, rhs)| type_node_eq(lhs, rhs))
             }
-            _ => false,
+            // The arm names every variant, so that a variant added to `Type` stops the build here.
+            (Type::TyVar(_) | Type::TyCon(_) | Type::TyApp(..) | Type::AssocTy(..), _) => false,
         }
     }
 }
@@ -2285,7 +2334,7 @@ impl TypeNode {
     pub fn free_vars_to_vec(self: &Arc<TypeNode>, buf: &mut Vec<Arc<TyVar>>) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|tv0| tv0.name == tv.name) {
+                if buf.contains(tv) {
                     return;
                 }
                 buf.push(tv.clone())
@@ -2311,7 +2360,7 @@ impl TypeNode {
     ) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|(tv0, _)| tv0.name == tv.name) {
+                if buf.iter().any(|(tv0, _)| tv0 == tv) {
                     return;
                 }
                 buf.push((tv.clone(), self.get_source().clone()))
@@ -2639,7 +2688,7 @@ impl Scheme {
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
-            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv.name == gen_var.name) else {
+            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv == gen_var) else {
                 // A generalized variable can be absent from the body:
                 // `gen_vars` is determined when the scheme is generalized, and
                 // expanding a type alias that drops a parameter (`type Ignore
@@ -3089,10 +3138,12 @@ pub struct OpaqueTyConResolution {
 #[cfg(test)]
 mod tests {
     use super::{
-        kind_arrow, kind_star, make_tyvar, type_func, type_tyapp, type_tyvar_star, TypeNode,
+        kind_arrow, kind_star, make_tyvar, type_func, type_tyapp, type_tyvar_star, AssocType,
+        TypeNode,
     };
+    use crate::ast::name::FullName;
     use crate::constants::TYPE_WILDCARD_VAR_PREFIX;
-    use crate::fixstd::builtin::{make_array_ty, make_i64_ty, make_tuple_ty};
+    use crate::fixstd::builtin::{make_array_ty, make_bool_ty, make_i64_ty, make_tuple_ty};
     use crate::misc::Set;
     use crate::parse::sourcefile::{SourceFile, Span};
     use std::path::PathBuf;
@@ -3210,5 +3261,54 @@ mod tests {
             two_wildcards.to_string_normalize(),
             one_wildcard_twice.to_string_normalize()
         );
+    }
+
+    /// Where a type was written stays out of which type it is: `Array I64` with its element
+    /// written at two places is one type, and a set of types holds it once.
+    #[test]
+    fn test_a_type_written_at_two_places_is_one_type() {
+        let here = array_of_i64_written_at(0);
+        let further_down = array_of_i64_written_at(7);
+        let array_of_bool = type_tyapp(make_array_ty(), make_bool_ty());
+
+        assert!(
+            here == further_down,
+            "`Array I64` written twice is one type"
+        );
+        assert!(
+            here != array_of_bool,
+            "`Array I64` and `Array Bool` are two types"
+        );
+        let set: Set<_> = [here, further_down, array_of_bool].into_iter().collect();
+        assert_eq!(set.len(), 2);
+    }
+
+    /// Where an associated type's name was written stays out of which associated type it is.
+    #[test]
+    fn test_an_associated_type_written_at_two_places_is_one() {
+        let item = FullName::from_strs(&["Std", "Iterator"], "Item");
+        let here = AssocType {
+            name: item.clone(),
+            src: span_at(0),
+        };
+        let further_down = AssocType {
+            name: item,
+            src: span_at(7),
+        };
+        let other = AssocType {
+            name: FullName::from_strs(&["Std", "Functor"], "Item"),
+            src: span_at(0),
+        };
+
+        assert!(
+            here == further_down,
+            "`Item` written twice is one associated type"
+        );
+        assert!(
+            here != other,
+            "`Item` of two traits are two associated types"
+        );
+        let set: Set<_> = [here, further_down, other].into_iter().collect();
+        assert_eq!(set.len(), 2);
     }
 }

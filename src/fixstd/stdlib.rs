@@ -62,7 +62,7 @@ pub const FIX_NAME: &str = "fix";
 /// instantiated at, so the separator is what tells `fix#<digest>` apart from a name that only
 /// begins with `fix`.
 pub fn is_std_fix(name: &FullName) -> bool {
-    if name.namespace.names != [STD_NAME] {
+    if !name.namespace.is(&[STD_NAME]) {
         return false;
     }
     match name.name.strip_prefix(FIX_NAME) {
