@@ -45,8 +45,10 @@ pub struct TestOptions {
     /// The kinds of test that run.
     pub selection: TestSelection,
     /// The texts the `--filter` options give. Where there is one, a test runs when its name
-    /// contains one of them.
+    /// contains one of them, or is one of them where `exact` holds.
     pub filters: Vec<String>,
+    /// Whether a filter selects the test of its name alone, as `--exact` asks.
+    pub exact: bool,
     /// How many tests run at once.
     pub threads: usize,
 }
@@ -58,7 +60,10 @@ impl TestOptions {
             || self
                 .filters
                 .iter()
-                .any(|filter| test.name.contains(filter.as_str()))
+                .any(|filter| match self.exact {
+                    true => test.name == *filter,
+                    false => test.name.contains(filter.as_str()),
+                })
     }
 }
 
@@ -304,12 +309,20 @@ fn no_test_error(options: &TestOptions) -> Errors {
         .map(|filter| format!("`{}`", filter))
         .collect::<Vec<_>>()
         .join(", ");
-    Errors::from_msg(format!(
-        "No test to run has a name containing {}.\n\
-         HINT: `--filter` matches a part of the name a test is reported under, such as \
-         `Lib::parse_empty` or `lib.fix:12`.",
-        filters
-    ))
+    Errors::from_msg(match options.exact {
+        true => format!(
+            "No test to run is named {}.\n\
+             HINT: With `--exact`, `--filter` matches the whole name a test is reported under, \
+             such as `Lib::parse_empty` or `lib.fix:12`.",
+            filters
+        ),
+        false => format!(
+            "No test to run has a name containing {}.\n\
+             HINT: `--filter` matches a part of the name a test is reported under, such as \
+             `Lib::parse_empty` or `lib.fix:12`.",
+            filters
+        ),
+    })
 }
 
 /// Tests `tests` under `config` and beside the sources `config` names, and hands `report` the index
@@ -559,7 +572,7 @@ fn test_keeping_executable(
     let [test] = tests else {
         return Err(Errors::from_msg(format!(
             "`-o` keeps the executable of one test, and {} tests are selected.\n\
-             HINT: Select one of them with `--filter`, as in `fix test --filter {} -o {}`.",
+             HINT: Select one of them by its name, as in `fix test --filter {} --exact -o {}`.",
             tests.len(),
             tests[0].name,
             out_path.display()

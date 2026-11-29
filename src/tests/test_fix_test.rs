@@ -105,6 +105,41 @@ fn test_filter_selects_the_tests_by_their_names() {
     );
 }
 
+/// With `--exact`, `--filter` selects the test whose name is the text, leaving out a test whose name
+/// contains it, and it is an error where no test has the name.
+#[test]
+fn test_exact_filter_selects_the_test_of_the_name() {
+    let lib = r#"module Lib;
+
+parse : IO ();
+parse = pure();
+TEST[parse];
+
+parse_empty : IO ();
+parse_empty = undefined("a test whose name contains the text runs");
+TEST[parse_empty];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--filter", "Lib::parse", "--exact"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stderr.contains("test Lib::parse ... ok")
+            && !stderr.contains("parse_empty"),
+        "the test of the name runs alone\n{}",
+        streams(&output)
+    );
+
+    let output = fix_test(&dir, &["--filter", "parse", "--exact"]);
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("No test to run is named `parse`."),
+        "a filter naming no test is an error\n{}",
+        streams(&output)
+    );
+}
+
 /// `--doc` leaves the declared tests out and `--no-doc` leaves the Fix examples out, and the counts
 /// of the summary cover the kinds that run.
 #[test]
@@ -316,7 +351,7 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     assert!(
         !output.status.success()
             && stderr.contains("`-o` keeps the executable of one test, and 3 tests are selected.")
-            && stderr.contains("HINT: Select one of them with `--filter`")
+            && stderr.contains("HINT: Select one of them by its name, as in `fix test --filter Lib::double_is_even --exact -o")
             && !stderr.contains(" ... "),
         "`-o` with several tests is an error, and no test runs\n{}",
         streams(&output)

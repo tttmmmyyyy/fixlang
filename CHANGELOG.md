@@ -10,7 +10,7 @@
 
 #### Tool
 
-- #1078: `fix test --filter <text>` runs the tests whose names contain `<text>`, and `fix test --test-threads <n>` runs `<n>` tests at once, where the default is the number of CPUs.
+- #1078: `fix test --filter <text>` runs the tests whose names contain `<text>`, or with `--exact` the test named `<text>`, and `fix test --test-threads <n>` runs `<n>` tests at once, where the default is the number of CPUs.
 
 ### Changed
 

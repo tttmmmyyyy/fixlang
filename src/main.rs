@@ -442,6 +442,13 @@ fn run_cli() {
             .help("Run the tests whose names contain TEXT. Given more than once, run the tests whose names contain any of the texts."),
     )
     .arg(
+        Arg::new("exact")
+            .long("exact")
+            .takes_value(false)
+            .requires("filter")
+            .help("Have `--filter TEXT` run the tests whose names are TEXT, instead of those whose names contain TEXT."),
+    )
+    .arg(
         Arg::new("test-threads")
             .long("test-threads")
             .takes_value(true)
@@ -968,6 +975,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             let options = TestOptions {
                 selection,
                 filters,
+                exact: args.contains_id("exact"),
                 threads,
             };
             test::test_command(create_config(SubCommand::Test, args), options);
