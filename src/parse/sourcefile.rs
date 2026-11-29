@@ -87,7 +87,7 @@ impl PartialEq for SourceFile {
     /// Two source files are equal when their paths are equal. The content and the hash are what
     /// the path names, so they follow from it.
     fn eq(&self, other: &Self) -> bool {
-        self.file_path == other.file_path
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -104,18 +104,37 @@ impl PartialOrd for SourceFile {
 impl Ord for SourceFile {
     /// Orders source files by their paths.
     fn cmp(&self, other: &Self) -> Ordering {
-        self.file_path.cmp(&other.file_path)
+        self.eq_key().cmp(other.eq_key())
     }
 }
 
 impl Hash for SourceFile {
     /// Hashes a source file by its path, which is what names it.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.file_path.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl SourceFile {
+    /// The fields that equality, the order and hashing read: the path. `PartialEq` compares this,
+    /// `Ord` orders by it and `Hash` hashes it, so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `SourceFile` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `SourceFile` are compared,
+    /// ordered and hashed, and judge from those uses whether two values differing only in the new
+    /// field have to count as different. A field that records where a value was written, or that
+    /// keeps a result to save computing it again, stays out; a field that tells two different
+    /// values apart is returned here.
+    fn eq_key(&self) -> &PathBuf {
+        let SourceFile {
+            file_path,
+            string: _,
+            hash: _,
+            origin: _,
+        } = self;
+        file_path
+    }
+
     /// Runs `deserialize`, handing every `SourceFile` it deserializes out of `shared`, the source
     /// files by path. A path `shared` lacks gets a `SourceFile` added to it.
     ///

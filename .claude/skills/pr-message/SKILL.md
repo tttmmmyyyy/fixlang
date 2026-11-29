@@ -156,10 +156,10 @@ Carry through the trace only the state the wrong step depends on.
 
 ## The correctness argument
 
-A change that adds a mechanism whose correctness the code does not make obvious — an analysis, a transformation, an optimization, an invariant other code relies on — carries in its body the argument that the mechanism is correct: the premises it rests on, the invariant it keeps, and the steps from those to the property the change needs. The `code-review` skill's design-fit aspect judges whether such an argument can be written and whether it is clean; the body is where the argument the change ended with is written down.
+A change that adds a mechanism whose correctness the code does not make obvious — an analysis, a transformation, an optimization, an invariant other code relies on — carries in its body the argument that the mechanism is correct: the premises it rests on, the invariant it keeps, and the steps from those to the property the change needs. The `code-review` skill's design-fit aspect judges whether such an argument can be written and whether it is clean; the review writes the argument the change ended with into the change's dev doc under `dev-docs/`, and the body carries the same argument, with a link to that doc pinned to the commit.
 
 - **State the premises first, and say how each is kept**: an assertion, a validator, a type, or the contract of another pass named by its function. A reader checks a premise once and the steps after it many times.
-- **Write the argument the final code has**, not the one the change started from. A later commit that moved a check or dropped a condition changes the argument, and the body is revised with it.
+- **Write the argument the final code has**, not the one the change started from. A later commit that moved a check or dropped a condition changes the argument, and the body and the dev doc are revised with it.
 - **Keep it in the shape that made it clean**: one invariant, a short chain of steps, each step citing the one fact it uses.
 
 ## No Claude session link

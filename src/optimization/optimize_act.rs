@@ -18,8 +18,6 @@ Therefore, to achieve maximum effect, it must be applied before global symbol in
 
 */
 
-use std::{collections::HashMap, mem::replace, sync::Arc};
-
 use crate::{
     ast::{
         expr::expr_var_typed,
@@ -34,9 +32,13 @@ use crate::{
     elaboration::typecheck::TypeCheckContext,
     error::Errors,
     fixstd::builtin::make_tuple_name_abs,
-    misc::info_msg,
+    misc::{info_msg, Map},
 };
+use std::{mem::replace, sync::Arc};
 
+/// Replaces the body of each instantiated act-family function whose functor is `Std::Identity`,
+/// `Std::Const C` or `Std::Tuple2 X` with a call to the specialized implementation. An error here
+/// panics in development mode and is otherwise reported as information.
 pub fn run(prg: &mut Program, config: &Configuration) {
     match run_internal(prg, config) {
         Ok(_) => {}
@@ -54,9 +56,10 @@ pub fn run(prg: &mut Program, config: &Configuration) {
     }
 }
 
+/// The work of `run`, returning the errors it meets.
 fn run_internal(prg: &mut Program, config: &Configuration) -> Result<(), Errors> {
     let tc = prg.create_typechecker(config);
-    let mut sims = replace(&mut prg.symbols, HashMap::default());
+    let mut sims = replace(&mut prg.symbols, Map::default());
     for (_name, sym) in &mut sims {
         run_on_symbol(sym, prg, &tc)?;
     }
@@ -64,6 +67,8 @@ fn run_internal(prg: &mut Program, config: &Configuration) -> Result<(), Errors>
     Ok(())
 }
 
+/// Replaces the body of `sym` when it is an instance of `Std::Array::act` or of a struct field's
+/// `act_{field}` at one of the functors this optimization knows.
 fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> Result<(), Errors> {
     if is_builtin_array_act(&sym.generic_name) {
         return run_on_array_act(sym, prg, tc);
@@ -73,6 +78,8 @@ fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> 
     Ok(())
 }
 
+/// Replaces the body of `sym`, an instance of `Std::Array::act`, with the specialized
+/// implementation for its functor, when there is one.
 fn run_on_array_act(
     sym: &mut Symbol,
     prg: &mut Program,
@@ -111,10 +118,13 @@ fn run_on_array_act(
     Ok(())
 }
 
+/// Whether `generic_name` names `Std::Array::act`.
 fn is_builtin_array_act(generic_name: &FullName) -> bool {
     generic_name.is(&[STD_NAME, ARRAY_NAME], BUILTIN_ACT_NAME)
 }
 
+/// Replaces the body of `sym`, an instance of `act_{field}` of the struct `str`, with the
+/// specialized implementation for its functor, when there is one.
 fn run_on_struct_field_act(
     str: &TyCon,
     field: &Name,
@@ -126,17 +136,17 @@ fn run_on_struct_field_act(
     let act_ty = sym.ty.clone(); // (T -> f T) -> U -> f U
 
     let str_namespace = str.name.to_namespace();
-    let opt_func_name = if is_functor_identity(&act_ty.clone()) {
+    let opt_func_name = if is_functor_identity(&act_ty) {
         Some(FullName::new(
             &str_namespace,
             &format!("_{}{}_identity", STRUCT_ACT_SYMBOL, field),
         ))
-    } else if is_functor_const(&act_ty.clone()) {
+    } else if is_functor_const(&act_ty) {
         Some(FullName::new(
             &str_namespace,
             &format!("_{}{}_const", STRUCT_ACT_SYMBOL, field),
         ))
-    } else if is_functor_tuple2(&act_ty.clone()) {
+    } else if is_functor_tuple2(&act_ty) {
         Some(FullName::new(
             &str_namespace,
             &format!("_{}{}_tuple2", STRUCT_ACT_SYMBOL, field),
@@ -155,7 +165,7 @@ fn run_on_struct_field_act(
     Ok(())
 }
 
-// Destructure the act type `(T -> f T) -> U -> f U` into `(T, U, f T, f U)`.
+/// Destructures the act type `(T -> f T) -> U -> f U` into `(T, U, f T, f U)`.
 fn destructure_act_ty(
     lens_ty: &Arc<TypeNode>,
 ) -> (Arc<TypeNode>, Arc<TypeNode>, Arc<TypeNode>, Arc<TypeNode>) {
@@ -169,91 +179,58 @@ fn destructure_act_ty(
     (t_ty, u_ty, ft_ty, fu_ty)
 }
 
-// Taking type `(T -> f T) -> U -> f U`, check if `f` is `Std::Identity`.
+/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Identity`.
 fn is_functor_identity(lens_ty: &Arc<TypeNode>) -> bool {
-    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(&lens_ty);
+    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(lens_ty);
 
     let id_ty = type_tycon(&tycon(FullName::from_strs(&[STD_NAME], IDENTITY_NAME)));
-    let id_t_ty = type_tyapp(id_ty.clone(), t_ty);
-    let id_u_ty = type_tyapp(id_ty, u_ty);
-
-    ft_ty.to_string() == id_t_ty.to_string() && fu_ty.to_string() == id_u_ty.to_string()
+    ft_ty == type_tyapp(id_ty.clone(), t_ty) && fu_ty == type_tyapp(id_ty, u_ty)
 }
 
-// Taking type `(T -> f T) -> U -> f U`, check if `f` is `Std::Const C` for some `C`.
+/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Const C` for some
+/// type `C`.
 fn is_functor_const(lens_ty: &Arc<TypeNode>) -> bool {
-    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(&lens_ty);
-
     let const_ty = type_tycon(&tycon(FullName::from_strs(&[STD_NAME], CONST_NAME)));
-
-    // Try to extract C from ft_ty (which should be Const C T)
-    // ft_ty has the form: (Const C) T = TyApp(TyApp(Const, C), T)
-    let TyApp(ft_const_c, t) = &ft_ty.ty else {
-        return false;
-    };
-    if t.to_string() != t_ty.to_string() {
-        return false;
-    }
-    let TyApp(ft_const_base, ft_c) = &ft_const_c.ty else {
-        return false;
-    };
-    if ft_const_base.to_string() != const_ty.to_string() {
-        return false;
-    }
-
-    // Try to extract C from fu_ty (which should be Const C U)
-    let TyApp(fu_const_c, u) = &fu_ty.ty else {
-        return false;
-    };
-    if u.to_string() != u_ty.to_string() {
-        return false;
-    }
-    let TyApp(fu_const_base, fu_c) = &fu_const_c.ty else {
-        return false;
-    };
-    if fu_const_base.to_string() != const_ty.to_string() {
-        return false;
-    }
-
-    // Check if both have the same C
-    ft_c.to_string() == fu_c.to_string()
+    is_functor_applied_once(lens_ty, &const_ty)
 }
 
-// Taking type `(T -> f T) -> U -> f U`, check if `f` is `Std::Tuple2 X` for some `X`.
+/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Tuple2 X` for some
+/// type `X`.
 fn is_functor_tuple2(lens_ty: &Arc<TypeNode>) -> bool {
-    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(&lens_ty);
-
     let tuple2_ty = type_tycon(&tycon(make_tuple_name_abs(2)));
+    is_functor_applied_once(lens_ty, &tuple2_ty)
+}
 
-    // Try to extract X from ft_ty (which should be Tuple2 X T)
-    // ft_ty has the form: (Tuple2 X) T = TyApp(TyApp(Tuple2, X), T)
-    let TyApp(ft_tuple2_x, t) = &ft_ty.ty else {
-        return false;
-    };
-    if t.to_string() != t_ty.to_string() {
-        return false;
+/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `g C` for some type `C`.
+/// `f T` and `f U` have to carry the same `C`.
+///
+/// # Arguments
+/// * `g` — a type constructor that takes two arguments, such as `Std::Const`.
+fn is_functor_applied_once(lens_ty: &Arc<TypeNode>, g: &Arc<TypeNode>) -> bool {
+    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(lens_ty);
+    match (
+        functor_fixed_argument(&ft_ty, &t_ty, g),
+        functor_fixed_argument(&fu_ty, &u_ty, g),
+    ) {
+        (Some(ft_c), Some(fu_c)) => ft_c == fu_c,
+        _ => false,
     }
-    let TyApp(ft_tuple2_base, ft_x) = &ft_tuple2_x.ty else {
-        return false;
-    };
-    if ft_tuple2_base.to_string() != tuple2_ty.to_string() {
-        return false;
-    }
+}
 
-    // Try to extract X from fu_ty (which should be Tuple2 X U)
-    let TyApp(fu_tuple2_x, u) = &fu_ty.ty else {
-        return false;
+/// The type `C` if `ty` is `g C arg_ty`.
+///
+/// # Examples
+/// With `g` = `Std::Const`, `ty` = `Const I64 Bool` and `arg_ty` = `Bool`, returns `I64`.
+fn functor_fixed_argument<'t>(
+    ty: &'t Arc<TypeNode>,
+    arg_ty: &Arc<TypeNode>,
+    g: &Arc<TypeNode>,
+) -> Option<&'t Arc<TypeNode>> {
+    let TyApp(g_c, arg) = &ty.ty else {
+        return None;
     };
-    if u.to_string() != u_ty.to_string() {
-        return false;
-    }
-    let TyApp(fu_tuple2_base, fu_x) = &fu_tuple2_x.ty else {
-        return false;
+    let TyApp(g_base, c) = &g_c.ty else {
+        return None;
     };
-    if fu_tuple2_base.to_string() != tuple2_ty.to_string() {
-        return false;
-    }
-
-    // Check if both have the same X
-    ft_x.to_string() == fu_x.to_string()
+    (arg == arg_ty && g_base == g).then_some(c)
 }
