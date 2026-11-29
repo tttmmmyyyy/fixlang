@@ -903,7 +903,8 @@ impl Configuration {
             .flat_map(|sources| &sources.files)
     }
 
-    /// Checks that every source file the projects list exists on disk. Each error points at the
+    /// Checks that every source file the projects list exists on disk, or has its program held in
+    /// `parsed_source_files`. Each error points at the
     /// entry of the project file listing the file, so an editor attaches the problem to the
     /// project file, which is where its cause is.
     pub fn check_listed_source_files_exist(&self) -> Result<(), Errors> {

@@ -3474,7 +3474,7 @@ struct UserSourceFiles(Set<PathBuf>);
 
 impl UserSourceFiles {
     /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
-    /// exists) is dropped: no span can lie in it.
+    /// exists) is dropped, so a span in a file removed after it was parsed is outside them.
     fn of(config: &Configuration) -> Self {
         let generated = config
             .generated_sources
