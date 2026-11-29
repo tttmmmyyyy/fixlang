@@ -1,4 +1,4 @@
-Returns a pointer to the function of type `void (*)(void*)` which releases a boxed value of type `a`.
+Returns a pointer to a function of type `void (*)(void*)`. The function releases a boxed value of type `a`.
 This function is used to release a pointer obtained by `boxed_to_retained_ptr`.
 
 This function takes a value of type `Lazy a`, which only names the type `a`.
@@ -19,4 +19,4 @@ main = (
 
 # Parameters
 
-* `lazy_value` - The lazy boxed value to indicate the type of the boxed value to be released.
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the boxed value to release.

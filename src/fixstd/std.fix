@@ -1034,7 +1034,7 @@ namespace FFI {
     // This function is used to share ownership of Fix's boxed values with foreign languages.
     // 
     // To get back the boxed value from the retained pointer, use `boxed_from_retained_ptr`.
-    // To release / retain the value in a foreign language, call the function pointer obtained by `get_funptr_release` or `get_funptr_retain` on the pointer.
+    // To release or retain the value in a foreign language, call the function pointer that `get_funptr_release` or `get_funptr_retain` returns.
     // 
     // Note that the returned pointer points to the control block allocated by Fix, and does not necessary points to the data of the boxed value.
     // If you want to get a pointer to the data of the boxed value, use `borrow_boxed`.
@@ -1048,7 +1048,7 @@ namespace FFI {
     // Creates a boxed value from a retained pointer obtained by `boxed_to_retained_ptr`.
     //
     // NOTE:
-    // It is the user's responsibility to ensure that the argument is actually a pointer to the type of the return value, and undefined behavior will occur if it is not.
+    // It is the user's responsibility to ensure that the argument is actually a pointer to a value of the type this function returns; otherwise the behavior is undefined.
     //
     // NOTE:
     // The result of a global value's initializer must not include a boxed value that existed before the initializer started, except the values of other global values.
