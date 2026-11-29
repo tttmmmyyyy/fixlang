@@ -428,11 +428,9 @@ impl PartialOrd for Entry {
 impl Ord for Entry {
     /// Orders by the namespace of the name, then by the name, then by the sort key.
     fn cmp(&self, other: &Self) -> Ordering {
-        let order_key = |entry: &Entry| {
-            let (name, sort_key) = entry.eq_key();
-            (&name.namespace, name, sort_key)
-        };
-        order_key(self).cmp(&order_key(other))
+        let (name, sort_key) = self.eq_key();
+        let (other_name, other_sort_key) = other.eq_key();
+        (&name.namespace, name, sort_key).cmp(&(&other_name.namespace, other_name, other_sort_key))
     }
 }
 
