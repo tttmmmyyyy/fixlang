@@ -188,6 +188,13 @@ impl Session {
             self.definitions = definitions;
             return Err(errors);
         }
+        self.imports = imports;
+        self.definitions = definitions;
+        if self.everything_held_compiles() {
+            return Ok(vec![]);
+        }
+        let imports = mem::take(&mut self.imports);
+        let definitions = mem::take(&mut self.definitions);
         let mut removed = vec![];
         for text in imports {
             match self
@@ -326,8 +333,13 @@ impl Session {
         Ok(())
     }
 
-    /// Type-checks the sources of the project the session loads.
+    /// Type-checks the sources of the project the session loads, in a session that holds no import
+    /// statement and no definition, so that the errors are the project's own.
     fn check_project(&mut self) -> Result<(), Errors> {
+        assert!(
+            self.imports.is_empty() && self.definitions.is_empty(),
+            "the project is checked in a session holding imports or definitions"
+        );
         if !self.loads_project {
             return Ok(());
         }
@@ -352,18 +364,38 @@ impl Session {
         }
     }
 
+    /// Whether every import statement and every definition the session holds compiles, checked in
+    /// one program. A definition sees only the definitions typed before it and declares its type,
+    /// so that the whole compiles exactly where each compiles beside those typed before it.
+    fn everything_held_compiles(&mut self) -> bool {
+        let Ok(assembled) = self.assemble_beside_idle_entry(None) else {
+            return false;
+        };
+        let files = self
+            .definitions
+            .iter()
+            .map(|definition| &definition.assembled)
+            .chain(iter::once(&assembled))
+            .map(|assembled| assembled.source.file_path.clone())
+            .collect();
+        self.elaborate(&assembled, files).is_ok()
+    }
+
     /// Type-checks `definition` against what the session holds. Where the session no longer
     /// holds some of what the definition saw when it was typed, the definition is assembled again
     /// without it, under the module name it has.
     fn recheck_definition(&self, definition: &mut Definition) -> Result<(), Errors> {
         let seen = &definition.assembled.scope;
-        let held = self.scope(None);
-        let modules = held.definitions.values().collect::<Set<_>>();
+        let modules = self
+            .definitions
+            .iter()
+            .map(|definition| &definition.assembled.module)
+            .collect::<Set<_>>();
         let scope = Scope {
             imports: seen
                 .imports
                 .iter()
-                .filter(|import| held.imports.contains(import))
+                .filter(|import| self.imports.contains(import))
                 .cloned()
                 .collect(),
             definitions: seen
