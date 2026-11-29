@@ -3,10 +3,11 @@
 //!
 //! `Std::FFI::pack_for_thread` is what puts a value's reference count into the mode that updates it
 //! atomically, and the promise is that a program which hands its values to other threads through it
-//! has no data race in its reference counting. The `hammer` program shares one value with eight
-//! threads, and ThreadSanitizer reports whether the promise held. Its control hands the value over
-//! through `Std::FFI::boxed_to_retained_ptr` instead, and ThreadSanitizer has to report a race
-//! there: a check that cannot fail says nothing about the runs where it passes.
+//! has no data race in its reference counting. Each of the `hammer`, `hammer_unboxed` and
+//! `hammer_closure` programs shares one value with eight threads, and ThreadSanitizer reports
+//! whether the promise held. Each one's control hands the value over through
+//! `Std::FFI::boxed_to_retained_ptr` instead, and ThreadSanitizer has to report a race there: a
+//! check that cannot fail says nothing about the runs where it passes.
 //!
 //! A global value is computed on its first read, and the promise is that the threads reading it see
 //! it computed once and read it whole. The `first_read` program reads one global value from two
@@ -20,11 +21,12 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use tempfile::TempDir;
 
-/// The argument that asks the `hammer` program to hand the value over the way the language says
-/// to.
+/// The argument that asks a program sharing a value with eight threads to hand the value over the
+/// way the language says to.
 const MARK_ARGUMENT: &str = "mark";
 
-/// What the `hammer` program prints once the threads have finished with the value.
+/// What a program sharing a value with eight threads prints once the threads have finished with
+/// the value.
 const EXPECTED_OUTPUT: &str = "ok";
 
 /// The project that shares one value with eight threads.
