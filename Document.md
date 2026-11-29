@@ -2539,14 +2539,14 @@ Fix has no function that starts a thread or creates a lock. A multi-threaded pro
 
 Enable multi-threading with the `--threaded` compiler option or the `threaded` field of the project file. It adds a check of each object's mode to every reference counting operation, which lowers the run-time performance of the program. Leave it off for a single-threaded program.
 
-The project being built decides the setting, so a library that needs multi-threading is used by turning it on there. Building a program that calls `Std::FFI::pack_for_thread` with multi-threading off fails, and the error quotes the call, which is what names the library that needs it.
+The project being built decides the setting, so when a library needs multi-threading, the program that uses the library turns it on. Building a program that calls `Std::FFI::pack_for_thread` with multi-threading off fails, and the error shows the call, so you can tell which library needs it.
 
 A Fix value reaches another thread as a pointer. Handing a value over goes as follows.
 
 - `Std::FFI::pack_for_thread : a -> IO Ptr` puts the reference counters of all values reachable from a value into multi-threaded mode, in which they are updated atomically, and returns a retained pointer to the value. Pass the pointer to the threading library with `FFI_CALL_IO`. A value of any type can be handed over.
 - From the entry point of the thread, call a Fix function exported by `FFI_EXPORT` and give it the pointer. `Std::FFI::unpack_from_thread : Ptr -> IO a` takes the value from the pointer.
-- When the foreign language keeps the pointer and releases or retains it, it calls the functions that `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to.
-- Sending a value on to a further thread goes through `Std::FFI::pack_for_thread` again, whatever the value's history: a value that arrived from another thread is in multi-threaded mode when it arrives, and an operation this thread performs on it can return it to single-threaded mode.
+- To release or retain the pointer, the foreign language calls the functions that `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to.
+- To send a value to yet another thread, pass it through `Std::FFI::pack_for_thread` again, even a value that came from another thread: such a value is in multi-threaded mode when it arrives, and an operation in this thread can return it to single-threaded mode.
 
 The pointer carries the responsibility for the reference count described in [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language).
 
