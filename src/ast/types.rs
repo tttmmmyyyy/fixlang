@@ -2966,7 +2966,7 @@ impl Scheme {
             eq.resolve_type_aliases(type_env)?;
         }
         res.ty = res.ty.resolve_type_aliases(type_env)?;
-        let remaining = collect_free_vars(&res.predicates, &res.equalities, &res.ty);
+        let remaining = res.all_vars();
         res.gen_vars.retain(|tv| remaining.contains(tv));
         Ok(Arc::new(res))
     }
