@@ -45,7 +45,9 @@ alone:
 Type `name : type = expression` to define a global value, and `import Module` to import a module.
 Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
 definitions typed before keep using the earlier one. In its expression, the name stands for the
-definition itself, so a function may call itself.
+definition itself, so a function may call itself. A definition does not hide an imported value of
+the same name, such as one of `Std`: write the namespace of the imported value, as
+`Std::ToString::to_string`, or give the definition another name.
 
 Each input builds and runs the program anew, so a global value is evaluated again for each input.
 To process the content of a file in several inputs, define it as a global value with
