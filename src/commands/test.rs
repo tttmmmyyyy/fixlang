@@ -352,18 +352,13 @@ pub fn run_tests(
             TestTask::Ignore => ignored.push(index),
         }
     }
-    let config_of = |build: TestBuild| {
-        let mut config = config.clone();
-        config.test_build = Some(build);
-        config
-    };
     let mut executables = vec![];
     let mut runs = vec![];
     // Builds the tests `tests` in one program, and adds the runs of those to run by it.
     let mut build_dispatching = |tests: Vec<(usize, BuiltTest, bool)>| -> Result<(), Errors> {
         let build =
             TestBuild::dispatching(tests.iter().map(|(_, test, _)| test.clone()).collect())?;
-        executables.push(TemporaryExecutable::build(config_of(build))?);
+        executables.push(TemporaryExecutable::build(config.with_test_build(build))?);
         for (dispatch_index, (index, _, to_run)) in tests.into_iter().enumerate() {
             if to_run {
                 runs.push(Run {
@@ -400,7 +395,7 @@ pub fn run_tests(
                 let BuiltTest::Example(source) = example else {
                     unreachable!("the tests left after the values are the examples")
                 };
-                match TemporaryExecutable::build(config_of(TestBuild::of_example(source, false))) {
+                match TemporaryExecutable::build(config.with_test_build(TestBuild::of_example(source, false))) {
                     Err(errors) => report(index, TestOutcome::Failed(errors.to_string())),
                     Ok(_) if !to_run => report(index, TestOutcome::Passed),
                     Ok(executable) => {
@@ -591,20 +586,15 @@ fn test_keeping_executable(
             )))
         }
     };
-    let config_of = |build: TestBuild| {
-        let mut config = config.clone();
-        config.test_build = Some(build);
-        config
-    };
     let build = match built {
         BuiltTest::Value(value) => TestBuild::of_value(value.clone()),
         BuiltTest::Example(source) => TestBuild::of_example(source.clone(), true),
     };
-    let executable = match TemporaryExecutable::build(config_of(build)) {
+    let executable = match TemporaryExecutable::build(config.with_test_build(build)) {
         Ok(executable) => executable,
         Err(errors) if matches!(built, BuiltTest::Value(_)) => return Err(errors),
         Err(errors) => {
-            TemporaryExecutable::build(config_of(TestBuild::dispatching(vec![])?))?;
+            TemporaryExecutable::build(config.with_test_build(TestBuild::dispatching(vec![])?))?;
             report(0, TestOutcome::Failed(errors.to_string()));
             return Ok(());
         }

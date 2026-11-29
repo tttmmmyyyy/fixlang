@@ -736,6 +736,13 @@ struct CacheHashSources {
 }
 
 impl Configuration {
+    /// This configuration, building the tests `build` beside the sources.
+    pub fn with_test_build(&self, build: TestBuild) -> Configuration {
+        let mut config = self.clone();
+        config.test_build = Some(build);
+        config
+    }
+
     /// The configuration `subcommand` runs under as a user of the compiler invokes it, working on
     /// as many threads as the machine has processors.
     pub fn release_mode(subcommand: SubCommand) -> Result<Configuration, Errors> {
