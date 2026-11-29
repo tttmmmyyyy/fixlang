@@ -682,7 +682,12 @@ impl Program {
                 STRUCT_ACT_SYMBOL,
             ],
             TyConVariant::Union => &[UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
-            _ => return false,
+            TyConVariant::Primitive
+            | TyConVariant::Arrow
+            | TyConVariant::Array
+            | TyConVariant::DynamicObject
+            | TyConVariant::ArrayStorage
+            | TyConVariant::Opaque => return false,
         };
         ty_info
             .fields
