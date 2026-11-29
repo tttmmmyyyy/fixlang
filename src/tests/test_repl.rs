@@ -122,6 +122,77 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a definition or an import statement that fails to compile is reported and left
+    /// out of the session, so that the inputs after it see what was there before.
+    #[test]
+    fn test_repl_leaves_out_what_fails_to_compile() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64 = |n| n * n\n\
+             sq : I64 -> I64 = |n| n + \"a\"\n\
+             import Nowhere\n\
+             sq(3)\n\
+             :show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "9\nsq : I64 -> I64 = |n| n * n;\n",
+            "{}",
+            stderr
+        );
+        assert_eq!(stderr.matches("error:").count(), 2, "{}", stderr);
+    }
+
+    /// Verifies that `:reset` forgets the definitions and the import statements, and that `:quit`
+    /// ends the session before the inputs after it.
+    #[test]
+    fn test_repl_forgets_everything_on_reset_and_ends_on_quit() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{IO}\nsq : I64 -> I64 = |n| n * n\n:reset\n:show\nsq(3)\n:quit\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(stderr.contains("Unknown name `sq`"), "{}", stderr);
+    }
+
+    /// Verifies that the project in the directory the REPL is started in is loaded in place of the
+    /// one `repl_project` names.
+    #[test]
+    fn test_repl_prefers_the_project_it_is_started_in() {
+        let env = setup_test_env();
+        fs::write(
+            env.path().join(".fixconfig.toml"),
+            "repl_project = \"library\"\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &env.path().join("app"),
+            env.path(),
+            &[],
+            "import Main\nmain\nimport Geometry\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "the main of the project\n",
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("Cannot find module `Geometry`"),
+            "{}",
+            stderr
+        );
+    }
+
     /// Verifies that an error is quoted at the line and the column the user typed, without the text
     /// the REPL wraps around the input or the file it saved the input in, and that the session goes
     /// on.
