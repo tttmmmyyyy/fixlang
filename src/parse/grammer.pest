@@ -40,6 +40,9 @@ underscore_capital_value_fullname = _{
     double_colon? ~ (namespace_item ~ double_colon)* ~ underscore_capital_value_name
 }
 
+// The name a global value or a trait member is declared or defined under.
+defined_value_name = _{ name | underscore_capital_value }
+
 // The name of fields of tuple types with namespaces (e.g., `Std::Tuple1::0`).
 number_name = { ASCII_DIGIT+ }
 number_fullname = { double_colon? ~ (namespace_item ~ double_colon)* ~ number_name }
@@ -332,9 +335,7 @@ trait_defn = { "trait" ~ sep+ ~ constraints? ~ sep* ~ type_var ~ sep* ~ ":" ~ se
 
 trait_member_defn = { trait_member_value_defn | trait_member_type_defn | deprecated_statement }
 
-trait_member_value_defn = { trait_member_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ semicolon }
-
-trait_member_value_name = _{ name | underscore_capital_value }
+trait_member_value_defn = { defined_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ semicolon }
 
 trait_member_type_defn = { "type" ~ (sep+ ~ constraints)? ~ sep+ ~ type_expr ~ (sep* ~ ":" ~ sep* ~ kind)? ~ sep* ~ semicolon }
 
@@ -343,9 +344,9 @@ trait_impl = { "impl" ~ sep+ ~ predicate_qualified ~ sep* ~ "{" ~ (sep* ~ trait_
 
 trait_member_impl = { trait_member_value_impl | trait_member_type_impl | trait_member_value_type_sign }
 
-trait_member_value_impl = { trait_member_value_name ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
+trait_member_value_impl = { defined_value_name ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
 
-trait_member_value_type_sign = { trait_member_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
+trait_member_value_type_sign = { defined_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
 
 trait_member_type_impl = { "type" ~ sep+ ~ type_expr ~ sep* ~ "=" ~ sep* ~ type_expr ~ sep* ~ semicolon }
 
@@ -354,10 +355,10 @@ trait_alias_defn = { "trait" ~ sep+ ~ trait_name ~ sep* ~ "=" ~ sep* ~ trait_ful
 
 // === Global names ===
 // The name and the type a global value is declared with.
-global_name_type_head = _{ (name | underscore_capital_value) ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* }
+global_name_type_head = _{ defined_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* }
 global_name_type_sign = { global_name_type_head ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
 
-global_name_defn = { (name | underscore_capital_value) ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
+global_name_defn = { defined_value_name ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
 
 // === Import statements ===
 // The LSP's import completion re-reads this syntax token by token; a
