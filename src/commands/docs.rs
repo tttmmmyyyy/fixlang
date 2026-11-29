@@ -379,35 +379,58 @@ fn write_module(
     Ok(doc)
 }
 
+/// One entry of a module's documentation: an item and the section that documents it.
 struct Entry {
+    /// The name of the item the entry documents.
     name: FullName,
-    sort_key: String, // Additional key for sorting used when `name` is same.
+    /// Orders entries whose `name` is the same.
+    sort_key: String,
+    /// The section that documents the item.
     doc: MarkdownSection,
 }
 
+impl Entry {
+    /// The fields that equality and the order read: the name and the sort key. `PartialEq` compares
+    /// this and `Ord` orders by it, so they read the same fields; the section takes no part.
+    ///
+    /// The pattern names every field, so that a field added to `Entry` stops the build here. Before
+    /// naming the new field in the pattern, read where values of `Entry` are compared, ordered and
+    /// hashed, and judge from those uses whether two values differing only in the new field have to
+    /// count as different. A field that records where a value was written, or that keeps a result
+    /// to save computing it again, stays out; a field that tells two different values apart is
+    /// returned here.
+    fn eq_key(&self) -> (&FullName, &String) {
+        let Entry {
+            name,
+            sort_key,
+            doc: _,
+        } = self;
+        (name, sort_key)
+    }
+}
+
 impl PartialEq for Entry {
+    /// Whether the two entries document one item under one sort key.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.sort_key == other.sort_key
+        self.eq_key() == other.eq_key()
     }
 }
 
 impl Eq for Entry {}
 
 impl PartialOrd for Entry {
+    /// Orders as `Ord` does.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Entry {
+    /// Orders by the namespace of the name, then by the name, then by the sort key.
     fn cmp(&self, other: &Self) -> Ordering {
-        if self.name.namespace != other.name.namespace {
-            return self.name.namespace.cmp(&other.name.namespace);
-        }
-        if self.name != other.name {
-            return self.name.cmp(&other.name);
-        }
-        self.sort_key.cmp(&other.sort_key)
+        let (name, sort_key) = self.eq_key();
+        let (other_name, other_sort_key) = other.eq_key();
+        (&name.namespace, name, sort_key).cmp(&(&other_name.namespace, other_name, other_sort_key))
     }
 }
 
