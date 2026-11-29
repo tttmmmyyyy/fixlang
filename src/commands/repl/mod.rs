@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 /// Which project `fix repl` loads.
 pub enum ProjectChoice {
-    /// The project in the current directory, or else the one `repl_project` of the configuration
-    /// file names, or else none.
+    /// The first that loads of the project in the current directory and the one `repl_project` of
+    /// the configuration file names, or else none.
     Default,
     /// The project in the directory.
     Dir(PathBuf),
@@ -92,42 +92,12 @@ pub fn repl_command(
         env::current_dir()
             .map_err(|e| Errors::from_msg(format!("Failed to get the current directory: {}", e))),
     );
-    let project_dir = match project {
-        ProjectChoice::Dir(dir) => Some(dir),
-        ProjectChoice::None => None,
-        ProjectChoice::Default if Path::new(PROJECT_FILE_PATH).exists() => Some(run_dir.clone()),
-        ProjectChoice::Default => {
-            if fix_config.repl_project.is_none() {
-                eprintln!(
-                    "No project is loaded, so only `Std` is available.\n\
-                     HINT: To load a project wherever the REPL is started, name its directory in \
-                     \"~/.fixconfig.toml\": `repl_project = \"/path/to/project\"`."
-                );
-            }
-            fix_config.repl_project.clone()
-        }
+    let opt_level = opt_level.unwrap_or(FixOptimizationLevel::Max);
+    let mut session = match project {
+        ProjectChoice::Dir(dir) => panic_if_err(start_session(Some(&dir), opt_level, &run_dir)),
+        ProjectChoice::None => panic_if_err(start_session(None, opt_level, &run_dir)),
+        ProjectChoice::Default => start_default_session(opt_level, &run_dir, fix_config),
     };
-    let work_dir = match &project_dir {
-        Some(dir) => dir.clone(),
-        None => panic_if_err(no_project_work_dir()),
-    };
-    panic_if_err(env::set_current_dir(&work_dir).map_err(|e| {
-        Errors::from_msg(format!(
-            "Failed to enter \"{}\": {}",
-            work_dir.to_string_lossy(),
-            e
-        ))
-    }));
-    panic_if_err(check_dot_fixlang_is_not_symlink());
-
-    let mut session = panic_if_err(Session::new(
-        project_dir.is_some(),
-        opt_level.unwrap_or(FixOptimizationLevel::Max),
-        run_dir,
-    ));
-    if let Some(dir) = &project_dir {
-        eprintln!("Loaded the project in \"{}\".", dir.to_string_lossy());
-    }
     eprintln!("Fix REPL (experimental). Type `:help` for help.");
 
     let mut reader = LineReader::new();
@@ -152,6 +122,73 @@ pub fn repl_command(
             Err(errors) => eprint!("{}", errors.to_string()),
         }
     }
+}
+
+/// Starts a session on the first of these projects that loads: the project in `run_dir`, the
+/// directory the REPL was started in, and the project `repl_project` of `fix_config` names. Where
+/// neither loads, the session loads no project. A project that fails to load is reported, and
+/// the session goes on to the next.
+fn start_default_session(
+    opt_level: FixOptimizationLevel,
+    run_dir: &Path,
+    fix_config: &ConfigFile,
+) -> Session {
+    let mut project_dirs = vec![];
+    if run_dir.join(PROJECT_FILE_PATH).exists() {
+        project_dirs.push(run_dir.to_path_buf());
+    }
+    project_dirs.extend(
+        fix_config
+            .repl_project
+            .iter()
+            .filter(|dir| dir.as_path() != run_dir)
+            .cloned(),
+    );
+    for dir in &project_dirs {
+        match start_session(Some(dir), opt_level, run_dir) {
+            Ok(session) => return session,
+            Err(_) => eprintln!(
+                "The project in \"{}\" fails to load, so the REPL goes on without it.\n\
+                 HINT: `fix check` in that directory shows why.",
+                dir.to_string_lossy()
+            ),
+        }
+    }
+    eprintln!("No project is loaded, so only `Std` is available.");
+    if fix_config.repl_project.is_none() {
+        eprintln!(
+            "HINT: To load a project wherever the REPL is started, name its directory in \
+             \"~/.fixconfig.toml\": `repl_project = \"/path/to/project\"`."
+        );
+    }
+    panic_if_err(start_session(None, opt_level, run_dir))
+}
+
+/// Starts a session loading the project in `project_dir`, or no project where it is `None`, which
+/// builds at `opt_level` and runs the programs it builds in `run_dir`. The session works in the
+/// directory of its project, or in `no_project_work_dir`.
+fn start_session(
+    project_dir: Option<&PathBuf>,
+    opt_level: FixOptimizationLevel,
+    run_dir: &Path,
+) -> Result<Session, Errors> {
+    let work_dir = match project_dir {
+        Some(dir) => dir.clone(),
+        None => no_project_work_dir()?,
+    };
+    env::set_current_dir(&work_dir).map_err(|e| {
+        Errors::from_msg(format!(
+            "Failed to enter \"{}\": {}",
+            work_dir.to_string_lossy(),
+            e
+        ))
+    })?;
+    check_dot_fixlang_is_not_symlink()?;
+    let session = Session::new(project_dir.is_some(), opt_level, run_dir.to_path_buf())?;
+    if let Some(dir) = project_dir {
+        eprintln!("Loaded the project in \"{}\".", dir.to_string_lossy());
+    }
+    Ok(session)
 }
 
 /// Whether the session goes on after an input.

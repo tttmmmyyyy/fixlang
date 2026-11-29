@@ -442,6 +442,79 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "9\n", "{}", stderr_of(&output));
     }
 
+    /// A copy of the project `library` whose source fails to type-check, in the directory
+    /// `broken` of `env`.
+    fn broken_project(env: &TempDir) -> PathBuf {
+        let broken = env.path().join("broken");
+        copy_dir_recursive(&env.path().join("library"), &broken).unwrap();
+        fs::write(
+            broken.join("lib.fix"),
+            "module Geometry;\nsquare_area : I64 -> I64 = |side| side + \"a\";\n",
+        )
+        .unwrap();
+        broken
+    }
+
+    /// Verifies that the REPL started in a project that fails to load reports it and loads the
+    /// project `repl_project` names.
+    #[test]
+    fn test_repl_loads_the_configured_project_in_place_of_one_that_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        fs::write(
+            env.path().join(".fixconfig.toml"),
+            "repl_project = \"library\"\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &broken,
+            env.path(),
+            &[],
+            "import Geometry\nsquare_area(3)\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+        assert!(
+            stderr.contains("fails to load, so the REPL goes on without it."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL started in a project that fails to load, with no `repl_project`,
+    /// starts with no project.
+    #[test]
+    fn test_repl_starts_with_no_project_in_place_of_one_that_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        let output = run_repl(&broken, env.path(), &[], "1 + 2\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(
+            stderr.contains("No project is loaded, so only `Std` is available."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL told to load a project that fails to load reports its errors and
+    /// ends.
+    #[test]
+    fn test_repl_ends_where_the_project_it_is_told_to_load_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", broken.to_str().unwrap()],
+            "1 + 2\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(!output.status.success(), "{}", stderr);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(stderr.contains("found `Std::String`"), "{}", stderr);
+    }
+
     /// Verifies that a program runs in the directory the REPL was started in, even where the
     /// project is loaded from another directory, so that a relative file path is read from there.
     #[test]
