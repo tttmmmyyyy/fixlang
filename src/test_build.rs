@@ -218,7 +218,7 @@ fn dispatcher_source(values: &[FullName]) -> String {
 {main} : IO () = (
     let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr fixruntime_getenv(Ptr), name]);
     if value == nullptr {{
-        exit_with_msg(1, "This program is run by `fix test`, which sets the environment variable `{var}`.\nHINT: Run `fix test` instead. To get an executable that runs one test, use `fix test --filter <name> --exact -o <path>`.")
+        exit_with_msg(1, "This program is meant to be run by `fix test`, but the environment variable `{var}` is not set.\nHINT: Run `fix test` instead. To build an executable that runs a single test, use `fix test --filter <name> --exact -o <path>`.")
     }};
     let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
     let res = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
@@ -259,7 +259,7 @@ pub fn check_doc_test_module_names_are_free(program: &Program) -> Result<(), Err
         Some(module) => Err(Errors::from_msg_srcs(
             format!(
                 "The module name `{}` is reserved by `fix test`.\n\
-                 HINT: Give the module a name other than `{}` and those beginning with `{}.`.",
+                 HINT: Choose a name that is not `{}` and does not start with `{}.`.",
                 module.name, DOC_TEST_MODULE_NAME, DOC_TEST_MODULE_NAME
             ),
             &[&Some(module.source.clone())],

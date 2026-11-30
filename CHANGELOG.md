@@ -6,18 +6,18 @@
 
 #### Language
 
-- #1078, #1098: The pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs and reports under its full name. `TEST[f, ignore];` has `fix test` skip it.
+- #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
 
 #### Tool
 
-- #1078, #1098: `fix test --filter <text>` runs the tests whose names contain `<text>`, or with `--exact` the test named `<text>`, and `fix test --test-threads <n>` runs `<n>` tests at once, where the default is the number of CPUs.
+- #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
 
 ### Changed
 
 #### Tool
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
-- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in a process of its own, and shows what a test writes only when it fails. It is now an error when no test is selected, when `-o` is given and more than one test is selected, and when a module is named `DocTest` or has a name beginning with `DocTest.`.
+- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed

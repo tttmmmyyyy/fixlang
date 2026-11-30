@@ -418,20 +418,20 @@ fn run_cli() {
     let test_subc = add_run_and_test_options(
         App::new("test")
             .trailing_var_arg(true)
-            .about("Tests a Fix program. Runs `Test::test : IO ()`, the values specified by `TEST[...]` pragmas, and the Fix examples (i.e., the code blocks marked `fix`) in the comments, of the files listed in the `build` and `build.test` sections of the project file."),
+            .about("Runs the tests of a Fix program: `Test::test`, the values specified by `TEST[...]`, and the Fix examples (code blocks marked `fix`) in comments. The tests are collected from the files listed in the `build` and `build.test` sections of the project file."),
     )
     .arg(
         Arg::new("doc")
             .long("doc")
             .takes_value(false)
             .conflicts_with("no-doc")
-            .help("Run the Fix examples in the comments alone."),
+            .help("Run only the Fix examples in comments."),
     )
     .arg(
         Arg::new("no-doc")
             .long("no-doc")
             .takes_value(false)
-            .help("Leave the Fix examples in the comments out."),
+            .help("Do not run the Fix examples in comments."),
     )
     .arg(
         Arg::new("filter")
@@ -439,14 +439,14 @@ fn run_cli() {
             .takes_value(true)
             .value_name("TEXT")
             .multiple_occurrences(true)
-            .help("Run the tests whose names contain TEXT. Can be given more than once."),
+            .help("Run only the tests whose names contain TEXT. Can be given more than once."),
     )
     .arg(
         Arg::new("exact")
             .long("exact")
             .takes_value(false)
             .requires("filter")
-            .help("Run only the tests whose names are exactly the TEXT of `--filter`."),
+            .help("Match `--filter` against the full name of a test."),
     )
     .arg(
         Arg::new("test-threads")
@@ -454,7 +454,7 @@ fn run_cli() {
             .takes_value(true)
             .value_name("N")
             .value_parser(value_parser!(u64).range(1..))
-            .help("Run N tests at once. The default is the number of CPUs."),
+            .help("Run up to N tests in parallel. The default is the number of CPUs."),
     );
 
     // "fix deps" subcommand

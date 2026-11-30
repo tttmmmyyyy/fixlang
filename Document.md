@@ -3266,15 +3266,15 @@ In the LSP, deprecation warnings are published with `DiagnosticSeverity.WARNING`
 
 ## Tests
 
-`fix test` runs the tests of a project, each in a process of its own, and reports whether each of them passed. A test is one of the following, written in a file listed in the `build` or `build.test` section of the project file:
+`fix test` runs the tests of a project, each in its own process, and reports the results. The following are run as tests if they are in a file listed in the `build` or `build.test` section of the project file:
 
-- `Test::test : IO ()`.
-- A global value of type `IO ()` specified by a `TEST[...]` pragma (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)).
-- A Fix example, i.e., a code block marked `fix`, written in a comment (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)).
+- `Test::test : IO ()`
+- Global values of type `IO ()` specified by `TEST[...]` pragmas (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental))
+- Fix examples, i.e., code blocks marked `fix` in comments (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental))
 
-The source files listed in the `build.test` section are compiled in addition to the source files listed in the `build` section.
+The files listed in the `build.test` section are compiled in addition to those listed in the `build` section.
 
-A test passes when its program exits with status 0, so a failing `assert_eq`, `undefined` or an index out of range makes it fail. What a test writes to the standard output and the standard error is collected, and shown when the test fails.
+A test passes if its program exits with status 0. A failed `assert_eq`, `undefined`, or an out-of-range index makes the test fail. The output of a test (standard output and standard error) is shown only if the test fails.
 
 The report of `fix test` looks like this:
 
@@ -3296,18 +3296,18 @@ test result:   2 passed, 1 failed, 1 ignored.
     doc tests: 1 passed, 0 failed, 1 ignored.
 ```
 
-A test is named by the full name of its value (`Test::test`, `Lib::parse_empty`), and a Fix example by the file and the line it begins at (`lib.fix:5`).
+The name of a test is the full name of its value (`Test::test`, `Lib::parse_empty`). The name of a Fix example is the file and the line where it starts (`lib.fix:5`).
 
-The options of `fix test` select the tests and how they run:
+The following options control which tests run and how:
 
-- `--doc` runs the Fix examples alone, and `--no-doc` runs `Test::test` and the values specified by `TEST[...]` pragmas.
-- `--filter <text>` runs the tests whose names contain `<text>`, such as `fix test --filter Lib::parse_`. Given more than once, it runs the tests whose names contain any of the texts.
-- `--exact` makes `--filter <text>` run only the test whose name is exactly `<text>`.
-- `--test-threads <n>` runs `<n>` tests at once. The default is the number of CPUs. Tests that write to one file interfere with each other when they run at once: give them files of their own, or run them with `--test-threads 1`.
-- The arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
-- `-o <path>` runs the one selected test and keeps its executable at `<path>`. Select the test by its name, as in `fix test --filter Lib::parse_empty --exact -o a.out`.
+- `--doc` runs only the Fix examples, and `--no-doc` runs only the other tests.
+- `--filter <text>` runs only the tests whose names contain `<text>`, for example `fix test --filter Lib::parse_`. If it is given more than once, the tests that match any of the texts are run.
+- `--exact` makes `--filter` match the full name of a test.
+- `--test-threads <n>` runs up to `<n>` tests in parallel. The default is the number of CPUs. If your tests write to the same file, use a different file for each test, or run them with `--test-threads 1`.
+- Arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
+- `-o <path>` runs a single test and saves its executable to `<path>`. Select the test by name, for example `fix test --filter Lib::parse_empty --exact -o a.out`.
 
-`fix test` exits with a non-zero status if a test fails, or if the options select no test.
+`fix test` exits with a non-zero status if any test fails or no tests are selected.
 
 ### Declaring tests with `TEST` (Experimental)
 
@@ -3321,9 +3321,9 @@ parse_empty = assert_eq(|_|"", parse(""), []);
 TEST[parse_empty];
 ```
 
-`TEST[...]` may be written at the top level of a file and inside `namespace { ... }`. The `value_path` is a path relative to where the pragma is written, as the path of `DEPRECATED[...]` is (see [Deprecation](#deprecation)).
+`TEST[...]` can be written at the top level of a file or inside `namespace { ... }`. As with `DEPRECATED[...]`, `value_path` is relative to where the pragma is written (see [Deprecation](#deprecation)).
 
-`TEST[{value_path}, ignore];` marks the test as ignored: `fix test` reports it as ignored and does not run it. Use it for a test that touches the network or that is too slow to run every time.
+`TEST[{value_path}, ignore];` makes `fix test` skip the test. Use it for tests that access the network or are too slow to run every time.
 
 ### Fix examples in comments (Experimental)
 

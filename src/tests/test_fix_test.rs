@@ -101,7 +101,7 @@ fn test_filter_selects_the_tests_by_their_names() {
     assert!(
         !output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("No test to run has a name containing `nothing_matches`."),
+                .contains("No test name contains `nothing_matches`."),
         "a filter no test matches is an error\n{}",
         streams(&output)
     );
@@ -153,7 +153,7 @@ TEST[parse_empty];
     let output = fix_test(&dir, &["--filter", "parse", "--exact"]);
     assert!(
         !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("No test to run is named `parse`."),
+            && String::from_utf8_lossy(&output.stderr).contains("No test is named `parse`."),
         "a filter naming no test is an error\n{}",
         streams(&output)
     );
@@ -441,8 +441,8 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success()
-            && stderr.contains("`-o` takes exactly one test, but 3 tests are selected.")
-            && stderr.contains("HINT: Select one of them by its name, as in `fix test --filter Lib::double_is_even --exact -o")
+            && stderr.contains("`-o` requires exactly one test, but 3 tests are selected.")
+            && stderr.contains("HINT: Select one by name, for example: `fix test --filter Lib::double_is_even --exact -o")
             && !stderr.contains(" ... "),
         "`-o` with several tests is an error, and no test runs\n{}",
         streams(&output)
@@ -653,7 +653,7 @@ fn test_malformed_test_pragmas_are_rejected() {
         ),
         (
             "TEST[missing];",
-            "The value `Main::missing` specified by `TEST` is not a global value declared in `Main`.",
+            "The value `Main::missing` specified by `TEST` was not found in `Main`.",
         ),
         (
             "ok : IO () = pure();\nTEST[ok];\nTEST[ok];",
@@ -665,7 +665,7 @@ fn test_malformed_test_pragmas_are_rejected() {
         ),
         (
             "ok : IO () = pure();\nTEST[ok, skip];",
-            "`skip` is not a mark of `TEST`.",
+            "`skip` is not a valid mark for `TEST`.",
         ),
     ] {
         let main = format!("module Main;\n{}\nmain : IO () = pure();\n", pragma);

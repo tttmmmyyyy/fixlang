@@ -2675,7 +2675,7 @@ impl Program {
             if !self.global_values.contains_key(&stmt.value_name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
-                        "The value `{}` specified by `TEST` is not a global value declared in `{}`.",
+                        "The value `{}` specified by `TEST` was not found in `{}`.",
                         stmt.value_name.to_string(),
                         stmt.origin_namespace.to_string()
                     ),

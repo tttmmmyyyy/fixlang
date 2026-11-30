@@ -1551,7 +1551,7 @@ fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Test
         if mark.as_str() != TEST_IGNORE_MARK {
             return Err(Errors::from_msg_srcs(
                 format!(
-                    "`{}` is not a mark of `TEST`.\n\
+                    "`{}` is not a valid mark for `TEST`.\n\
                      HINT: To skip the test, write `{}`.",
                     mark.as_str(),
                     TEST_IGNORE_MARK

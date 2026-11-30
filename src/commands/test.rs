@@ -297,10 +297,10 @@ pub fn default_test_threads() -> usize {
 fn no_test_error(options: &TestOptions) -> Errors {
     if options.filters.is_empty() {
         return Errors::from_msg(
-            "There is no test to run.\n\
-             HINT: A test is `Test::test`, a global value specified by a `TEST[...]` pragma, or a Fix \
-             example in a comment, written in a file the `build` or `build.test` section of the \
-             project file lists."
+            "There are no tests to run.\n\
+             HINT: `fix test` runs `Test::test`, the values specified by `TEST[...]`, and the Fix \
+             examples in comments. The files that contain them must be listed in the `build` or \
+             `build.test` section of the project file."
                 .to_string(),
         );
     }
@@ -309,17 +309,17 @@ fn no_test_error(options: &TestOptions) -> Errors {
         .iter()
         .map(|filter| format!("`{}`", filter))
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(" or ");
     Errors::from_msg(match options.exact {
         true => format!(
-            "No test to run is named {}.\n\
+            "No test is named {}.\n\
              HINT: With `--exact`, specify the full name of a test, such as `Lib::parse_empty` or \
              `lib.fix:12`.",
             filters
         ),
         false => format!(
-            "No test to run has a name containing {}.\n\
-             HINT: Specify all or part of the name of a test, such as `Lib::parse_empty` or \
+            "No test name contains {}.\n\
+             HINT: Specify all or part of a test name, such as `Lib::parse_empty` or \
              `lib.fix:12`.",
             filters
         ),
@@ -583,8 +583,8 @@ fn test_keeping_executable(
 ) -> Result<(), Errors> {
     let [test] = tests else {
         return Err(Errors::from_msg(format!(
-            "`-o` takes exactly one test, but {} tests are selected.\n\
-             HINT: Select one of them by its name, as in `fix test --filter {} --exact -o {}`.",
+            "`-o` requires exactly one test, but {} tests are selected.\n\
+             HINT: Select one by name, for example: `fix test --filter {} --exact -o {}`.",
             tests.len(),
             tests[0].name,
             out_path.display()
@@ -594,7 +594,7 @@ fn test_keeping_executable(
         TestTask::Build { test, run } => (test, *run),
         TestTask::Ignore => {
             return Err(Errors::from_msg(format!(
-                "`-o` cannot be used with the test `{}`, which is marked `ignore`.",
+                "`-o` cannot be used with the ignored test `{}`.",
                 test.name
             )))
         }

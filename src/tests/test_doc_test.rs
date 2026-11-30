@@ -276,7 +276,7 @@ fn test_fix_test_without_the_test_function() {
     let output = fix_test(&dir, &[]);
     assert!(
         !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("There is no test to run."),
+            && String::from_utf8_lossy(&output.stderr).contains("There are no tests to run."),
         "a project with neither `Test::test` nor an example reports that it has no test\n{}",
         streams(&output)
     );
