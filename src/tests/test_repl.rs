@@ -635,10 +635,10 @@ mod integration_tests {
         )
     }
 
-    /// Verifies that `:reload` reads an edited project file, so that a source it adds can be
+    /// Verifies that `:reset` reads an edited project file, so that a source it adds can be
     /// imported.
     #[test]
-    fn test_repl_reads_the_project_file_again_on_reload() {
+    fn test_repl_reads_the_project_file_again_on_reset() {
         let env = setup_test_env();
         let library = env.path().join("library");
         fs::write(
@@ -656,7 +656,7 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "{}:reload\nimport More\ncube_volume(2)\n",
+                "{}:reset\nimport More\ncube_volume(2)\n",
                 write_file_input(&project_file, &modified)
             ),
         );
@@ -664,9 +664,9 @@ mod integration_tests {
     }
 
     /// Verifies that the session compiles the sources of the project as it read them, so that an
-    /// edit to a source holds from the `:reload` after it on.
+    /// edit to a source holds from the `:reset` after it on.
     #[test]
-    fn test_repl_holds_the_project_it_read_until_it_is_reloaded() {
+    fn test_repl_holds_the_project_it_read_until_it_is_reset() {
         let env = setup_test_env();
         let library = env.path().join("library");
         let output = run_repl(
@@ -674,7 +674,7 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "import Geometry\n{}square_area(3)\n:reload\nsquare_area(3)\n",
+                "import Geometry\n{}square_area(3)\n:reset\nimport Geometry\nsquare_area(3)\n",
                 write_file_input(
                     &library.join("lib.fix"),
                     "module Geometry;\nsquare_area : I64 -> I64 = |side| side * side * 10;\n"
@@ -713,146 +713,36 @@ mod integration_tests {
         );
     }
 
-    /// Verifies that a reload whose project fails to compile leaves the session with the project it
-    /// read before.
+    /// Verifies that a `:reset` whose project parses but fails to type-check, or fails to parse,
+    /// forgets what was typed and leaves the session with the project it read before.
     #[test]
-    fn test_repl_keeps_the_project_it_read_before_a_failed_reload() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\n{}:reload\nsquare_area(3)\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side +;\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
-        assert!(
-            stderr.contains("The project was not reloaded."),
-            "{}",
-            stderr
-        );
-    }
-
-    /// Verifies that a reload removes a definition that no longer compiles and a definition that
-    /// uses it, and keeps a definition typed after them that uses neither.
-    #[test]
-    fn test_repl_removes_what_no_longer_compiles_on_reload() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\n\
-                 area : I64 -> I64 = |n| square_area(n) + 1\n\
-                 twice : I64 -> I64 = |n| area(n) * 2\n\
-                 kept : I64 = 5\n\
-                 {}:reload\nkept\n:show\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Geometry;\nrectangle_area : I64 -> I64 -> I64 = |w, h| w * h;\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(
-            stdout_of(&output),
-            "5\nimport Geometry;\nkept : I64 = 5;\n",
-            "{}",
-            stderr
-        );
-        assert!(
-            stderr.contains("The definition of `area` is removed."),
-            "{}",
-            stderr
-        );
-        assert!(
-            stderr.contains("The definition of `twice` is removed."),
-            "{}",
-            stderr
-        );
-    }
-
-    /// Verifies that a reload removes a definition that would refer to a value of the project in
-    /// place of a definition the reload removed.
-    #[test]
-    fn test_repl_removes_a_definition_whose_reference_a_reload_changes() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\n\
-                 f : I64 -> I64 = |n| square_area(n)\n\
-                 y : I64 = f(3)\n\
-                 {}:reload\n:show\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Geometry;\nf : I64 -> I64 = |n| n + 1000;\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(stdout_of(&output), "import Geometry;\n", "{}", stderr);
-        assert!(
-            stderr.contains("The definition no longer refers to the definition of `f`."),
-            "{}",
-            stderr
-        );
-    }
-
-    /// Verifies that a reload checks an import statement beside the definitions typed before it, so
-    /// that an import naming the module of one of them is kept.
-    #[test]
-    fn test_repl_keeps_an_import_of_a_definition_typed_before_it_on_reload() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\n\
-                 foo : I64 = 1\n\
-                 import Repl.Input3::{{foo}}\n\
-                 bad : I64 = square_area(2)\n\
-                 {}:reload\n:show\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Geometry;\narea : I64 -> I64 = |s| s * s;\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(
-            stdout_of(&output),
-            "import Geometry;\nimport Repl.Input3::{foo};\nfoo : I64 = 1;\n",
-            "{}",
-            stderr
-        );
-    }
-
-    /// Verifies that `:reload` in a session loading no project is reported.
-    #[test]
-    fn test_repl_reports_a_reload_without_a_project() {
-        let env = setup_test_env();
-        let output = run_repl(env.path(), env.path(), &["--no-project"], ":reload\n");
-        let stderr = stderr_of(&output);
-        assert!(
-            stderr.contains("No project is loaded, so there is nothing to reload."),
-            "{}",
-            stderr
-        );
+    fn test_repl_keeps_the_project_it_read_before_when_a_reset_fails_to_read_it() {
+        for body in ["side +", "side + \"a\""] {
+            let env = setup_test_env();
+            let library = env.path().join("library");
+            let output = run_repl(
+                env.path(),
+                env.path(),
+                &["--project", library.to_str().unwrap()],
+                &format!(
+                    "import Geometry\narea : I64 = 1\n{}:reset\n:show\nimport Geometry\nsquare_area(3)\n",
+                    write_file_input(
+                        &library.join("lib.fix"),
+                        &format!(
+                            "module Geometry;\nsquare_area : I64 -> I64 = |side| {};\n",
+                            body
+                        )
+                    )
+                ),
+            );
+            let stderr = stderr_of(&output);
+            assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+            assert!(
+                stderr.contains("the REPL goes on with the version read before."),
+                "{}",
+                stderr
+            );
+        }
     }
 
     /// Verifies that an input cut off by the end of the standard input is reported.
@@ -898,67 +788,5 @@ mod integration_tests {
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
         assert!(stderr.contains("`:type` takes an expression"), "{}", stderr);
-    }
-
-    /// Verifies that a reload whose project parses but fails to type-check leaves the session with
-    /// the project it read before and with the import statements and the definitions it held.
-    #[test]
-    fn test_repl_keeps_what_it_held_when_the_project_reloaded_fails_to_type_check() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\narea : I64 = square_area(3)\n{}:reload\narea + square_area(1)\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side + \"a\";\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(stdout_of(&output), "10\n", "{}", stderr);
-        assert!(
-            stderr.contains("The project was not reloaded."),
-            "{}",
-            stderr
-        );
-    }
-
-    /// Verifies that a reload removes an import statement that no longer compiles and a definition
-    /// that uses it, and keeps a definition typed after the import that does not use it.
-    #[test]
-    fn test_repl_removes_an_import_that_no_longer_compiles_on_reload() {
-        let env = setup_test_env();
-        let library = env.path().join("library");
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--project", library.to_str().unwrap()],
-            &format!(
-                "import Geometry\n\
-                 area : I64 = square_area(2)\n\
-                 kept : I64 = 5\n\
-                 {}:reload\nkept\n:show\n",
-                write_file_input(
-                    &library.join("lib.fix"),
-                    "module Shapes;\nsquare_area : I64 -> I64 = |side| side * side;\n"
-                )
-            ),
-        );
-        let stderr = stderr_of(&output);
-        assert_eq!(stdout_of(&output), "5\nkept : I64 = 5;\n", "{}", stderr);
-        assert!(
-            stderr.contains("`import Geometry` is removed."),
-            "{}",
-            stderr
-        );
-        assert!(
-            stderr.contains("The definition of `area` is removed."),
-            "{}",
-            stderr
-        );
     }
 }

@@ -3439,7 +3439,7 @@ The REPL loads one project, whose modules can be imported:
 
 When the project of the current directory fails to compile, the REPL says so and loads the project that `repl_project` names, or no project when that one fails as well or none is named. A project named by `--project` that fails to compile stops the REPL with its errors.
 
-The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reload` to read it again. If the project read again fails to compile, the REPL keeps the version it read before. An import statement or a definition that no longer compiles against the project read again is removed, together with the definitions that use it.
+The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in. If the project read again fails to compile, the REPL keeps the version it read before.
 
 The programs are built at the optimization level `max`, which `-O <level>` changes.
 
@@ -3450,8 +3450,7 @@ The REPL understands these commands:
 | `:type <expr>` | Prints the type of the expression, with its type variables generalized, as in `[a : Std::ToString] a -> Std::String`. |
 | `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
 | `:show` | Prints the import statements and the definitions the next input sees. |
-| `:reset` | Forgets every import statement and definition. |
-| `:reload` | Reads the project again. |
+| `:reset` | Returns to the state the REPL started in: forgets every import statement and definition, undoes `:opt`, and reads the project again. |
 | `:help` | Prints the help. |
 | `:quit`, `:q` | Quits. |
 

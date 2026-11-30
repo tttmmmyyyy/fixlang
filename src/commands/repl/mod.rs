@@ -14,7 +14,7 @@ use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
 pub use session::ReplBuild;
-use session::{Removed, Session};
+use session::Session;
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -58,15 +58,14 @@ Do this only with an `IO` action that gives the same result each time it runs, s
 file. The program runs with an empty standard input.
 
 The project is read when the REPL starts. After editing its sources or its project file, type
-`:reload` to read it again. An import or a definition that no longer compiles against the project
-read again is removed, together with the definitions using it.
+`:reset` to read it again, which returns the REPL to the state it started in.
 
 Commands:
   :type <expr>     Print the type of the expression, its type variables generalized.
   :opt <level>     Build at the optimization level: none, basic, max or experimental.
   :show            Print the imports and the definitions the next input sees.
-  :reset           Forget every import and definition.
-  :reload          Read the project again.
+  :reset           Return to the state the REPL started in: forget every import and definition,
+                   undo `:opt`, and read the project again.
   :help            Print this help.
   :quit, :q        Quit. Ctrl-D quits as well.";
 
@@ -235,13 +234,7 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
                 println!("{}", source);
             }
         }
-        "reset" => session.reset(),
-        "reload" if !session.loads_project() => {
-            return Err(Errors::from_msg(
-                "No project is loaded, so there is nothing to reload.".to_string(),
-            ))
-        }
-        "reload" => reload(session),
+        "reset" => reset(session),
         "help" => println!("{}", HELP),
         "quit" | "q" => return Ok(Continue::No),
         _ => {
@@ -254,30 +247,19 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
     Ok(Continue::Yes)
 }
 
-/// Reads the project of `session` again, and reports what the reload removed, or the errors that
-/// kept it from reloading.
-fn reload(session: &mut Session) {
-    let removed = match session.reload() {
-        Ok(removed) => removed,
+/// Returns `session` to the state it started in, and reports whether the project it loads was read
+/// again.
+fn reset(session: &mut Session) {
+    match session.reset() {
+        Ok(()) if session.loads_project() => eprintln!("Reloaded the project."),
+        Ok(()) => {}
         Err(errors) => {
             eprint!("{}", errors.to_string());
-            eprintln!("The project was not reloaded. The session keeps the version read before.");
-            return;
-        }
-    };
-    for removed in removed {
-        match removed {
-            Removed::Import { text, errors } => {
-                eprintln!("`{}` is removed.", text);
-                eprint!("{}", errors.to_string());
-            }
-            Removed::Definition { name, errors } => {
-                eprintln!("The definition of `{}` is removed.", name);
-                eprint!("{}", errors.to_string());
-            }
+            eprintln!(
+                "The project fails to load, so the REPL goes on with the version read before."
+            );
         }
     }
-    eprintln!("Reloaded the project.");
 }
 
 /// The directory a session loading no project works in, where it keeps its build caches. It is
