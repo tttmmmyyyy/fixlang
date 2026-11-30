@@ -15,6 +15,7 @@ use crate::{
         TEST_MODULE_NAME,
     },
     error::{Error, Errors},
+    fixstd::builtin::make_io_unit_ty,
     hash::md5_hex,
     misc::save_temporary_source,
     parse::{parser::ModuleRenaming, sourcefile::SourceFile},
@@ -161,8 +162,23 @@ impl TestBuild {
             })
     }
 
+    /// Checks that each test the program can run has type `IO ()`. The dispatcher calls each of
+    /// them as an `IO ()`, which a value of a more general type, such as `[m : Monad] m ()`, can be
+    /// instantiated to; this check makes such a test fail as it fails when built alone. `program`
+    /// is the program of the build, with the namespaces and the type aliases in its declarations
+    /// resolved.
+    pub fn validate_test_types(&self, program: &Program) -> Result<(), Errors> {
+        let mut errors = Errors::empty();
+        for value in self.values() {
+            let reason =
+                (*value == test_function_name()).then_some("is run as a test by `fix test`");
+            errors.eat_err(program.check_value_has_type(value, &make_io_unit_ty(), reason, &None));
+        }
+        errors.to_result()
+    }
+
     /// The values of the tests the program can run.
-    pub fn values(&self) -> &[FullName] {
+    fn values(&self) -> &[FullName] {
         match &self.entry {
             TestEntry::Dispatched { values, .. } => values,
             TestEntry::Alone(value) => slice::from_ref(value),

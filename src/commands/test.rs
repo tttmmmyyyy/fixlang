@@ -656,13 +656,14 @@ impl Counts {
     }
 
     /// The counts as the summary writes them, each padded on the left to the width of the same
-    /// count of `total`.
+    /// count of `total`, which counts these tests too.
     ///
     /// # Examples
     /// `3 passed, 1 failed, 0 ignored` is ` 3 passed, 1 failed, 0 ignored` where `total` counts 12
     /// passed tests.
     fn to_aligned_string(&self, total: &Counts) -> String {
         let align = |count: usize, total: usize| {
+            assert!(count <= total, "{} tests of the {} counted", count, total);
             format!("{:>width$}", count, width = total.to_string().len())
         };
         format!(
@@ -691,7 +692,8 @@ fn summary(total: &Counts, kinds: &[(TestKind, Counts)]) -> String {
                 .map(|(kind, counts)| (format!("    {}:", kind.summary_head()), counts)),
         )
         .collect::<Vec<_>>();
-    let head_width = rows.iter().map(|(head, _)| head.len()).max().unwrap_or(0);
+    let head_width = rows.iter().map(|(head, _)| head.len()).max();
+    let head_width = head_width.expect("the summary has the line counting all the tests");
     rows.iter()
         .map(|(head, counts)| {
             format!(
