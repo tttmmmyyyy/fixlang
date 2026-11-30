@@ -775,18 +775,12 @@ impl TypeNode {
 
     /// Whether this type is a type variable standing on its own.
     pub fn is_tyvar(&self) -> bool {
-        match &self.ty {
-            Type::TyVar(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyVar(_))
     }
 
     /// Whether this type is a type constructor standing on its own, with no argument applied.
     pub fn is_tycon(&self) -> bool {
-        match &self.ty {
-            Type::TyCon(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyCon(_))
     }
 
     /// The type constructor this type is. Panics for a type that is not a type constructor
@@ -1517,10 +1511,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_struct(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Struct => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Struct)
     }
 
     /// Whether the top-level type constructor of this type is a union, so that a value of it
@@ -1528,10 +1519,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_union(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Union => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Union)
     }
 
     /// Whether this type is `#DynamicObject`, the boxed object a closure keeps its captured values
