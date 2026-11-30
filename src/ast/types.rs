@@ -2678,8 +2678,14 @@ impl Scheme {
 
         // Expanding an alias can change which variables are to be generalized, so every scheme
         // checked here has been generalized after the expansion.
-        assert!(
-            self.gen_vars == vars_to_generalize(&self.predicates, &self.equalities, &self.ty),
+        let names = |vars: &[Arc<TyVar>]| vars.iter().map(|tv| tv.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&self.gen_vars),
+            names(&vars_to_generalize(
+                &self.predicates,
+                &self.equalities,
+                &self.ty
+            )),
             "the scheme `{}` is not generalized over the variables its constraints and type call for",
             self.to_string()
         );
