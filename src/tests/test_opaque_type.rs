@@ -2079,6 +2079,63 @@ pub fn test_opaque_equality_reached_through_an_alias() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// A type variable that expanding `Konst b x` drops from the arguments of an equality on an opaque
+/// type, and that the type of the value writes too, is generalized: `from_array` is used at two
+/// types of `x`, as with the equality written `Rebuild ?c b = Array b`.
+#[test]
+pub fn test_opaque_equality_whose_argument_loses_a_type_variable_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Elem (Array a) = a;
+            type Rebuild (Array a) b = Array b;
+            rebuild = |f, arr| arr.map(f);
+        }
+
+        type Konst a b = a;
+
+        from_array : [?c : Rebuildable, Elem ?c = a, Rebuild ?c (Konst b x) = Array b] x -> Array a -> ?c;
+        from_array = |_, arr| arr;
+
+        main : IO ();
+        main = (
+            let c = Main::from_array("", [1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x.to_string), ["1", "2", "3"]);;
+            let c = Main::from_array(true, [1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x + 1), [2, 3, 4])
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A type variable that expanding an alias drops from the right-hand side of an equality,
+/// `Item ?it = Ignore a`, leaves the signature: it reads as `Item ?it = I64`, and a use of `f`
+/// compiles.
+#[test]
+pub fn test_opaque_equality_whose_right_side_loses_a_type_variable_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        type Ignore a = I64;
+
+        f : [?it : Iterator, Iterator::Item ?it = Ignore a] I64 -> ?it;
+        f = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_|"", f(3).fold(0, |e, s| s + e), 3);
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A trait alias written as the constraint on an opaque type, `?v : Additive`, constrains it by the
 /// traits the alias stands for, `Add` and `Zero`.
 #[test]

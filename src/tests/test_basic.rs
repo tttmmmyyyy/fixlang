@@ -9538,6 +9538,53 @@ pub fn test_a_type_variable_an_alias_drops_is_unknown_in_the_body() {
     );
 }
 
+/// A type variable that an alias drops and that stands elsewhere in the signature as well is still
+/// one of the signature: the body of `f : Ignore a -> a -> Array a` names `a`, and each use of `f`
+/// chooses a type for it.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_and_the_signature_also_writes_elsewhere() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> a -> Array a;
+    f = |n, x| (
+        let y : Array a = [x];
+        y.resize(n, x)
+    );
+
+    main : IO ();
+    main = (
+        assert_eq(|_|"", f(2, 7), [7, 7]);;
+        assert_eq(|_|"", f(2, "s"), ["s", "s"])
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A type variable that an alias drops from the type and that a trait constraint still names,
+/// `[a : ToString] Ignore a -> String`, is reported as leaving the signature ambiguous.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_and_a_constraint_names_is_ambiguous() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : [a : ToString] Ignore a -> String;
+    f = |n| n.to_string;
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), "1");
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Type variable `a` is not fixed by this type signature",
+    );
+}
+
 /// A type alias used as its own argument, `MyArray (MyArray I64)`, expands to `Array (Array
 /// I64)` and compiles.
 #[test]
