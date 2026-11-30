@@ -3479,8 +3479,8 @@ impl UserSourceFiles {
         let generated_files = config
             .generated_sources
             .iter()
-            .flat_map(|generated| generated.sources())
-            .map(|(source, _)| source.reported_path().clone());
+            .flat_map(|generated| generated.source_files())
+            .map(|source| source.reported_path().clone());
         UserSourceFiles(
             config
                 .root_source_files

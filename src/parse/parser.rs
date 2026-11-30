@@ -150,6 +150,19 @@ impl ParseContext {
         }
     }
 
+    /// The context of parsing `source`, an input of `fix repl`, into `module`.
+    fn of_repl_module(source: &SourceFile, module: &ReplModule, config: &Configuration) -> Self {
+        let mut ctx = Self::from_source(source.clone(), config, None);
+        ctx.enter_module(&module.name);
+        ctx
+    }
+
+    /// Parses what follows as the content of the module `name`.
+    fn enter_module(&mut self, name: &Name) {
+        self.module_name = name.clone();
+        self.namespace = NameSpace::new(vec![name.clone()]);
+    }
+
     /// The name the module that the source writes as `written` is compiled as.
     fn compiled_module_name(&self, written: &str) -> Name {
         match &self.renaming {
@@ -593,13 +606,23 @@ pub fn parse_renamed_source_file(
     renaming: Option<ModuleRenaming>,
     config: &Configuration,
 ) -> Result<Program, Errors> {
-    let source_cloned = source.clone();
     let source_code = source.string()?;
-    let file = match FixParser::parse(Rule::file, &source_code) {
+    let file = parse_as_rule(Rule::file, &source, &source_code)?;
+    parse_file(file, source, renaming, config)
+}
+
+/// The pairs `rule` parses the whole of `source_code`, the content of `source`, into. An error is
+/// the parse error, or one for each name the grammar reads and the language rejects.
+fn parse_as_rule<'a>(
+    rule: Rule,
+    source: &SourceFile,
+    source_code: &'a str,
+) -> Result<Pairs<'a, Rule>, Errors> {
+    let pairs = match FixParser::parse(rule, source_code) {
         Ok(res) => res,
         Err(e) => {
-            let if_starts = ifs_that_may_be_missing_else(&e, &source_code);
-            let mut err = message_parse_error(e, &source, &source_code);
+            let if_starts = ifs_that_may_be_missing_else(rule, &e, source_code);
+            let mut err = message_parse_error(e, source, source_code);
             for start in if_starts {
                 err.add_src(
                     "This `if` may be missing its `else`.".to_string(),
@@ -613,12 +636,93 @@ pub fn parse_renamed_source_file(
             return Err(Errors::from_err(err));
         }
     };
-    reject_underscore_capital_value_names(file.clone(), &source)?;
-    parse_file(file, source_cloned, renaming, config)
+    reject_underscore_capital_value_names(pairs.clone(), source)?;
+    Ok(pairs)
+}
+
+/// The module of an input of `fix repl` that its text does not declare: its name, and the import
+/// statements typed before the input.
+pub struct ReplModule {
+    /// The name the module is compiled under.
+    pub name: Name,
+    /// The import statements it holds, each with the module as its importer.
+    pub imports: Vec<ImportStatement>,
+}
+
+/// Parses the whole of `source` as one expression, and answers with the expression and with the
+/// program of `module` that it is compiled in, which defines nothing yet. Each `*` in the expression
+/// is bound within it.
+pub fn parse_repl_expression(
+    source: SourceFile,
+    module: ReplModule,
+    config: &Configuration,
+) -> Result<(Program, Arc<ExprNode>), Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_expression, &source, &source_code)?;
+    let input = pairs.next().unwrap();
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    let expr = parse_expr(input.into_inner().next().unwrap(), &mut ctx)?;
+    let expr = ctx.do_context.expand_binds(expr);
+    let program = parse_repl_items(None, module, &mut ctx)?;
+    Ok((program, expr))
+}
+
+/// Parses the whole of `source` as definitions, and answers with the program of `module` holding
+/// them.
+pub fn parse_repl_definition(
+    source: SourceFile,
+    module: ReplModule,
+    config: &Configuration,
+) -> Result<Program, Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_definition, &source, &source_code)?;
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    parse_repl_items(pairs.next(), module, &mut ctx)
+}
+
+/// Parses the whole of `source` as one import statement, and answers with the program of `module`
+/// holding it beside the import statements `module` names, and with the statement.
+pub fn parse_repl_import(
+    source: SourceFile,
+    mut module: ReplModule,
+    config: &Configuration,
+) -> Result<(Program, ImportStatement), Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_import, &source, &source_code)?;
+    let input = pairs.next().unwrap();
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    let statement = parse_import_statement(input.into_inner().next().unwrap(), &mut ctx);
+    module.imports.push(statement.clone());
+    let program = parse_repl_items(None, module, &mut ctx)?;
+    Ok((program, statement))
+}
+
+/// The program of `module`, holding the definitions of `input`, the pair an input of `fix repl` was
+/// parsed into, if one is given. The module is declared at the beginning of the source.
+fn parse_repl_items(
+    input: Option<Pair<Rule>>,
+    module: ReplModule,
+    ctx: &mut ParseContext,
+) -> Result<Program, Errors> {
+    let declared_at = Span {
+        input: ctx.source.clone(),
+        start: 0,
+        end: 0,
+    };
+    let items = input
+        .into_iter()
+        .flat_map(|input| input.into_inner())
+        .filter(|pair| pair.as_rule() != Rule::EOI);
+    parse_module_items(
+        items,
+        ModuleInfo::new(module.name, declared_at),
+        module.imports,
+        ctx,
+    )
 }
 
 /// The byte offsets in `source_code` of the `if`s that may be missing their `else` and so have caused
-/// the parse error `e`, in ascending order.
+/// the parse error `e` of parsing it as `rule`, in ascending order.
 ///
 /// Such an `if` is in the bound expression of a `let`, or in the expression of an `eval`, in the form
 /// `if c { a }; b`:
@@ -645,7 +749,7 @@ pub fn parse_renamed_source_file(
 /// expression the `;` ends, the first that reads a `;`. An `if` whose else branch follows `else`
 /// reads none. When that first expression is a `let` or an `eval`, either of the two `;` could be the
 /// one meant for the outer `let` or `eval`, and the outer one has no `if` to report.
-fn ifs_that_may_be_missing_else(e: &PestError<Rule>, source_code: &str) -> Vec<usize> {
+fn ifs_that_may_be_missing_else(rule: Rule, e: &PestError<Rule>, source_code: &str) -> Vec<usize> {
     // The text put in. The spaces keep its `;` from joining a `;` beside it into a `;;`.
     const INSERTED: &str = " ; ";
     let Some(error_at) = semicolon_expected_before_a_closing_token(e, source_code) else {
@@ -688,7 +792,7 @@ fn ifs_that_may_be_missing_else(e: &PestError<Rule>, source_code: &str) -> Vec<u
         }
         patched.insert_str(at, INSERTED);
         insertion_count += 1;
-        match FixParser::parse(Rule::file, &patched) {
+        match FixParser::parse(rule, &patched) {
             Ok(file) => break file,
             Err(e) => error = e,
         }
@@ -939,15 +1043,23 @@ fn parse_module(
     config: &Configuration,
 ) -> Result<Program, Errors> {
     assert_eq!(pair.as_rule(), Rule::module);
-    let mut errors = Errors::empty();
-
-    let mut ctx = ParseContext::from_source(src.clone(), config, renaming);
+    let mut ctx = ParseContext::from_source(src, config, renaming);
 
     let mut pairs = pair.into_inner();
     let mod_info = parse_module_defn(pairs.next().unwrap(), &mut ctx);
+    ctx.enter_module(&mod_info.name);
+    parse_module_items(pairs, mod_info, vec![], &mut ctx)
+}
 
-    ctx.module_name = mod_info.name.clone();
-    ctx.namespace = NameSpace::new(vec![mod_info.name.clone()]);
+/// The program of the module `mod_info`, holding `import_statements`, the import statements and the
+/// definitions `pairs` hold, and what `ctx` gathered from parsing the module.
+fn parse_module_items<'a>(
+    pairs: impl Iterator<Item = Pair<'a, Rule>>,
+    mod_info: ModuleInfo,
+    mut import_statements: Vec<ImportStatement>,
+    ctx: &mut ParseContext,
+) -> Result<Program, Errors> {
+    let mut errors = Errors::empty();
 
     let mut fix_mod = Program::single_module(mod_info);
 
@@ -957,7 +1069,6 @@ fn parse_module(
     let mut trait_infos: Vec<TraitDefn> = vec![];
     let mut trait_aliases: Vec<TraitAlias> = vec![];
     let mut trait_impls: Vec<TraitImpl> = vec![];
-    let mut import_statements: Vec<ImportStatement> = vec![];
     let mut export_statements: Vec<ExportStatement> = vec![];
     let mut deprecation_statements: Vec<DeprecationStatement> = vec![];
 
@@ -965,7 +1076,7 @@ fn parse_module(
         match pair.as_rule() {
             Rule::global_defns => errors.eat_err(parse_global_defns(
                 pair,
-                &mut ctx,
+                ctx,
                 &mut global_value_decls,
                 &mut global_value_defns,
                 &mut type_defns,
@@ -976,7 +1087,7 @@ fn parse_module(
                 &mut deprecation_statements,
             )),
             Rule::import_statement => {
-                import_statements.push(parse_import_statement(pair, &mut ctx));
+                import_statements.push(parse_import_statement(pair, ctx));
             }
             _ => unreachable!(),
         }

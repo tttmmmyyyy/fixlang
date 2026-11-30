@@ -18,7 +18,7 @@ use crate::misc::{
     path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported, warn_msg,
     Map, Set,
 };
-use crate::parse::parser::ModuleRenaming;
+use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::preliminary_command::PreliminaryCommand;
 use crate::target_triple::build_target_triple;
@@ -631,12 +631,28 @@ pub enum GeneratedSources {
 }
 
 impl GeneratedSources {
-    /// The sources the build adds to the program, each with the renaming its module is compiled
-    /// under.
-    pub fn sources(&self) -> Vec<(SourceFile, Option<ModuleRenaming>)> {
+    /// The programs of the modules the build adds to the program, or for each module that fails to
+    /// parse, its errors.
+    pub fn programs(&self, config: &Configuration) -> Vec<Result<Program, Errors>> {
         match self {
-            GeneratedSources::Examples(examples) => examples.sources(),
-            GeneratedSources::Repl(repl) => repl.sources(),
+            GeneratedSources::Examples(examples) => examples
+                .sources()
+                .into_iter()
+                .map(|(source, renaming)| parse_renamed_source_file(source, renaming, config))
+                .collect(),
+            GeneratedSources::Repl(repl) => repl.programs().map(Ok).collect(),
+        }
+    }
+
+    /// The sources of the modules the build adds to the program.
+    pub fn source_files(&self) -> Vec<SourceFile> {
+        match self {
+            GeneratedSources::Examples(examples) => examples
+                .sources()
+                .into_iter()
+                .map(|(source, _)| source)
+                .collect(),
+            GeneratedSources::Repl(repl) => repl.source_files(),
         }
     }
 

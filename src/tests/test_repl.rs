@@ -789,4 +789,91 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
         assert!(stderr.contains("`:type` takes an expression"), "{}", stderr);
     }
+
+    /// Verifies that an input is parsed alone: one that closes a bracket it did not open, as an
+    /// expression and after `:type`, and an import statement with a definition after it, are
+    /// reported at the position typed and left out of the session.
+    #[test]
+    fn test_repl_parses_an_input_alone() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "\"a\") + (\"b\"\n:type 1) + (2\nimport Std::{I64}; x : I64 = 1\n:show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        for quoted in [
+            "1 | \"a\") + (\"b\"\n  |    ^",
+            "1 | 1) + (2\n  |  ^",
+            "1 | import Std::{I64}; x : I64 = 1\n  |                    ^",
+        ] {
+            assert!(stderr.contains(quoted), "{}", stderr);
+        }
+    }
+
+    /// Verifies that a `*` is bound within the expression typed, so that an expression has when it
+    /// is evaluated the type `:type` gives it.
+    #[test]
+    fn test_repl_binds_within_the_expression_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "three : IO I64 = pure(3)\n*three + 1\n:type *three + 1\npure(*three + 1)\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "4\n", "{}", stderr);
+        assert_eq!(
+            stderr
+                .matches("error: `Std::IO #1 : Std::Add` cannot be deduced.")
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that one text is compiled anew where what it sees or what is done with it differs,
+    /// in a session and in the sessions after it, which share the caches.
+    #[test]
+    fn test_repl_compiles_one_text_anew_where_what_it_sees_differs() {
+        let env = setup_test_env();
+        for (inputs, expected) in [
+            (":type x\nx : I64 = 1\nx\n", "1\n"),
+            ("x : I64 = 2\nx\n", "2\n"),
+            ("x : String = \"s\"\nx\n", "s\n"),
+            ("x : IO () = println(\"run\")\nx\n", "run\n"),
+            ("x : IO I64 = pure(3)\nx\n", "3\n"),
+            ("x : I64 = 2\nx\nx : I64 = 4\nx\n", "2\n4\n"),
+        ] {
+            let output = run_repl(env.path(), env.path(), &["--no-project"], inputs);
+            assert_eq!(stdout_of(&output), expected, "{}", stderr_of(&output));
+        }
+    }
+
+    /// Verifies that values the user defines under the names the REPL applies to an expression, and
+    /// an import statement that leaves them out of `Std`, change nothing in how it is evaluated.
+    #[test]
+    fn test_repl_evaluates_apart_from_the_names_in_scope() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "three : IO I64 = pure(3)\n\
+             action : IO () = println(\"ran\")\n\
+             println : I64 = 1\nbind : I64 = 1\nto_string : I64 = 1\nforget : I64 = 1\n\
+             import Std::{I64, String}\n\
+             40 + 2\nthree\naction\n\"text\"\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "42\n3\nran\ntext\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
 }

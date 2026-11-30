@@ -489,6 +489,8 @@ repl_expression = { SOI ~ sep* ~ expr ~ sep* ~ EOI }
 
 repl_import = { SOI ~ sep* ~ import_statement ~ sep* ~ EOI }
 
+repl_definition = { SOI ~ sep* ~ (global_defns ~ sep*)+ ~ EOI }
+
 // The beginning of a global value definition, up to the `=` that tells it from an expression with a
 // type annotation.
 repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }

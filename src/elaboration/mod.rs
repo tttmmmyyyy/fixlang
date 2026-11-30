@@ -11,7 +11,7 @@ use crate::configuration::{Configuration, OutputFileType, SubCommand, TypeCheckS
 use crate::error::Errors;
 use crate::fixstd::builtin::make_io_unit_ty;
 use crate::fixstd::stdlib::{make_std_mod, make_tuple_traits_mod};
-use crate::parse::parser::{parse_file_path, parse_renamed_source_file};
+use crate::parse::parser::parse_file_path;
 use crate::tool::stopwatch::StopWatch;
 use std::fs::File;
 use std::io::Read;
@@ -241,13 +241,12 @@ pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
     // Create `Std` module.
     let mut program = make_std_mod(config)?;
 
-    // Parse the sources the subcommand assembled.
-    for (source, renaming) in config
+    // Add the modules the subcommand assembled.
+    for parse_result in config
         .generated_sources
         .iter()
-        .flat_map(|generated_sources| generated_sources.sources())
+        .flat_map(|generated_sources| generated_sources.programs(config))
     {
-        let parse_result = parse_renamed_source_file(source, renaming, config);
         errors.eat_err_or(parse_result, |parsed_program| {
             parsed_programs.push(parsed_program)
         });

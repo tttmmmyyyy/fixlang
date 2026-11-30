@@ -1,24 +1,32 @@
 //! The state a REPL session builds up, and the programs it assembles from it.
 //!
-//! Each input is compiled as a module of its own, `Repl.Input<n>`, assembled around the text the
-//! user typed. A module imports, by name, the newest definition of each name the session holds,
-//! from the module that defines it. A definition typed again under a name already defined is the
-//! newest from then on, and the modules typed before it keep importing the one they were compiled
-//! against.
+//! Each input is compiled as a module of its own, `Repl.Input<n>`. The text the user typed is parsed
+//! alone, as an expression, a definition or an import statement, and the module is made around the
+//! tree it is parsed into. A module imports, by name, the newest definition of each name the session
+//! holds, from the module that defines it. A definition typed again under a name already defined is
+//! the newest from then on, and the modules typed before it keep importing the one they were
+//! compiled against.
 
+use crate::ast::expr::{expr_abs, expr_app, expr_var, var_local, ExprNode};
+use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
-use crate::ast::program::{BodyLocation, Program};
+use crate::ast::program::{BodyLocation, ModuleInfo, Program};
 use crate::ast::types::Scheme;
 use crate::commands::run::{program_end_report, with_temporary_executable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
+use crate::constants::{FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME, STD_NAME};
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
-use crate::misc::{save_assembled_source, save_temporary_source, Map};
+use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
+use crate::hash::HashSource;
+use crate::misc::{save_assembled_source, save_temporary_source, Map, Set};
 use crate::parse::lexer::{lex_tokens, LexTokenKind};
-use crate::parse::parser::{parse_source_file, ModuleRenaming};
-use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin};
+use crate::parse::parser::{
+    parse_repl_definition, parse_repl_expression, parse_repl_import, ReplModule,
+};
+use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin, Span};
 use std::iter;
 use std::mem;
 use std::path::PathBuf;
@@ -33,31 +41,37 @@ const REPL_MODULE_PREFIX: &str = "Repl.Input";
 /// text does not contain.
 const ENTRY_NAME: &str = "repl_main";
 
-/// The sources a build of the REPL compiles beside the program's own: the module of each
-/// definition the session holds, and the module of the input being compiled.
+/// The modules a build of the REPL compiles beside the program's own: the module of each definition
+/// the session holds, and the module of the input being compiled.
 #[derive(Clone)]
 pub struct ReplBuild {
     /// The modules of the definitions the session holds, in the order they were typed.
-    definitions: Vec<SourceFile>,
+    definitions: Vec<Arc<Assembled>>,
     /// The module of the input being compiled.
-    input: SourceFile,
-    /// The value the program runs, which the input's module defines, for a build that runs one.
-    entry: Option<FullName>,
+    input: Arc<Assembled>,
 }
 
 impl ReplBuild {
-    /// The sources the build adds to the program. Each declares the name it is compiled under.
-    pub fn sources(&self) -> Vec<(SourceFile, Option<ModuleRenaming>)> {
-        self.definitions
-            .iter()
-            .chain(iter::once(&self.input))
-            .map(|source| (source.clone(), None))
+    /// The modules the build compiles.
+    fn modules(&self) -> impl Iterator<Item = &Arc<Assembled>> {
+        self.definitions.iter().chain(iter::once(&self.input))
+    }
+
+    /// The programs of the modules the build adds to the program.
+    pub fn programs(&self) -> impl Iterator<Item = Program> + '_ {
+        self.modules().map(|assembled| assembled.program.clone())
+    }
+
+    /// The sources of the modules the build adds to the program.
+    pub fn source_files(&self) -> Vec<SourceFile> {
+        self.modules()
+            .map(|assembled| assembled.source.clone())
             .collect()
     }
 
     /// The value the program runs, for a build that runs one.
     pub fn entry(&self) -> Option<FullName> {
-        self.entry.clone()
+        self.input.entry.clone()
     }
 
     /// Whether the build reports the warning `warning`: one in the input being compiled. The
@@ -66,7 +80,7 @@ impl ReplBuild {
         warning
             .srcs
             .iter()
-            .any(|(_, span)| span.input == self.input)
+            .any(|(_, span)| span.input == self.input.source)
     }
 }
 
@@ -77,7 +91,15 @@ struct Definition {
     /// What the user typed, without the `;` that ends it.
     text: String,
     /// The module it is compiled in.
-    assembled: Assembled,
+    assembled: Arc<Assembled>,
+}
+
+/// An import statement the user typed.
+struct Import {
+    /// What the user typed, without the `;` that ends it.
+    text: String,
+    /// The statement.
+    statement: ImportStatement,
 }
 
 /// The program a session builds to evaluate an expression, by what it does with the value.
@@ -94,20 +116,71 @@ enum Evaluation {
 }
 
 impl Evaluation {
-    /// The text written before and after the expression, which together make it the body of an
-    /// `IO ()`.
-    fn wrapping(self) -> (&'static str, &'static str) {
+    /// The text that tells the evaluation apart from the others.
+    fn label(self) -> &'static str {
         match self {
-            Evaluation::Print => ("::Std::IO::println(::Std::ToString::to_string(", "))"),
-            Evaluation::Run => ("(", ")"),
-            Evaluation::RunAndPrint => (
-                "::Std::Monad::bind(|repl_value| \
-                 ::Std::IO::println(::Std::ToString::to_string(repl_value)), (",
-                "))",
-            ),
-            Evaluation::RunAndForget => ("::Std::Functor::forget(", ")"),
+            Evaluation::Print => "print",
+            Evaluation::Run => "run",
+            Evaluation::RunAndPrint => "run and print",
+            Evaluation::RunAndForget => "run and forget",
         }
     }
+
+    /// The `IO ()` that does with `expr` what the evaluation says. Everything it adds to `expr` is
+    /// named by absolute path and spans `expr`.
+    fn wrap(self, expr: Arc<ExprNode>) -> Arc<ExprNode> {
+        let src = expr.source.clone();
+        let apply = |function: FullName, args: Vec<Arc<ExprNode>>| {
+            args.into_iter()
+                .fold(expr_var(function, src.clone()), |function, arg| {
+                    expr_app(function, vec![arg], src.clone())
+                })
+        };
+        let print = |value| apply(println_name(), vec![apply(to_string_name(), vec![value])]);
+        match self {
+            Evaluation::Print => print(expr),
+            Evaluation::Run => expr,
+            Evaluation::RunAndPrint => {
+                let result = var_local("repl_value");
+                let printed = print(expr_var(result.name.clone(), src.clone()));
+                let printer = expr_abs(vec![result], printed, src.clone());
+                apply(bind_name(), vec![printer, expr])
+            }
+            Evaluation::RunAndForget => apply(forget_name(), vec![expr]),
+        }
+    }
+}
+
+/// The absolute name of the value `name` of `Std`, in its namespace `namespace`.
+fn std_value(namespace: &str, name: &str) -> FullName {
+    let mut name = FullName::from_strs(&[STD_NAME, namespace], name);
+    name.global_to_absolute();
+    name
+}
+
+/// The name of `Std::IO::println`.
+fn println_name() -> FullName {
+    std_value(IO_NAME, "println")
+}
+
+/// The name of `Std::ToString::to_string`.
+fn to_string_name() -> FullName {
+    std_value("ToString", "to_string")
+}
+
+/// The name of `Std::Monad::bind`.
+fn bind_name() -> FullName {
+    std_value(MONAD_NAME, MONAD_BIND_NAME)
+}
+
+/// The name of `Std::Monad::pure`.
+fn pure_name() -> FullName {
+    std_value(MONAD_NAME, "pure")
+}
+
+/// The name of `Std::Functor::forget`.
+fn forget_name() -> FullName {
+    std_value(FUNCTOR_NAME, "forget")
 }
 
 /// What a session holds between the inputs.
@@ -122,9 +195,8 @@ pub struct Session {
     base_config: Configuration,
     /// The directory the programs the session runs are run in: the one the REPL was started in.
     run_dir: PathBuf,
-    /// The import statements typed so far, in the order they were typed, each without the `;` that
-    /// ends it.
-    imports: Vec<String>,
+    /// The import statements typed so far, in the order they were typed.
+    imports: Vec<Import>,
     /// The definitions typed so far, in the order they were typed, the ones a later definition of
     /// the same name hides included.
     definitions: Vec<Definition>,
@@ -187,6 +259,7 @@ impl Session {
         let scope = self.scope(None);
         self.imports
             .iter()
+            .map(|import| &import.text)
             .chain(
                 self.definitions
                     .iter()
@@ -247,7 +320,7 @@ impl Session {
         // the program is elaborated with no body checked.
         let program = self.elaborate(&assembled, vec![])?;
         let entry_loc = BodyLocation {
-            val_name: assembled.entry().unwrap(),
+            val_name: assembled.entry.clone().unwrap(),
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
@@ -265,8 +338,12 @@ impl Session {
     /// use of `name` in `text` is the definition itself, as in a Fix source.
     pub fn define(&mut self, name: &Name, text: &str) -> Result<(), Errors> {
         let module = self.new_module_name();
-        let assembled = assemble(module, &self.scope(Some(name)), text, "", &[";"], None)?;
-        self.check_defines_one_value(&assembled)?;
+        let scope = self.scope(Some(name));
+        let source = save_input(text, "\n;", &module, &scope, "definition")?;
+        let program =
+            parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?;
+        check_defines_one_value(&program)?;
+        let assembled = assemble(module, program, source);
         self.check_reporting_warnings(&assembled)?;
         self.definitions.push(Definition {
             name: name.clone(),
@@ -278,29 +355,18 @@ impl Session {
 
     /// Checks the import statement `text` and adds it to the session.
     pub fn import(&mut self, text: &str) -> Result<(), Errors> {
-        let assembled = self.assemble_beside_idle_entry(Some(text))?;
+        let module = self.new_module_name();
+        let scope = self.scope(None);
+        let source = save_input(text, "\n;", &module, &scope, "import")?;
+        let (program, statement) =
+            parse_repl_import(source.clone(), scope.module(&module), &self.base_config)?;
+        let assembled = assemble_idle(module, program, source)?;
         self.check_reporting_warnings(&assembled)?;
-        self.imports.push(text.to_string());
+        self.imports.push(Import {
+            text: text.to_string(),
+            statement,
+        });
         Ok(())
-    }
-
-    /// Checks that `assembled`, the module of a definition, defines one global value and nothing
-    /// else, so that the module holds no more than the session records of it.
-    fn check_defines_one_value(&self, assembled: &Assembled) -> Result<(), Errors> {
-        let parsed = parse_source_file(assembled.source.clone(), &self.base_config)?;
-        let trait_env = &parsed.trait_env;
-        if parsed.global_values.len() == 1
-            && parsed.type_defns.is_empty()
-            && trait_env.traits.is_empty()
-            && trait_env.impls.is_empty()
-            && trait_env.aliases.data.is_empty()
-        {
-            return Ok(());
-        }
-        Err(Errors::from_msg(
-            "An input defines one global value. Type each of the others as an input of its own."
-                .to_string(),
-        ))
     }
 
     /// Type-checks the sources of the project the session loads, in a session that holds no import
@@ -313,7 +379,11 @@ impl Session {
         if !self.loads_project {
             return Ok(());
         }
-        let assembled = self.assemble_beside_idle_entry(None)?;
+        let module = self.new_module_name();
+        let scope = self.scope(None);
+        let source = save_input("", "", &module, &scope, "project")?;
+        let program = Program::single_module(ModuleInfo::new(module.clone(), head_of(&source)));
+        let assembled = assemble_idle(module, program, source)?;
         self.elaborate(&assembled, self.base_config.root_source_files.clone())?;
         Ok(())
     }
@@ -329,55 +399,39 @@ impl Session {
             }
         }
         Scope {
-            imports: self.imports.clone(),
+            imports: self
+                .imports
+                .iter()
+                .map(|import| import.statement.clone())
+                .collect(),
+            import_texts: self
+                .imports
+                .iter()
+                .map(|import| import.text.clone())
+                .collect(),
             definitions,
         }
     }
 
-    /// The module of the import statement `import`, where one is given, followed by an entry that
-    /// does nothing.
-    fn assemble_beside_idle_entry(&mut self, import: Option<&str>) -> Result<Assembled, Errors> {
-        // A module imports its own namespace, which has to hold an entity, so the module defines
-        // the entry beside the import.
-        let typed = import.unwrap_or("");
-        let entry = entry_name(typed);
-        let entry_definition = format!("{} : ::Std::IO () = ::Std::Monad::pure();", entry);
-        let tail = match import {
-            Some(_) => vec![";", &entry_definition],
-            None => vec![entry_definition.as_str()],
-        };
-        self.assemble_new_input(typed, "", &tail, Some(entry))
-    }
-
-    /// The module whose entry evaluates the expression `typed` as `evaluation` says.
+    /// The module whose entry evaluates the expression `typed` as `evaluation` says. It sees the
+    /// import statements the session holds and the newest definition of each name.
     fn assemble_evaluation(
         &mut self,
         typed: &str,
         evaluation: Evaluation,
-    ) -> Result<Assembled, Errors> {
-        let entry = entry_name(typed);
-        let (before, after) = evaluation.wrapping();
-        self.assemble_new_input(
-            typed,
-            &format!("{} : ::Std::IO () = {}", entry, before),
-            &[&format!("{};", after)],
-            Some(entry),
-        )
-    }
-
-    /// A new module, under a name no module of the session has, assembled around `typed` with
-    /// `head` before it and `tail` after it. It sees the import statements the session holds and
-    /// the newest definition of each name. `entry` names the entry the module defines, if it
-    /// defines one.
-    fn assemble_new_input(
-        &mut self,
-        typed: &str,
-        head: &str,
-        tail: &[&str],
-        entry: Option<Name>,
-    ) -> Result<Assembled, Errors> {
+    ) -> Result<Arc<Assembled>, Errors> {
         let module = self.new_module_name();
-        assemble(module, &self.scope(None), typed, head, tail, entry)
+        let scope = self.scope(None);
+        let source = save_input(typed, "", &module, &scope, evaluation.label())?;
+        let (program, expr) =
+            parse_repl_expression(source.clone(), scope.module(&module), &self.base_config)?;
+        assemble_running(
+            module,
+            program,
+            source,
+            entry_name(typed),
+            evaluation.wrap(expr),
+        )
     }
 
     /// The name of the module of a new input, one no module of the session has.
@@ -389,24 +443,27 @@ impl Session {
 
     /// The configuration of a build of the subcommand `subcommand` that compiles `assembled`
     /// beside the definitions the session holds.
-    fn config_of(&self, assembled: &Assembled, subcommand: SubCommand) -> Configuration {
+    fn config_of(&self, assembled: &Arc<Assembled>, subcommand: SubCommand) -> Configuration {
         let mut config = self.base_config.clone();
         config.subcommand = subcommand;
         config.generated_sources = Some(GeneratedSources::Repl(ReplBuild {
             definitions: self
                 .definitions
                 .iter()
-                .map(|definition| definition.assembled.source.clone())
+                .map(|definition| definition.assembled.clone())
                 .collect(),
-            input: assembled.source.clone(),
-            entry: assembled.entry(),
+            input: assembled.clone(),
         }));
         config
     }
 
     /// Elaborates the program compiling `assembled`, type-checking the bodies of the modules in
     /// `files`, and answers with the program, or with the errors the check found.
-    fn elaborate(&self, assembled: &Assembled, files: Vec<PathBuf>) -> Result<Program, Errors> {
+    fn elaborate(
+        &self,
+        assembled: &Arc<Assembled>,
+        files: Vec<PathBuf>,
+    ) -> Result<Program, Errors> {
         let diagnostics = DiagnosticsConfig {
             files,
             ..DiagnosticsConfig::default()
@@ -420,24 +477,24 @@ impl Session {
     }
 
     /// Type-checks `assembled`, and writes the warnings found in it to the standard error.
-    fn check_reporting_warnings(&self, assembled: &Assembled) -> Result<(), Errors> {
+    fn check_reporting_warnings(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         self.type_check(assembled)?.flush_warnings_to_stderr();
         Ok(())
     }
 
     /// Type-checks `assembled`, and answers with the program checked.
-    fn type_check(&self, assembled: &Assembled) -> Result<Program, Errors> {
+    fn type_check(&self, assembled: &Arc<Assembled>) -> Result<Program, Errors> {
         self.elaborate(assembled, vec![assembled.source.file_path.clone()])
     }
 
     /// Whether `assembled` type-checks.
-    fn type_checks(&self, assembled: &Assembled) -> bool {
+    fn type_checks(&self, assembled: &Arc<Assembled>) -> bool {
         self.type_check(assembled).is_ok()
     }
 
     /// Builds the program running the entry of `assembled`, and runs it in the directory the REPL
     /// was started in, with an empty standard input and the terminal's outputs.
-    fn build_and_run(&self, assembled: &Assembled) -> Result<(), Errors> {
+    fn build_and_run(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         let config = self.config_of(assembled, SubCommand::Run);
         let status = with_temporary_executable(config, |config, exec_path| {
             let exec_path = config.compilation_directory.join(exec_path);
@@ -464,135 +521,201 @@ impl Session {
 
 /// What a module the session assembles sees beside what it defines.
 struct Scope {
-    /// The import statements it holds, in the order they were typed, each without the `;` that
-    /// ends it.
-    imports: Vec<String>,
+    /// The import statements it holds, in the order they were typed.
+    imports: Vec<ImportStatement>,
+    /// The texts `imports` were typed as.
+    import_texts: Vec<String>,
     /// For each name of a definition it sees, the module of that definition.
     definitions: Map<Name, Name>,
+}
+
+impl Scope {
+    /// The definitions, each as its name and its module, in the order of their names.
+    fn sorted_definitions(&self) -> Vec<(&Name, &Name)> {
+        let mut definitions = self.definitions.iter().collect::<Vec<_>>();
+        definitions.sort();
+        definitions
+    }
+
+    /// The module `module`, which sees the scope.
+    fn module(&self, module: &Name) -> ReplModule {
+        let definitions = self
+            .sorted_definitions()
+            .into_iter()
+            .map(|(name, defined_in)| {
+                let value = FullName::from_strs(&[defined_in], name);
+                ImportStatement::import_to_use(module.clone(), value)
+            });
+        let imports = self.imports.iter().map(|import| ImportStatement {
+            importer: module.clone(),
+            ..import.clone()
+        });
+        ReplModule {
+            name: module.clone(),
+            imports: imports.chain(definitions).collect(),
+        }
+    }
 }
 
 /// A module a session assembled around what the user typed.
 struct Assembled {
     /// The name of the module.
     module: Name,
-    /// The name of the entry the module defines, if it defines one.
-    entry: Option<Name>,
-    /// The source of the module.
-    source: SourceFile,
-}
-
-impl Assembled {
     /// The entry the module defines, if it defines one.
-    fn entry(&self) -> Option<FullName> {
-        self.entry
-            .as_ref()
-            .map(|entry| FullName::from_strs(&[&self.module], entry))
-    }
+    entry: Option<FullName>,
+    /// The source the typed text is parsed from.
+    source: SourceFile,
+    /// The program of the module.
+    program: Program,
 }
 
-/// The source of the module `module`, assembled around `typed`, each part on lines of its own: the
-/// module declaration, the import statements of `scope`, the imports of the definitions of
-/// `scope`, `head`, the typed lines, and `tail`, one line each. `entry` names the entry the module
-/// defines, if it defines one.
+/// Saves `typed`, what the user typed, followed by `end`, as the source of the module `module`,
+/// which sees `scope` and which `kind` tells from the other modules made from one text.
+///
+/// The caches name a module by the path and the content of its source, so the path is named after
+/// everything else the module is made from.
 ///
 /// The source carries the typed text as its origin, so a diagnostic in it is reported at the line
-/// and the column of the typed text. A line the session wrote stands for the beginning of the typed
-/// text when it comes before it, and for the end of it when it comes after.
-///
-/// # Examples
-///
-/// With `sq` defined in `Repl.Input1`, the expression `sq(3)` evaluated by `Evaluation::Run` as the
-/// module `Repl.Input2` gives the source
-///
-/// ```text
-/// module Repl.Input2;
-/// import Repl.Input1::{sq};
-/// repl_main : ::Std::IO () = (
-/// sq(3)
-/// );
-/// ```
-fn assemble(
-    module: Name,
-    scope: &Scope,
+/// and the column of the typed text, and `end` is reported at the end of it.
+fn save_input(
     typed: &str,
-    head: &str,
-    tail: &[&str],
-    entry: Option<Name>,
-) -> Result<Assembled, Errors> {
+    end: &str,
+    module: &Name,
+    scope: &Scope,
+    kind: &str,
+) -> Result<SourceFile, Errors> {
     let typed_source = save_temporary_source(typed, "repl_input")?;
-    let mut header = vec![format!("module {};", module)];
-    for import in &scope.imports {
-        // The `;` is on a line of its own, so that a comment ending the statement leaves it.
-        header.push(import.clone());
-        header.push(";".to_string());
-    }
-    let mut imported: Map<&Name, Vec<&Name>> = Map::default();
-    for (name, module) in &scope.definitions {
-        imported.entry(module).or_default().push(name);
-    }
-    let mut imported = imported.into_iter().collect::<Vec<_>>();
-    imported.sort();
-    for (module, mut names) in imported {
-        names.sort();
-        let names = names
-            .iter()
-            .map(|name| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        header.push(format!("import {}::{{{}}};", module, names));
-    }
-    if !head.is_empty() {
-        header.push(head.to_string());
-    }
-
     let typed_lines = typed.lines().collect::<Vec<_>>();
-    // The tail is reported at the end of the typed text, which is the first column of the first
-    // line when the text is empty.
+    // `end` is reported at the end of the typed text, which is the first column of the first line
+    // when the text is empty.
     let end_line = typed_lines.len().max(1);
     let end_column = typed_lines.last().map_or(0, |line| line.chars().count()) + 1;
     let origin = SourceOrigin {
         file_path: typed_source.file_path.clone(),
         names_file: false,
-        lines: iter::repeat_n(
-            LineOrigin::Written {
-                line: 1,
-                column: 1,
-                width: 1,
-            },
-            header.len(),
-        )
-        .chain((1..=typed_lines.len()).map(|line| LineOrigin::Taken {
-            line,
-            shift: 0,
-            inserted: None,
-        }))
-        .chain(iter::repeat_n(
-            LineOrigin::Written {
+        lines: (1..=typed_lines.len())
+            .map(|line| LineOrigin::Taken {
+                line,
+                shift: 0,
+                inserted: None,
+            })
+            .chain(iter::once(LineOrigin::Written {
                 line: end_line,
                 column: end_column,
                 width: 1,
-            },
-            tail.len(),
-        ))
-        .collect(),
+            }))
+            .collect(),
     };
-    let lines = header
-        .iter()
-        .map(String::as_str)
-        .chain(typed_lines)
-        .chain(tail.iter().copied())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        lines.len(),
-        origin.lines.len(),
-        "an assembled input has a line for each line its origin records"
-    );
-    let source = save_assembled_source(&format!("{}\n", lines.join("\n")), "repl", origin)?;
-    Ok(Assembled {
+    let mut made_from = HashSource::default();
+    made_from.push_text(module);
+    made_from.push_text(kind);
+    made_from.push_list(&scope.import_texts);
+    for (name, module) in scope.sorted_definitions() {
+        made_from.push_text(name);
+        made_from.push_text(module);
+    }
+    save_assembled_source(
+        &format!("{}{}", typed, end),
+        &format!("repl.{}", made_from.finish()),
+        origin,
+    )
+}
+
+/// The beginning of `source`, where a module it does not declare is declared.
+fn head_of(source: &SourceFile) -> Span {
+    Span {
+        input: source.clone(),
+        start: 0,
+        end: 0,
+    }
+}
+
+/// The module `module` of the program `program`, parsed from `source`, which defines no entry.
+fn assemble(module: Name, program: Program, source: SourceFile) -> Arc<Assembled> {
+    Arc::new(Assembled {
         module,
-        entry,
+        entry: None,
         source,
+        program,
     })
+}
+
+/// The module `module` of the program `program`, parsed from `source`, which defines the entry
+/// `entry` running `body`, an `IO ()`.
+fn assemble_running(
+    module: Name,
+    mut program: Program,
+    source: SourceFile,
+    entry: Name,
+    body: Arc<ExprNode>,
+) -> Result<Arc<Assembled>, Errors> {
+    let entry = FullName::from_strs(&[&module], &entry);
+    let src = body.source.clone();
+    let ty = make_io_unit_ty().global_to_absolute();
+    // The names the session writes are reached whatever the user imports of `Std`.
+    let mut written_types = Set::default();
+    ty.collect_tycons(&mut written_types);
+    let written = written_types
+        .into_iter()
+        .map(|tycon| tycon.name)
+        .chain([
+            println_name(),
+            to_string_name(),
+            bind_name(),
+            pure_name(),
+            forget_name(),
+        ])
+        .map(|name| (name, vec![]))
+        .collect();
+    program.inject_abs_path_implicit_imports(&module, written);
+    program.add_global_value(
+        entry.clone(),
+        (body, Scheme::from_type(ty)),
+        src.clone(),
+        src,
+        None,
+    )?;
+    Ok(Arc::new(Assembled {
+        module,
+        entry: Some(entry),
+        source,
+        program,
+    }))
+}
+
+/// The module `module` of the program `program`, parsed from `source`, beside an entry that does
+/// nothing.
+fn assemble_idle(
+    module: Name,
+    program: Program,
+    source: SourceFile,
+) -> Result<Arc<Assembled>, Errors> {
+    // A module imports its own namespace, which has to hold an entity, so a module defining nothing
+    // else defines an entry.
+    let src = Some(head_of(&source));
+    let pure = expr_var(pure_name(), src.clone());
+    let body = expr_app(pure, vec![expr_unit().set_source(src.clone())], src);
+    assemble_running(module, program, source, ENTRY_NAME.to_string(), body)
+}
+
+/// Checks that `program`, the module of a definition, defines one global value and nothing else, so
+/// that the module holds no more than the session records of it.
+fn check_defines_one_value(program: &Program) -> Result<(), Errors> {
+    let trait_env = &program.trait_env;
+    if program.global_values.len() == 1
+        && program.type_defns.is_empty()
+        && trait_env.traits.is_empty()
+        && trait_env.impls.is_empty()
+        && trait_env.aliases.data.is_empty()
+        && program.export_statements.is_empty()
+        && program.deprecation_statements.is_empty()
+    {
+        return Ok(());
+    }
+    Err(Errors::from_msg(
+        "An input defines one global value. Type each of the others as an input of its own."
+            .to_string(),
+    ))
 }
 
 /// The configuration the builds of a session start from: the settings of the project in the
