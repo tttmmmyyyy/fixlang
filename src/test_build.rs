@@ -10,13 +10,17 @@ use crate::{
         name::{FullName, Name},
         program::Program,
     },
-    constants::{DOC_TEST_MODULE_NAME, MAIN_FUNCTION_NAME, TEST_INDEX_ENV_VAR},
+    constants::{
+        DOC_TEST_MODULE_NAME, MAIN_FUNCTION_NAME, TEST_FUNCTION_NAME, TEST_INDEX_ENV_VAR,
+        TEST_MODULE_NAME,
+    },
     error::{Error, Errors},
     hash::md5_hex,
     misc::save_temporary_source,
     parse::{parser::ModuleRenaming, sourcefile::SourceFile},
 };
 use std::iter;
+use std::slice;
 
 /// What a build of `fix test` compiles beside the sources of the program, and the value the program
 /// runs.
@@ -157,16 +161,11 @@ impl TestBuild {
             })
     }
 
-    /// The values the dispatcher runs. A build of one test has none.
-    ///
-    /// The dispatcher calls each of them as a value of type `IO ()`, which a value declared at a
-    /// more general type, such as `[m : Monad] m ()`, also passes. A build checks each of them as it
-    /// checks the entry point (see `Program::check_value_has_type`), so that a test passes or fails
-    /// as it does in a build of its own.
-    pub fn dispatched_values(&self) -> &[FullName] {
+    /// The values of the tests the program can run.
+    pub fn values(&self) -> &[FullName] {
         match &self.entry {
             TestEntry::Dispatched { values, .. } => values,
-            TestEntry::Alone(_) => &[],
+            TestEntry::Alone(value) => slice::from_ref(value),
         }
     }
 
@@ -219,7 +218,7 @@ fn dispatcher_source(values: &[FullName]) -> String {
 {main} : IO () = (
     let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr fixruntime_getenv(Ptr), name]);
     if value == nullptr {{
-        exit_with_msg(1, "The environment variable `{var}` is not set. `fix test` built this program to hold several tests, and the variable chooses which one runs.\nHINT: Run the tests with `fix test`. `fix test --filter <name> --exact -o <path>` keeps an executable that runs one test by itself.")
+        exit_with_msg(1, "This program is run by `fix test`, which sets the environment variable `{var}`.\nHINT: Run `fix test` instead. To get an executable that runs one test, use `fix test --filter <name> --exact -o <path>`.")
     }};
     let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
     let res = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
@@ -259,13 +258,17 @@ pub fn check_doc_test_module_names_are_free(program: &Program) -> Result<(), Err
     {
         Some(module) => Err(Errors::from_msg_srcs(
             format!(
-                "The module name `{}` is reserved for the modules `fix test` adds to the program \
-                 to run the tests, which are named `{}` or with names beginning with `{}.`. \
-                 Give this module another name.",
+                "The module name `{}` is reserved by `fix test`.\n\
+                 HINT: Give the module a name other than `{}` and those beginning with `{}.`.",
                 module.name, DOC_TEST_MODULE_NAME, DOC_TEST_MODULE_NAME
             ),
             &[&Some(module.source.clone())],
         )),
         None => Ok(()),
     }
+}
+
+/// The name of `Test::test`, the value that is a test without a `TEST[...]` pragma.
+pub fn test_function_name() -> FullName {
+    FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME)
 }

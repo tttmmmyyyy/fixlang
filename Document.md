@@ -3023,7 +3023,7 @@ The following table shows how each setting is handled.
             <td>-o, --output</td>
             <td>Overwrite</td>
             <td>Does not affect</td>
-            <td>Output file path. The field names the file <code>fix build</code> writes. <code>fix run</code> and <code>fix test</code> build an executable in a temporary place and run it; giving them <code>-o</code> keeps that executable at the path it names, which is how the program a failing test ran is kept for a debugger. <code>fix test</code> takes <code>-o</code> where its options select one test (see <a href="#tests">Tests</a>).</td>
+            <td>Output file path. The field names the file <code>fix build</code> writes. <code>fix run</code> and <code>fix test</code> build an executable in a temporary place and run it; giving them <code>-o</code> keeps that executable at the path it names, which is how the program a failing test ran is kept for a debugger.</td>
         </tr>
         <tr>
             <td>output_type</td>
@@ -3269,14 +3269,14 @@ In the LSP, deprecation warnings are published with `DiagnosticSeverity.WARNING`
 `fix test` runs the tests of a project, each in a process of its own, and reports whether each of them passed. A test is one of the following, written in a file listed in the `build` or `build.test` section of the project file:
 
 - `Test::test : IO ()`.
-- A global value of type `IO ()` a `TEST[...]` pragma names (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)).
+- A global value of type `IO ()` specified by a `TEST[...]` pragma (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)).
 - A Fix example, i.e., a code block marked `fix`, written in a comment (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)).
 
-The tests in dependencies are not run. The source files listed in the `build.test` section are compiled in addition to the source files listed in the `build` section.
+The source files listed in the `build.test` section are compiled in addition to the source files listed in the `build` section.
 
 A test passes when its program exits with status 0, so a failing `assert_eq`, `undefined` or an index out of range makes it fail. What a test writes to the standard output and the standard error is collected, and shown when the test fails.
 
-`fix test` reports each test on a line of its own as it ends. When every test has ended, it shows what each failed test wrote, the names of the failed tests, and how many tests passed, failed, and were ignored, in all and of each kind:
+The report of `fix test` looks like this:
 
 ```
 test Test::test ... ok
@@ -3291,27 +3291,23 @@ Assertion failed!: parse("")
 failures:
     Lib::parse_empty
 
-test result: 2 passed, 1 failed, 1 ignored.
-    tests: 1 passed, 1 failed, 0 ignored.
+test result:   2 passed, 1 failed, 1 ignored.
+    tests:     1 passed, 1 failed, 0 ignored.
     doc tests: 1 passed, 0 failed, 1 ignored.
 ```
 
-A test is named by the full name of its value (`Test::test`, `Lib::parse_empty`), and a Fix example by the file and the line it begins at (`lib.fix:5`). The heading of a failure shows where a `TEST[...]` test is declared beside its name.
+A test is named by the full name of its value (`Test::test`, `Lib::parse_empty`), and a Fix example by the file and the line it begins at (`lib.fix:5`).
 
 The options of `fix test` select the tests and how they run:
 
-- `--doc` runs the Fix examples alone, and `--no-doc` runs `Test::test` and the values `TEST[...]` pragmas name.
+- `--doc` runs the Fix examples alone, and `--no-doc` runs `Test::test` and the values specified by `TEST[...]` pragmas.
 - `--filter <text>` runs the tests whose names contain `<text>`, such as `fix test --filter Lib::parse_`. Given more than once, it runs the tests whose names contain any of the texts.
-- `--exact` has `--filter <text>` run the test whose name is `<text>`, such as `fix test --filter Lib::parse --exact`, which leaves `Lib::parse_empty` out.
+- `--exact` makes `--filter <text>` run only the test whose name is exactly `<text>`.
 - `--test-threads <n>` runs `<n>` tests at once. The default is the number of CPUs. Tests that write to one file interfere with each other when they run at once: give them files of their own, or run them with `--test-threads 1`.
 - The arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
-- `-o <path>` builds the one test the options select by itself, runs it, and keeps its executable at `<path>`. Started with no options, that executable runs the test. Select the test by its name, as in `fix test --filter Lib::parse_empty --exact -o a.out`.
+- `-o <path>` runs one test and keeps its executable at `<path>`. Select the test by its name, as in `fix test --filter Lib::parse_empty --exact -o a.out`.
 
 `fix test` exits with a non-zero status if a test fails, or if the options select no test.
-
-A compile error in a source file stops `fix test` before it runs any test. This includes an error in a value a `TEST[...]` pragma names, since every global value of the source files is type-checked. A Fix example that does not compile fails by itself, and the other tests still run.
-
-The module name `DocTest`, and the module names beginning with `DocTest.`, are reserved for the modules `fix test` adds to the program to run the tests: `fix test` reports an error if the project or a dependency has a module of such a name.
 
 ### Declaring tests with `TEST` (Experimental)
 
@@ -3325,11 +3321,9 @@ parse_empty = assert_eq(|_|"", parse(""), []);
 TEST[parse_empty];
 ```
 
-`TEST[...]` may be written at the top level of a file and inside `namespace { ... }`. The `value_path` is a path relative to where the pragma is written, as the path of `DEPRECATED[...]` is (see [Deprecation](#deprecation)). The value must be declared with the type `IO ()`, and one `TEST[...]` alone may name a value.
+`TEST[...]` may be written at the top level of a file and inside `namespace { ... }`. The `value_path` is a path relative to where the pragma is written, as the path of `DEPRECATED[...]` is (see [Deprecation](#deprecation)).
 
-`TEST[{value_path}, ignore];` marks the test as ignored: `fix test` reports it as ignored and does not run it. The value is type-checked as every global value is. Use it for a test that touches the network or that is too slow to run every time.
-
-`Test::test` is a test without a `TEST[...]` pragma naming it.
+`TEST[{value_path}, ignore];` marks the test as ignored: `fix test` reports it as ignored and does not run it. Use it for a test that touches the network or that is too slow to run every time.
 
 ### Fix examples in comments (Experimental)
 

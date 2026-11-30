@@ -3129,7 +3129,7 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
             <td>-o, --output</td>
             <td>上書き</td>
             <td>影響しない</td>
-            <td>出力ファイルパス。このフィールドは <code>fix build</code> が書き出すファイルを指します。<code>fix run</code> と <code>fix test</code> は一時的な場所に実行ファイルを作って実行し、<code>-o</code> を与えるとその実行ファイルを指定のパスに残します。テストが見つけた不具合をデバッガで追うときは、こうして残したバイナリを使います。<code>fix test</code> に <code>-o</code> を与えられるのは、オプションが選ぶテストが 1 つのときです（<a href="#テスト">テスト</a>を参照）。</td>
+            <td>出力ファイルパス。このフィールドは <code>fix build</code> が書き出すファイルを指します。<code>fix run</code> と <code>fix test</code> は一時的な場所に実行ファイルを作って実行し、<code>-o</code> を与えるとその実行ファイルを指定のパスに残します。テストが見つけた不具合をデバッガで追うときは、こうして残したバイナリを使います。</td>
         </tr>
         <tr>
             <td>output_type</td>
@@ -3378,11 +3378,11 @@ LSP では非推奨警告は `DiagnosticSeverity.WARNING` と `DiagnosticTag.DEP
 - `TEST[...]`プラグマが指す、型が`IO ()`のグローバル値（[`TEST`によるテストの宣言（Experimental）](#testによるテストの宣言experimental)を参照）。
 - コメント中のFixの例、つまり`fix`と指定したコードブロック（[コメント中のFixの例（Experimental）](#コメント中のfixの例experimental)を参照）。
 
-依存プロジェクトのテストは実行されません。また、`fix test`は、`build`セクションに書かれているソースファイルに加え、`build.test`セクションに書かれているソースファイルもコンパイルします。
+`fix test`は、`build`セクションに書かれているソースファイルに加え、`build.test`セクションに書かれているソースファイルもコンパイルします。
 
 テストは、そのプログラムが終了ステータス0で終わると通ります。`assert_eq`の失敗、`undefined`、範囲外の添字があればテストは失敗します。テストが標準出力と標準エラーに書いたものは集めておき、テストが失敗したときに表示します。
 
-`fix test`は、テストが終わるたびに1行ずつ報告します。すべてのテストが終わると、失敗したテストが書いたもの、失敗したテストの名前、通ったテスト・失敗したテスト・無視したテストの数（全体の数と種類ごとの数）を表示します：
+`fix test`の報告は次のようになります：
 
 ```
 test Test::test ... ok
@@ -3397,27 +3397,23 @@ Assertion failed!: parse("")
 failures:
     Lib::parse_empty
 
-test result: 2 passed, 1 failed, 1 ignored.
-    tests: 1 passed, 1 failed, 0 ignored.
+test result:   2 passed, 1 failed, 1 ignored.
+    tests:     1 passed, 1 failed, 0 ignored.
     doc tests: 1 passed, 0 failed, 1 ignored.
 ```
 
-テストの名前は、`Test::test`と`TEST[...]`のテストでは値の完全な名前（`Test::test`、`Lib::parse_empty`）、Fixの例では例が始まるファイルと行（`lib.fix:5`）です。失敗の見出しには、`TEST[...]`のテストを宣言した位置が名前と並んで出ます。
+テストの名前は、`Test::test`と`TEST[...]`のテストでは値の完全な名前（`Test::test`、`Lib::parse_empty`）、Fixの例では例が始まるファイルと行（`lib.fix:5`）です。
 
 `fix test`のオプションで、実行するテストと実行の仕方を選べます：
 
 - `--doc`とするとFixの例だけが、`--no-doc`とすると`Test::test`と`TEST[...]`のテストだけが実行されます。
 - `--filter <文字列>`とすると、名前にその文字列を含むテストだけが実行されます（例：`fix test --filter Lib::parse_`）。何度も書くと、どれかの文字列を名前に含むテストが実行されます。
-- `--exact`を付けると、名前が`--filter`の文字列と一致するテストだけが実行されます（例：`fix test --filter Lib::parse --exact`では、`Lib::parse_empty`は実行されません）。
+- `--exact`を付けると、名前が`--filter`の文字列と一致するテストだけが実行されます。
 - `--test-threads <n>`とすると、`<n>`個のテストを同時に実行します。既定はCPUの数です。同じファイルに書き込むテスト同士は、同時に実行すると互いを乱します。テストごとに別のファイルを使うか、`--test-threads 1`で実行してください。
 - `fix test -- arg1 arg2`のように`--`の後に書いた引数は、すべてのテストに渡されます。
-- `-o <パス>`とすると、オプションが選ぶ1つのテストだけをビルドして実行し、その実行ファイルを`<パス>`に残します。残った実行ファイルは、オプションなしで実行するとそのテストを実行します。テストは名前で選びます（例：`fix test --filter Lib::parse_empty --exact -o a.out`）。
+- `-o <パス>`とすると、1つのテストを実行し、その実行ファイルを`<パス>`に残します。テストは名前で選びます（例：`fix test --filter Lib::parse_empty --exact -o a.out`）。
 
 テストが1つでも失敗するか、オプションが選ぶテストが1つもないと、`fix test`の終了ステータスは0以外になります。
-
-ソースファイルにコンパイルエラーがあると、`fix test`はどのテストも実行せずに止まります。ソースファイルのグローバル値はすべて型検査されるので、`TEST[...]`が指す値のエラーもこれに当たります。コンパイルできないFixの例は、その例だけが失敗し、ほかのテストは実行されます。
-
-モジュール名`DocTest`と、`DocTest.`で始まるモジュール名は、`fix test`がテストを実行するためにプログラムに加えるモジュールのために予約されています。プロジェクトや依存プロジェクトにこうした名前のモジュールがあると、`fix test`はエラーを報告します。
 
 ### `TEST`によるテストの宣言（Experimental）
 
@@ -3431,11 +3427,9 @@ parse_empty = assert_eq(|_|"", parse(""), []);
 TEST[parse_empty];
 ```
 
-`TEST[...]`は、ファイルのトップレベルと`namespace { ... }`の中に書けます。`value_path`は、`DEPRECATED[...]`のパスと同じく、プラグマを書いた場所からの相対パスです（[非推奨化（Deprecation）](#非推奨化deprecation)を参照）。値は型`IO ()`で宣言しなければなりません。1つの値を指せる`TEST[...]`は1つだけです。
+`TEST[...]`は、ファイルのトップレベルと`namespace { ... }`の中に書けます。`value_path`は、`DEPRECATED[...]`のパスと同じく、プラグマを書いた場所からの相対パスです（[非推奨化（Deprecation）](#非推奨化deprecation)を参照）。
 
-`TEST[{value_path}, ignore];`と書くと、テストは無視されます。`fix test`はそのテストを実行せず、無視したテストとして報告します。値は、ほかのグローバル値と同じく型検査されます。ネットワークにアクセスするテストや、毎回実行するには遅すぎるテストに使います。
-
-`Test::test`は、`TEST[...]`で指さなくてもテストになります。
+`TEST[{value_path}, ignore];`と書くと、テストは無視されます。`fix test`はそのテストを実行せず、無視したテストとして報告します。ネットワークにアクセスするテストや、毎回実行するには遅すぎるテストに使います。
 
 ### コメント中のFixの例（Experimental）
 

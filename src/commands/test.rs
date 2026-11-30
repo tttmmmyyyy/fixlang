@@ -2,15 +2,18 @@ use crate::ast::name::FullName;
 use crate::ast::program::Program;
 use crate::commands::run::TemporaryExecutable;
 use crate::configuration::{Configuration, UserSourceFiles};
-use crate::constants::{TEST_FUNCTION_NAME, TEST_INDEX_ENV_VAR, TEST_MODULE_NAME};
+use crate::constants::TEST_INDEX_ENV_VAR;
 use crate::doc_test::{collect_examples, ExampleTask, FixExample};
 use crate::elaboration::load_source_files;
 use crate::error::{panic_if_err, Errors};
 use crate::misc::info_msg;
 use crate::parse::sourcefile::Span;
-use crate::test_build::{check_doc_test_module_names_are_free, BuiltTest, TestBuild};
+use crate::test_build::{
+    check_doc_test_module_names_are_free, test_function_name, BuiltTest, TestBuild,
+};
 use colored::Colorize;
 use std::io::{self, Read};
+use std::iter;
 use std::mem::take;
 use std::path::Path;
 use std::process::{self, Command, ExitStatus, Stdio};
@@ -265,7 +268,7 @@ fn declared_tests(program: &Program, user_files: &UserSourceFiles) -> Vec<TestCa
     statements.sort_by(|lhs, rhs| lhs.src.cmp(&rhs.src));
 
     let mut tests = vec![];
-    let test_function = FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME);
+    let test_function = test_function_name();
     if let Some(gv) = program.global_values.get(&test_function) {
         let named_by_pragma = statements
             .iter()
@@ -295,7 +298,7 @@ fn no_test_error(options: &TestOptions) -> Errors {
     if options.filters.is_empty() {
         return Errors::from_msg(
             "There is no test to run.\n\
-             HINT: A test is `Test::test`, a global value a `TEST[...]` pragma names, or a Fix \
+             HINT: A test is `Test::test`, a global value specified by a `TEST[...]` pragma, or a Fix \
              example in a comment, written in a file the `build` or `build.test` section of the \
              project file lists."
                 .to_string(),
@@ -580,7 +583,7 @@ fn test_keeping_executable(
 ) -> Result<(), Errors> {
     let [test] = tests else {
         return Err(Errors::from_msg(format!(
-            "`-o` keeps the executable of one test, and {} tests are selected.\n\
+            "`-o` takes exactly one test, but {} tests are selected.\n\
              HINT: Select one of them by its name, as in `fix test --filter {} --exact -o {}`.",
             tests.len(),
             tests[0].name,
@@ -591,8 +594,7 @@ fn test_keeping_executable(
         TestTask::Build { test, run } => (test, *run),
         TestTask::Ignore => {
             return Err(Errors::from_msg(format!(
-                "`-o` keeps the executable of the test it builds, and the test `{}` is marked \
-                 `ignore`, so it is not built.",
+                "`-o` cannot be used with the test `{}`, which is marked `ignore`.",
                 test.name
             )))
         }
@@ -653,16 +655,52 @@ impl Counts {
         counts
     }
 
-    /// The counts as the summary writes them.
+    /// The counts as the summary writes them, each padded on the left to the width of the same
+    /// count of `total`.
     ///
     /// # Examples
-    /// `3 passed, 1 failed, 0 ignored`
-    fn to_string(&self) -> String {
+    /// `3 passed, 1 failed, 0 ignored` is ` 3 passed, 1 failed, 0 ignored` where `total` counts 12
+    /// passed tests.
+    fn to_aligned_string(&self, total: &Counts) -> String {
+        let align = |count: usize, total: usize| {
+            format!("{:>width$}", count, width = total.to_string().len())
+        };
         format!(
             "{} passed, {} failed, {} ignored",
-            self.passed, self.failed, self.ignored
+            align(self.passed, total.passed),
+            align(self.failed, total.failed),
+            align(self.ignored, total.ignored)
         )
     }
+}
+
+/// The lines that sum up a run of the tests: the counts of all of them, `total`, and those of each
+/// kind of `kinds`. The counts of one column end at the same position.
+///
+/// # Examples
+/// ```text
+/// test result:   12 passed, 1 failed, 1 ignored.
+///     tests:      9 passed, 0 failed, 1 ignored.
+///     doc tests:  3 passed, 1 failed, 0 ignored.
+/// ```
+fn summary(total: &Counts, kinds: &[(TestKind, Counts)]) -> String {
+    let rows = iter::once(("test result:".to_string(), total))
+        .chain(
+            kinds
+                .iter()
+                .map(|(kind, counts)| (format!("    {}:", kind.summary_head()), counts)),
+        )
+        .collect::<Vec<_>>();
+    let head_width = rows.iter().map(|(head, _)| head.len()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(head, counts)| {
+            format!(
+                "{:<head_width$} {}.\n",
+                head,
+                counts.to_aligned_string(total)
+            )
+        })
+        .collect()
 }
 
 impl<'a> Report<'a> {
@@ -731,21 +769,21 @@ impl<'a> Report<'a> {
             }
         }
         eprintln!();
-        eprintln!(
-            "test result: {}.",
-            Counts::of(outcomes.iter().map(|(_, outcome)| *outcome)).to_string()
-        );
-        for kind in TestKind::ALL {
-            if selection.includes(kind) {
+        let total = Counts::of(outcomes.iter().map(|(_, outcome)| *outcome));
+        let kinds = TestKind::ALL
+            .into_iter()
+            .filter(|kind| selection.includes(*kind))
+            .map(|kind| {
                 let counts = Counts::of(
                     outcomes
                         .iter()
                         .filter(|(test, _)| test.kind == kind)
                         .map(|(_, outcome)| *outcome),
                 );
-                eprintln!("    {}: {}.", kind.summary_head(), counts.to_string());
-            }
-        }
+                (kind, counts)
+            })
+            .collect::<Vec<_>>();
+        eprint!("{}", summary(&total, &kinds));
         failures.is_empty()
     }
 }

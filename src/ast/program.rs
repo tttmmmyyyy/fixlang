@@ -1665,7 +1665,7 @@ impl Program {
         tc: &TypeCheckContext,
     ) -> Result<(Arc<ExprNode>, ExportedFunctionType), Errors> {
         let (required_ty, exported_ty) = if let Some(required_ty) = required_ty {
-            self.check_value_has_type(value_name, &required_ty, required_src)?;
+            self.check_value_has_type(value_name, &required_ty, None, required_src)?;
             let exported_ty = ExportedFunctionType {
                 doms: vec![],
                 codom: make_unit_ty(),
@@ -1711,10 +1711,15 @@ impl Program {
     /// from `required_ty`, a type with no type variable. A value declared at a more general type,
     /// such as `[m : Monad] m ()` where `IO ()` is required, is reported too. The errors are placed
     /// at the declaration of the value and at `required_src`.
+    ///
+    /// # Arguments
+    /// * `reason` - Why the value is required to have the type, as a predicate of the value, such as
+    ///   "is run as a test by `fix test`". The error about the type states it.
     pub fn check_value_has_type(
         &self,
         value_name: &FullName,
         required_ty: &Arc<TypeNode>,
+        reason: Option<&str>,
         required_src: &Option<Span>,
     ) -> Result<(), Errors> {
         assert!(
@@ -1726,8 +1731,9 @@ impl Program {
         if gv.scm.has_constraints() || gv.scm.ty != *required_ty {
             return Err(Errors::from_msg_srcs(
                 format!(
-                    "The value `{}` should have type `{}`.",
+                    "The value `{}` {}should have type `{}`.",
                     value_name.to_string(),
+                    reason.map_or(String::new(), |reason| format!("{}, so it ", reason)),
                     required_ty.to_string()
                 ),
                 &[gv.scm.ty.get_source(), required_src],
@@ -2658,7 +2664,7 @@ impl Program {
             if let Some(first_src) = first_pragma_srcs.get(&stmt.value_name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
-                        "Multiple `TEST` pragmas name the value `{}`.",
+                        "The value `{}` is specified by multiple `TEST` pragmas.",
                         stmt.value_name.to_string()
                     ),
                     &[&stmt.src, first_src],
@@ -2669,7 +2675,7 @@ impl Program {
             if !self.global_values.contains_key(&stmt.value_name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
-                        "`TEST` names `{}`, which is not a global value declared in `{}`.",
+                        "The value `{}` specified by `TEST` is not a global value declared in `{}`.",
                         stmt.value_name.to_string(),
                         stmt.origin_namespace.to_string()
                     ),
@@ -2688,6 +2694,7 @@ impl Program {
             errors.eat_err(self.check_value_has_type(
                 &stmt.value_name,
                 &make_io_unit_ty(),
+                Some("is specified as a test by `TEST`"),
                 &stmt.src,
             ));
         }

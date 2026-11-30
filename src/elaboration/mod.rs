@@ -12,6 +12,7 @@ use crate::error::Errors;
 use crate::fixstd::builtin::make_io_unit_ty;
 use crate::fixstd::stdlib::{make_std_mod, make_tuple_traits_mod};
 use crate::parse::parser::{parse_file_path, parse_renamed_source_file};
+use crate::test_build::test_function_name;
 use crate::tool::stopwatch::StopWatch;
 use std::fs::File;
 use std::io::Read;
@@ -94,6 +95,21 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // and the type aliases in the declarations are resolved, since it compares the declared types.
     program.validate_test_statement_types()?;
 
+    // Check that each test the program runs has type `IO ()`. The dispatcher calls each of them as
+    // an `IO ()`, which a value of a more general type, such as `[m : Monad] m ()`, can be
+    // instantiated to; this check makes such a test fail as it fails when built alone. Runs before
+    // the bodies are type-checked, where a test of another type is an error in the source of the
+    // dispatcher.
+    if let Some(test_build) = &config.test_build {
+        let mut errors = Errors::empty();
+        for value in test_build.values() {
+            let reason =
+                (*value == test_function_name()).then_some("is run as a test by `fix test`");
+            errors.eat_err(program.check_value_has_type(value, &make_io_unit_ty(), reason, &None));
+        }
+        errors.to_result()?;
+    }
+
     // If typechecking is not needed, return here.
     if !config.subcommand.typecheck() {
         assert!(!config.subcommand.build_binary());
@@ -152,18 +168,6 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     program
         .deferred_errors
         .append(program.collect_diagnostics_of_typed_program(config));
-
-    // In a program built from several tests, check that each value the program runs has type
-    // `IO ()`, as an entry point must. The program calls each of them as an `IO ()`, which a value
-    // of a more general type, such as `[m : Monad] m ()`, can be instantiated to; this check makes
-    // such a test fail here as it fails when built alone.
-    if let Some(test_build) = &config.test_build {
-        let mut errors = Errors::empty();
-        for value in test_build.dispatched_values() {
-            errors.eat_err(program.check_value_has_type(value, &make_io_unit_ty(), &None));
-        }
-        errors.to_result()?;
-    }
 
     // Instantiate the value the entry point runs.
     match config.output_file_type {

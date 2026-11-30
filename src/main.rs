@@ -418,7 +418,7 @@ fn run_cli() {
     let test_subc = add_run_and_test_options(
         App::new("test")
             .trailing_var_arg(true)
-            .about("Tests a Fix program. Runs each test, in a process of its own: `Test::test : IO ()`, each value a `TEST[...]` pragma names, and each Fix example (i.e., each code block marked `fix`) in the comments, in the files listed in the `build` and `build.test` sections of the project file."),
+            .about("Tests a Fix program. Runs `Test::test : IO ()`, the values specified by `TEST[...]` pragmas, and the Fix examples (i.e., the code blocks marked `fix`) in the comments, of the files listed in the `build` and `build.test` sections of the project file."),
     )
     .arg(
         Arg::new("doc")
@@ -431,7 +431,7 @@ fn run_cli() {
         Arg::new("no-doc")
             .long("no-doc")
             .takes_value(false)
-            .help("Run `Test::test` and the values `TEST[...]` pragmas name, leaving the Fix examples in the comments out."),
+            .help("Leave the Fix examples in the comments out."),
     )
     .arg(
         Arg::new("filter")
@@ -439,14 +439,14 @@ fn run_cli() {
             .takes_value(true)
             .value_name("TEXT")
             .multiple_occurrences(true)
-            .help("Run the tests whose names contain TEXT. Given more than once, run the tests whose names contain any of the texts."),
+            .help("Run the tests whose names contain TEXT. Can be given more than once."),
     )
     .arg(
         Arg::new("exact")
             .long("exact")
             .takes_value(false)
             .requires("filter")
-            .help("Have `--filter TEXT` run the tests whose names are TEXT, instead of those whose names contain TEXT."),
+            .help("Run only the tests whose names are exactly the TEXT of `--filter`."),
     )
     .arg(
         Arg::new("test-threads")

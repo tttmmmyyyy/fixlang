@@ -57,7 +57,8 @@ fn test_declared_tests_run_and_are_reported_one_by_one() {
         "about to assert\n",
         "double(2) is 4",
         "failures:\n    Lib::Checks::double_of_two\n",
-        "test result: 1 passed, 1 failed, 1 ignored.\n    tests: 1 passed, 1 failed, 1 ignored.\n    \
+        "test result:   1 passed, 1 failed, 1 ignored.\n    \
+         tests:     1 passed, 1 failed, 1 ignored.\n    \
          doc tests: 0 passed, 0 failed, 0 ignored.\n",
     ] {
         assert!(
@@ -194,7 +195,7 @@ TEST[value_is_one];
         output.status.success()
             && stderr.contains("test Lib::value_is_one ... ok")
             && !stderr.contains("doc test")
-            && stderr.contains("    tests: 1 passed")
+            && stderr.contains("    tests:   1 passed")
             && !stderr.contains("doc tests:"),
         "`--no-doc` runs the declared test alone and counts the declared tests alone\n{}",
         streams(&output)
@@ -215,7 +216,7 @@ fn test_test_function_named_by_a_pragma_runs_once() {
     assert!(
         output.status.success()
             && stderr.matches("test Test::test ... ok").count() == 1
-            && stderr.contains("test result: 1 passed, 0 failed, 0 ignored."),
+            && stderr.contains("test result:   1 passed, 0 failed, 0 ignored."),
         "`Test::test` runs once\n{}",
         streams(&output)
     );
@@ -285,7 +286,7 @@ TEST[second];
     assert!(
         output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("test result: 2 passed, 0 failed, 0 ignored."),
+                .contains("test result:   2 passed, 0 failed, 0 ignored."),
         "the two tests meet\n{}",
         streams(&output)
     );
@@ -409,7 +410,7 @@ TEST[remove_unused_variable];
     assert!(
         output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("test result: 2 passed, 0 failed, 0 ignored."),
+                .contains("test result:   2 passed, 0 failed, 0 ignored."),
         "the tests pass\n{}",
         streams(&output)
     );
@@ -440,7 +441,7 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success()
-            && stderr.contains("`-o` keeps the executable of one test, and 3 tests are selected.")
+            && stderr.contains("`-o` takes exactly one test, but 3 tests are selected.")
             && stderr.contains("HINT: Select one of them by its name, as in `fix test --filter Lib::double_is_even --exact -o")
             && !stderr.contains(" ... "),
         "`-o` with several tests is an error, and no test runs\n{}",
@@ -535,6 +536,70 @@ TEST[broken];
     );
 }
 
+/// The counts that sum up a run are aligned: each of the three is padded to the width it has in the
+/// line counting all the tests, and the words before them to the longest of the lines shown, which
+/// leaves out the line of a kind the selection excludes.
+#[test]
+fn test_counts_of_the_summary_are_aligned() {
+    let mut lib = "module Lib;\n\n// ```fix ignore\n// pure()\n// ```\n".to_string();
+    for (prefix, mark) in [("run", ""), ("skipped", ", ignore")] {
+        for index in 0..10 {
+            let name = format!("{}{}", prefix, index);
+            lib += &format!("{name} : IO ();\n{name} = pure();\nTEST[{name}{mark}];\n");
+        }
+    }
+    let dir = project_dir(&[("lib.fix", &lib)], &[]);
+    for (args, summary) in [
+        (
+            vec![],
+            "\ntest result:   10 passed, 0 failed, 11 ignored.\n    \
+             tests:     10 passed, 0 failed, 10 ignored.\n    \
+             doc tests:  0 passed, 0 failed,  1 ignored.\n",
+        ),
+        (
+            vec!["--no-doc"],
+            "\ntest result: 10 passed, 0 failed, 10 ignored.\n    \
+             tests:   10 passed, 0 failed, 10 ignored.\n",
+        ),
+    ] {
+        let output = fix_test(&dir, &args);
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stderr).ends_with(summary),
+            "`fix test {}` ends with{}\n{}",
+            args.join(" "),
+            summary,
+            streams(&output)
+        );
+    }
+}
+
+/// A `Test::test` of a type other than `IO ()` is reported at its declaration, whether it is built
+/// with the other tests or by itself.
+#[test]
+fn test_test_function_of_a_type_other_than_io_unit_is_reported_at_its_declaration() {
+    let test = "module Test;\n\ntest : I64;\ntest = 1;\n";
+    let dir = project_dir(
+        &[("lib.fix", "module Lib;\nvalue : I64 = 1;\n")],
+        &[("test.fix", test)],
+    );
+    for args in [vec![], vec!["-o", "kept.out"]] {
+        let output = fix_test(&dir, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains(
+                    "The value `Test::test` is run as a test by `fix test`, so it should have \
+                     type `Std::IO ()`."
+                )
+                && stderr.contains("3 | test : I64;")
+                && !stderr.contains("dispatcher"),
+            "`fix test {}` reports the type of `Test::test` at its declaration\n{}",
+            args.join(" "),
+            streams(&output)
+        );
+    }
+}
+
 /// The tests a dependency declares are not run.
 #[test]
 fn test_tests_of_a_dependency_are_not_run() {
@@ -584,15 +649,15 @@ fn test_malformed_test_pragmas_are_rejected() {
     for (pragma, error) in [
         (
             "value : I64 = 1;\nTEST[value];",
-            "The value `Main::value` should have type `Std::IO ()`.",
+            "The value `Main::value` is specified as a test by `TEST`, so it should have type `Std::IO ()`.",
         ),
         (
             "TEST[missing];",
-            "`TEST` names `Main::missing`, which is not a global value declared in `Main`.",
+            "The value `Main::missing` specified by `TEST` is not a global value declared in `Main`.",
         ),
         (
             "ok : IO () = pure();\nTEST[ok];\nTEST[ok];",
-            "Multiple `TEST` pragmas name the value `Main::ok`.",
+            "The value `Main::ok` is specified by multiple `TEST` pragmas.",
         ),
         (
             "ok : IO () = pure();\nTEST[::Main::ok];",
@@ -645,7 +710,7 @@ TEST[value_is_one];
             && stderr.contains("test Test::test ... ok")
             && stderr.contains("test Lib::value_is_one ... ok")
             && stderr.contains("doc test lib.fix:3 ... FAILED")
-            && stderr.contains("test result: 2 passed, 1 failed, 0 ignored."),
+            && stderr.contains("test result:   2 passed, 1 failed, 0 ignored."),
         "the example fails, and the declared tests run and pass\n{}",
         streams(&output)
     );
