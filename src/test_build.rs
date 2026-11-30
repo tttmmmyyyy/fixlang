@@ -162,11 +162,14 @@ impl TestBuild {
             })
     }
 
-    /// Checks that each test the program can run has type `IO ()`. The dispatcher calls each of
-    /// them as an `IO ()`, which a value of a more general type, such as `[m : Monad] m ()`, can be
-    /// instantiated to; this check makes such a test fail as it fails when built alone. `program`
-    /// is the program of the build, with the namespaces and the type aliases in its declarations
-    /// resolved.
+    /// Checks that each test the program can run is declared at type `IO ()`. A test of a more
+    /// general type, such as `[m : Monad] m ()`, is rejected too, although the dispatcher could run
+    /// it as an `IO ()`: a test is accepted or rejected alike whether it is built with other tests
+    /// or alone.
+    ///
+    /// # Arguments
+    /// * `program` - The program of the build, with the namespaces and the type aliases in its
+    ///   declarations resolved.
     pub fn validate_test_types(&self, program: &Program) -> Result<(), Errors> {
         let mut errors = Errors::empty();
         for value in self.values() {

@@ -656,11 +656,11 @@ impl Counts {
     }
 
     /// The counts as the summary writes them, each padded on the left to the width of the same
-    /// count of `total`, which counts these tests too.
+    /// count of `total`. The tests `total` counts include these tests.
     ///
     /// # Examples
-    /// `3 passed, 1 failed, 0 ignored` is ` 3 passed, 1 failed, 0 ignored` where `total` counts 12
-    /// passed tests.
+    /// Where `self` counts 3 passed, 1 failed and 0 ignored tests and `total` counts 12, 1 and 1,
+    /// the result is `" 3 passed, 1 failed, 0 ignored"`.
     fn to_aligned_string(&self, total: &Counts) -> String {
         let align = |count: usize, total_count: usize| {
             assert!(

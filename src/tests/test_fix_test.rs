@@ -562,9 +562,9 @@ TEST[broken];
     );
 }
 
-/// The counts that sum up a run are aligned: each of the three is padded to the width it has in the
-/// line counting all the tests, and the words before them to the longest of the lines shown, which
-/// leaves out the line of a kind the selection excludes.
+/// The counts of the summary are aligned: each count is padded to the width of the same count in the
+/// line of all the tests, and the words before the counts are padded to the longest of them. With
+/// `--no-doc`, the line of the Fix examples is left out and its words do not widen the others.
 #[test]
 fn test_counts_of_the_summary_are_aligned() {
     let mut lib = "module Lib;\n\n// ```fix ignore\n// pure()\n// ```\n".to_string();

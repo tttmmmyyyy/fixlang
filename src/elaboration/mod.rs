@@ -94,7 +94,8 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     program.validate_test_statement_types()?;
 
     // Check that each test the program runs has type `IO ()`. Runs before the bodies are
-    // type-checked, where a test of another type is an error in the source of the dispatcher.
+    // type-checked, since that check reports a test of another type as an error in the source of the
+    // dispatcher.
     if let Some(test_build) = &config.test_build {
         test_build.validate_test_types(&program)?;
     }
