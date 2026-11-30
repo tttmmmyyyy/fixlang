@@ -1688,4 +1688,38 @@ mod tests {
 
         ctx.shutdown();
     }
+
+    /// The detail of the completion item of a global value is its signature as it was written, with
+    /// its type aliases.
+    #[test]
+    fn test_completion_detail_keeps_the_type_aliases_of_the_signature() {
+        let mut ctx = LspCompletionCtx::setup("signature_with_alias", &["main.fix"]);
+
+        let items = ctx.complete("main.fix", 20, 16);
+        for (name, signature) in [
+            (
+                "relabel",
+                "[a : Std::ToString] (a -> b) -> Main::Named a -> Main::Named b",
+            ),
+            ("label", "[a : Main::Labeled] Main::Named a -> Std::String"),
+        ] {
+            let details: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    item["label"].as_str() == Some(name)
+                        || item["filterText"].as_str() == Some(name)
+                })
+                .map(|item| item["detail"].as_str())
+                .collect();
+            assert!(
+                details.contains(&Some(signature)),
+                "the item of `{}` should carry `{}`. Got: {:?}",
+                name,
+                signature,
+                details
+            );
+        }
+
+        ctx.shutdown();
+    }
 }

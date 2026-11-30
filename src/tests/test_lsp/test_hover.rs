@@ -509,4 +509,43 @@ mod tests {
 
         ctx.shutdown();
     }
+
+    /// Hover on a global value, at a use of it and at its declaration, shows its signature as it was
+    /// written: with its type aliases, its generalized type variables renamed `a`, `b`, ..., and its
+    /// opaque type variable under its own name.
+    #[test]
+    fn test_hover_shows_the_signature_with_its_type_aliases() {
+        let mut ctx = LspTestCtx::setup("signature_with_alias", &["main.fix"]);
+
+        // Each value, with the positions of its declaration and of a use of it.
+        for (signature, positions) in [
+            (
+                "Main::relabel : [a : Std::ToString] (a -> b) -> Main::Named a -> Main::Named b",
+                [(12, 0), (20, 16)],
+            ),
+            (
+                "Main::repeat_named : [?it : Std::Iterator, Std::Iterator::Item ?it = a] Std::I64 -> Main::Named a -> ?it",
+                [(15, 0), (21, 14)],
+            ),
+            (
+                "Main::Labeled::label : [a : Main::Labeled] Main::Named a -> Std::String",
+                [(5, 4), (22, 12)],
+            ),
+        ] {
+            for (line, col) in positions {
+                let hover = ctx.hover("main.fix", line, col);
+                let text = hover_text(&hover).expect("hover on a global value should return content");
+                assert!(
+                    text.contains(&format!("```\n{}\n```", signature)),
+                    "hover at ({}, {}) should show `{}`. Got: {:?}",
+                    line,
+                    col,
+                    signature,
+                    text
+                );
+            }
+        }
+
+        ctx.shutdown();
+    }
 }

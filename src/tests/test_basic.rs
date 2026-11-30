@@ -9584,6 +9584,52 @@ pub fn test_a_type_variable_an_alias_drops_and_a_constraint_names_is_ambiguous()
     );
 }
 
+/// A type alias may stand wherever a signature writes a type: in the constraint and the equality of
+/// a global value and of a trait member, in the head, the context and the associated type of an
+/// implementation, in the signature the implementation writes for a member, and in a field of a type.
+#[test]
+pub fn test_type_alias_in_every_part_of_a_signature() {
+    let source = r##"
+    module Main;
+
+    type Id x = x;
+    type Num = I64;
+    type Pair a b = (a, b);
+
+    trait c : Holder {
+        type Held c;
+        held : Id c -> Id (Held c);
+        label : [Id it : Iterator, Item (Id it) = Id Num] Id it -> Id c -> Id String;
+    }
+
+    impl [Id a : ToString, Id b : Iterator, Item (Id b) = Id Num] Pair a b : Holder {
+        type Held (Pair a b) = Pair a Num;
+        held : Pair (Id a) b -> Pair a Num;
+        held = |(x, it)| (x, it.fold(0, |e, s| s + e));
+        label = |nums, (x, _)| x.to_string + nums.fold(0, |e, s| s + e).to_string;
+    }
+
+    type Cell a = box struct { cell : Id (Array (Id a)) };
+    type Choice = union { num : Id Num, text : Id String };
+
+    sum_text : [Id it : Iterator, Item (Id it) = Id Num] Id it -> Id String;
+    sum_text = |it| it.fold(0, |e, s| s + e).to_string;
+
+    main : Id (IO ());
+    main = (
+        let pair = ("a", [1, 2].to_iter);
+        let (name, sum) = pair.held;
+        assert_eq(|_|"", (name, sum), ("a", 3));;
+        assert_eq(|_|"", pair.label([3, 4].to_iter), "a7");;
+        assert_eq(|_|"", sum_text([1, 2].to_iter), "3");;
+        let cell = Cell { cell : [1] }.mod_cell(push_back(2));
+        assert_eq(|_|"", cell.@cell, [1, 2]);;
+        assert_eq(|_|"", num(1).as_num, 1)
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A type alias used as its own argument, `MyArray (MyArray I64)`, expands to `Array (Array
 /// I64)` and compiles.
 #[test]

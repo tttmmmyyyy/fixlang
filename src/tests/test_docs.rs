@@ -622,4 +622,81 @@ mod integration_tests {
             "Main._Internal.md should be written with --with-private"
         );
     }
+
+    /// `fix docs` gives each value its signature as it was written: with its type aliases, under the
+    /// names its type variables were given.
+    #[test]
+    fn test_docs_keep_the_type_aliases_of_signatures() {
+        let temp_dir = TempDir::new().expect("Failed to create temp directory");
+        let project_dir = temp_dir.path();
+        fs::write(
+            project_dir.join("fixproj.toml"),
+            "[general]\nname = \"aliases\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n",
+        )
+        .expect("Failed to write the project file");
+        fs::write(
+            project_dir.join("main.fix"),
+            r#"module Main;
+
+type Named v = (String, v);
+
+trait t : Labeled {
+    label : Named t -> String;
+}
+
+impl I64 : Labeled {
+    label = |(name, x)| name + x.to_string;
+}
+
+relabel : [y : ToString] (y -> z) -> Named y -> Named z;
+relabel = |f, (name, x)| (name + x.to_string, f(x));
+
+repeat_named : [?it : Iterator, Iterator::Item ?it = e] I64 -> Named e -> ?it;
+repeat_named = |n, (_, x)| Iterator::range(0, n).map(|_| x);
+
+main : IO ();
+main = (
+    let named = relabel(|x| x + 1, ("a", 1));
+    let sum = repeat_named(2, named).fold(0, |x, s| s + x);
+    println(label(("b", sum)))
+);
+"#,
+        )
+        .expect("Failed to write the source file");
+
+        let output = fix_command()
+            .args(&["docs", "-o", "."])
+            .current_dir(project_dir)
+            .output()
+            .expect("Failed to execute fix docs");
+        assert!(
+            output.status.success(),
+            "fix docs failed.\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let document =
+            fs::read_to_string(project_dir.join("Main.md")).expect("Failed to read Main.md");
+
+        for (name, type_) in [
+            ("label", "[t : Main::Labeled] Main::Named t -> Std::String"),
+            (
+                "relabel",
+                "[y : Std::ToString] (y -> z) -> Main::Named y -> Main::Named z",
+            ),
+            (
+                "repeat_named",
+                "[?it : Std::Iterator, Std::Iterator::Item ?it = e] Std::I64 -> Main::Named e -> ?it",
+            ),
+        ] {
+            let section = documented_section(&document, name);
+            assert!(
+                section.contains(&format!("Type: `{}`", type_)),
+                "the documentation of `{}` should give the type `{}`:\n{}",
+                name,
+                type_,
+                section,
+            );
+        }
+    }
 }
