@@ -218,7 +218,7 @@ fn dispatcher_source(values: &[FullName]) -> String {
 {main} : IO () = (
     let value = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[Ptr fixruntime_getenv(Ptr), name]);
     if value == nullptr {{
-        exit_with_msg(1, "This program is meant to be run by `fix test`, but the environment variable `{var}` is not set.\nHINT: Run `fix test` instead. To build an executable that runs a single test, use `fix test --filter <name> --exact -o <path>`.")
+        exit_with_msg(1, "The environment variable `{var}` is not set.")
     }};
     let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
     let res = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
