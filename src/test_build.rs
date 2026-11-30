@@ -171,7 +171,7 @@ impl TestBuild {
         let mut errors = Errors::empty();
         for value in self.values() {
             let reason =
-                (*value == test_function_name()).then_some("is run as a test by `fix test`");
+                (*value == test_function_full_name()).then_some("is run as a test by `fix test`");
             errors.eat_err(program.check_value_has_type(value, &make_io_unit_ty(), reason, &None));
         }
         errors.to_result()
@@ -285,6 +285,6 @@ pub fn check_doc_test_module_names_are_free(program: &Program) -> Result<(), Err
 }
 
 /// The name of `Test::test`, the value that is a test without a `TEST[...]` pragma.
-pub fn test_function_name() -> FullName {
+pub fn test_function_full_name() -> FullName {
     FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME)
 }

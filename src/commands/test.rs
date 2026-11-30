@@ -9,7 +9,7 @@ use crate::error::{panic_if_err, Errors};
 use crate::misc::info_msg;
 use crate::parse::sourcefile::Span;
 use crate::test_build::{
-    check_doc_test_module_names_are_free, test_function_name, BuiltTest, TestBuild,
+    check_doc_test_module_names_are_free, test_function_full_name, BuiltTest, TestBuild,
 };
 use colored::Colorize;
 use std::io::{self, Read};
@@ -268,7 +268,7 @@ fn declared_tests(program: &Program, user_files: &UserSourceFiles) -> Vec<TestCa
     statements.sort_by(|lhs, rhs| lhs.src.cmp(&rhs.src));
 
     let mut tests = vec![];
-    let test_function = test_function_name();
+    let test_function = test_function_full_name();
     if let Some(gv) = program.global_values.get(&test_function) {
         let named_by_pragma = statements
             .iter()
