@@ -5,8 +5,8 @@ use crate::ast::program::EndNode;
 use crate::ast::traits::KindSignature;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::{
-    add_kind_signed_vars, apply_kind_signs, normalizing_substitution, signature_to_string,
-    vars_to_generalize, TyVar, TypeNode,
+    add_kind_signed_vars, apply_kind_signs, normalizing_substitution, vars_to_generalize, TyVar,
+    TypeNode,
 };
 use crate::elaboration::name_resolution::NameResolutionContext;
 use crate::elaboration::typecheck::Substitution;
@@ -215,6 +215,41 @@ pub fn constraints_to_string(
             .chain(eqs.iter().map(|c| c.to_string()))
             .collect(),
     )
+}
+
+/// The constraints and the type written out with `s` applied to them. The constraints stand in
+/// brackets in front of the type, sorted and without repetition.
+pub fn signature_to_string(
+    preds: &[Predicate],
+    eqs: &[Equality],
+    ty: &Arc<TypeNode>,
+    s: &Substitution,
+) -> String {
+    let sorted = |mut strs: Vec<String>| {
+        strs.sort();
+        strs.dedup();
+        strs
+    };
+    let mut constraints = sorted(
+        preds
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                s.substitute_predicate(&mut p);
+                p.to_string()
+            })
+            .collect(),
+    );
+    constraints.extend(sorted(
+        eqs.iter()
+            .map(|eq| {
+                let mut eq = eq.clone();
+                s.substitute_equality(&mut eq);
+                eq.to_string()
+            })
+            .collect(),
+    ));
+    bracket_constraints(constraints) + &s.substitute_type(ty).to_string()
 }
 
 /// The constraints `constraints`, each already written out, joined in brackets and followed by a

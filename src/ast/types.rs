@@ -3,7 +3,7 @@ use crate::ast::kind_scope::{KindEnv, KindScope};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
-use crate::ast::qual_type::{bracket_constraints, QualType};
+use crate::ast::qual_type::{signature_to_string, QualType};
 use crate::ast::traits::{KindSignature, TraitEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
@@ -3058,41 +3058,6 @@ pub fn normalizing_substitution(vars: &[Arc<TyVar>]) -> Substitution {
         assert!(merge_ok, "`{}` is generalized twice.", tyvar.name);
     }
     s
-}
-
-/// The constraints and the type written out with `s` applied to them. The constraints stand in
-/// brackets in front of the type, sorted and without repetition.
-pub fn signature_to_string(
-    preds: &[Predicate],
-    eqs: &[Equality],
-    ty: &Arc<TypeNode>,
-    s: &Substitution,
-) -> String {
-    let sorted = |mut strs: Vec<String>| {
-        strs.sort();
-        strs.dedup();
-        strs
-    };
-    let mut constraints = sorted(
-        preds
-            .iter()
-            .map(|p| {
-                let mut p = p.clone();
-                s.substitute_predicate(&mut p);
-                p.to_string()
-            })
-            .collect(),
-    );
-    constraints.extend(sorted(
-        eqs.iter()
-            .map(|eq| {
-                let mut eq = eq.clone();
-                s.substitute_equality(&mut eq);
-                eq.to_string()
-            })
-            .collect(),
-    ));
-    bracket_constraints(constraints) + &s.substitute_type(ty).to_string()
 }
 
 /// Mapping from an opaque TyCon application to the concrete type inferred by type-checking.
