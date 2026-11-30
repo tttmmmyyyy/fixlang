@@ -313,14 +313,14 @@ fn no_test_error(options: &TestOptions) -> Errors {
     Errors::from_msg(match options.exact {
         true => format!(
             "No test to run is named {}.\n\
-             HINT: With `--exact`, `--filter` matches the whole name a test is reported under, \
-             such as `Lib::parse_empty` or `lib.fix:12`.",
+             HINT: With `--exact`, specify the full name of a test, such as `Lib::parse_empty` or \
+             `lib.fix:12`.",
             filters
         ),
         false => format!(
             "No test to run has a name containing {}.\n\
-             HINT: `--filter` matches a part of the name a test is reported under, such as \
-             `Lib::parse_empty` or `lib.fix:12`.",
+             HINT: Specify all or part of the name of a test, such as `Lib::parse_empty` or \
+             `lib.fix:12`.",
             filters
         ),
     })
