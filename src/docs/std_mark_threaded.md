@@ -1,4 +1,4 @@
-Traverses all values reachable from the given value, and changes the reference counters of them into multi-threaded mode.
+Puts the reference counters of all values reachable from the given value into multi-threaded mode.
 
 This function is deprecated. Use `Std::FFI::pack_for_thread` instead: it changes the mode and returns the pointer to hand over in one call, so no operation can come between the two.
 
