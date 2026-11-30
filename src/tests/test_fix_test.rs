@@ -452,7 +452,7 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     assert!(
         !output.status.success()
             && String::from_utf8_lossy(&output.stderr)
-                .contains("the test `Lib::Checks::never_run` is marked `ignore`"),
+                .contains("`-o` cannot be used with the ignored test `Lib::Checks::never_run`."),
         "`-o` with an ignored test is an error\n{}",
         streams(&output)
     );
