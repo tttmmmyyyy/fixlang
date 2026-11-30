@@ -2481,8 +2481,8 @@ pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
     ///
     /// In the scheme of a global value, they are the variables `Scheme::generalize` takes from the
-    /// constraints and the type, until `desugar_opaque` takes the constraints on opaque type
-    /// variables away.
+    /// constraints and the type. This holds until `desugar_opaque` removes the constraints on
+    /// opaque type variables.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2945,13 +2945,15 @@ impl Scheme {
     /// The scheme with every type alias standing in its constraints and in its type expanded.
     ///
     /// The expanded scheme is generalized again, because expanding an alias can change which
-    /// variables are to be generalized. Three examples, with `type Ignore a = I64;`,
-    /// `type Id x = x;` and `type Konst a b = a;`:
-    /// - `Ignore a -> I64` becomes `I64 -> I64`, where `a` stands nowhere.
-    /// - `Rebuild (Id ?c) b = Array b` becomes `Rebuild ?c b = Array b`, an equality on an opaque
-    ///   type variable, of which `b` is a formal parameter.
-    /// - `Rebuild ?c (Konst b x) = Array x` becomes `Rebuild ?c b = Array x`, of which `x` is no
-    ///   longer a formal parameter.
+    /// variables are to be generalized.
+    ///
+    /// # Examples
+    /// With `type Ignore a = I64;`, `type Id x = x;` and `type Konst a b = a;`:
+    /// - `Ignore a -> I64` becomes `I64 -> I64`. `a` is dropped, because it stands nowhere.
+    /// - `Rebuild (Id ?c) b = Array b` becomes `Rebuild ?c b = Array b`. `b` is dropped, because it
+    ///   is now a formal parameter of an equality on an opaque type variable.
+    /// - `Rebuild ?c (Konst b x) = Array x` becomes `Rebuild ?c b = Array x`. `x` is added, because
+    ///   it is no longer a formal parameter of that equality.
     pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
         let mut predicates = self.predicates.clone();
         for p in &mut predicates {
@@ -3120,22 +3122,21 @@ pub fn collect_free_vars(
 }
 
 /// The type variables a scheme of these constraints and this type is generalized over: the ones
-/// standing in them, less the opaque type variables and the formal parameters of the equalities on
-/// opaque type variables.
+/// standing in them, except the opaque type variables and the formal parameters of the equalities
+/// on opaque type variables.
+///
+/// # Examples
+/// `[?c : Rebuildable, Elem ?c = a, Rebuild ?c b = Array b] Array a -> ?c` yields `[a]`.
 fn vars_to_generalize(
     preds: &[Predicate],
     eqs: &[Equality],
     ty: &Arc<TypeNode>,
 ) -> Vec<Arc<TyVar>> {
     let mut vars = collect_free_vars(preds, eqs, ty);
-    // Exclude opaque type variables and equality formal parameters from gen_vars.
-    // Collect names of type variables that appear as formal parameters (args[1..]) of
-    // opaque-related equality constraints.
+    // The formal parameters (args[1..]) of the equalities on opaque type variables.
     let mut opaque_eq_params = Set::<Name>::default();
     for eq in eqs {
-        // Check if this equality involves an opaque type variable.
         if eq.on_opaque_tyvar() {
-            // Collect free type variables from args[1..].
             for arg in &eq.args[1..] {
                 for tv in arg.free_vars_vec() {
                     opaque_eq_params.insert(tv.name.clone());

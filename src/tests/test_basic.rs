@@ -9513,8 +9513,7 @@ pub fn test_a_type_variable_an_alias_drops_leaves_the_signature_valid() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// The type variable that expanding `Ignore a` drops stands nowhere in the type of `f`, so the
-/// body of `f` cannot name it.
+/// Expanding `Ignore a` removes `a` from the type of `f`, so the body of `f` cannot name it.
 #[test]
 pub fn test_a_type_variable_an_alias_drops_is_unknown_in_the_body() {
     let source = r##"

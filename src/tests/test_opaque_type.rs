@@ -2025,8 +2025,8 @@ pub fn test_opaque_nested_trait_chain() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// The type variable that expanding `Ignore a` drops leaves the type arguments of the opaque type
-/// `?it` as well, so a use of `f` decides every one of them and compiles.
+/// Expanding `Ignore a` removes `a` from the type arguments of the opaque type `?it` as well, so a
+/// use of `f` decides all of them and compiles.
 #[test]
 pub fn test_opaque_beside_a_type_variable_an_alias_drops() {
     let source = r#"
@@ -2079,9 +2079,9 @@ pub fn test_opaque_equality_reached_through_an_alias() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A type variable that expanding `Konst b x` drops from the arguments of an equality on an opaque
-/// type, and that the type of the value writes too, is generalized: `from_array` is used at two
-/// types of `x`, as with the equality written `Rebuild ?c b = Array b`.
+/// Expanding `Konst b x` removes `x` from the arguments of an equality on an opaque type. `x` also
+/// stands in the type of the value, so it is generalized: `from_array` is used at two types of `x`,
+/// as with the equality written `Rebuild ?c b = Array b`.
 #[test]
 pub fn test_opaque_equality_whose_argument_loses_a_type_variable_through_an_alias() {
     let source = r#"
@@ -2117,9 +2117,8 @@ pub fn test_opaque_equality_whose_argument_loses_a_type_variable_through_an_alia
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A type variable that expanding an alias drops from the right-hand side of an equality,
-/// `Item ?it = Ignore a`, leaves the signature: it reads as `Item ?it = I64`, and a use of `f`
-/// compiles.
+/// Expanding the alias on the right-hand side of the equality `Item ?it = Ignore a` removes `a`
+/// from the signature: the equality reads as `Item ?it = I64`, and a use of `f` compiles.
 #[test]
 pub fn test_opaque_equality_whose_right_side_loses_a_type_variable_through_an_alias() {
     let source = r#"

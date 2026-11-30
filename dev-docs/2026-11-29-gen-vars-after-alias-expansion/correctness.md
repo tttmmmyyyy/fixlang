@@ -22,7 +22,7 @@ pub struct Scheme {
 `gen_vars` を作るのは `Scheme::generalize` である。この関数は、制約 (`predicates`)、等式の制約 (`equalities`)、型 (`ty`) に現れる型変数を集め、次の 2 種類を除いて `gen_vars` にする。
 
 - opaque type の型変数 (`?it`)。
-- opaque type についての等式の制約の、追加の引数に現れる型変数。`Rebuild ?c b = Array b` の `b` がそうである。等式の制約が opaque type についてのものかは、関連型の最初の引数が opaque type の型変数そのものかで判定する (`Equality::on_opaque_tyvar`)。
+- opaque type についての等式の制約の、追加の引数 (`Equality` の `args[1..]`) に現れる型変数。`Rebuild ?c b = Array b` の `b` がそうである。等式の制約が opaque type についてのものかは、関連型の最初の引数が opaque type の型変数そのものかで判定する (`Equality::on_opaque_tyvar`)。
 
 どちらも定義の側が決める変数で、使う箇所は型を選ばない。
 
@@ -32,7 +32,7 @@ pub struct Scheme {
 - **等式の制約が opaque type についてのものになる。** `type Id x = x;` のもとで、`Rebuild (Id ?c) b = Array b` は、展開する前は最初の引数が `Id ?c` なので opaque type についての等式の制約ではない。展開すると `Rebuild ?c b = Array b` になる。`b` は `gen_vars` から外れる。
 - **変数が、opaque type についての等式の制約の追加の引数から消えて、型シグネチャの別の位置に残る。** `type Konst a b = a;` のもとで、`Rebuild ?c (Konst b x) = Array x` を展開すると `Rebuild ?c b = Array x` になる。`x` は `gen_vars` に入る。
 
-ほかの場合がないことは、`gen_vars` の計算からわかる。変数が `gen_vars` に入るかは、型シグネチャに現れるか、opaque type の型変数か、opaque type についての等式の制約の追加の引数に現れるかで決まる。展開は変数を増やさない (前提 4) ので、1 つ目は現れなくなる向きにだけ変わる。2 つ目は名前で決まり、変わらない。最初の引数が型変数 `?c` そのものである等式の制約は、展開してもそうなので、3 つ目は、等式の制約が増えるか、追加の引数から変数が消えるかでだけ変わる。
+ほかの場合がないことは、`gen_vars` の計算からわかる。変数が `gen_vars` に入るかは、型シグネチャに現れるか、opaque type の型変数か、opaque type についての等式の制約の追加の引数に現れるかで決まる。展開は変数を増やさない (前提 4) ので、型シグネチャに現れるかは、現れなくなる向きにだけ変わる。opaque type の型変数かは名前で決まり、変わらない。最初の引数が型変数 `?c` そのものである等式の制約は、展開してもそうなので、追加の引数に現れるかは、opaque type についての等式の制約が増えるか、追加の引数から変数が消えるかでだけ変わる。
 
 `Scheme::resolve_type_aliases` は、型シグネチャの制約、等式の制約、型の中の型エイリアスを展開する関数である。この変更で、展開したあとの制約、等式の制約、型から、`Scheme::generalize` で型シグネチャを作り直すようにした。
 
@@ -78,15 +78,12 @@ Ok(Scheme::generalize(&self.kind_signs, predicates, equalities, ty))
 
 1. 前提 2 により、本体の型検査、`validate_constraints`、`desugar_opaque` が読む型シグネチャは、どれも `resolve_type_aliases` を通っているか、展開し終えた型から `Scheme::generalize` で作られている。
 2. どちらの場合も、`gen_vars` は、展開し終えた制約、等式の制約、型を `Scheme::generalize` が一般化した結果である。`resolve_type_aliases` は、展開したあとの 3 つを `Scheme::generalize` に渡して型シグネチャを作り直すからである。前提 1 により、その結果は展開する前の `gen_vars` によらない。
-3. 前提 3 により、`desugar_opaque` までの書き換えは、`gen_vars` も、`Scheme::generalize` が読む変数の現れ方も変えない。したがって 2 の等しさは `desugar_opaque` まで成り立つ。
+3. 前提 3 により、`desugar_opaque` までの書き換えは、`gen_vars` も、`Scheme::generalize` が読む変数の現れ方も変えない。したがって、`gen_vars` と、展開し終えた 3 つを一般化した結果との等しさは `desugar_opaque` まで成り立つ。
 4. 前提 3 により、`desugar_opaque` とそのあとの型検査は、`gen_vars` をそのまま引き継ぐ。
 
 ## 反証の試み
 
-変更の経緯を渡さない subagent に、議論と前提と差分を渡し、変更前後のコンパイラで壊すプログラムを探させた。これを 2 回行った。2 回目は、帰結の述べ方を直してから、別の subagent に読ませた。
-
-- (P)、3 つの場合の数え上げ、「手で展開した型シグネチャと同じ」を破るプログラムは見つからなかった。
-- 変更前と同じ答えになるとした文には、反例が見つかった。上の帰結は、変更前との一致を、`gen_vars` が同じ列になる場合にだけ述べる。
+変更の経緯を渡さない 2 つの subagent に、議論と前提と差分を渡し、変更前後のコンパイラで壊すプログラムを探させた。(P)、3 つの場合の数え上げ、「手で展開した型シグネチャと同じ」を破るプログラムは見つからなかった。変更の前後で答えの変わるプログラムは見つかり、付録に挙げた。
 
 展開する前の `gen_vars` から、展開したあとの型シグネチャに現れない変数を除くだけでは、(P) は成り立たない。`Rebuild (Id ?c) b = Array b` の `b` は、展開したあとも型シグネチャに現れるので除かれない。
 
