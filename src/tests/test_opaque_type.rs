@@ -2025,8 +2025,8 @@ pub fn test_opaque_nested_trait_chain() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// The type variable that expanding `Ignore a` drops leaves the type arguments of the opaque type
-/// `?it` as well, so a use of `f` decides every one of them and compiles.
+/// Expanding `Ignore a` removes `a` from the type arguments of the opaque type `?it` as well, so a
+/// use of `f` decides all of them and compiles.
 #[test]
 pub fn test_opaque_beside_a_type_variable_an_alias_drops() {
     let source = r#"
@@ -2035,6 +2035,98 @@ pub fn test_opaque_beside_a_type_variable_an_alias_drops() {
         type Ignore a = I64;
 
         f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it;
+        f = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_|"", f(3).fold(0, |e, s| s + e), 3);
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An equality whose constrained type becomes an opaque type variable once its alias is expanded,
+/// `Rebuild (Id ?c) b`, is an equality on `?c`: `b` stays out of the generalized variables, as it
+/// does in `Rebuild ?c b`, and a use of `from_array` compiles.
+#[test]
+pub fn test_opaque_equality_reached_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Elem (Array a) = a;
+            type Rebuild (Array a) b = Array b;
+            rebuild = |f, arr| arr.map(f);
+        }
+
+        type Id x = x;
+
+        from_array : [?c : Rebuildable, Elem ?c = a, Rebuild (Id ?c) b = Array b] Array a -> ?c;
+        from_array = |arr| arr;
+
+        main : IO ();
+        main = (
+            let c = Main::from_array([1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x.to_string), ["1", "2", "3"])
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Expanding `Konst b x` removes `x` from the arguments of an equality on an opaque type. `x` also
+/// stands in the type of the value, so it is generalized: `from_array` is used at two types of `x`,
+/// as with the equality written `Rebuild ?c b = Array b`.
+#[test]
+pub fn test_opaque_equality_whose_argument_loses_a_type_variable_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Elem (Array a) = a;
+            type Rebuild (Array a) b = Array b;
+            rebuild = |f, arr| arr.map(f);
+        }
+
+        type Konst a b = a;
+
+        from_array : [?c : Rebuildable, Elem ?c = a, Rebuild ?c (Konst b x) = Array b] x -> Array a -> ?c;
+        from_array = |_, arr| arr;
+
+        main : IO ();
+        main = (
+            let c = Main::from_array("", [1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x.to_string), ["1", "2", "3"]);;
+            let c = Main::from_array(true, [1, 2, 3]);
+            assert_eq(|_|"", c.rebuild(|x| x + 1), [2, 3, 4])
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Expanding the alias on the right-hand side of the equality `Item ?it = Ignore a` removes `a`
+/// from the signature: the equality reads as `Item ?it = I64`, and a use of `f` compiles.
+#[test]
+pub fn test_opaque_equality_whose_right_side_loses_a_type_variable_through_an_alias() {
+    let source = r#"
+        module Main;
+
+        type Ignore a = I64;
+
+        f : [?it : Iterator, Iterator::Item ?it = Ignore a] I64 -> ?it;
         f = |n| Iterator::range(0, n);
 
         main : IO ();

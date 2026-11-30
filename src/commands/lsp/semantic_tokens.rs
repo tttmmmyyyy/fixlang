@@ -400,7 +400,12 @@ impl<'a> Overlay<'a> {
             Some(info) => match info.variant {
                 TyConVariant::Struct => T_STRUCT,
                 TyConVariant::Union => T_ENUM,
-                _ => T_TYPE,
+                TyConVariant::Primitive
+                | TyConVariant::Arrow
+                | TyConVariant::Array
+                | TyConVariant::DynamicObject
+                | TyConVariant::ArrayStorage
+                | TyConVariant::Opaque => T_TYPE,
             },
             None => T_TYPE,
         }

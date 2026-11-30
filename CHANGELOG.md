@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Std
+
+- #430, #1091: `Std::FFI::pack_for_thread` puts a value of any type into multi-threaded mode and returns a pointer to it for another thread, and `Std::FFI::unpack_from_thread` takes the value back from the pointer; `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to functions that a foreign language calls to release and retain the pointer. `Std::mark_threaded` is deprecated: use `Std::FFI::pack_for_thread`, which changes the mode and creates the pointer in one call, so the value cannot return to single-threaded mode in between.
+
 ### Changed
 
 #### Tool
@@ -25,7 +31,7 @@
 - #267, #1045, #1081: A trait constraint that cannot be deduced is now reported at the value whose type requires it, together with that value's type: for `let x = 1.0 % 2.0;`, the error `` `Std::F64 : Std::Rem` cannot be deduced. `` points at `%`. When the type the constraint is on became known only later, the error used to point at the next name in the program, such as the `pure` on the following line, and quote that name's type.
 - #1018, #1021, #1057: A type wildcard `_` is now an error outside the type annotation of an expression or a pattern, such as in `f : Array _ -> I64` or `impl Array _ : Tr`. It used to be taken as a type variable that no other `_` shares, and its errors named it `#typewildcard0`. Write a type variable such as `a` there. A `_` in an annotation, as in `[1] : Array _ _` or `some(_ : _)`, is now quoted as `_` in errors, and one in an annotation inside an `impl` member with no signature of its own is no longer rejected as an unknown type variable.
 - #1063, #1086: `FFI_EXPORT` of a value whose type has a type variable and no constraint, such as `f : x -> x`, is now refused because the type has a type variable. It used to be refused for having a constraint unless the type variables were named `a`, `b`, ... in order.
-- #1097: A type variable that stands only in an argument a type alias drops, such as `a` in `f : Ignore a -> I64` with `type Ignore a = I64;`, is now unknown in the body of `f`. A body naming it used to pass `fix check` and then fail to build with `Cannot infer the type of this pattern`, and an opaque type in such a signature, as in `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it`, made each use of `f` fail with an unresolved type variable such as `#1`.
+- #1097: The type signature of a global value that uses type aliases now means the same as the one with the aliases expanded by hand. With `type Ignore a = I64;`, a use of `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it` no longer fails with an unresolved type variable such as `#1`, and the body of `g : Ignore a -> I64` can no longer name `a`. A program that relied on an alias in an equality on an opaque type, such as `Rebuild ?c (Konst b x) = Array x` with `type Konst a b = a;`, can now fail to compile, as it does with `Rebuild ?c b = Array x`.
 
 #### Tool
 

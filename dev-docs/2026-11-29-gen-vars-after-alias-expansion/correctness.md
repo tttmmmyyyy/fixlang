@@ -1,6 +1,6 @@
-# 型エイリアスの展開で消える型変数を一般化から外すことの正しさ
+# 型エイリアスを展開したあとに型シグネチャを一般化し直すことの正しさ
 
-この文書は、コミット eb18270a5 (ブランチ `gen-vars-after-alias-expansion`) のコードについて書いた。以後のコードの変更には合わせない。性質を守り続けるのは、下に挙げる assert とテストである。
+この文書は、コミット f7ed2ad8d (ブランチ `gen-vars-after-alias-expansion`) のコードについて書いた。以後のコードの変更には合わせない。性質を守り続けるのは、下に挙げる assert とテストである。
 
 ## 仕組み
 
@@ -19,96 +19,125 @@ pub struct Scheme {
 
 `gen_vars` は一般化した型変数の列である。グローバル値を使う箇所は、その一つ一つに型を選ぶ。グローバル値の本体は、`gen_vars` の型変数を、型が固定された型変数として参照できる。
 
-型エイリアスには、右辺に現れない引数を持つものがある。`type Ignore a = I64;` の `a` がそうである。`f : Ignore a -> I64;` の型シグネチャを展開すると `I64 -> I64` になり、`a` は型シグネチャのどこにも現れなくなる。
+`gen_vars` を作るのは `Scheme::generalize` である。この関数は、制約 (`predicates`)、等式の制約 (`equalities`)、型 (`ty`) に現れる型変数を集め、次の 2 種類を除いて `gen_vars` にする。
 
-`Scheme::resolve_type_aliases` は、型シグネチャの制約と型の中の型エイリアスを展開する関数である。この変更で、展開のあとに次の 2 行を実行するようにした。
+- opaque type の型変数 (`?it`)。
+- opaque type についての等式の制約の、追加の引数 (`Equality` の `args[1..]`) に現れる型変数。`Rebuild ?c b = Array b` の `b` がそうである。等式の制約が opaque type についてのものかは、関連型の最初の引数が opaque type の型変数そのものかで判定する (`Equality::on_opaque_tyvar`)。
+
+どちらも定義の側が決める変数で、使う箇所は型を選ばない。
+
+型エイリアスを展開すると、この計算の材料が変わる。展開で `gen_vars` の変数の集まりが変わる場合は、次の 3 つである。
+
+- **変数が型シグネチャから消える。** 右辺に現れない引数を持つ型エイリアスがある。`type Ignore a = I64;` の `a` がそうである。`f : Ignore a -> I64;` を展開すると `I64 -> I64` になり、`a` は型シグネチャのどこにも現れなくなる。`a` は `gen_vars` から外れる。
+- **等式の制約が opaque type についてのものになる。** `type Id x = x;` のもとで、`Rebuild (Id ?c) b = Array b` は、展開する前は最初の引数が `Id ?c` なので opaque type についての等式の制約ではない。展開すると `Rebuild ?c b = Array b` になる。`b` は `gen_vars` から外れる。
+- **変数が、opaque type についての等式の制約の追加の引数から消えて、型シグネチャの別の位置に残る。** `type Konst a b = a;` のもとで、`Rebuild ?c (Konst b x) = Array x` を展開すると `Rebuild ?c b = Array x` になる。`x` は `gen_vars` に入る。
+
+ほかの場合がないことは、`gen_vars` の計算からわかる。変数が `gen_vars` に入るかは、型シグネチャに現れるか、opaque type の型変数か、opaque type についての等式の制約の追加の引数に現れるかで決まる。展開は変数を増やさない (前提 4) ので、型シグネチャに現れるかは、現れなくなる向きにだけ変わる。opaque type の型変数かは名前で決まり、変わらない。最初の引数が型変数 `?c` そのものである等式の制約は、展開してもそうなので、追加の引数に現れるかは、opaque type についての等式の制約が増えるか、追加の引数から変数が消えるかでだけ変わる。
+
+`Scheme::resolve_type_aliases` は、型シグネチャの制約、等式の制約、型の中の型エイリアスを展開する関数である。この変更で、展開したあとの制約、等式の制約、型から、`Scheme::generalize` で型シグネチャを作り直すようにした。
 
 ```rust
-let remaining = res.all_vars();
-res.gen_vars.retain(|tv| remaining.contains(tv));
+let ty = self.ty.resolve_type_aliases(type_env)?;
+Ok(Scheme::generalize(&self.kind_signs, predicates, equalities, ty))
 ```
 
-`Scheme::all_vars` は、制約 (`predicates`)、等式の制約 (`equalities`)、型 (`ty`) に現れる型変数を集める。つまり、展開で消えた型変数を `gen_vars` から除く。
-
-もう 1 か所、`Scheme::validate_constraints` を変えた。この関数は、一般化した型変数がどれも、使う箇所の型から決まる位置にあるかを確かめ、そうでない変数を「Type variable `a` is not fixed by this type signature」のエラーにする。変更前は、型シグネチャに現れない一般化した型変数をこの検査から外していた。変更後は、そのような変数があれば panic する。
+もう 1 か所、`Scheme::validate_constraints` を変えた。この関数は、グローバル値の型シグネチャが決まりを満たすかを確かめる。変更後は、`gen_vars` が、その型シグネチャの制約、等式の制約、型から `Scheme::generalize` が作る `gen_vars` と等しいことを assert する。変更前は、型シグネチャに現れない一般化した型変数を検査から外していた。
 
 ## 性質
 
-**性質 (P)。** 本体の型検査、`validate_constraints`、`desugar_opaque` が読むグローバル値の型シグネチャでは、`gen_vars` の型変数がどれも、その型シグネチャの制約、等式の制約、型のどこかに現れる。
+**性質 (P)。** `resolve_type_aliases_not_in_expr` から `desugar_opaque` までの間、グローバル値の型シグネチャの `gen_vars` は、型エイリアスを展開したあとの制約、等式の制約、型から `Scheme::generalize` が作る `gen_vars` と等しい。`desugar_opaque` は、この `gen_vars` をそのまま本体の型検査へ渡す。
 
 (P) から次のことが言える。
 
-1. **本体は、展開で消えた型変数を参照できない。** 本体の型検査で固定される型変数は `gen_vars` から作られる。消えた変数は `gen_vars` にないので、本体の型注釈に書くと、`fix check` が「Unknown type variable」のエラーを出す。変更前は、`fix check` が通り、具体的な型の `f` を作る段階で「the type variable `a` is unresolved」のエラーになっていた。
-2. **使う箇所は、一般化した型変数をすべて決める。** (P) により、`validate_constraints` の検査は、一般化した型変数をどれも飛ばさない。検査を通った変数は、型の中の関連型の適用の外か、等式の制約の右辺に現れる。そのような変数は、使う箇所の型と単一化するか等式の制約を簡約すると決まる (この検査がもともと拠る、論文 "Associated Type Synonyms" の Fixv の性質)。`desugar_opaque` は `gen_vars` を opaque type の型引数にするので、型引数もすべて決まる。変更前は、消えた変数が型引数になり、使う箇所で決まらずにエラーになっていた。
-3. **本体で消えた変数を参照せず、opaque type も持たないプログラムは、変更前と同じに型検査される。** 変更前、消えた変数は使う箇所で新しい型変数に置き換えられ、何とも単一化されないまま捨てられていた。変更後はその型変数を作らないだけである。エラーの文言が変わりうる箇所は付録に挙げた。
+1. **型シグネチャは、型エイリアスを手で展開して書いたものと同じに読まれる。** `Scheme` の中身は、`gen_vars`、カインドのシグネチャ、制約、等式の制約、型である。展開した型シグネチャと手で展開して書いた型シグネチャは、制約、等式の制約、型が同じなので、(P) により `gen_vars` も並び順まで同じである。違いうるのは、ソース上の位置と、展開で消えた型変数のカインドのシグネチャだけである。
+2. **本体は、展開で消えた型変数を参照できない。** 本体の型検査で固定される型変数は `gen_vars` から作られる。消えた変数は `gen_vars` にないので、本体の型注釈に書くと、`fix check` が「Unknown type variable」のエラーを出す。
+3. **`gen_vars` が変更前と同じ列になる型シグネチャは、変更前と同じに読まれる。** 展開した制約、等式の制約、型は変更の前後で同じだからである。集まりが変わるのは「仕組み」の 3 つの場合に限り、集まりが同じでも並び順は変わりうる (前提 5)。
+
+変更前と同じ答えになることは、集まりが変わる 3 つの場合には言えない。変更前は、型エイリアスを使った型シグネチャと、手で展開した型シグネチャで、答えが食い違っていた。変更後の答えは後者に揃う。その結果、通るようになるプログラムと、通らなくなるプログラムの両方がある (付録)。
+
+揃う先の、手で展開した型シグネチャの扱いには、既知の欠陥がある (issue #514)。opaque type についての等式の制約の追加の引数は、定義の検査では固定されない型変数になるので、実装が与えない等式が受け入れられ、`fix run` でコンパイラが panic することがある。型エイリアスを使った型シグネチャも、変更後は同じ欠陥を持つ。
 
 ## 前提と、それぞれを保つもの
 
-- **前提 1。** ソースから作られる型シグネチャの `gen_vars` は、`Scheme::generalize` が作る。この関数は、制約、等式の制約、型に現れる型変数から、opaque type の型変数と、opaque type についての等式の制約の追加の引数に現れる型変数を除いたものを `gen_vars` にする。
-  - 保つもの: 作り方そのもの。パーサ (`parse_global_value_decl`)、トレイトのメンバーと impl の型シグネチャ (`TraitDefn::member_scheme`、`TraitImpl::qualify_by_context`)、組み込みの値が、どれもこの関数を通る。ほかの作り方 (`Scheme::new_arc` を呼ぶ `substitute_scheme`、`apply_opaque_substitution`、`desugar_opaque` の `build_wrap_scheme`、`global_to_absolute`) は、既にある `gen_vars` を引き継ぐだけである。
-- **前提 2。** 型エイリアスの右辺に現れる型変数は、その型エイリアスの引数だけである。したがって展開は型変数を消すことはあっても、増やすことはない。
-  - 保つもの: `TypeDefn::validate_tyvars` の検査。この検査は `validate_type_defns` で走り、型エイリアスの展開 (`resolve_type_aliases_not_in_expr`) より後、`validate_constraints` より前である。検査に通らない型エイリアスは、展開で型変数を増やしうるが、増えた変数は `gen_vars` にないので (P) を崩さない。そのプログラムは `validate_type_defns` がエラーにする。
-  - この前提は (P) には要らない。(P) は `retain` だけから出る。前提 2 が要るのは、「`gen_vars` が、展開したあとの型シグネチャを `Scheme::generalize` で一般化し直した結果と等しい」こと、つまり一般化すべき変数を `retain` が落とさないことを言うときである。
-- **前提 3。** 本体の型検査、`validate_constraints`、`desugar_opaque` が読む型シグネチャは、どれも `Scheme::resolve_type_aliases` を通っている。
-  - 保つもの: パイプラインの順 (`src/elaboration/mod.rs` の `elaborate`)。`resolve_type_aliases_not_in_expr` が、グローバル値の型シグネチャ (`GlobalValue::resolve_type_aliases`) の型エイリアスを展開する。そのあとに作られる型シグネチャ (構造体のメソッド、トレイトのメンバー、トレイトのメンバーの impl) は、型エイリアスを展開し終えた型から `Scheme::generalize` で作られるので、前提 1 から (P) を満たす。
-  - これは規約で保たれている前提である。破られた型シグネチャが `validate_constraints` に届けば、そこの panic で止まる。`validate_constraints` が読むのは `validate_global_value_type_constraints` が渡すグローバル値の型シグネチャであり、この経路は全テストで通っている。
-- **前提 4。** `resolve_type_aliases` のあとで型シグネチャを書き換える処理は、一般化した型変数を型シグネチャから消さない。
-  - `Substitution::substitute_scheme` は、一般化した型変数を置き換えないことを assert している。
-  - `Scheme::set_kinds` は型変数のカインドを設定するだけである。
-  - `apply_opaque_substitution` が消すのは、opaque type の型変数についての制約と等式の制約だけである。同じ書き換えで、`desugar_opaque` は型の中の opaque type の型変数を、`gen_vars` をすべて型引数に持つ型に置き換える。そのため、opaque type の型変数が型に現れる限り、一般化した型変数は型に残る。opaque type の型変数が型に現れない型シグネチャ (`[?it : Iterator, Item ?it = b] I64 -> I64`) では `b` が消えるが、その型シグネチャは変更の前後でどちらも、型検査の段階でエラーになる。
-  - `TyVar` の等価性は名前だけを比べるので、`retain` の `contains` と、`validate_constraints` が出現を探す `find` は、同じ変数を同じとみなす。カインドが後から設定されても変わらない。
+- **前提 1。** `Scheme::generalize` は、受け取った制約、等式の制約、型だけから `gen_vars` を決める。
+  - 保つもの: この関数の本体。`collect_free_vars` で集めた変数から、`is_opaque_tyvar` の変数と、`on_opaque_tyvar` の等式の制約の `args[1..]` の変数を除く。
+- **前提 2。** 本体の型検査、`validate_constraints`、`desugar_opaque` が読む型シグネチャは、どれも `Scheme::resolve_type_aliases` を通っているか、型エイリアスを展開し終えた型から `Scheme::generalize` で作られている。
+  - 保つもの: パイプラインの順 (`src/elaboration/mod.rs` の `elaborate`)。`resolve_type_aliases_not_in_expr` が、グローバル値の型シグネチャ (`GlobalValue::resolve_type_aliases`) と、トレイトと型の定義の中の型を展開する。そのあとに作られる型シグネチャ (構造体のメソッド、トレイトのメンバーとその impl) は、展開し終えた型から `Scheme::generalize` で作られる。
+  - これは規約で保たれている前提である。破られた型シグネチャが `validate_constraints` に届けば、そこの assert で止まる。`validate_constraints` が読むのは `validate_global_value_type_constraints` が渡す型シグネチャ (グローバル値と、トレイトのメンバーの impl) である。
+- **前提 3。** `resolve_type_aliases` のあとで型シグネチャを書き換える処理は、`gen_vars` の変数を足しも除きもしない。`desugar_opaque` までに走る書き換えは、制約、等式の制約、型に現れる変数も変えない。
+  - `desugar_opaque` までに走る書き換えは `Scheme::set_kinds` だけで、型変数のカインドを設定する。`TyVar` の等価性は名前だけを比べるので、変数の集まりは変わらない。
+  - `desugar_opaque` の `apply_opaque_substitution` と、型検査の `Substitution::substitute_scheme` は、`gen_vars` を複製して引き継ぐ。前者は opaque type の型変数についての制約と等式の制約を取り除くので、そのあとの型シグネチャでは (P) の等しさは成り立たなくてよい。`validate_constraints` は `desugar_opaque` より前に走る。`build_wrap_scheme` は、本体を包む `#wrap_opaque` のために、`gen_vars` に型変数を足した別の型シグネチャを作る。本体の型検査で固定される型変数は、元の型シグネチャの `gen_vars` から作られる。
+- **前提 4。** 型エイリアスの右辺に現れる型変数は、その型エイリアスの引数だけである。したがって展開は型変数を消すことはあっても、増やすことはない。
+  - 保つもの: `TypeDefn::validate_tyvars` の検査。この検査は `validate_type_defns` で走る。
+  - この前提は (P) には要らない。要るのは、`gen_vars` の集まりが変わる場合の数え上げ (「仕組み」と帰結 3) である。右辺に自分の引数でない型変数を書いたプログラムは、`validate_type_defns` がエラーにする。
+- **前提 5。** `gen_vars` の並び順は、同じ型シグネチャの中でだけ意味を持つ。
+  - 作り直した `gen_vars` は、展開したあとに型変数が最初に現れる順に並ぶ。`type Flip a b = (b, a);` があると、展開する前とは順が変わりうる。
+  - 保つもの: `gen_vars` を読む処理の作り。`desugar_opaque` は 1 つの型シグネチャの `gen_vars` から、opaque type の型引数と、その型シグネチャの `QualPredScheme` と `EqualityScheme` を作る。`rewrite_impl_scheme` は名前で変数を対応させる。型検査は `gen_vars` の変数をそれぞれ新しい型変数に置き換える。2 つの型シグネチャを位置で突き合わせるのは、型変数に `gen_vars` の順の名前を付けて表示する `Scheme::to_string_normalize` の結果を、型検査のキャッシュの鍵に使うところだけである。鍵が変わると、型検査をやり直す。`validate_constraints` は、「not fixed」の変数が 2 つ以上あると、`gen_vars` の順で先のものを報告する。
 
 ## 証明
 
-1. 前提 1 により、型エイリアスを展開する前の型シグネチャでは、`gen_vars` の型変数はどれも型シグネチャに現れる。
-2. `resolve_type_aliases` の `retain` は、展開したあとの型シグネチャに現れない変数を `gen_vars` から除く。したがって展開したあとも、`gen_vars` の型変数はどれも型シグネチャに現れる。この段は `retain` だけから出る。
-3. 前提 3 により、本体の型検査、`validate_constraints`、`desugar_opaque` が読む型シグネチャは、どれも段 2 を通っているか、段 2 を通った型から前提 1 の作り方で作られている。どちらでも (P) が成り立つ。
-4. 前提 4 により、そのあとの書き換えは (P) を崩さない。
+1. 前提 2 により、本体の型検査、`validate_constraints`、`desugar_opaque` が読む型シグネチャは、どれも `resolve_type_aliases` を通っているか、展開し終えた型から `Scheme::generalize` で作られている。
+2. どちらの場合も、`gen_vars` は、展開し終えた制約、等式の制約、型を `Scheme::generalize` が一般化した結果である。`resolve_type_aliases` は、展開したあとの 3 つを `Scheme::generalize` に渡して型シグネチャを作り直すからである。前提 1 により、その結果は展開する前の `gen_vars` によらない。
+3. 前提 3 により、`desugar_opaque` までの書き換えは、`gen_vars` も、`Scheme::generalize` が読む変数の現れ方も変えない。したがって、`gen_vars` と、展開し終えた 3 つを一般化した結果との等しさは `desugar_opaque` まで成り立つ。
+4. 前提 3 により、`desugar_opaque` とそのあとの型検査は、`gen_vars` をそのまま引き継ぐ。
 
 ## 反証の試み
 
-変更の経緯を渡さない subagent に、この議論と前提と差分を渡し、壊すプログラムを探させた。前提はどれも、引用したコードを開いて確かめられた (上の前提 2 と前提 4 の書き方は、そのときの指摘で直した)。反例は見つからなかった。試したプログラムの一覧は付録にある。
+変更の経緯を渡さない 2 つの subagent に、議論と前提と差分を渡し、変更前後のコンパイラで壊すプログラムを探させた。(P)、3 つの場合の数え上げ、「手で展開した型シグネチャと同じ」を破るプログラムは見つからなかった。変更の前後で答えの変わるプログラムは見つかり、付録に挙げた。
 
-## 付録: 試したプログラム
+展開する前の `gen_vars` から、展開したあとの型シグネチャに現れない変数を除くだけでは、(P) は成り立たない。`Rebuild (Id ?c) b = Array b` の `b` は、展開したあとも型シグネチャに現れるので除かれない。
 
-変更前 (bc9ee7095) と変更後 (c272e5859) のコンパイラで、`fix check` と `fix run` を比べた。
+## 付録: 変更前後で答えの変わるプログラム
 
-**変更後に通るようになったもの。** opaque type と、展開で消える型変数を並べた型シグネチャ。変更前は、使う箇所で opaque type の型引数が決まらず、`fix check` が止まっていた。
+変更前 (bc9ee7095) と変更後のコンパイラで、`fix check` と `fix run` を実行して比べた。どのプログラムも、変更後の答えは、型エイリアスを手で展開したプログラムの変更前の答えと同じである。`Rebuildable` は `test_opaque_equality_reached_through_an_alias` のトレイトである。型エイリアスは次のものを使う。
 
 ```
 type Ignore a = I64;
-f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it;
-f = |n| Iterator::range(0, n);
+type Id x = x;
+type Konst a b = a;
 ```
 
-等式の制約の右辺に `Ignore a` を書いたもの、opaque type を 2 つの型で使うもの、再帰する `h : Ignore a -> Ignore b -> I64` も同じである。
+**通るようになるもの。**
 
-**変更後に `fix check` がエラーにするようになったもの。** 本体で消えた変数を参照するプログラム。
-
-- `f` を使うプログラムは、変更前は `fix check` が通り、`fix run` が「Cannot infer the type of this pattern」で止まっていた。関数でない値 `x : Ignore a` と、等式の制約の右辺でも同じである。
-- `f` を使わないプログラムは、変更前は `fix check` も `fix run` も通っていた。具体的な型の `f` を作らないからである。変更後はこれも「Unknown type variable `a`」になる。
+- opaque type と、展開で消える型変数を並べたもの。変更前は、使う箇所で opaque type の型引数が決まらなかった。
 
   ```
-  type Ignore a = I64;
+  f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it;
+  f = |n| Iterator::range(0, n);
+  ```
+- 等式の制約が opaque type についてのものになるもの。`test_opaque_equality_reached_through_an_alias` の `from_array` がそうである。
+- 変数が追加の引数から消え、型に残るもの。`Rebuild ?c (Konst b x) = Array b` と `x -> Array a -> ?c` の型シグネチャがそうである。
+
+**通らなくなるもの。**
+
+- 本体で消えた変数を参照するもの。`f` を使わなければ、変更前は `fix check` も `fix run` も通った。
+
+  ```
   f : Ignore a -> I64;
   f = |x| ( let g : a -> I64 = |_| 0; x + 1 );
   ```
+- 等式の制約が opaque type についてのものになるもの。変更前は `b` が一般化され、本体が参照でき、使う箇所が `Elem ?c = b` から決められた。
 
-**変更の前後で同じ答えのもの。**
+  ```
+  f : [?c : Rebuildable, Elem ?c = b, Rebuild (Id ?c) b = Array b] I64 -> ?c;
+  f = |_| ([] : Array b);
+  ```
+- 変数が追加の引数から消え、右辺に残るもの。使う箇所によって、`fix check` か `fix run` のエラーになる。
 
-- 本体で消えた変数を参照しない `f : Ignore a -> I64`。
-- 引数が型コンストラクタの型エイリアスで消える変数 (カインドのシグネチャ `[m : * -> *]` の有無の両方)。
-- 型エイリアスの入れ子 (`Ig2 b = Ignore (Array b)`、`Fst (Ignore x) (y -> z)`)。
-- 関数でない値 `x : Ignore a`、構造体のフィールドの型 `Ignore a` とそのメソッド。
-- トレイトのメンバーの型、impl の頭 (`impl Ignore c : Foo`)、impl のメンバーの型シグネチャの中の `Ignore`。
-- `FFI_EXPORT` した `f : Ignore a -> I64`、多相な呼び出し元から使う `f`。
-- 本体の型注釈の中の `Ignore a` (`let y : Ignore a`、`|x : Ignore a|`)。注釈の型エイリアスは、本体の型検査が注釈を読む前に展開される。
-- 制約にも現れる変数 (`[a : ToString] Ignore a -> String`、impl の文脈 `[c : ToString] Ignore c`)。どちらも「not fixed」のエラーになる。
-- 消えた変数が型の別の位置にも現れるもの (`Ignore a -> a -> a`)。
-- `fix docs` の出力。文書は型エイリアスを展開する前の型シグネチャ (`syn_scm`) を読む。
+  ```
+  from_array : [?c : Rebuildable, Elem ?c = a, Rebuild ?c (Konst b x) = Array x] Array a -> ?c;
+  from_array = |arr| arr;
+  ```
+- 変数が追加の引数から消え、トレイトの制約にだけ残るもの (`x : ToString`)。「not fixed」のエラーになる。
 
-**読んで確かめたもの。**
+**`fix check` のエラーが、`fix run` のコンパイラの panic に変わるもの。** 実装が与えない等式を書いた定義で、issue #514 の欠陥に当たる。
 
-- 言語サーバーのホバーと補完は `syn_scm` を読むので変わらない。ドキュメントシンボルの詳細は `scm.to_string_normalize()` を読むので、`Ignore a -> b -> b` の表示が `I64 -> b -> b` から `I64 -> a -> a` に変わる。型変数の名前の付け直しだけである。
-- 型検査のキャッシュの鍵は `gen_vars` で型変数の名前を付け直すので、鍵の文字列が変わるだけである。
-- 型の食い違いを報告する `create_use_mismatch_report` には、`gen_vars` が空のときの分岐がある。`f : Ignore a -> I64` は `gen_vars` が空になるので、この関数の報告の文言が変わりうる。
+```
+type S = struct { x : I64 };
+impl S : Rebuildable { type Elem S = I64; type Rebuild S b = Array I64; rebuild = |f, s| [s.@x]; }
+f : [?c : Rebuildable, Elem ?c = I64, Rebuild (Id ?c) b = Array b] I64 -> ?c;
+f = |n| S { x : n };
+main = ( let r : Array String = f(3).rebuild(|x| x.to_string); println(r.@(0)) );
+```
+
+標準レジストリの 37 件のプロジェクトと、その中の 15 件の別のプロジェクトには、依存ライブラリも含めて、`gen_vars` の集まりが変わる型シグネチャがなかった。37 件は、変更の前後とも `fix check` が通り、テストを持つ 36 件は `fix test` も通った。15 件のうち 14 件は、変更の前後とも `fix build` が通り、残りの 1 件は、変更の前後とも同じ、この変更と関係のないエラーで止まった。

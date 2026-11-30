@@ -1,8 +1,8 @@
-Returns a pointer to the function of type `void (*)(void*)` which releases a boxed value of type `a`.
+Returns a pointer to a function of type `void (*)(void*)`. The function releases a boxed value of type `a`.
 This function is used to release a pointer obtained by `boxed_to_retained_ptr`.
 
-Note that this function is requires a value of type `Lazy a`, not of `a`.
-So you can get release function for a boxed type `T` even when you don't have a value of type `T` -- you can just use `|_| undefined("") : T`:
+This function takes a value of type `Lazy a`, which only names the type `a`.
+So you can get the release function for a boxed type `T` even when you don't have a value of type `T` -- you can just use `|_| undefined("") : T`:
 
 ```fix
 # module DocTest;
@@ -19,4 +19,4 @@ main = (
 
 # Parameters
 
-* `lazy_value` - The lazy boxed value to indicate the type of the boxed value to be released.
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the boxed value to release.

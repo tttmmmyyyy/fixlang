@@ -627,7 +627,12 @@ fn field_subsection(
     let title = match struct_or_union {
         TyConVariant::Struct => format!("field `{}`", field.name),
         TyConVariant::Union => format!("variant `{}`", field.name),
-        _ => unreachable!(),
+        TyConVariant::Primitive
+        | TyConVariant::Arrow
+        | TyConVariant::Array
+        | TyConVariant::DynamicObject
+        | TyConVariant::ArrayStorage
+        | TyConVariant::Opaque => unreachable!("only a struct or a union has fields"),
     };
     let mut field_sec = MarkdownSection::new(title);
     field_sec.add_paragraph(format!("Type: `{}`", field.syn_ty.to_string()));
