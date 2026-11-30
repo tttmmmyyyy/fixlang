@@ -33,11 +33,12 @@ pub struct QualType {
 }
 
 impl QualType {
-    /// The type `ty` with the given constraints in front of it, carrying no kind annotation.
-    pub fn new(preds: Vec<Predicate>, eqs: Vec<Equality>, ty: Arc<TypeNode>) -> QualType {
+    /// The type `ty` with the trait constraints `preds` in front of it, carrying no equality
+    /// constraint and no kind annotation.
+    pub fn new(preds: Vec<Predicate>, ty: Arc<TypeNode>) -> QualType {
         QualType {
             preds,
-            eqs,
+            eqs: vec![],
             kind_signs: vec![],
             ty,
         }
@@ -45,7 +46,7 @@ impl QualType {
 
     /// The type `ty` alone, carrying no constraint and no kind annotation.
     pub fn from_type(ty: Arc<TypeNode>) -> QualType {
-        QualType::new(vec![], vec![], ty)
+        QualType::new(vec![], ty)
     }
 
     /// Find the minimum node which includes the specified source code position.

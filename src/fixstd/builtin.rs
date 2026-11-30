@@ -6734,7 +6734,6 @@ pub fn struct_act(
             TraitId::from_fullname(make_functor_name()),
             functor_ty,
         )],
-        vec![],
         ty,
     );
 
@@ -8734,7 +8733,6 @@ pub fn is_unique_function() -> (Arc<ExprNode>, QualType) {
     let ret_type = make_tuple_ty(vec![make_bool_ty(), obj_type.clone()]);
     let qual_ty = QualType::new(
         vec![Predicate::make(make_boxed_trait(), obj_type.clone())],
-        vec![],
         type_arrow(obj_type.clone(), ret_type.clone()),
     );
     let expr = expr_abs(
@@ -9093,7 +9091,6 @@ pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
     let ret_type = make_tuple_ty(vec![ios_type.clone(), make_ptr_ty()]);
     let qual_ty = QualType::new(
         kind.predicates(&obj_type),
-        vec![],
         type_arrow(
             obj_type.clone(),
             type_arrow(ios_type.clone(), ret_type.clone()),
@@ -9201,7 +9198,6 @@ pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType)
     let ret_type = make_tuple_ty(vec![ios_type.clone(), obj_type.clone()]);
     let qual_ty = QualType::new(
         kind.predicates(&obj_type),
-        vec![],
         type_arrow(
             ptr_type.clone(),
             type_arrow(ios_type.clone(), ret_type.clone()),
@@ -9350,7 +9346,6 @@ pub fn get_rc_function_ptr(
     let ret_type = make_ptr_ty();
     let qual_ty = QualType::new(
         kind.predicates(&value_type),
-        vec![],
         type_arrow(arg_type.clone(), ret_type.clone()),
     );
     let expr = expr_abs(
@@ -9561,7 +9556,7 @@ impl BuiltinOp for GetLentPtrOp {
 /// the predicates `preds`.
 fn get_lent_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, QualType) {
     const X_NAME: &str = "x";
-    let qual_ty = QualType::new(preds, vec![], type_arrow(x_ty, make_ptr_ty()));
+    let qual_ty = QualType::new(preds, type_arrow(x_ty, make_ptr_ty()));
     let expr = expr_abs(
         vec![var_local(X_NAME)],
         expr_builtin(
@@ -9673,7 +9668,6 @@ fn borrow_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
     let b_ty = lent_ptr_result_tyvar(&x_ty);
     let qual_ty = QualType::new(
         preds,
-        vec![],
         type_arrow(
             type_arrow(make_ptr_ty(), b_ty.clone()),
             type_arrow(x_ty, b_ty.clone()),
@@ -9872,7 +9866,6 @@ fn mutate_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
     let xb_ty = make_tuple_ty(vec![x_ty.clone(), b_ty.clone()]);
     let qual_ty = QualType::new(
         preds,
-        vec![],
         type_arrow(
             type_arrow(make_ptr_ty(), make_io_runner_ty(b_ty)),
             type_arrow(x_ty, make_io_runner_ty(xb_ty.clone())),

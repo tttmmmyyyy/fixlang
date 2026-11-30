@@ -1940,15 +1940,7 @@ impl TypeNode {
     /// # Examples
     /// `x -> Array y -> x` becomes `a -> Array b -> a`.
     pub fn normalize(self: &Arc<TypeNode>) -> Arc<TypeNode> {
-        let mut renaming = Substitution::default();
-        for (no, tv) in self.free_vars_vec().iter().enumerate() {
-            let merge_ok = renaming.merge(&Substitution::single(
-                &tv.name,
-                type_tyvar(&number_to_varname(no), &tv.kind),
-            ));
-            assert!(merge_ok, "`{}` is renamed twice", tv.name);
-        }
-        renaming.substitute_type(self)
+        normalizing_substitution(&self.free_vars_vec()).substitute_type(self)
     }
 
     /// This type written in source syntax, with its free type variables renamed `a`, `b`, ... in
@@ -3055,7 +3047,7 @@ pub fn normalizing_substitution(vars: &[Arc<TyVar>]) -> Substitution {
             &tyvar.name,
             type_tyvar(&number_to_varname(i), &tyvar.kind),
         ));
-        assert!(merge_ok, "`{}` is generalized twice.", tyvar.name);
+        assert!(merge_ok, "`{}` is renamed twice.", tyvar.name);
     }
     s
 }
