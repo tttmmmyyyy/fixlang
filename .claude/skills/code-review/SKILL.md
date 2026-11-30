@@ -1051,15 +1051,18 @@ The *Wording* section of the `devdoc` skill, given below these instructions, hol
 
 #### Tell the user how to use the thing, not everything it does — [User docs]
 
-A user document (`Document.md`, `README.md`, the docs under `docs/`) is read by someone who wants to use a feature correctly. It says what that takes: what to write, what it means, what to avoid, and what goes wrong with the mistakes a user is likely to make. It is not where the specification is recorded; the edge cases of the implementation, the behavior of uses nobody would write, and the rules a user meets only by going out of the way belong in the design document under `dev-docs/`. Every such sentence is one more thing the reader has to read past to find what they came for.
+A user document (`Document.md`, `README.md`, the docs under `docs/`, the doc comments of `std.fix` and the files under `src/docs/` they are built from) is read by someone who wants to use a feature correctly. It says what that takes: what to write, what it means, what to avoid, and what goes wrong with the mistakes a user is likely to make. It is not where the specification is recorded; the edge cases of the implementation, the behavior of uses nobody would write, and the rules a user meets only by going out of the way belong in the design document under `dev-docs/`. Every such sentence is one more thing the reader has to read past to find what they came for.
 
-The test, for each sentence the diff adds: **would a user who never reads it write or use the feature wrongly?** A sentence that fails the test describes the implementation rather than the use. Shapes it takes:
+A user document is also a promise. Users rely on whatever it says about how a feature works inside — what a pointer it hands out points to, how a value is wrapped or laid out, which operation the implementation performs — and from then on the implementation cannot change that without breaking them. So the document states what the user can do with a value, and leaves its representation unsaid wherever the user handles the value without looking inside it.
+
+The test, for each sentence the diff adds: **would a user who never reads it write or use the feature wrongly?** A sentence that fails the test describes the implementation rather than the use. A sentence that would let a user do more than the feature offers — look inside a value the feature hands out to be passed around — fails it too: knowing it is not needing it. Shapes it takes:
 
 - the parsing rules behind a syntax the user writes the ordinary way anyway;
 - a limitation that only an unusual layout or an unusual use reaches;
 - what happens when two features are combined in a way the document never suggests;
 - an error case whose diagnostic already tells the user what to do, or which input is rejected;
-- the reason behind a rule the user follows anyway.
+- the reason behind a rule the user follows anyway;
+- the representation behind a value the user only passes around — what a returned pointer points to, whether it can be null, how a value is wrapped or laid out — where correct use needs only what the user may do with the value.
 
 **Rewrite**: remove the sentence. When the removed text is recorded nowhere else — no design document under `dev-docs/` states it — report it instead, so the author can move it there rather than lose it.
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+#### Std
+
+- #430, #1091: `Std::FFI::pack_for_thread` puts a value of any type into multi-threaded mode and returns a pointer to it for another thread, and `Std::FFI::unpack_from_thread` takes the value back from the pointer; `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to functions that a foreign language calls to release and retain the pointer. `Std::mark_threaded` is deprecated: use `Std::FFI::pack_for_thread`, which changes the mode and creates the pointer in one call, so the value cannot return to single-threaded mode in between.
+
 ### Changed
 
 #### Tool
