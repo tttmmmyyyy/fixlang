@@ -118,7 +118,8 @@ pub struct GlobalValue {
     /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is
     /// `[a : Show] a -> String`.
     scm: Option<Arc<Scheme>>,
-    /// The type of this value as it was written, with its type aliases retained.
+    /// The type of this value as it was written, with its type aliases retained. For a value written
+    /// in no source, it is the type `scm` was made from or, where there is none, the parts of `scm`.
     pub syn_qual_ty: QualType,
     /// The expression or implementation of this value.
     pub expr: SymbolExpr,
@@ -150,10 +151,10 @@ pub struct GlobalValue {
 }
 
 impl GlobalValue {
-    /// Resolves the namespaces written in this value's declared type scheme, so that every name in
-    /// it becomes a full name.
+    /// Resolves the namespaces written in this value's declared type, so that every name in it
+    /// becomes a full name.
     ///
-    /// The value has to be a simple one: the schemes of a trait member are resolved on the trait
+    /// The value has to be a simple one: the types of a trait member are resolved on the trait
     /// environment, and the global value of a member is built from that environment afterwards.
     pub fn resolve_namespace_in_declaration(
         &mut self,
@@ -180,8 +181,17 @@ impl GlobalValue {
     /// for its own use, written nowhere in a source.
     pub fn internal(scm: Arc<Scheme>, expr: Arc<ExprNode>) -> GlobalValue {
         GlobalValue {
-            syn_qual_ty: scm.to_qual_type(),
-            scm: Some(scm),
+            scm: Some(scm.clone()),
+            ..GlobalValue::simple(scm.to_qual_type(), expr)
+        }
+    }
+
+    /// The global value declared with the type `qual_ty` and bound to `expr`, which has no scheme and
+    /// no place in a source yet.
+    fn simple(qual_ty: QualType, expr: Arc<ExprNode>) -> GlobalValue {
+        GlobalValue {
+            scm: None,
+            syn_qual_ty: qual_ty,
             expr: SymbolExpr::Simple(TypedExpr::from_expr(expr)),
             decl_src: None,
             defn_src: None,
@@ -195,7 +205,7 @@ impl GlobalValue {
     /// there and generalizing the result. The declaration itself keeps its aliases, so that a report
     /// can name them.
     ///
-    /// The value has to be a simple one: the aliases in the schemes of a trait member are resolved on
+    /// The value has to be a simple one: the aliases in the types of a trait member are expanded on
     /// the trait environment, and the global value of a member is built from that environment
     /// afterwards.
     pub fn generalize_declaration(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
@@ -239,7 +249,7 @@ impl GlobalValue {
     }
 
     /// The smallest node of this value covering `pos`: a node of the defining expression, a node of
-    /// the type scheme as it was written, or the name on the left-hand side of the declaration or
+    /// the type as it was written, or the name on the left-hand side of the declaration or
     /// of the definition.
     ///
     /// # Arguments
@@ -1037,14 +1047,10 @@ impl Program {
         self.add_global_value_gv(
             name,
             GlobalValue {
-                scm: None,
-                syn_qual_ty: qual_ty,
-                expr: SymbolExpr::Simple(TypedExpr::from_expr(expr)),
                 decl_src,
                 defn_src,
                 document,
-                compiler_defined_method: false,
-                deprecation: None,
+                ..GlobalValue::simple(qual_ty, expr)
             },
         )
     }
@@ -1084,13 +1090,9 @@ impl Program {
             name,
             GlobalValue {
                 scm: Some(Scheme::generalize(qual_ty.clone())),
-                syn_qual_ty: qual_ty,
-                expr: SymbolExpr::Simple(TypedExpr::from_expr(expr)),
-                decl_src: None,
-                defn_src: None,
                 document,
                 compiler_defined_method: true,
-                deprecation: None,
+                ..GlobalValue::simple(qual_ty, expr)
             },
         )
     }
@@ -1892,8 +1894,9 @@ impl Program {
         let mut member_symbols: Vec<(FullName, GlobalValue)> = vec![];
         for (trait_id, trait_) in &self.trait_env.traits {
             for member in &trait_.members {
-                let member_scm = Scheme::generalize(trait_.member_qual_type(&member.name, false));
-                let syn_qual_ty = trait_.member_qual_type(&member.name, true);
+                let member_scm =
+                    Scheme::generalize(trait_.qualify_member_type(member.qual_ty.clone()));
+                let syn_qual_ty = trait_.qualify_member_type(member.syn_qual_ty.clone().unwrap());
                 let mut member_impls: Vec<TraitMemberImpl> = vec![];
                 if let Some(instances) = self.trait_env.impls.get(trait_id) {
                     for trait_impl in instances {
@@ -1938,9 +1941,21 @@ impl Program {
     /// Report every constraint written in a global value's type signature, and in the signature of
     /// each implementation of a trait method, that `Scheme::validate_constraints` rejects.
     pub fn validate_global_value_type_constraints(&self) -> Result<(), Errors> {
+        // A scheme is generalized over the variables of the type its signature stands for, so it has
+        // to be made from a type with its aliases expanded.
+        let type_env = self.type_env();
+        let validate = |scm: &Arc<Scheme>| {
+            assert!(
+                !scm.names_type_alias(&type_env),
+                "the scheme `{}` was made before its type aliases were expanded",
+                scm.to_string()
+            );
+            scm.validate_constraints(&self.trait_env)
+        };
+
         let mut errors = Errors::empty();
         for (_name, gv) in &self.global_values {
-            if let Err(e) = gv.scm().validate_constraints(&self.trait_env) {
+            if let Err(e) = validate(gv.scm()) {
                 errors.append(e);
                 continue;
             };
@@ -1948,8 +1963,8 @@ impl Program {
                 SymbolExpr::Simple(ref _e) => {}
                 SymbolExpr::Method(ref impls) => {
                     for impl_ in impls {
-                        errors.eat_err(impl_.scm.validate_constraints(&self.trait_env));
-                        errors.eat_err(impl_.scm_via_defn.validate_constraints(&self.trait_env));
+                        errors.eat_err(validate(&impl_.scm));
+                        errors.eat_err(validate(&impl_.scm_via_defn));
                     }
                 }
             }

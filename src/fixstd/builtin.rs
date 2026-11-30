@@ -1470,12 +1470,10 @@ pub fn fix() -> (Arc<ExprNode>, QualType) {
         None,
     );
     let fixed_ty = type_arrow(type_tyvar_star("a"), type_tyvar_star("b"));
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(type_arrow(fixed_ty.clone(), fixed_ty.clone()), fixed_ty),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        type_arrow(fixed_ty.clone(), fixed_ty.clone()),
+        fixed_ty,
+    ));
     (expr, qual_ty)
 }
 
@@ -1571,12 +1569,7 @@ pub fn cast_between_integral_function(
 
     let is_source_signed = from.is_signed_integer();
     let is_target_signed = to.is_signed_integer();
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to_alias.unwrap_or(to.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to_alias.unwrap_or(to.clone())));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -1672,12 +1665,7 @@ pub fn cast_between_float_function(
     to_alias: Option<Arc<TypeNode>>,
 ) -> (Arc<ExprNode>, QualType) {
     const FROM_NAME: &str = "from";
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to_alias.unwrap_or(to.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to_alias.unwrap_or(to.clone())));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -1777,12 +1765,7 @@ pub fn cast_int_to_float_function(
     const FROM_NAME: &str = "from";
     let is_signed = from.is_signed_integer();
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to.clone()));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -2026,12 +2009,7 @@ pub fn cast_float_to_int_function(
     const FROM_NAME: &str = "from";
     let is_signed = to.is_signed_integer();
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to.clone()));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -2221,12 +2199,7 @@ pub fn shift_function(ty: Arc<TypeNode>, is_left: bool) -> (Arc<ExprNode>, QualT
     const VALUE_NAME: &str = "val";
     const AMOUNT_NAME: &str = "amount";
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())));
     let expr = expr_abs(
         vec![var_local(AMOUNT_NAME)],
         expr_abs(
@@ -2351,12 +2324,7 @@ pub fn bitwise_operation_function(
     const LHS_NAME: &str = "lhs";
     const RHS_NAME: &str = "rhs";
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())));
     let expr = expr_abs(
         vec![var_local(LHS_NAME)],
         expr_abs(
@@ -2522,12 +2490,7 @@ pub fn unary_bit_function(
 ) -> (Arc<ExprNode>, QualType) {
     const OPERAND_NAME: &str = "operand";
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), ty.clone()));
     let expr = expr_abs(
         vec![var_local(OPERAND_NAME)],
         expr_builtin(
@@ -2615,12 +2578,7 @@ pub fn number_to_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, QualType) 
     const NUMBER_NAME: &str = "number";
 
     let bytes_ty = type_tyapp(make_array_ty(), make_u8_ty());
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty, bytes_ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty, bytes_ty.clone()));
     let expr = expr_abs(
         vec![var_local(NUMBER_NAME)],
         expr_builtin(
@@ -2747,12 +2705,7 @@ impl BuiltinOp for BitCastOp {
 /// Type: `from -> to`
 pub fn bit_cast_function(from: Arc<TypeNode>, to: Arc<TypeNode>) -> (Arc<ExprNode>, QualType) {
     const OPERAND_NAME: &str = "operand";
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from, to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from, to.clone()));
     let expr = expr_abs(
         vec![var_local(OPERAND_NAME)],
         expr_builtin(
@@ -2775,12 +2728,7 @@ pub fn number_from_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, QualType
     const BYTES_NAME: &str = "bytes";
 
     let bytes_ty = type_tyapp(make_array_ty(), make_u8_ty());
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(bytes_ty, ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(bytes_ty, ty.clone()));
     let expr = expr_abs(
         vec![var_local(BYTES_NAME)],
         expr_builtin(
@@ -2875,12 +2823,10 @@ pub fn add_offset_function() -> (Arc<ExprNode>, QualType) {
     const OFFSET_NAME: &str = "offset";
     const PTR_NAME: &str = "ptr";
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(make_ptr_ty(), make_ptr_ty())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_ptr_ty(), make_ptr_ty()),
+    ));
     let expr = expr_abs(
         vec![var_local(OFFSET_NAME)],
         expr_abs(
@@ -2968,12 +2914,10 @@ pub fn offset_from_function() -> (Arc<ExprNode>, QualType) {
     const ORIGIN_NAME: &str = "origin";
     const PTR_NAME: &str = "ptr";
 
-    let qual_ty = QualType::new(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(make_ptr_ty(), type_arrow(make_ptr_ty(), make_i64_ty())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_ptr_ty(),
+        type_arrow(make_ptr_ty(), make_i64_ty()),
+    ));
     let expr = expr_abs(
         vec![var_local(ORIGIN_NAME)],
         expr_abs(
@@ -3086,7 +3030,7 @@ pub fn array_unsafe_empty() -> (Arc<ExprNode>, QualType) {
         ),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], type_arrow(make_i64_ty(), array_ty));
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), array_ty));
     (expr, qual_ty)
 }
 
@@ -3234,12 +3178,10 @@ pub fn array_unsafe_get_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
         None,
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty, elem_tyvar.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty, elem_tyvar.clone()),
+    ));
     (expr, qual_ty)
 }
 
@@ -3389,12 +3331,10 @@ pub fn array_truncate_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
         None,
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
     (expr, qual_ty)
 }
 
@@ -3561,15 +3501,10 @@ pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
         None,
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            elem_tyvar.clone(),
-            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        elem_tyvar.clone(),
+        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
+    ));
     (expr, qual_ty)
 }
 
@@ -3894,12 +3829,10 @@ pub fn array_set_capacity_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
         None,
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
     (expr, qual_ty)
 }
 
@@ -4083,12 +4016,10 @@ pub fn array_append_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
         ),
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(array_ty.clone(), type_arrow(array_ty.clone(), array_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        array_ty.clone(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
     (expr, qual_ty)
 }
 
@@ -4269,18 +4200,13 @@ pub fn array_copy_capacity_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
         ),
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
+    let qual_ty = QualType::from_type(type_arrow(
+        array_ty.clone(),
         type_arrow(
-            array_ty.clone(),
-            type_arrow(
-                make_i64_ty(),
-                type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-            ),
+            make_i64_ty(),
+            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
         ),
-    );
+    ));
     (expr, qual_ty)
 }
 
@@ -4423,12 +4349,10 @@ pub fn grow_size_array() -> (Arc<ExprNode>, QualType) {
         None,
     );
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
     (expr, qual_ty)
 }
 
@@ -4722,15 +4646,10 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
         ),
         None,
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            make_i64_ty(),
-            type_arrow(elem_ty, type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(elem_ty, type_arrow(array_ty.clone(), array_ty)),
+    ));
     (expr, qual_ty)
 }
 
@@ -4900,15 +4819,10 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            make_i64_ty(),
-            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
+    ));
     (expr, qual_ty)
 }
 
@@ -5126,12 +5040,7 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
             None,
         ),
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty, res_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), type_arrow(array_ty, res_ty)));
     (expr, qual_ty)
 }
 
@@ -5279,12 +5188,7 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
             None,
         ),
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(elem_tyvar, type_arrow(punched_ty, array_ty)),
-    );
+    let qual_ty = QualType::from_type(type_arrow(elem_tyvar, type_arrow(punched_ty, array_ty)));
     (expr, qual_ty)
 }
 
@@ -5351,12 +5255,10 @@ pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
             None,
         ),
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(make_i64_ty(), make_i64_ty())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_i64_ty(), make_i64_ty()),
+    ));
     (expr, qual_ty)
 }
 
@@ -5415,12 +5317,7 @@ pub fn array_check_size() -> (Arc<ExprNode>, QualType) {
             None,
         ),
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), make_i64_ty()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), make_i64_ty()));
     (expr, qual_ty)
 }
 
@@ -5490,7 +5387,7 @@ pub fn array_get_size() -> (Arc<ExprNode>, QualType) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let qual_ty = QualType::new(&[], vec![], vec![], type_arrow(array_ty, make_i64_ty()));
+    let qual_ty = QualType::from_type(type_arrow(array_ty, make_i64_ty()));
     (expr, qual_ty)
 }
 
@@ -5560,7 +5457,7 @@ pub fn array_get_capacity() -> (Arc<ExprNode>, QualType) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let qual_ty = QualType::new(&[], vec![], vec![], type_arrow(array_ty, make_i64_ty()));
+    let qual_ty = QualType::from_type(type_arrow(array_ty, make_i64_ty()));
     (expr, qual_ty)
 }
 
@@ -5790,7 +5687,7 @@ pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     };
     let expr = expr_abs(vec![var_local(VAR_NAME)], body, None);
     let ty = type_arrow(str_ty, field.ty.clone());
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -6436,7 +6333,7 @@ pub fn struct_punch(
     let punched_ty = str_ty.to_punched_struct(field_idx as usize);
     let dst_ty = make_tuple_ty(vec![field.ty.clone(), punched_ty]);
     let ty = type_arrow(str_ty, dst_ty.clone());
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
 
     const VAR_NAME: &str = "struct_value";
     let expr = expr_abs(
@@ -6693,7 +6590,7 @@ pub fn struct_plug_in(
     let str_ty = definition.applied_type();
     let punched_ty = str_ty.to_punched_struct(field_idx as usize);
     let ty = type_arrow(punched_ty, type_arrow(field.ty.clone(), str_ty.clone()));
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
 
     const PUNCHED_STRUCT_NAME: &str = "punched_struct_obj";
     const FIELD_NAME: &str = "field_obj";
@@ -6795,7 +6692,7 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -6833,7 +6730,6 @@ pub fn struct_act(
     );
     let ty = type_arrow(src_ty, dst_ty.clone());
     let qual_ty = QualType::new(
-        &[],
         vec![Predicate::make(
             TraitId::from_fullname(make_functor_name()),
             functor_ty,
@@ -7150,7 +7046,7 @@ pub fn struct_act_tuple2(
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -7274,7 +7170,7 @@ pub fn struct_act_identity(
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -7391,7 +7287,7 @@ pub fn struct_act_const(
         expr_abs(vec![var_local("s")], let_expr, None),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -7628,7 +7524,7 @@ pub fn struct_set(
         None,
     );
     let ty = type_arrow(field.ty.clone(), type_arrow(str_ty.clone(), str_ty.clone()));
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -7795,7 +7691,7 @@ pub fn union_new(
     let union_ty = union.applied_type();
     let field_ty = union.fields()[field_idx].ty.clone();
     let ty = type_arrow(field_ty, union_ty);
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -7819,7 +7715,7 @@ pub fn union_as(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, QualType
     let union_ty = union.applied_type();
     let field_ty = union.fields()[field_idx].ty.clone();
     let ty = type_arrow(union_ty, field_ty);
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -8053,7 +7949,7 @@ pub fn union_is(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, QualType
     );
     let union_ty = union.applied_type();
     let ty = type_arrow(union_ty, make_bool_ty());
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -8304,7 +8200,7 @@ pub fn union_mod_function(
         type_arrow(field_ty.clone(), field_ty),
         type_arrow(union_ty.clone(), union_ty),
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -8401,15 +8297,10 @@ pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
         ),
         None,
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            type_tyapp(make_array_ty(), make_u8_ty()),
-            type_tyvar_star(A_NAME),
-        ),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        type_tyapp(make_array_ty(), make_u8_ty()),
+        type_tyvar_star(A_NAME),
+    ));
     (expr, qual_ty)
 }
 
@@ -8456,7 +8347,7 @@ impl BuiltinOp for HoleOp {
 pub fn hole_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     let expr = expr_builtin(Box::new(HoleOp {}), type_tyvar_star(A_NAME), None);
-    let qual_ty = QualType::new(&[], vec![], vec![], type_tyvar_star(A_NAME));
+    let qual_ty = QualType::from_type(type_tyvar_star(A_NAME));
     (expr, qual_ty)
 }
 
@@ -8540,15 +8431,10 @@ pub fn with_retained_function() -> (Arc<ExprNode>, QualType) {
             )
         }),
     );
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
-            type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
-        ),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
+        type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
+    ));
     (expr, qual_ty)
 }
 
@@ -8847,7 +8733,6 @@ pub fn is_unique_function() -> (Arc<ExprNode>, QualType) {
     let obj_type = type_tyvar_star(TYPE_NAME);
     let ret_type = make_tuple_ty(vec![make_bool_ty(), obj_type.clone()]);
     let qual_ty = QualType::new(
-        &[],
         vec![Predicate::make(make_boxed_trait(), obj_type.clone())],
         vec![],
         type_arrow(obj_type.clone(), ret_type.clone()),
@@ -9034,7 +8919,7 @@ pub fn array_is_storage_unique_function() -> (Arc<ExprNode>, QualType) {
     let elem_ty = type_tyvar_star("a");
     let array_ty = type_tyapp(make_array_ty(), elem_ty);
     let ret_type = make_tuple_ty(vec![make_bool_ty(), array_ty.clone()]);
-    let qual_ty = QualType::new(&[], vec![], vec![], type_arrow(array_ty, ret_type.clone()));
+    let qual_ty = QualType::from_type(type_arrow(array_ty, ret_type.clone()));
     let expr = expr_abs(
         vec![var_local(VAR_NAME)],
         expr_builtin(
@@ -9197,7 +9082,7 @@ impl BuiltinOp for ToRetainedPtrIOSOp {
     }
 }
 
-/// Expression and scheme of the value `ToRetainedPtrIOSOp` computes for `kind`:
+/// Expression and type of the value `ToRetainedPtrIOSOp` computes for `kind`:
 /// `a -> IOState -> (IOState, Ptr)`, where `a` is required to be boxed for `RetainedPtrKind::Boxed`.
 pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
@@ -9207,7 +9092,6 @@ pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
     let ios_type = make_iostate_ty();
     let ret_type = make_tuple_ty(vec![ios_type.clone(), make_ptr_ty()]);
     let qual_ty = QualType::new(
-        &[],
         kind.predicates(&obj_type),
         vec![],
         type_arrow(
@@ -9304,7 +9188,7 @@ impl BuiltinOp for FromRetainedPtrIOSOp {
     }
 }
 
-/// Expression and scheme of the value `FromRetainedPtrIOSOp` computes for `kind`:
+/// Expression and type of the value `FromRetainedPtrIOSOp` computes for `kind`:
 /// `Ptr -> IOState -> (IOState, a)`, where `a` is required to be boxed for
 /// `RetainedPtrKind::Boxed`.
 pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
@@ -9316,7 +9200,6 @@ pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType)
     let ios_type = make_iostate_ty();
     let ret_type = make_tuple_ty(vec![ios_type.clone(), obj_type.clone()]);
     let qual_ty = QualType::new(
-        &[],
         kind.predicates(&obj_type),
         vec![],
         type_arrow(
@@ -9453,7 +9336,7 @@ impl BuiltinOp for GetRcFunctionPtrOp {
     }
 }
 
-/// Expression and scheme of the value `GetRcFunctionPtrOp` computes for `operation` and `kind`:
+/// Expression and type of the value `GetRcFunctionPtrOp` computes for `operation` and `kind`:
 /// `Lazy a -> Ptr`, where `a` is required to be boxed for `RetainedPtrKind::Boxed`.
 pub fn get_rc_function_ptr(
     operation: RcFunctionOperation,
@@ -9466,7 +9349,6 @@ pub fn get_rc_function_ptr(
     let arg_type = type_tyapp(make_lazy_ty(), value_type.clone());
     let ret_type = make_ptr_ty();
     let qual_ty = QualType::new(
-        &[],
         kind.predicates(&value_type),
         vec![],
         type_arrow(arg_type.clone(), ret_type.clone()),
@@ -9679,7 +9561,7 @@ impl BuiltinOp for GetLentPtrOp {
 /// the predicates `preds`.
 fn get_lent_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, QualType) {
     const X_NAME: &str = "x";
-    let qual_ty = QualType::new(&[], preds, vec![], type_arrow(x_ty, make_ptr_ty()));
+    let qual_ty = QualType::new(preds, vec![], type_arrow(x_ty, make_ptr_ty()));
     let expr = expr_abs(
         vec![var_local(X_NAME)],
         expr_builtin(
@@ -9790,7 +9672,6 @@ fn borrow_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
     const X_NAME: &str = "x";
     let b_ty = lent_ptr_result_tyvar(&x_ty);
     let qual_ty = QualType::new(
-        &[],
         preds,
         vec![],
         type_arrow(
@@ -9990,7 +9871,6 @@ fn mutate_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
     let b_ty = lent_ptr_result_tyvar(&x_ty);
     let xb_ty = make_tuple_ty(vec![x_ty.clone(), b_ty.clone()]);
     let qual_ty = QualType::new(
-        &[],
         preds,
         vec![],
         type_arrow(
@@ -10073,7 +9953,7 @@ impl BuiltinOp for IOStateUnsafeCreateOp {
 // IOState::_unsafe_create : IOState
 pub fn make_iostate_unsafe_create() -> (Arc<ExprNode>, QualType) {
     let ios_ty = make_iostate_ty();
-    let qual_ty = QualType::new(&[], vec![], vec![], ios_ty.clone());
+    let qual_ty = QualType::from_type(ios_ty.clone());
     let expr = expr_builtin(Box::new(IOStateUnsafeCreateOp {}), ios_ty, None);
     (expr, qual_ty)
 }
@@ -10167,18 +10047,13 @@ pub fn destructor_make() -> (Arc<ExprNode>, QualType) {
 
     let a_ty = type_tyvar_star(TYPE_NAME);
 
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
+    let qual_ty = QualType::from_type(type_arrow(
+        type_tyvar_star(TYPE_NAME),
         type_arrow(
-            type_tyvar_star(TYPE_NAME),
-            type_arrow(
-                type_arrow(a_ty.clone(), make_io_runner_ty(a_ty.clone())),
-                make_io_runner_ty(make_destructor_ty(a_ty.clone())),
-            ),
+            type_arrow(a_ty.clone(), make_io_runner_ty(a_ty.clone())),
+            make_io_runner_ty(make_destructor_ty(a_ty.clone())),
         ),
-    );
+    ));
 
     let expr = expr_abs_many(
         vec![
@@ -10309,17 +10184,12 @@ impl BuiltinOp for MarkThreadedOp {
     }
 }
 
-/// Expression and scheme of `Std::mark_threaded : a -> a`.
+/// Expression and type of `Std::mark_threaded : a -> a`.
 pub fn mark_threaded_function() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAR_NAME: &str = "x";
     let obj_type = type_tyvar_star(TYPE_NAME);
-    let qual_ty = QualType::new(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(obj_type.clone(), obj_type.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(obj_type.clone(), obj_type.clone()));
     let expr = expr_abs(
         vec![var_local(VAR_NAME)],
         expr_builtin(
@@ -10342,7 +10212,7 @@ pub fn infinity_value(type_name: &str) -> (Arc<ExprNode>, QualType) {
         ty.clone(),
         None,
     );
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 
@@ -10353,7 +10223,7 @@ pub fn quiet_nan_value(type_name: &str) -> (Arc<ExprNode>, QualType) {
 
     let ty = make_floating_ty(type_name).unwrap();
     let expr = expr_builtin(Box::new(FloatLitOp { val: nan_val }), ty.clone(), None);
-    let qual_ty = QualType::new(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
     (expr, qual_ty)
 }
 

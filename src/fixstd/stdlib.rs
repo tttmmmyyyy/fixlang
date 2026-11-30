@@ -98,7 +98,7 @@ fn cast_delegation(
     );
     trait_method.set_absolute();
     let body = expr_var(trait_method, None);
-    let qual_ty = QualType::new(&[], vec![], vec![], type_arrow(from.clone(), return_ty));
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), return_ty));
     (body, qual_ty)
 }
 

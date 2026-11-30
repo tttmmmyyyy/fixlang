@@ -736,6 +736,18 @@ impl TypeNode {
         }
     }
 
+    /// Whether a type alias of `type_env` stands in this type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        match &self.ty {
+            Type::TyVar(_) => false,
+            Type::TyCon(tycon) => type_env.aliases.contains_key(tycon),
+            Type::TyApp(head, arg) => {
+                head.names_type_alias(type_env) || arg.names_type_alias(type_env)
+            }
+            Type::AssocTy(_, args) => args.iter().any(|arg| arg.names_type_alias(type_env)),
+        }
+    }
+
     /// Whether the head of this type is a type constructor, as `Array` heads `Array a`.
     fn is_head_tycon(&self) -> bool {
         match &self.ty {
@@ -2866,6 +2878,18 @@ impl Scheme {
             qual_ty.eqs,
             qual_ty.ty,
         )
+    }
+
+    /// Whether a type alias of `type_env` stands in the constraints or in the type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        self.predicates
+            .iter()
+            .any(|p| p.ty.names_type_alias(type_env))
+            || self.equalities.iter().any(|eq| {
+                eq.args.iter().any(|arg| arg.names_type_alias(type_env))
+                    || eq.value.names_type_alias(type_env)
+            })
+            || self.ty.names_type_alias(type_env)
     }
 
     /// The scheme of `ty` alone, carrying no constraint and generalized over nothing.

@@ -409,7 +409,7 @@ mod integration_tests {
     }
 
     /// `--with-compiler-defined-methods` documents the accessors the compiler defines, which carry
-    /// no syntactic type scheme: `@field`, `set_field`, `mod_field` and `act_field` of a public
+    /// no declaration in a source: `@field`, `set_field`, `mod_field` and `act_field` of a public
     /// struct field, and `as_variant`, `is_variant` and `mod_variant` of a public union variant.
     /// The accessors of a field or variant whose name opens with an underscore stay private.
     #[test]
