@@ -671,8 +671,9 @@ fn test_tests_of_a_dependency_are_not_run() {
     );
 }
 
-/// A `TEST[...]` pragma is checked wherever the program is compiled, and `fix build` and `fix test`
-/// report its errors at the pragma: it names a global value declared under where it is written, by
+/// A `TEST[...]` pragma is checked wherever the program is compiled. `fix build` and `fix test`
+/// report its errors at the pragma, and also at the declaration of a value of the wrong type and at
+/// the other pragma naming the same value. The pragma is valid where it names a global value declared under where it is written, by
 /// a relative path, at type `IO ()`, no other pragma names that value, and its mark is `ignore`.
 #[test]
 fn test_malformed_test_pragmas_are_rejected() {
