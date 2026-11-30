@@ -836,20 +836,31 @@ mod integration_tests {
         );
     }
 
-    /// Verifies that one text is compiled anew where what it sees or what is done with it differs,
-    /// in a session and in the sessions after it, which share the caches.
+    /// Verifies that one text is compiled anew where the import statements before it name other
+    /// items of the same modules, in the sessions on one project, which share the caches.
     #[test]
-    fn test_repl_compiles_one_text_anew_where_what_it_sees_differs() {
+    fn test_repl_compiles_one_text_anew_where_what_it_imports_differs() {
         let env = setup_test_env();
+        let library = env.path().join("library");
+        for (file, module, value) in [("a.fix", "A", 1), ("b.fix", "B", 2)] {
+            let source = format!("module {};\nv : I64 = {};\nw : I64 = 0;\n", module, value);
+            fs::write(library.join(file), source).unwrap();
+        }
+        let project_file = library.join("fixproj.toml");
+        let modified = fs::read_to_string(&project_file)
+            .unwrap()
+            .replace("[\"lib.fix\"]", "[\"lib.fix\", \"a.fix\", \"b.fix\"]");
+        fs::write(&project_file, modified).unwrap();
         for (inputs, expected) in [
-            (":type x\nx : I64 = 1\nx\n", "1\n"),
-            ("x : I64 = 2\nx\n", "2\n"),
-            ("x : String = \"s\"\nx\n", "s\n"),
-            ("x : IO () = println(\"run\")\nx\n", "run\n"),
-            ("x : IO I64 = pure(3)\nx\n", "3\n"),
-            ("x : I64 = 2\nx\nx : I64 = 4\nx\n", "2\n4\n"),
+            ("import A::{v}\nimport B::{w}\nv\n", "1\n"),
+            ("import A::{w}\nimport B::{v}\nv\n", "2\n"),
         ] {
-            let output = run_repl(env.path(), env.path(), &["--no-project"], inputs);
+            let output = run_repl(
+                env.path(),
+                env.path(),
+                &["--project", library.to_str().unwrap()],
+                inputs,
+            );
             assert_eq!(stdout_of(&output), expected, "{}", stderr_of(&output));
         }
     }
