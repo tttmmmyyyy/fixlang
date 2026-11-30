@@ -160,13 +160,16 @@ impl GlobalValue {
         Ok(())
     }
 
-    /// Replaces every type alias written in this value's scheme, and in the schemes of its
-    /// definition, by the type it stands for. The scheme as the user wrote it is kept in `syn_scm`,
-    /// so that a report can name the alias.
+    /// Replaces every type alias written in this value's scheme by the type it stands for. The scheme
+    /// as the user wrote it is kept in `syn_scm`, so that a report can name the alias.
+    ///
+    /// The value has to be a simple one: the aliases in the schemes of a trait member are resolved on
+    /// the trait environment, and the global value of a member is built from that environment
+    /// afterwards.
     pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
+        assert!(matches!(self.expr, SymbolExpr::Simple(_)));
         self.syn_scm = Some(self.scm.clone());
         self.scm = self.scm.resolve_type_aliases(type_env)?;
-        self.expr.resolve_type_aliases(type_env)?;
         Ok(())
     }
 
@@ -244,22 +247,6 @@ pub enum SymbolExpr {
 }
 
 impl SymbolExpr {
-    /// Replaces every type alias written in the type schemes of the trait member implementations
-    /// here by the type it stands for. The scheme of a simple value is held by the `GlobalValue`
-    /// this definition belongs to.
-    pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
-        match self {
-            SymbolExpr::Simple(_) => Ok(()),
-            SymbolExpr::Method(impls) => {
-                let mut errors = Errors::empty();
-                for method_impl in impls {
-                    errors.eat_err(method_impl.resolve_type_aliases(type_env));
-                }
-                errors.to_result()
-            }
-        }
-    }
-
     /// Where the defining expression is written: for a trait member, where the expression of the
     /// first of its implementations is written.
     #[allow(dead_code)]
@@ -435,14 +422,6 @@ pub struct TraitMemberImpl {
 }
 
 impl TraitMemberImpl {
-    /// Replaces every type alias written in this implementation's type schemes by the type it
-    /// stands for.
-    pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
-        self.scm = self.scm.resolve_type_aliases(type_env)?;
-        self.scm_via_defn = self.scm_via_defn.resolve_type_aliases(type_env)?;
-        Ok(())
-    }
-
     /// Where this implementation first writes the member's name: in the type signature it writes,
     /// and otherwise in the definition.
     pub fn first_lhs_src(&self) -> Option<Span> {
