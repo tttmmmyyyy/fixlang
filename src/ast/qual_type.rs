@@ -76,13 +76,17 @@ impl QualType {
         constraints_to_string(&self.kind_signs, &self.preds, &self.eqs) + &self.ty.to_string()
     }
 
-    /// The signature written out the way `Scheme::to_string` writes the scheme of it.
+    /// The signature written out with its trait constraints and its equality constraints in brackets,
+    /// each kind sorted and without repetition, then the type. Kind annotations are left out.
     pub fn to_scheme_string(&self) -> String {
         scheme_parts_to_string(&self.preds, &self.eqs, &self.ty, &Substitution::default())
     }
 
-    /// The signature written out the way `Scheme::to_string_normalize` writes the scheme of it: the
-    /// variables `Scheme::generalize` would generalize are renamed `a`, `b`, ... in order.
+    /// The signature written out as `to_scheme_string` does, with the type variables it generalizes
+    /// over renamed `a`, `b`, ... in the order of their first appearance.
+    ///
+    /// # Examples
+    /// `[y : ToString] (y -> z) -> z` gives `[a : ToString] (a -> b) -> b`.
     pub fn to_scheme_string_normalize(&self) -> String {
         let vars = vars_to_generalize(&self.preds, &self.eqs, &self.ty);
         scheme_parts_to_string(
@@ -219,7 +223,8 @@ pub fn constraints_to_string(
 }
 
 /// The constraints and the type written out with `s` applied to them. The constraints stand in
-/// brackets in front of the type, sorted and without repetition.
+/// brackets in front of the type: the trait constraints, then the equality constraints, each kind
+/// sorted and without repetition.
 pub fn scheme_parts_to_string(
     preds: &[Predicate],
     eqs: &[Equality],

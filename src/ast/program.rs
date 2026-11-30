@@ -112,14 +112,14 @@ pub struct GlobalValueDefn {
 
 /// The global value, which is either a value or trait method.
 pub struct GlobalValue {
-    /// The type of this value, with its type aliases expanded. A declared value gets one when the
-    /// aliases of its declaration are expanded (`GlobalValue::make_scheme_from_declaration`).
+    /// The type of this value, with its type aliases expanded. For a declared value it is `None`
+    /// until `GlobalValue::make_scheme_from_declaration` makes it.
     ///
     /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is
     /// `[a : Show] a -> String`.
     scm: Option<Arc<Scheme>>,
-    /// The type of this value as it was written, with its type aliases retained. For a value written
-    /// in no source, it is the type `scm` was made from or, where there is none, the parts of `scm`.
+    /// The type of this value as it was written, with its type aliases retained. A value that stands
+    /// in no source holds here the type `scm` was made from, or the constraints and the type of `scm`.
     pub syn_qual_ty: QualType,
     /// The expression or implementation of this value.
     pub expr: SymbolExpr,
@@ -177,8 +177,8 @@ impl GlobalValue {
         self.scm = Some(scm);
     }
 
-    /// The global value of the type `scm` and the body `expr` that the compiler puts in the program
-    /// for its own use, written nowhere in a source.
+    /// The global value of the type `scm` and the body `expr` that the compiler adds to the program
+    /// for its own use.
     pub fn internal(scm: Arc<Scheme>, expr: Arc<ExprNode>) -> GlobalValue {
         GlobalValue {
             scm: Some(scm.clone()),
@@ -1029,7 +1029,7 @@ impl Program {
         self.trait_env.traits_with_aliases()
     }
 
-    /// Registers a global value a source defines, whose body is `expr` and whose type is `scm`.
+    /// Registers a global value a source defines, whose body is `expr` and whose type is `qual_ty`.
     ///
     /// # Arguments
     /// * `decl_src` — where the value's type signature is written.
@@ -1069,8 +1069,10 @@ impl Program {
     }
 
     /// Registers a method the compiler defines for a type, such as `@{field}` or `set_{field}`,
-    /// whose body is `expr` and whose type is `qual_ty`, in which no type alias stands. Such a method
-    /// is left out of the documentation `fix docs` writes.
+    /// whose body is `expr` and whose type is `qual_ty`. Such a method is left out of the documentation
+    /// `fix docs` writes.
+    ///
+    /// The type aliases of `qual_ty` have to be expanded.
     ///
     /// # Arguments
     /// * `document` — the documentation shown for the method, which has no declaration in a source

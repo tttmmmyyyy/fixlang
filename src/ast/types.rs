@@ -2847,20 +2847,18 @@ impl Scheme {
     /// The scheme of `qual_ty`, generalized over the type variables standing in the constraints and
     /// in the type.
     ///
-    /// The type aliases of `qual_ty` have to be expanded, because expanding one can change which
-    /// variables are to be generalized.
-    ///
-    /// # Examples
-    /// With `type Ignore a = I64;`, `type Id x = x;` and `type Konst a b = a;`:
-    /// - `Ignore a -> I64` stands for `I64 -> I64`, in which `a` stands nowhere.
-    /// - `Rebuild (Id ?c) b = Array b` stands for `Rebuild ?c b = Array b`, in which `b` is a formal
-    ///   parameter of an equality on an opaque type variable.
-    /// - `Rebuild ?c (Konst b x) = Array x` stands for `Rebuild ?c b = Array x`, in which `x` is no
-    ///   formal parameter.
-    ///
     /// An opaque type variable stays free, and so does a variable serving as a formal parameter of
     /// an equality on one: the definition determines those, and a use site chooses nothing for
     /// them.
+    ///
+    /// The type aliases of `qual_ty` have to be expanded, because expanding one can change which
+    /// variables are to be generalized. With `type Ignore a = I64;`, `type Id x = x;` and
+    /// `type Konst a b = a;`:
+    /// - `Ignore a -> I64` expands to `I64 -> I64`, so `a` is left out.
+    /// - `Rebuild (Id ?c) b = Array b` expands to `Rebuild ?c b = Array b`, so `b` stays free as a
+    ///   formal parameter.
+    /// - `Rebuild ?c (Konst b x) = Array x` expands to `Rebuild ?c b = Array x`, so `x` is
+    ///   generalized while `b` stays free.
     pub fn generalize(qual_ty: QualType) -> Arc<Scheme> {
         let vars = vars_to_generalize(&qual_ty.preds, &qual_ty.eqs, &qual_ty.ty);
         Scheme::new_arc(
@@ -2889,7 +2887,7 @@ impl Scheme {
         Scheme::new_arc(vec![], vec![], vec![], vec![], ty)
     }
 
-    /// The constraints and the type of this scheme, without saying which variables are generalized.
+    /// The constraints, the kind annotations and the type of this scheme.
     pub fn to_qual_type(&self) -> QualType {
         QualType {
             preds: self.predicates.clone(),
