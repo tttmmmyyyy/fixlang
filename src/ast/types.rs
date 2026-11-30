@@ -2480,8 +2480,9 @@ impl TypeNode {
 pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
     ///
-    /// Each of them stands in the constraints or in the type: `Scheme::generalize` takes them from
-    /// there, and `Scheme::resolve_type_aliases` generalizes the expanded scheme again.
+    /// In the scheme of a global value, they are the variables `Scheme::generalize` takes from the
+    /// constraints and the type, until `desugar_opaque` takes the constraints on opaque type
+    /// variables away.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2675,6 +2676,14 @@ impl Scheme {
             }
         }
 
+        // Expanding an alias can change which variables are to be generalized, so every scheme
+        // checked here has been generalized after the expansion.
+        assert!(
+            self.gen_vars == vars_to_generalize(&self.predicates, &self.equalities, &self.ty),
+            "the scheme `{}` is not generalized over the variables its constraints and type call for",
+            self.to_string()
+        );
+
         // Each generalized type variable must be "fixed" in the sense of `Fixv` from the section
         // "Well-formed programs" of "Associated Type Synonyms". A variable is fixed iff it appears
         // outside of any associated type application, either in the main type or on the
@@ -2686,20 +2695,10 @@ impl Scheme {
         // offending position.
         let occurrences = self.all_tyvar_occurrences_with_span();
         for gen_var in &self.gen_vars {
-            // `resolve_type_aliases` generalizes the expanded scheme again, so each generalized
-            // variable stands somewhere in it.
-            let (_, span) = occurrences
-                .iter()
-                .find(|(tv, _)| tv == gen_var)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the generalized variable `{}` stands nowhere in the scheme",
-                        gen_var.name
-                    )
-                });
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
+            let (_, span) = occurrences.iter().find(|(tv, _)| tv == gen_var).unwrap();
             return Err(unfixed_type_variable_error(
                 &gen_var.name,
                 "outside of any associated type application",
@@ -2911,23 +2910,7 @@ impl Scheme {
         eqs: Vec<Equality>,
         ty: Arc<TypeNode>,
     ) -> Arc<Scheme> {
-        let mut vars = collect_free_vars(&preds, &eqs, &ty);
-        // Exclude opaque type variables and equality formal parameters from gen_vars.
-        // Collect names of type variables that appear as formal parameters (args[1..]) of
-        // opaque-related equality constraints.
-        let mut opaque_eq_params = Set::<Name>::default();
-        for eq in &eqs {
-            // Check if this equality involves an opaque type variable.
-            if eq.on_opaque_tyvar() {
-                // Collect free type variables from args[1..].
-                for arg in &eq.args[1..] {
-                    for tv in arg.free_vars_vec() {
-                        opaque_eq_params.insert(tv.name.clone());
-                    }
-                }
-            }
-        }
-        vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
+        let vars = vars_to_generalize(&preds, &eqs, &ty);
         Scheme::new_arc(vars, kind_signs.to_vec(), preds, eqs, ty)
     }
 
@@ -2955,11 +2938,14 @@ impl Scheme {
 
     /// The scheme with every type alias standing in its constraints and in its type expanded.
     ///
-    /// The expanded scheme is generalized again, as `Scheme::generalize` does, since expanding an
-    /// alias changes what stands in the scheme. An alias that leaves a parameter out of the type
-    /// it stands for (`type Ignore a = I64;`) removes the variables of that argument, and an alias
-    /// can bring an opaque type variable into an equality's argument, where it makes the
-    /// equality one on an opaque type variable.
+    /// The expanded scheme is generalized again, because expanding an alias can change which
+    /// variables are to be generalized. Three examples, with `type Ignore a = I64;`,
+    /// `type Id x = x;` and `type Konst a b = a;`:
+    /// - `Ignore a -> I64` becomes `I64 -> I64`, where `a` stands nowhere.
+    /// - `Rebuild (Id ?c) b = Array b` becomes `Rebuild ?c b = Array b`, an equality on an opaque
+    ///   type variable, of which `b` is a formal parameter.
+    /// - `Rebuild ?c (Konst b x) = Array x` becomes `Rebuild ?c b = Array x`, of which `x` is no
+    ///   longer a formal parameter.
     pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
         let mut predicates = self.predicates.clone();
         for p in &mut predicates {
@@ -2970,7 +2956,12 @@ impl Scheme {
             eq.resolve_type_aliases(type_env)?;
         }
         let ty = self.ty.resolve_type_aliases(type_env)?;
-        Ok(Scheme::generalize(&self.kind_signs, predicates, equalities, ty))
+        Ok(Scheme::generalize(
+            &self.kind_signs,
+            predicates,
+            equalities,
+            ty,
+        ))
     }
 
     /// Find the minimum node which includes the specified source code position.
@@ -3119,6 +3110,34 @@ pub fn collect_free_vars(
         eq.free_vars_to_vec(&mut vars);
     }
     ty.free_vars_to_vec(&mut vars);
+    vars
+}
+
+/// The type variables a scheme of these constraints and this type is generalized over: the ones
+/// standing in them, less the opaque type variables and the formal parameters of the equalities on
+/// opaque type variables.
+fn vars_to_generalize(
+    preds: &[Predicate],
+    eqs: &[Equality],
+    ty: &Arc<TypeNode>,
+) -> Vec<Arc<TyVar>> {
+    let mut vars = collect_free_vars(preds, eqs, ty);
+    // Exclude opaque type variables and equality formal parameters from gen_vars.
+    // Collect names of type variables that appear as formal parameters (args[1..]) of
+    // opaque-related equality constraints.
+    let mut opaque_eq_params = Set::<Name>::default();
+    for eq in eqs {
+        // Check if this equality involves an opaque type variable.
+        if eq.on_opaque_tyvar() {
+            // Collect free type variables from args[1..].
+            for arg in &eq.args[1..] {
+                for tv in arg.free_vars_vec() {
+                    opaque_eq_params.insert(tv.name.clone());
+                }
+            }
+        }
+    }
+    vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
     vars
 }
 
