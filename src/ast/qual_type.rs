@@ -86,12 +86,12 @@ impl QualType {
     ///
     /// Every variable in `buf` afterwards carries the kind this signature's kind annotations give
     /// its name.
-    pub fn free_vars_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
+    pub fn free_vars_to_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
         for pred in &self.preds {
             pred.ty.free_vars_to_vec(buf);
         }
         for eq in &self.eqs {
-            eq.free_vars_vec(buf);
+            eq.free_vars_to_vec(buf);
         }
         self.ty.free_vars_to_vec(buf);
         apply_kind_signs(buf, &self.kind_signs);
@@ -101,7 +101,7 @@ impl QualType {
     /// and in the type, and those it names in a kind signature alone.
     pub fn named_vars(&self) -> Vec<Arc<TyVar>> {
         let mut vars = vec![];
-        self.free_vars_vec(&mut vars);
+        self.free_vars_to_vec(&mut vars);
         add_kind_signed_vars(&mut vars, &self.kind_signs);
         vars
     }

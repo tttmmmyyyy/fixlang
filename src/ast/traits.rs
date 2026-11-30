@@ -1432,7 +1432,7 @@ impl TraitEnv {
         for (trait_id, insts) in &self.impls {
             for inst in insts {
                 let mut vars = vec![];
-                inst.qual_pred.free_vars_vec(&mut vars);
+                inst.qual_pred.free_vars_to_vec(&mut vars);
                 insert_to_map_vec(
                     &mut qps,
                     trait_id,
