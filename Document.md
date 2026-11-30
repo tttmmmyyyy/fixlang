@@ -2539,7 +2539,7 @@ Fix has no function that starts a thread or creates a lock. A multi-threaded pro
 
 Enable multi-threading with the `--threaded` compiler option or the `threaded` field of the project file. It adds a check of each object's mode to every reference counting operation, which lowers the run-time performance of the program. Leave it off for a single-threaded program.
 
-The setting belongs to the project being built. When a library needs multi-threading, turn it on in the project of the program that uses the library. Building a program that calls `Std::FFI::pack_for_thread` with multi-threading off fails. The error shows the call, so you can tell which library needs multi-threading.
+The setting belongs to the project being built. When a library needs multi-threading, turn it on in the project of the program that uses the library. Building a program that calls `Std::FFI::pack_for_thread` with multi-threading off fails.
 
 A Fix value reaches another thread as a pointer. Handing a value over goes as follows.
 
