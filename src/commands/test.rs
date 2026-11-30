@@ -662,9 +662,14 @@ impl Counts {
     /// `3 passed, 1 failed, 0 ignored` is ` 3 passed, 1 failed, 0 ignored` where `total` counts 12
     /// passed tests.
     fn to_aligned_string(&self, total: &Counts) -> String {
-        let align = |count: usize, total: usize| {
-            assert!(count <= total, "{} tests of the {} counted", count, total);
-            format!("{:>width$}", count, width = total.to_string().len())
+        let align = |count: usize, total_count: usize| {
+            assert!(
+                count <= total_count,
+                "{} tests of the {} counted",
+                count,
+                total_count
+            );
+            format!("{:>width$}", count, width = total_count.to_string().len())
         };
         format!(
             "{} passed, {} failed, {} ignored",
@@ -676,7 +681,7 @@ impl Counts {
 }
 
 /// The lines that sum up a run of the tests: the counts of all of them, `total`, and those of each
-/// kind of `kinds`. The counts of one column end at the same position.
+/// kind in `counts_by_kind`. The counts of one column end at the same position.
 ///
 /// # Examples
 /// ```text
@@ -684,10 +689,10 @@ impl Counts {
 ///     tests:      9 passed, 0 failed, 1 ignored.
 ///     doc tests:  3 passed, 1 failed, 0 ignored.
 /// ```
-fn summary(total: &Counts, kinds: &[(TestKind, Counts)]) -> String {
+fn summary(total: &Counts, counts_by_kind: &[(TestKind, Counts)]) -> String {
     let rows = iter::once(("test result:".to_string(), total))
         .chain(
-            kinds
+            counts_by_kind
                 .iter()
                 .map(|(kind, counts)| (format!("    {}:", kind.summary_head()), counts)),
         )
@@ -772,7 +777,7 @@ impl<'a> Report<'a> {
         }
         eprintln!();
         let total = Counts::of(outcomes.iter().map(|(_, outcome)| *outcome));
-        let kinds = TestKind::ALL
+        let counts_by_kind = TestKind::ALL
             .into_iter()
             .filter(|kind| selection.includes(*kind))
             .map(|kind| {
@@ -785,7 +790,7 @@ impl<'a> Report<'a> {
                 (kind, counts)
             })
             .collect::<Vec<_>>();
-        eprint!("{}", summary(&total, &kinds));
+        eprint!("{}", summary(&total, &counts_by_kind));
         failures.is_empty()
     }
 }
