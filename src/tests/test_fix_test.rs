@@ -462,6 +462,32 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     );
 }
 
+/// `-o` keeps the executable of a test that fails too, and the executable run by itself fails as
+/// the test does.
+#[test]
+fn test_output_option_keeps_the_executable_of_a_failing_test() {
+    let dir = project_dir(&[("lib.fix", LIB_WITH_TESTS)], &[]);
+    let kept = dir.path().join("kept.out");
+    let kept_arg = kept.to_str().unwrap();
+    let output = fix_test(&dir, &["--filter", "double_of_two", "-o", kept_arg]);
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("test Lib::Checks::double_of_two ... FAILED"),
+        "the selected test runs and fails\n{}",
+        streams(&output)
+    );
+    let output = Command::new(&kept)
+        .output()
+        .expect("the executable is kept");
+    assert!(
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("checking double(2)"),
+        "the kept executable runs the test, which fails\n{}",
+        streams(&output)
+    );
+}
+
 /// With a Fix example selected, `-o` reports a compile error of the sources once and runs no test,
 /// as `fix test` does without `-o`, and reports an example that does not compile where the sources
 /// do as a failed test.
@@ -542,29 +568,33 @@ TEST[broken];
 #[test]
 fn test_counts_of_the_summary_are_aligned() {
     let mut lib = "module Lib;\n\n// ```fix ignore\n// pure()\n// ```\n".to_string();
-    for (prefix, mark) in [("run", ""), ("skipped", ", ignore")] {
+    for (prefix, body, mark) in [
+        ("passes", "pure()", ""),
+        ("fails", "undefined(\"the test fails\")", ""),
+        ("skipped", "pure()", ", ignore"),
+    ] {
         for index in 0..10 {
             let name = format!("{}{}", prefix, index);
-            lib += &format!("{name} : IO ();\n{name} = pure();\nTEST[{name}{mark}];\n");
+            lib += &format!("{name} : IO ();\n{name} = {body};\nTEST[{name}{mark}];\n");
         }
     }
     let dir = project_dir(&[("lib.fix", &lib)], &[]);
     for (args, summary) in [
         (
             vec![],
-            "\ntest result:   10 passed, 0 failed, 11 ignored.\n    \
-             tests:     10 passed, 0 failed, 10 ignored.\n    \
-             doc tests:  0 passed, 0 failed,  1 ignored.\n",
+            "\ntest result:   10 passed, 10 failed, 11 ignored.\n    \
+             tests:     10 passed, 10 failed, 10 ignored.\n    \
+             doc tests:  0 passed,  0 failed,  1 ignored.\n",
         ),
         (
             vec!["--no-doc"],
-            "\ntest result: 10 passed, 0 failed, 10 ignored.\n    \
-             tests:   10 passed, 0 failed, 10 ignored.\n",
+            "\ntest result: 10 passed, 10 failed, 10 ignored.\n    \
+             tests:   10 passed, 10 failed, 10 ignored.\n",
         ),
     ] {
         let output = fix_test(&dir, &args);
         assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stderr).ends_with(summary),
+            String::from_utf8_lossy(&output.stderr).ends_with(summary),
             "`fix test {}` ends with{}\n{}",
             args.join(" "),
             summary,
@@ -646,38 +676,47 @@ fn test_tests_of_a_dependency_are_not_run() {
 /// a relative path, at type `IO ()`, no other pragma names that value, and its mark is `ignore`.
 #[test]
 fn test_malformed_test_pragmas_are_rejected() {
-    for (pragma, error) in [
+    for (pragma, error, places) in [
         (
             "value : I64 = 1;\nTEST[value];",
             "The value `Main::value` is specified as a test by `TEST`, so it should have type `Std::IO ()`.",
+            vec!["2 | value : I64 = 1;", "3 | TEST[value];"],
         ),
         (
             "TEST[missing];",
             "The value `Main::missing` specified by `TEST` was not found in `Main`.",
+            vec!["2 | TEST[missing];"],
         ),
         (
             "ok : IO () = pure();\nTEST[ok];\nTEST[ok];",
             "The value `Main::ok` is specified by multiple `TEST` pragmas.",
+            vec!["3 | TEST[ok];", "4 | TEST[ok];"],
         ),
         (
             "ok : IO () = pure();\nTEST[::Main::ok];",
             "`TEST` cannot take an absolute path.",
+            vec!["3 | TEST[::Main::ok];"],
         ),
         (
             "ok : IO () = pure();\nTEST[ok, skip];",
             "`skip` is not a valid mark for `TEST`.",
+            vec!["3 | TEST[ok, skip];"],
         ),
     ] {
         let main = format!("module Main;\n{}\nmain : IO () = pure();\n", pragma);
         let dir = project_dir(&[("main.fix", &main)], &[]);
         for subcommand in ["build", "test"] {
             let output = run_fix(dir.path(), &[subcommand]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
-                !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(error),
-                "`fix {}` rejects\n{}\nwith `{}`\n{}",
+                !output.status.success()
+                    && stderr.contains(error)
+                    && places.iter().all(|place| stderr.contains(place)),
+                "`fix {}` rejects\n{}\nwith `{}` at {:?}\n{}",
                 subcommand,
                 pragma,
                 error,
+                places,
                 streams(&output)
             );
         }
