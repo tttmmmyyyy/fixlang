@@ -1552,7 +1552,7 @@ fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Test
             return Err(Errors::from_msg_srcs(
                 format!(
                     "`{}` is not a mark of `TEST`.\n\
-                     HINT: To have `fix test` skip the test, write `{}`.",
+                     HINT: To skip the test, write `{}`.",
                     mark.as_str(),
                     TEST_IGNORE_MARK
                 ),
