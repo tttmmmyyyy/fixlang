@@ -1066,10 +1066,9 @@ namespace FFI {
     // Hand the pointer to a threading library such as pthread, and take the value in the other thread with `unpack_from_thread`.
     // A value reaches another thread safely only through a pointer this function returns.
     //
-    // A value of any type can be handed over.
     // To release or retain the pointer in a foreign language, call the function pointer that `get_funptr_release_for_thread` or `get_funptr_retain_for_thread` returns.
     //
-    // Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built. When a library calls this function, enable multi-threading for the program that uses the library.
+    // Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built.
     //
     // # Parameters
     //

@@ -2543,7 +2543,7 @@ The setting belongs to the project being built. When a library needs multi-threa
 
 A Fix value reaches another thread as a pointer. Handing a value over goes as follows.
 
-- `Std::FFI::pack_for_thread : a -> IO Ptr` puts the reference counters of all values reachable from a value into multi-threaded mode, in which they are updated atomically, and returns a retained pointer to the value. Pass the pointer to the threading library with `FFI_CALL_IO`. A value of any type can be handed over.
+- `Std::FFI::pack_for_thread : a -> IO Ptr` puts the reference counters of all values reachable from a value into multi-threaded mode, in which they are updated atomically, and returns a retained pointer to the value. Pass the pointer to the threading library with `FFI_CALL_IO`.
 - From the entry point of the thread, call a Fix function exported by `FFI_EXPORT` and give it the pointer. `Std::FFI::unpack_from_thread : Ptr -> IO a` takes the value from the pointer.
 - To release or retain the pointer, the foreign language calls the function pointers that `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return.
 - To send a value on to another thread, pass it through `Std::FFI::pack_for_thread` again, even if the value came from another thread. Such a value is in multi-threaded mode when it arrives, but an operation in the receiving thread can return it to single-threaded mode.
