@@ -3305,7 +3305,7 @@ The options of `fix test` select the tests and how they run:
 - `--exact` makes `--filter <text>` run only the test whose name is exactly `<text>`.
 - `--test-threads <n>` runs `<n>` tests at once. The default is the number of CPUs. Tests that write to one file interfere with each other when they run at once: give them files of their own, or run them with `--test-threads 1`.
 - The arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
-- `-o <path>` runs one test and keeps its executable at `<path>`. Select the test by its name, as in `fix test --filter Lib::parse_empty --exact -o a.out`.
+- `-o <path>` runs the one selected test and keeps its executable at `<path>`. Select the test by its name, as in `fix test --filter Lib::parse_empty --exact -o a.out`.
 
 `fix test` exits with a non-zero status if a test fails, or if the options select no test.
 
