@@ -3,7 +3,7 @@ use crate::ast::kind_scope::{KindEnv, KindScope};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
-use crate::ast::qual_type::{signature_to_string, QualType};
+use crate::ast::qual_type::{scheme_parts_to_string, QualType};
 use crate::ast::traits::{KindSignature, TraitEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
@@ -2699,7 +2699,7 @@ impl Scheme {
     /// for a wildcard. Two such schemes give one string only when they differ at most in the names
     /// and kinds of their type variables and in the order and repetition of their constraints.
     pub fn to_string_normalize(&self) -> String {
-        signature_to_string(
+        scheme_parts_to_string(
             &self.predicates,
             &self.equalities,
             &self.ty,
@@ -2709,7 +2709,7 @@ impl Scheme {
 
     /// The scheme written out under the names its own variables carry.
     pub fn to_string(&self) -> String {
-        signature_to_string(
+        scheme_parts_to_string(
             &self.predicates,
             &self.equalities,
             &self.ty,

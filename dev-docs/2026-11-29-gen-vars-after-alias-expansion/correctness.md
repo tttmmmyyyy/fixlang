@@ -30,7 +30,7 @@
 
 1. 構文解析と組み込みの値の登録が、書かれた型を `GlobalValue::syn_qual_ty` に `QualType` で入れる。`GlobalValue` の `scm` は `None` である。
 2. 名前解決が、`syn_qual_ty` の名前を完全な名前にする。
-3. `GlobalValue::generalize_declaration` が、`syn_qual_ty` の複製の型エイリアスを展開し、`Scheme::generalize` で `scm` を作る。
+3. `GlobalValue::make_scheme_from_declaration` が、`syn_qual_ty` の複製の型エイリアスを展開し、`Scheme::generalize` で `scm` を作る。
 
 3 より前に `scm` を読むと panic する (`GlobalValue::scm`)。トレイトのメンバーとその impl、構造体と union のメソッドの `Scheme` は、型エイリアスを展開し終えた `QualType` から、3 より後に `Scheme::generalize` で作られる。`desugar_opaque` は、opaque typeを包む `#wrap_opaque` の値を、`GlobalValue::internal` で加える。
 
@@ -53,13 +53,13 @@
 - **前提 2。** 型シグネチャの `Scheme` は、どれも、型エイリアスを展開し終えた `QualType` から `Scheme::generalize` が作る。
   - 保つもの: `Program::validate_global_value_type_constraints` の assert。型シグネチャの `Scheme` のどれにも、型エイリアスが残っていないことを確かめる (`Scheme::names_type_alias`)。展開は `Ignore a` のような適用を頭ごと置き換えるので、展開していない `Scheme` には型エイリアスが残る。
   - `Scheme::generalize` を呼ぶのは 4 か所で、どれも次のように展開した型を渡す。
-    - `GlobalValue::generalize_declaration`: すぐ前の文で展開する。
+    - `GlobalValue::make_scheme_from_declaration`: すぐ前の文で展開する。
     - `Program::trait_member_symbols` (トレイトのメンバー) と `TraitImpl::qualify_by_context` (impl): `TraitEnv::resolve_type_aliases` が展開した型を使う。`TraitImpl::member_scheme_by_defn` の代入は、展開した型を展開した型に入れるので、型エイリアスを作らない。`Program::add_boxed_impls` が展開のあとに加える impl の頭は、定義された型をその引数に適用したもので、型エイリアスを含まない。
     - `Program::add_compiler_defined_method`: 型の定義から作ったメソッドの型を使う。型の定義は `TypeDefn::resolve_type_aliases` が展開している。
   - `elaborate` (`src/elaboration/mod.rs`) は、後の 3 つを `resolve_type_aliases_not_in_expr` より後に走らせる。
   - `Scheme::generalize` を通らずに `Scheme` を作るのは、`Scheme::from_type` (局所変数の型)、`Substitution::substitute_scheme` (型検査の途中)、`Scheme::set_kinds`、`desugar_opaque` である。
 - **前提 3。** 作られてから `desugar_opaque` が走るまでに、型シグネチャの `Scheme` を置き換えるのは `GlobalValue::set_kinds` だけで、型変数のカインドだけを変える。
-  - 保つもの: `GlobalValue::scm` は `src/ast/program.rs` の外からは `GlobalValue::set_scm` でだけ書き換えられる。呼ぶのは `generalize_declaration`、`set_kinds`、`desugar_opaque` である。`TraitMemberImpl` の `scm` と `scm_via_defn` を書き換えるのは、`GlobalValue::set_kinds` と `desugar_opaque` だけである。`Program::global_values` に値を加えるのは、同じ名前を拒否する `add_global_value_gv` と、`#wrap_opaque` を加える `desugar_opaque` だけである。
+  - 保つもの: `GlobalValue::scm` は `src/ast/program.rs` の外からは `GlobalValue::set_scm` でだけ書き換えられる。呼ぶのは `make_scheme_from_declaration`、`set_kinds`、`desugar_opaque` である。`TraitMemberImpl` の `scm` と `scm_via_defn` を書き換えるのは、`GlobalValue::set_kinds` と `desugar_opaque` だけである。`Program::global_values` に値を加えるのは、同じ名前を拒否する `add_global_value_gv` と、`#wrap_opaque` を加える `desugar_opaque` だけである。
 - **前提 4。** 型エイリアスの右辺に現れる型変数は、その型エイリアスの引数だけである。したがって展開は型変数を消すことはあっても、増やすことはない。
   - 保つもの: `TypeDefn::validate_tyvars` の検査。この検査は展開より後に走るので、展開の時点では確かめられていない。通らないプログラムは、検査に届けばエラーになる。この前提は (P) には要らない。要るのは、`gen_vars` の集まりが違う場合の数え上げ (「仕組み」) である。
 

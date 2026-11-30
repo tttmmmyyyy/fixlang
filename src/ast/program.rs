@@ -113,7 +113,7 @@ pub struct GlobalValueDefn {
 /// The global value, which is either a value or trait method.
 pub struct GlobalValue {
     /// The type of this value, with its type aliases expanded. A declared value gets one when the
-    /// aliases of its declaration are expanded (`GlobalValue::generalize_declaration`).
+    /// aliases of its declaration are expanded (`GlobalValue::make_scheme_from_declaration`).
     ///
     /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is
     /// `[a : Show] a -> String`.
@@ -165,7 +165,7 @@ impl GlobalValue {
     }
 
     /// The type of this value, with its type aliases expanded. Panics before
-    /// `generalize_declaration` has made it.
+    /// `make_scheme_from_declaration` has made it.
     pub fn scm(&self) -> &Arc<Scheme> {
         self.scm
             .as_ref()
@@ -208,7 +208,7 @@ impl GlobalValue {
     /// The value has to be a simple one: the aliases in the types of a trait member are expanded on
     /// the trait environment, and the global value of a member is built from that environment
     /// afterwards.
-    pub fn generalize_declaration(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
+    pub fn make_scheme_from_declaration(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
         assert!(matches!(self.expr, SymbolExpr::Simple(_)));
         let mut qual_ty = self.syn_qual_ty.clone();
         qual_ty.resolve_type_aliases(type_env)?;
@@ -2737,7 +2737,7 @@ impl Program {
 
         // Resolve aliases in type signatures of global values.
         for (_, gv) in &mut self.global_values {
-            errors.eat_err(gv.generalize_declaration(&type_env));
+            errors.eat_err(gv.make_scheme_from_declaration(&type_env));
         }
 
         errors.to_result()

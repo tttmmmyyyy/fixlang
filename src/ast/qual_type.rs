@@ -78,14 +78,14 @@ impl QualType {
 
     /// The signature written out the way `Scheme::to_string` writes the scheme of it.
     pub fn to_scheme_string(&self) -> String {
-        signature_to_string(&self.preds, &self.eqs, &self.ty, &Substitution::default())
+        scheme_parts_to_string(&self.preds, &self.eqs, &self.ty, &Substitution::default())
     }
 
     /// The signature written out the way `Scheme::to_string_normalize` writes the scheme of it: the
     /// variables `Scheme::generalize` would generalize are renamed `a`, `b`, ... in order.
     pub fn to_scheme_string_normalize(&self) -> String {
         let vars = vars_to_generalize(&self.preds, &self.eqs, &self.ty);
-        signature_to_string(
+        scheme_parts_to_string(
             &self.preds,
             &self.eqs,
             &self.ty,
@@ -220,18 +220,18 @@ pub fn constraints_to_string(
 
 /// The constraints and the type written out with `s` applied to them. The constraints stand in
 /// brackets in front of the type, sorted and without repetition.
-pub fn signature_to_string(
+pub fn scheme_parts_to_string(
     preds: &[Predicate],
     eqs: &[Equality],
     ty: &Arc<TypeNode>,
     s: &Substitution,
 ) -> String {
-    let sorted = |mut strs: Vec<String>| {
+    let sort_dedup = |mut strs: Vec<String>| {
         strs.sort();
         strs.dedup();
         strs
     };
-    let mut constraints = sorted(
+    let mut constraints = sort_dedup(
         preds
             .iter()
             .map(|p| {
@@ -241,7 +241,7 @@ pub fn signature_to_string(
             })
             .collect(),
     );
-    constraints.extend(sorted(
+    constraints.extend(sort_dedup(
         eqs.iter()
             .map(|eq| {
                 let mut eq = eq.clone();
