@@ -7,7 +7,7 @@ use crate::doc_test::{collect_examples, examples_in_text, TextLine};
 use crate::error::panic_if_err;
 use crate::parse::parser::parse_file_path;
 use crate::parse::sourcefile::{SourceFile, Span};
-use crate::tests::test_util::{fix_command, fix_test, project_dir, streams};
+use crate::tests::test_util::{fix_command, fix_test, project_dir, run_fix, streams};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -501,6 +501,53 @@ TEST[passes];
             streams(&output)
         );
     }
+}
+
+/// `fix test` rejects a module named `DocTest` that a dependency declares, at its declaration, as
+/// it rejects one of the project itself.
+#[test]
+fn test_the_module_name_doc_test_is_reserved_in_a_dependency() {
+    let root = TempDir::new().expect("Failed to create temp directory");
+    let dep_dir = root.path().join("dep");
+    let main_dir = root.path().join("main");
+    fs::create_dir_all(&dep_dir).unwrap();
+    fs::create_dir_all(&main_dir).unwrap();
+    fs::write(
+        dep_dir.join("fixproj.toml"),
+        "[general]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"dep.fix\", \"doc_test.fix\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dep_dir.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        dep_dir.join("doc_test.fix"),
+        "module DocTest;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        main_dir.join("fixproj.toml"),
+        "[general]\nname = \"main\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n\n\
+         [[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    )
+    .unwrap();
+    fs::write(
+        main_dir.join("main.fix"),
+        "module Main;\nimport Dep;\n\npasses : IO ();\npasses = pure();\nTEST[passes];\n",
+    )
+    .unwrap();
+    let output = run_fix(&main_dir, &["test"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("The module name `DocTest` is reserved")
+            && stderr.contains("1 | module DocTest;")
+            && !stderr.contains(" ... "),
+        "`fix test` rejects the module `DocTest` of the dependency before any test runs\n{}",
+        streams(&output)
+    );
 }
 
 /// The Fix examples of the files the `build.test` section alone lists are tested as well: a helper

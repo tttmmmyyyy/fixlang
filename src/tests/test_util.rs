@@ -1346,7 +1346,7 @@ pub fn fix_test(dir: &TempDir, args: &[&str]) -> Output {
     run_fix(dir.path(), &[&["test"], args].concat())
 }
 
-/// The standard error of `output`, followed by its standard output, for a failure message.
+/// The standard error of `output`, followed by its standard output, each under a line naming it.
 pub fn streams(output: &Output) -> String {
     format!(
         "stderr:\n{}\nstdout:\n{}",
@@ -1390,13 +1390,7 @@ pub fn run_git(repo_dir: &Path, args: &[&str]) {
 /// # Arguments
 /// * `what` — what the run was expected to do, so a failure says which expectation broke.
 pub fn assert_succeeded(output: &Output, what: &str) {
-    assert!(
-        output.status.success(),
-        "{}\nstdout: {}\nstderr: {}",
-        what,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    assert!(output.status.success(), "{}\n{}", what, streams(output));
 }
 
 /// A temporary directory holding `source` as the whole of a project named `name`, ready to be
@@ -1431,11 +1425,7 @@ pub fn run_in(command: &mut Command, dir: &Path, what: &str) -> String {
         .output()
         .unwrap_or_else(|e| panic!("Failed to execute {}: {}", what, e));
     assert_succeeded(&output, &format!("{} should succeed.", what));
-    format!(
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
+    streams(&output)
 }
 
 /// The name and content digest of every object file in `dir` that `keep` answers for, sorted by

@@ -1043,14 +1043,16 @@ fn parse_global_defns(
             Rule::trait_defn => {
                 errors.eat_err_or(
                     parse_trait_defn(pair, ctx, &mut items.deprecation_statements),
-                    |ti| items.trait_defns.push(ti),
+                    |trait_defn| items.trait_defns.push(trait_defn),
                 );
             }
             Rule::trait_alias_defn => {
                 items.trait_aliases.push(parse_trait_alias(pair, ctx));
             }
             Rule::trait_impl => {
-                errors.eat_err_or(parse_trait_impl(pair, ctx), |ti| items.trait_impls.push(ti));
+                errors.eat_err_or(parse_trait_impl(pair, ctx), |trait_impl| {
+                    items.trait_impls.push(trait_impl)
+                });
             }
             Rule::export_statement => {
                 items
@@ -1093,12 +1095,12 @@ fn parse_global_defns_in_namespace(
             &[&Some(src)],
         ));
     }
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx.namespace.append(namespace);
     for pair in pairs {
         parse_global_defns(pair, ctx, items)?;
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     Ok(())
 }
 
@@ -1163,7 +1165,7 @@ fn parse_trait_defn(
     // Push the trait name onto `ctx.namespace` for the duration of the body
     // so that pragmas like `DEPRECATED[member, ...]` resolve their relative
     // path against `<ctx.namespace>::<trait>`.
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx
         .namespace
         .append(NameSpace::new(vec![trait_name.clone()]));
@@ -1199,7 +1201,7 @@ fn parse_trait_defn(
             Err(errs) => body_errors.append(errs),
         }
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     body_errors.to_result()?;
     Ok(TraitDefn {
         trait_: TraitId::from_fullname(FullName::new(&ctx.namespace, &trait_name)),
