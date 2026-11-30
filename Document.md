@@ -3408,23 +3408,23 @@ fix> 1 + 2 * 3
 fix> let x = 10;
 ...> x * x
 100
-fix> sq : I64 -> I64 = |n| n * n
+fix> sq : I64 -> I64 = |n| n * n;
 fix> sq(12)
 144
 fix> println("hello")
 hello
 ```
 
-Each input is one of the following, written as in a source file. A `;` at its end may be left out.
+Each input is one of the following, written as in a source file.
 
 - An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
-- A global value definition `name : type = expression`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
-- An import statement `import Module`.
+- A global value definition `name : type = expression;`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
+- An import statement `import Module;`.
 
 Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
 
 ```
-fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform
+fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform;
 fix> text.get_size
 1024
 ```

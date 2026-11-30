@@ -22,7 +22,6 @@ use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
 use crate::hash::HashSource;
 use crate::misc::{save_assembled_source, save_temporary_source, Map, Set};
-use crate::parse::lexer::{lex_tokens, LexTokenKind};
 use crate::parse::parser::{
     parse_repl_definition, parse_repl_expression, parse_repl_import, ReplModule,
 };
@@ -88,7 +87,7 @@ impl ReplBuild {
 struct Definition {
     /// The name it defines.
     name: Name,
-    /// What the user typed, without the `;` that ends it.
+    /// What the user typed.
     text: String,
     /// The module it is compiled in.
     assembled: Arc<Assembled>,
@@ -96,7 +95,7 @@ struct Definition {
 
 /// An import statement the user typed.
 struct Import {
-    /// What the user typed, without the `;` that ends it.
+    /// What the user typed.
     text: String,
     /// The statement.
     statement: ImportStatement,
@@ -269,7 +268,7 @@ impl Session {
                     })
                     .map(|definition| &definition.text),
             )
-            .map(|statement| ended_by_semicolon(statement))
+            .cloned()
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -339,7 +338,7 @@ impl Session {
     pub fn define(&mut self, name: &Name, text: &str) -> Result<(), Errors> {
         let module = self.new_module_name();
         let scope = self.scope(Some(name));
-        let source = save_input(text, "\n;", &module, &scope, "definition")?;
+        let source = save_input(text, &module, &scope, "definition")?;
         let program =
             parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?;
         check_defines_one_value(&program)?;
@@ -357,7 +356,7 @@ impl Session {
     pub fn import(&mut self, text: &str) -> Result<(), Errors> {
         let module = self.new_module_name();
         let scope = self.scope(None);
-        let source = save_input(text, "\n;", &module, &scope, "import")?;
+        let source = save_input(text, &module, &scope, "import")?;
         let (program, statement) =
             parse_repl_import(source.clone(), scope.module(&module), &self.base_config)?;
         let assembled = assemble_idle(module, program, source)?;
@@ -381,7 +380,7 @@ impl Session {
         }
         let module = self.new_module_name();
         let scope = self.scope(None);
-        let source = save_input("", "", &module, &scope, "project")?;
+        let source = save_input("", &module, &scope, "project")?;
         let program = Program::single_module(ModuleInfo::new(module.clone(), head_of(&source)));
         let assembled = assemble_idle(module, program, source)?;
         self.elaborate(&assembled, self.base_config.root_source_files.clone())?;
@@ -422,7 +421,7 @@ impl Session {
     ) -> Result<Arc<Assembled>, Errors> {
         let module = self.new_module_name();
         let scope = self.scope(None);
-        let source = save_input(typed, "", &module, &scope, evaluation.label())?;
+        let source = save_input(typed, &module, &scope, evaluation.label())?;
         let (program, expr) =
             parse_repl_expression(source.clone(), scope.module(&module), &self.base_config)?;
         assemble_running(
@@ -569,24 +568,18 @@ struct Assembled {
     program: Program,
 }
 
-/// Saves `typed`, what the user typed, followed by `end`, as the source of the module `module`,
+/// Saves `typed`, what the user typed, as the source of the module `module`,
 /// which sees `scope` and which `kind` tells from the other modules made from one text.
 ///
 /// The caches name a module by the path and the content of its source, so the path is named after
 /// everything else the module is made from.
 ///
 /// The source carries the typed text as its origin, so a diagnostic in it is reported at the line
-/// and the column of the typed text, and `end` is reported at the end of it.
-fn save_input(
-    typed: &str,
-    end: &str,
-    module: &Name,
-    scope: &Scope,
-    kind: &str,
-) -> Result<SourceFile, Errors> {
+/// and the column of the typed text, and one past its end is reported at the end of it.
+fn save_input(typed: &str, module: &Name, scope: &Scope, kind: &str) -> Result<SourceFile, Errors> {
     let typed_source = save_temporary_source(typed, "repl_input")?;
     let typed_lines = typed.lines().collect::<Vec<_>>();
-    // `end` is reported at the end of the typed text, which is the first column of the first line
+    // What lies past the typed text is reported at the end of it, which is the first column of the first line
     // when the text is empty.
     let end_line = typed_lines.len().max(1);
     let end_column = typed_lines.last().map_or(0, |line| line.chars().count()) + 1;
@@ -614,11 +607,7 @@ fn save_input(
         made_from.push_text(name);
         made_from.push_text(module);
     }
-    save_assembled_source(
-        &format!("{}{}", typed, end),
-        &format!("repl.{}", made_from.finish()),
-        origin,
-    )
+    save_assembled_source(typed, &format!("repl.{}", made_from.finish()), origin)
 }
 
 /// The beginning of `source`, where a module it does not declare is declared.
@@ -742,24 +731,6 @@ fn entry_name(typed: &str) -> Name {
         .chain((1..).map(|number| format!("{}{}", ENTRY_NAME, number)))
         .find(|name| !typed.contains(name.as_str()))
         .unwrap()
-}
-
-/// The statement `statement` with the `;` that ends it, written before the line comment that ends
-/// the statement, if one does.
-///
-/// # Examples
-/// `ended_by_semicolon("import Std::{IO} // c")` is `"import Std::{IO}; // c"`.
-fn ended_by_semicolon(statement: &str) -> String {
-    let comment_start = lex_tokens(statement)
-        .last()
-        .filter(|token| {
-            token.kind == LexTokenKind::Comment && statement[token.start..].starts_with("//")
-        })
-        .map(|token| token.start);
-    match comment_start {
-        Some(start) => format!("{}; {}", statement[..start].trim_end(), &statement[start..]),
-        None => format!("{};", statement),
-    }
 }
 
 /// Reports a program that a signal ended, or that exited with a status other than 0.

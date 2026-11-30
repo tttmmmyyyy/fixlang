@@ -107,9 +107,9 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "sq : I64 -> I64 = |n| n * n\n\
-             f : I64 -> I64 = |n| sq(n) + 1\n\
-             sq : I64 -> I64 = |n| n * n * n\n\
+            "sq : I64 -> I64 = |n| n * n;\n\
+             f : I64 -> I64 = |n| sq(n) + 1;\n\
+             sq : I64 -> I64 = |n| n * n * n;\n\
              f(3)\n\
              sq(3)\n\
              :show\n",
@@ -131,9 +131,9 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "sq : I64 -> I64 = |n| n * n\n\
-             sq : I64 -> I64 = |n| n + \"a\"\n\
-             import Nowhere\n\
+            "sq : I64 -> I64 = |n| n * n;\n\
+             sq : I64 -> I64 = |n| n + \"a\";\n\
+             import Nowhere;\n\
              sq(3)\n\
              :show\n",
         );
@@ -156,7 +156,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "a : I64 = 0; b : I64 = 41\n:show\n",
+            "a : I64 = 0; b : I64 = 41;\n:show\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "", "{}", stderr);
@@ -176,7 +176,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "import Std::{IO}\nsq : I64 -> I64 = |n| n * n\n:reset\n:show\nsq(3)\n:quit\n1 + 1\n",
+            "import Std::{IO};\nsq : I64 -> I64 = |n| n * n;\n:reset\n:show\nsq(3)\n:quit\n1 + 1\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "", "{}", stderr);
@@ -197,7 +197,7 @@ mod integration_tests {
             &env.path().join("app"),
             env.path(),
             &[],
-            "import Main\nmain\nimport Geometry\n",
+            "import Main;\nmain\nimport Geometry;\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(
@@ -309,8 +309,8 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "fact : I64 -> I64 = |n| 0\n\
-             fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) }\n\
+            "fact : I64 -> I64 = |n| 0;\n\
+             fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) };\n\
              fact(5)\n",
         );
         assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
@@ -371,7 +371,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "repl_main : IO () = println(\"typed\")\nrepl_main\n",
+            "repl_main : IO () = println(\"typed\");\nrepl_main\n",
         );
         assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
@@ -385,7 +385,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "[1, 2].get_size\nn : I64 = [1].get_size\nn + 1\n",
+            "[1, 2].get_size\nn : I64 = [1].get_size;\nn + 1\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "2\n2\n", "{}", stderr);
@@ -408,14 +408,14 @@ mod integration_tests {
             "module Lib;\nsize : I64 = [1, 2, 3].get_size;\n",
         )
         .unwrap();
-        let output = run_repl(&project, env.path(), &[], "import Lib\nsize\n");
+        let output = run_repl(&project, env.path(), &[], "import Lib;\nsize\n");
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
         assert!(!stderr.contains("is deprecated"), "{}", stderr);
     }
 
     /// Verifies that an import statement ending in a line comment holds for later inputs, and that
-    /// `:show` writes its `;` before the comment.
+    /// `:show` writes it as typed.
     #[test]
     fn test_repl_keeps_an_import_a_line_comment_ends() {
         let env = setup_test_env();
@@ -423,7 +423,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "import Std::{IO, I64, ToString} // what the inputs use\n3\n:show\n",
+            "import Std::{IO, I64, ToString}; // what the inputs use\n3\n:show\n",
         );
         assert_eq!(
             stdout_of(&output),
@@ -442,7 +442,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--project", app.to_str().unwrap()],
-            "import Main\nmain\n",
+            "import Main;\nmain\n",
         );
         assert_eq!(
             stdout_of(&output),
@@ -460,7 +460,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "main : IO () = println(\"typed\")\nmain\n",
+            "main : IO () = println(\"typed\");\nmain\n",
         );
         assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
     }
@@ -506,7 +506,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--project", library.to_str().unwrap()],
-            "import Geometry\nsquare_area(7)\n",
+            "import Geometry;\nsquare_area(7)\n",
         );
         assert_eq!(stdout_of(&output), "49\n", "{}", stderr_of(&output));
     }
@@ -528,7 +528,7 @@ mod integration_tests {
             &elsewhere,
             env.path(),
             &[],
-            "import Geometry\nsquare_area(3)\n",
+            "import Geometry;\nsquare_area(3)\n",
         );
         assert_eq!(stdout_of(&output), "9\n", "{}", stderr_of(&output));
     }
@@ -561,7 +561,7 @@ mod integration_tests {
             &broken,
             env.path(),
             &[],
-            "import Geometry\nsquare_area(3)\n",
+            "import Geometry;\nsquare_area(3)\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
@@ -619,7 +619,7 @@ mod integration_tests {
             &elsewhere,
             env.path(),
             &["--project", library.to_str().unwrap()],
-            "text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform\n\
+            "text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform;\n\
              text.get_size\n",
         );
         assert_eq!(stdout_of(&output), "6\n", "{}", stderr_of(&output));
@@ -656,7 +656,7 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "{}:reset\nimport More\ncube_volume(2)\n",
+                "{}:reset\nimport More;\ncube_volume(2)\n",
                 write_file_input(&project_file, &modified)
             ),
         );
@@ -674,7 +674,7 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "import Geometry\n{}square_area(3)\n:reset\nimport Geometry\nsquare_area(3)\n",
+                "import Geometry;\n{}square_area(3)\n:reset\nimport Geometry;\nsquare_area(3)\n",
                 write_file_input(
                     &library.join("lib.fix"),
                     "module Geometry;\nsquare_area : I64 -> I64 = |side| side * side * 10;\n"
@@ -695,10 +695,10 @@ mod integration_tests {
             env.path(),
             &["--project", library.to_str().unwrap()],
             &format!(
-                "import Geometry\n\
+                "import Geometry;\n\
                  {:?}.borrow_c_str_io(|from| {:?}.borrow_c_str_io(|to| \
                  FFI_CALL_IO[I32 rename(Ptr, Ptr), from, to])).forget\n\
-                 area : I64 = square_area(4)\n\
+                 area : I64 = square_area(4);\n\
                  area\n\
                  :type square_area\n",
                 library.join("lib.fix").to_str().unwrap(),
@@ -725,7 +725,7 @@ mod integration_tests {
                 env.path(),
                 &["--project", library.to_str().unwrap()],
                 &format!(
-                    "import Geometry\narea : I64 = 1\n{}:reset\n:show\nimport Geometry\nsquare_area(3)\n",
+                    "import Geometry;\narea : I64 = 1;\n{}:reset\n:show\nimport Geometry;\nsquare_area(3)\n",
                     write_file_input(
                         &library.join("lib.fix"),
                         &format!(
@@ -766,8 +766,8 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "a : I64 = 0; type T = unbox struct { x : I64 }\n\
-             b : I64 = 0; trait Shown = ToString\n\
+            "a : I64 = 0; type T = unbox struct { x : I64 };\n\
+             b : I64 = 0; trait Shown = ToString;\n\
              :show\n",
         );
         let stderr = stderr_of(&output);
@@ -813,6 +813,48 @@ mod integration_tests {
         }
     }
 
+    /// Verifies that a `;` after an expression is reported, and that a `;;` at the end of a line
+    /// waits for the action after it.
+    #[test]
+    fn test_repl_reports_a_semicolon_after_an_expression() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "1 + 2;\n:type 1 + 2; // three\nprintln(\"a\");;\nprintln(\"b\")\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "a\nb\n", "{}", stderr);
+        for quoted in ["1 | 1 + 2;\n  |      ^", "1 | 1 + 2; // three\n  |      ^"] {
+            assert!(stderr.contains(quoted), "{}", stderr);
+        }
+    }
+
+    /// Verifies that a definition and an import statement are read up to their `;`, over several
+    /// lines and before a comment, and that what `:show` writes can be typed back.
+    #[test]
+    fn test_repl_reads_a_statement_up_to_its_semicolon() {
+        let env = setup_test_env();
+        let statements = "import Std::{I64, Add, IO, ToString}; // used\n\
+                          x : I64 = 1 // a memo\n\
+                          \x20   + 2;\n\
+                          y : I64 = x; /* another */\n";
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            &format!("{}:show\ny\n", statements),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            format!("{}3\n", statements),
+            "{}",
+            stderr
+        );
+    }
+
     /// Verifies that a `*` is bound within the expression typed, so that an expression has when it
     /// is evaluated the type `:type` gives it.
     #[test]
@@ -822,7 +864,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "three : IO I64 = pure(3)\n*three + 1\n:type *three + 1\npure(*three + 1)\n",
+            "three : IO I64 = pure(3);\n*three + 1\n:type *three + 1\npure(*three + 1)\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "4\n", "{}", stderr);
@@ -852,8 +894,8 @@ mod integration_tests {
             .replace("[\"lib.fix\"]", "[\"lib.fix\", \"a.fix\", \"b.fix\"]");
         fs::write(&project_file, modified).unwrap();
         for (inputs, expected) in [
-            ("import A::{v}\nimport B::{w}\nv\n", "1\n"),
-            ("import A::{w}\nimport B::{v}\nv\n", "2\n"),
+            ("import A::{v};\nimport B::{w};\nv\n", "1\n"),
+            ("import A::{w};\nimport B::{v};\nv\n", "2\n"),
         ] {
             let output = run_repl(
                 env.path(),
@@ -874,10 +916,10 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "three : IO I64 = pure(3)\n\
-             action : IO () = println(\"ran\")\n\
-             println : I64 = 1\nbind : I64 = 1\nto_string : I64 = 1\nforget : I64 = 1\n\
-             import Std::{I64, String}\n\
+            "three : IO I64 = pure(3);\n\
+             action : IO () = println(\"ran\");\n\
+             println : I64 = 1;\nbind : I64 = 1;\nto_string : I64 = 1;\nforget : I64 = 1;\n\
+             import Std::{I64, String};\n\
              40 + 2\nthree\naction\n\"text\"\n",
         );
         assert_eq!(

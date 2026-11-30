@@ -43,7 +43,7 @@ alone:
   ...> x * x
   100
 
-Type `name : type = expression` to define a global value, and `import Module` to import a module.
+Type `name : type = expression;` to define a global value, and `import Module;` to import a module.
 Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
 definitions typed before keep using the earlier one. In its expression, the name stands for the
 definition itself, so a function may call itself.
@@ -52,7 +52,7 @@ Each input builds and runs the program anew, so a global value is evaluated agai
 To process the content of a file in several inputs, define it as a global value with
 `unsafe_perform`:
 
-  fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform
+  fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform;
 
 Do this only with an `IO` action that gives the same result each time it runs, such as reading a
 file. The program runs with an empty standard input.
