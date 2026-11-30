@@ -214,12 +214,11 @@ pub(super) fn find_type_references(
         }
     }
 
-    // Walk all global values' type signatures. Use `syn_scm` (which keeps
-    // user-written aliases) when present so that `type T = U; f : T;` reports
+    // Walk all global values' type signatures. Use `syn_qual_ty`, which
+    // keeps user-written aliases, so that `type T = U; f : T;` reports
     // the `T` occurrence in `f`'s signature when renaming the alias `T`.
     for (_name, gv) in &program.global_values {
-        let scm_for_walk = gv.syn_scm.as_ref().unwrap_or(&gv.scm);
-        collect_scheme_type_refs(scm_for_walk, target, &mut refs);
+        collect_qualtype_type_refs(&gv.syn_qual_ty, target, &mut refs);
         // Walk expression trees for type annotations and patterns.
         collect_symbol_expr_type_refs(&gv.expr, target, &mut refs);
     }
@@ -276,7 +275,7 @@ pub(super) fn find_trait_references(
 
     // Walk all global values' type signatures for trait predicates.
     for (_name, gv) in &program.global_values {
-        collect_scheme_trait_refs(&gv.scm, target, &mut refs);
+        collect_scheme_trait_refs(gv.scm(), target, &mut refs);
     }
 
     // Walk trait implementations.
@@ -325,7 +324,7 @@ pub(super) fn find_assoc_type_references(
 
     // Walk all global values' type signatures for associated type refs.
     for (_name, gv) in &program.global_values {
-        collect_scheme_assoc_type_refs(&gv.scm, target, &mut refs);
+        collect_scheme_assoc_type_refs(gv.scm(), target, &mut refs);
     }
 
     // Walk trait definitions for associated type refs in member signatures.
@@ -572,20 +571,6 @@ fn collect_typenode_type_refs(ty: &Arc<TypeNode>, target: &TyCon, refs: &mut Vec
                 collect_typenode_type_refs(arg, target, refs);
             }
         }
-    }
-}
-
-// Collect type references in a Scheme (type signature).
-fn collect_scheme_type_refs(scheme: &Arc<Scheme>, target: &TyCon, refs: &mut Vec<Span>) {
-    collect_typenode_type_refs(&scheme.ty, target, refs);
-    for pred in &scheme.predicates {
-        collect_typenode_type_refs(&pred.ty, target, refs);
-    }
-    for eq in &scheme.equalities {
-        for arg in &eq.args {
-            collect_typenode_type_refs(arg, target, refs);
-        }
-        collect_typenode_type_refs(&eq.value, target, refs);
     }
 }
 
@@ -1337,11 +1322,7 @@ fn create_call_hierarchy_item(
     let uri = path_to_uri(&cdir.join(&span.input.file_path)).ok()?;
 
     let range = span_to_range(span);
-    let detail = gv
-        .syn_scm
-        .clone()
-        .unwrap_or(gv.scm.clone())
-        .to_string_normalize();
+    let detail = gv.syn_qual_ty.to_scheme_string_normalize();
 
     Some(CallHierarchyItem {
         name: full_name.to_string(),

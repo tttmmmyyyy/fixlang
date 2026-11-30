@@ -426,7 +426,7 @@ impl TraitDefn {
     /// `[a : ToString] a -> String`.
     ///
     /// `syntactic` asks for the type as written, with its type aliases still standing.
-    pub fn member_scheme(&self, name: &Name, syntactic: bool) -> Arc<Scheme> {
+    pub fn member_qual_type(&self, name: &Name, syntactic: bool) -> QualType {
         let member = self
             .members
             .iter()
@@ -442,7 +442,8 @@ impl TraitDefn {
             type_from_tyvar(self.type_var.clone()),
         )];
         preds.append(&mut qual_ty.preds);
-        Scheme::generalize(&qual_ty.kind_signs, preds, qual_ty.eqs, qual_ty.ty)
+        qual_ty.preds = preds;
+        qual_ty
     }
 
     /// The type of a member as the declaration writes it: in
@@ -695,7 +696,7 @@ impl TraitImpl {
         preds.extend(qual_ty.preds);
         let mut eqs = self.qual_pred.eq_constraints.clone();
         eqs.extend(qual_ty.eqs);
-        Scheme::generalize(&kind_signs, preds, eqs, qual_ty.ty)
+        Scheme::generalize(QualType::new(&kind_signs, preds, eqs, qual_ty.ty))
     }
 
     /// Get expression that implements a member.

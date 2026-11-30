@@ -55,7 +55,7 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::pattern::{Pattern, PatternNode};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::{
-    impl_signature_mismatch_error, GlobalValue, Program, SymbolExpr, TraitMemberImpl, TypedExpr,
+    impl_signature_mismatch_error, GlobalValue, Program, SymbolExpr, TraitMemberImpl,
 };
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::types::{
@@ -130,13 +130,13 @@ impl Program {
             let mut impl_correspondences = vec![];
             for impl_ in impls {
                 let defn_to_via_defn = tc
-                    .instance_substitution(&gv.scm, &impl_.scm_via_defn)
+                    .instance_substitution(gv.scm(), &impl_.scm_via_defn)
                     .expect(
                         "`TraitImpl::member_scheme_by_defn` builds the declaration with its type variables given types",
                     );
                 match relate_impl_signature(
                     tc,
-                    &gv.scm,
+                    gv.scm(),
                     impl_,
                     &defn_to_via_defn,
                     opaque_infos,
@@ -167,7 +167,7 @@ impl Program {
         let mut targets: Vec<(FullName, Vec<OpaqueInfo>)> = vec![];
         for gv_name in gv_names {
             let gv = &self.global_values[gv_name];
-            let opaque_infos = collect_opaque_infos(&gv.scm, gv_name);
+            let opaque_infos = collect_opaque_infos(gv.scm(), gv_name);
             if !opaque_infos.is_empty() {
                 targets.push((gv_name.clone(), opaque_infos));
             }
@@ -185,7 +185,7 @@ impl Program {
 
         // Step 1 & 2: Register opaque TyCons and add constraints to TraitEnv.
         for (gv_name, opaque_infos) in &targets {
-            let scm = self.global_values.get(gv_name).unwrap().scm.clone();
+            let scm = self.global_values.get(gv_name).unwrap().scm().clone();
 
             for info in opaque_infos {
                 self.register_opaque_tycon(info);
@@ -196,7 +196,7 @@ impl Program {
         // Step 3: Rewrite type signatures and generate #wrap_opaque GlobalValues.
         for (gv_name, opaque_infos) in &targets {
             let gv = self.global_values.get(gv_name).unwrap();
-            let scm = gv.scm.clone();
+            let scm = gv.scm().clone();
             let decl_src = gv.decl_src.clone();
             let new_scm = rewrite_scheme(&scm, opaque_infos);
 
@@ -206,21 +206,12 @@ impl Program {
 
             self.global_values.insert(
                 wrap_name.clone(),
-                GlobalValue {
-                    scm: wrap_scm,
-                    syn_scm: None,
-                    expr: SymbolExpr::Simple(TypedExpr::from_expr(build_undefined_expr())),
-                    decl_src: None,
-                    defn_src: None,
-                    document: None,
-                    compiler_defined_method: false,
-                    deprecation: None,
-                },
+                GlobalValue::internal(wrap_scm, build_undefined_expr()),
             );
 
             // Rewrite the original global value's scheme and insert #wrap_opaque applications.
             let gv = self.global_values.get_mut(gv_name).unwrap();
-            gv.scm = new_scm;
+            gv.set_scm(new_scm);
             match &mut gv.expr {
                 SymbolExpr::Simple(te) => {
                     te.expr = wrap_with_opaque(&wrap_name, te.expr.clone());

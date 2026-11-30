@@ -4,8 +4,12 @@ use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::traits::KindSignature;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::{add_kind_signed_vars, apply_kind_signs, TyVar, TypeNode};
+use crate::ast::types::{
+    add_kind_signed_vars, apply_kind_signs, normalizing_substitution, signature_to_string,
+    vars_to_generalize, TyVar, TypeNode,
+};
 use crate::elaboration::name_resolution::NameResolutionContext;
+use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
 use crate::misc::Set;
 use crate::parse::sourcefile::{SourcePos, Span};
@@ -29,6 +33,21 @@ pub struct QualType {
 }
 
 impl QualType {
+    /// The type `ty` with the given constraints in front of it.
+    pub fn new(
+        kind_signs: &[KindSignature],
+        preds: Vec<Predicate>,
+        eqs: Vec<Equality>,
+        ty: Arc<TypeNode>,
+    ) -> QualType {
+        QualType {
+            preds,
+            eqs,
+            kind_signs: kind_signs.to_vec(),
+            ty,
+        }
+    }
+
     /// Find the minimum node which includes the specified source code position.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         let node = self.ty.find_node_at(pos);
@@ -54,6 +73,33 @@ impl QualType {
     /// equality constraints in brackets, then the type.
     pub fn to_string(&self) -> String {
         constraints_to_string(&self.kind_signs, &self.preds, &self.eqs) + &self.ty.to_string()
+    }
+
+    /// The signature written out the way `Scheme::to_string` writes the scheme of it.
+    pub fn to_scheme_string(&self) -> String {
+        signature_to_string(&self.preds, &self.eqs, &self.ty, &Substitution::default())
+    }
+
+    /// The signature written out the way `Scheme::to_string_normalize` writes the scheme of it: the
+    /// variables `Scheme::generalize` would generalize are renamed `a`, `b`, ... in order.
+    pub fn to_scheme_string_normalize(&self) -> String {
+        let vars = vars_to_generalize(&self.preds, &self.eqs, &self.ty);
+        signature_to_string(
+            &self.preds,
+            &self.eqs,
+            &self.ty,
+            &normalizing_substitution(&vars),
+        )
+    }
+
+    /// The signature with every global name in it written as an absolute path.
+    pub fn global_to_absolute(&self) -> QualType {
+        QualType {
+            preds: self.preds.iter().map(|p| p.global_to_absolute()).collect(),
+            eqs: self.eqs.iter().map(|eq| eq.global_to_absolute()).collect(),
+            kind_signs: self.kind_signs.clone(),
+            ty: self.ty.global_to_absolute(),
+        }
     }
 
     /// Give every trait, type and associated type named in the constraints and in the type its full
