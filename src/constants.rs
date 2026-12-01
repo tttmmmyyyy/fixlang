@@ -500,9 +500,8 @@ pub const TUPLE_SIZE_BASE: u32 = 3;
 pub const TUPLE_UNBOX: bool = true;
 
 /// The width in bits of a global value's initialization flags, which hold one of the `INIT_FLAG_*`
-/// values. A global value has a flag the threads share, and, where
-/// `Configuration::has_thread_local_init_flags` holds, flags each thread has for itself. A thread's
-/// flag says whether that thread has found the shared flag set.
+/// values. A global value has a flag the threads share, and, in a `--threaded` build, flags each
+/// thread has for itself. A thread's flag says whether that thread has found the shared flag set.
 pub const INIT_FLAG_BITS: u32 = 8;
 
 /// The value of an initialization flag before the value of the global is stored, and of a thread's

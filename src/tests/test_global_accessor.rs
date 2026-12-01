@@ -332,104 +332,96 @@ fn table_accessors(dir: &Path) -> Vec<String> {
     accessors
 }
 
+/// The accessors of `table` in a `--threaded` build of `TWO_GLOBALS_SOURCE`, as an executable and
+/// as a dynamic library, each with the directory its build is in.
+fn threaded_builds() -> Vec<(TempDir, Vec<String>)> {
+    // A dynamic library holds what its exported functions reach.
+    let library_source = format!(
+        "{}{}",
+        TWO_GLOBALS_SOURCE,
+        r#"
+    entry : I64 -> I64;
+    entry = |n| Iterator::range(0, n).fold(read_once, |i, acc| acc + table.@(i.bit_and(255)));
+    FFI_EXPORT[entry, c_entry];
+"#
+    );
+    [
+        (TWO_GLOBALS_SOURCE, "exe"),
+        (library_source.as_str(), "dylib"),
+    ]
+    .iter()
+    .map(|(source, output_type)| {
+        let temp_dir =
+            build_emitting_llvm_ir(source, &["--threaded", "--output-type", output_type]);
+        let accessors = table_accessors(temp_dir.path());
+        (temp_dir, accessors)
+    })
+    .collect()
+}
+
 /// Reading a global in a loop costs a multi-threaded program no synchronization.
 ///
 /// LLVM moves no acquire load out of a loop, so a reader testing the flag the threads share tests it
 /// on every turn, and the test keeps LLVM from lifting what comes after it. The flag each thread
-/// keeps is read by an ordinary load, which LLVM lifts out. Only Linux executables have that flag
-/// (`Configuration::has_thread_local_init_flags`).
+/// keeps is read by an ordinary load, which LLVM lifts out.
 #[test]
-#[cfg(target_os = "linux")]
 pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchronization() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &["--threaded"]);
-    let dir = temp_dir.path();
+    for (temp_dir, accessors) in threaded_builds() {
+        for accessor in accessors {
+            assert!(
+                accessor.contains(TABLE_THREAD_FLAG),
+                "the accessor should test the flag of the running thread, and its body is:\n{}",
+                accessor
+            );
+            assert!(
+                !accessor.contains("load atomic"),
+                "the accessor should read nothing atomically, and its body is:\n{}",
+                accessor
+            );
+        }
 
-    for accessor in table_accessors(dir) {
+        // Nothing in the optimized program reads the flag the threads share, apart from the runtime
+        // function the first read in each thread calls, which takes it as an argument.
+        let optimized_ir = emitted_llvm_ir(temp_dir.path(), EmittedIr::AfterOptimization);
+        let shared_flag_reads: Vec<_> = optimized_ir
+            .lines()
+            .filter(|line| line.contains("load") && line.contains(TABLE_FLAG))
+            .collect();
         assert!(
-            accessor.contains(TABLE_THREAD_FLAG),
-            "the accessor should test the flag of the running thread, and its body is:\n{}",
-            accessor
-        );
-        assert!(
-            !accessor.contains("load atomic"),
-            "the accessor should read nothing atomically, and its body is:\n{}",
-            accessor
+            shared_flag_reads.is_empty(),
+            "no reader should read the shared flag of `table`:\n{}",
+            shared_flag_reads.join("\n")
         );
     }
-
-    // Nothing in the optimized program reads the flag the threads share, apart from the runtime
-    // function the first read in each thread calls, which takes it as an argument.
-    let optimized_ir = emitted_llvm_ir(dir, EmittedIr::AfterOptimization);
-    let shared_flag_reads: Vec<_> = optimized_ir
-        .lines()
-        .filter(|line| line.contains("load") && line.contains(TABLE_FLAG))
-        .collect();
-    assert!(
-        shared_flag_reads.is_empty(),
-        "no reader should read the shared flag of `table`:\n{}",
-        shared_flag_reads.join("\n")
-    );
 }
 
 /// A thread that has found a global initialized says so in the flag it keeps.
 ///
 /// The accessor tests that flag, so a thread that left it unset would call
-/// `fixruntime_run_once` at every read of the global. Only Linux executables have the flag
-/// (`Configuration::has_thread_local_init_flags`).
+/// `fixruntime_run_once` at every read of the global.
 #[test]
-#[cfg(target_os = "linux")]
 pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &["--threaded"]);
-    for accessor in table_accessors(temp_dir.path()) {
-        let after_call = accessor
-            .split_once("@fixruntime_run_once(")
-            .map(|(_, after_call)| after_call)
-            .unwrap_or_else(|| {
-                panic!(
-                    "the accessor should call `fixruntime_run_once`, and its body is:\n{}",
-                    accessor
-                )
-            });
-        assert!(
-            after_call
-                .lines()
-                .any(|line| line.trim_start().starts_with("store")
-                    && line.contains(TABLE_THREAD_FLAG)),
-            "the accessor should set the flag of the running thread after the call, and its body \
-             is:\n{}",
-            accessor
-        );
-    }
-}
-
-/// A multi-threaded dynamic library tests the flag the threads share, and keeps no thread-local one,
-/// which it would reach through a call.
-#[test]
-pub fn test_a_threaded_dynamic_library_keeps_no_thread_local_flag() {
-    // A dynamic library holds what its exported functions reach.
-    let source = format!(
-        "{}{}",
-        TWO_GLOBALS_SOURCE,
-        r#"
-    entry : I64 -> I64;
-    entry = |i| table.@(i.bit_and(255));
-    FFI_EXPORT[entry, c_entry];
-"#
-    );
-    let temp_dir = build_emitting_llvm_ir(&source, &["--threaded", "--output-type", "dylib"]);
-    for accessor in table_accessors(temp_dir.path()) {
-        assert!(
-            accessor
-                .lines()
-                .any(|line| line.contains("load atomic") && line.contains(TABLE_FLAG)),
-            "the accessor should read the shared flag with acquire ordering, and its body is:\n{}",
-            accessor
-        );
-        assert!(
-            !accessor.contains(TABLE_THREAD_FLAG),
-            "the accessor should use no thread-local flag, and its body is:\n{}",
-            accessor
-        );
+    for (_temp_dir, accessors) in threaded_builds() {
+        for accessor in accessors {
+            let after_call = accessor
+                .split_once("@fixruntime_run_once(")
+                .map(|(_, after_call)| after_call)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the accessor should call `fixruntime_run_once`, and its body is:\n{}",
+                        accessor
+                    )
+                });
+            assert!(
+                after_call
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("store")
+                        && line.contains(TABLE_THREAD_FLAG)),
+                "the accessor should set the flag of the running thread after the call, and its \
+                 body is:\n{}",
+                accessor
+            );
+        }
     }
 }
 

@@ -33,7 +33,7 @@ use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
     BasicValue, BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue,
 };
-use inkwell::{AddressSpace, AtomicOrdering, IntPredicate, ThreadLocalMode};
+use inkwell::{AddressSpace, IntPredicate};
 use std::sync::Arc;
 
 impl<'c, 'm> Generator<'c, 'm> {
@@ -708,9 +708,8 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// A unit generates the initializer where it computes the value, the storage and the flag where
     /// it keeps it, and the accessor where it reads it — which is where it keeps the value, and
     /// where it reads the value another unit keeps and publishes. Whatever it does not generate it
-    /// declares. Where threads have flags of their own
-    /// (`Configuration::has_thread_local_init_flags`), the unit defines the thread-local flag its
-    /// accessor tests beside that accessor.
+    /// declares. In a `--threaded` build, the unit defines the thread-local flag its accessor tests
+    /// beside that accessor.
     fn implement_rc_global(
         &mut self,
         global_init: &RcGlobalInit,
@@ -824,29 +823,21 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         // Compute and store the value on the program's first access alone.
         //
-        // The flag tested here decides whether LLVM can lift a read out of a loop. A flag each
-        // thread has for itself is read and written with no ordering, so LLVM can lift its test. The
-        // thread sets it after its own call of `fixruntime_run_once` has returned, and by then the
-        // value the initializing thread stored is visible to it. Where a `--threaded` build has no
-        // such flag, it reads the flag the threads share with acquire ordering, so that a thread
-        // finding the flag set also finds the value. LLVM moves no acquire load out of a loop.
-        let thread_flag_ptr = self
-            .config
-            .has_thread_local_init_flags()
-            .then(|| self.add_thread_local_init_flag(&global_init.symbol));
-        let (tested_flag_ptr, ordering) = match thread_flag_ptr {
-            Some(thread_flag_ptr) => (thread_flag_ptr, None),
-            None => (
-                init_flag_ptr,
-                self.config.threaded.then_some(AtomicOrdering::Acquire),
-            ),
+        // The flag tested here decides whether LLVM can lift a read out of a loop. In a `--threaded`
+        // build it is a flag each thread has for itself, read and written with no ordering, so LLVM
+        // can lift its test; it moves no acquire load of the flag the threads share. The thread sets
+        // its flag after its own call of `fixruntime_run_once` has returned, and by then the value
+        // the initializing thread stored is visible to it.
+        let tested_flag_ptr = if self.config.threaded {
+            self.add_thread_local_init_flag(&global_init.symbol)
+        } else {
+            init_flag_ptr
         };
         let flag = self
-            .build_load_ordered(
+            .build_load(
                 MemoryRegion::Data,
                 flag_ty,
                 tested_flag_ptr,
-                ordering,
                 "load_init_flag",
             )
             .into_int_value();
@@ -866,9 +857,9 @@ impl<'c, 'm> Generator<'c, 'm> {
             .build_conditional_branch(is_not_initialized, init_bb, end_bb)
             .unwrap();
 
-        // The flag is unset on the first access alone, or, where each thread has a flag of its own,
-        // on the first access each thread makes from this unit. Saying so keeps the initialization
-        // away from the reads a program spends its time on.
+        // The flag is unset on the first access alone, or, in a `--threaded` build, on the first
+        // access each thread makes from this unit. Saying so keeps the initialization away from the
+        // reads a program spends its time on.
         let i32_ty = self.context.i32_type();
         let weights = self.context.metadata_node(&[
             self.context.metadata_string("branch_weights").into(),
@@ -881,21 +872,11 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         self.builder().position_at_end(init_bb);
         if !self.config.threaded {
-            assert!(
-                thread_flag_ptr.is_none(),
-                "a single-threaded build tests a thread-local flag for `{}`, which nothing here sets",
-                global_init.symbol.to_string()
-            );
-            // Both stores stay here, so that every write to the storage and to the flag is in
-            // front of a reader. That is what the lifting rests on: a reader that could not see
-            // them would have to assume the call above writes them, and read both again on every
-            // turn of its loop.
+            // This store and the one setting the flag stay here, so that every write to the storage
+            // and to the flag is in front of a reader. That is what the lifting rests on: a reader
+            // that could not see them would have to assume the call above writes them, and read both
+            // again on every turn of its loop.
             self.store_init_value(init_value_fn, global_var_ptr);
-            self.build_store(
-                MemoryRegion::Data,
-                init_flag_ptr,
-                flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
-            );
         } else {
             // `fixruntime_run_once` takes a function of no arguments and no result, so the store
             // happens inside that function.
@@ -921,14 +902,12 @@ impl<'c, 'm> Generator<'c, 'm> {
                     once_fn.as_global_value().as_pointer_value().into(),
                 ],
             );
-            if let Some(thread_flag_ptr) = thread_flag_ptr {
-                self.build_store(
-                    MemoryRegion::Data,
-                    thread_flag_ptr,
-                    flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
-                );
-            }
         }
+        self.build_store(
+            MemoryRegion::Data,
+            tested_flag_ptr,
+            flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
+        );
         self.builder().build_unconditional_branch(end_bb).unwrap();
 
         // Return the stored value.
@@ -949,13 +928,9 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// The thread-local flag saying whether the running thread has found the global `symbol`
     /// initialized in this unit. It is internal to the unit, so the unit's accesses to it are all
     /// LLVM has to consider.
-    ///
-    /// The flag is in the executable's own thread-local storage
-    /// (`Configuration::has_thread_local_init_flags`), which the local-exec model reaches without a
-    /// call.
     fn add_thread_local_init_flag(&self, symbol: &FullName) -> PointerValue<'c> {
         let flag = self.add_init_flag("ThreadInitFlag", symbol, Some(Linkage::Internal));
-        flag.set_thread_local_mode(Some(ThreadLocalMode::LocalExecTLSModel));
+        flag.set_thread_local(true);
         flag.as_pointer_value()
     }
 
