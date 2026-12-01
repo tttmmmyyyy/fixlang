@@ -724,10 +724,10 @@ fn run_passes_or_panic(
 /// A sanitizer takes part on both sides of the pipeline, as it does in clang. Its attribute goes on
 /// the functions first. The attribute keeps the pipeline from speculatively moving a load ahead of
 /// the test that guards it, which is harmless to the program, but which the sanitizer would report
-/// as a race. The passes inserting the instrumentation run after the pipeline, since an access the optimizer removes is one the program
-/// never makes. They sit outside `Configuration::llvm_passes` because `--llvm-passes-file` replaces
-/// what that returns. Were the instrumentation part of it, a build could drop the instrumentation
-/// while still reporting itself as sanitized.
+/// as a race. The passes inserting the instrumentation run after the pipeline, since an access the
+/// optimizer removes is one the program never makes. They sit outside `Configuration::llvm_passes`
+/// because `--llvm-passes-file` replaces what that returns. Were the instrumentation part of it, a
+/// build could drop the instrumentation while still reporting itself as sanitized.
 fn optimize_instrument_and_verify<'c>(
     module: &Module<'c>,
     target_machine: &TargetMachine,

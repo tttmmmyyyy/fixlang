@@ -1,7 +1,7 @@
 # スレッドごとの初期化フラグの正しさ
 
 この論証は commit 2b2be07af のコードについて述べる。後の変更に合わせて書き換えることはしない。変更の後で性質を
-守るのは、テスト（`src/tests/test_thread_safety.rs`、`src/tests/test_global_accessor.rs`）と表明である。
+守るのは、テスト（`src/tests/test_thread_safety.rs`、`src/tests/test_global_accessor.rs`）である。
 
 ## 仕組み
 
