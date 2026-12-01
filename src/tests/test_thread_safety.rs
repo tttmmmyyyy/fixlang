@@ -15,9 +15,12 @@
 //! the other reads the value after the initializer has finished, with nothing but the global's
 //! accessor ordering its read after the initializing thread's writes.
 
-use crate::configuration::OutputFileType;
+use crate::configuration::{Configuration, OutputFileType, Sanitizer, ValgrindTool};
+use crate::error::panic_if_err;
 use crate::misc::{function_name, platform_thread_sanitizer_supported};
-use crate::tests::test_util::{assert_succeeded, copy_dir_recursive, fix_command};
+use crate::tests::test_util::{
+    assert_succeeded, copy_dir_recursive, fix_command, fix_command_at_opt_level,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -315,19 +318,9 @@ fn test_a_global_read_from_threads_is_race_free_optimized() {
     assert_first_read_from_threads_is_safe("max", "thread");
 }
 
-/// Builds the `first_read` program at `-O max` as a dynamic library under the sanitizer named by
-/// `sanitizer`, has a C program built by `c_compiler` open it and read its global value from
-/// threads, and asserts that the C program ran to completion with no race reported.
-fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, sanitizer: &str) {
-    let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
-    let build = fix_command()
-        .args(["build", "-O", "max", "--output-type", "dylib"])
-        .args(["--sanitize", sanitizer])
-        .current_dir(&project_dir)
-        .output()
-        .expect("Failed to execute fix build");
-    assert_succeeded(&build, "the library should be built.");
-
+/// Builds the C program of `project_dir` that opens the project's dynamic library, by `c_compiler`
+/// under the sanitizer named by `sanitizer`, and returns the path of the program.
+fn build_library_host(project_dir: &Path, c_compiler: &Path, sanitizer: &str) -> PathBuf {
     let mut compile = Command::new(c_compiler);
     if sanitizer != "none" {
         compile.arg(format!("-fsanitize={}", sanitizer));
@@ -341,21 +334,31 @@ fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, saniti
     let compiled = compile
         .args(["-o", "library_host", "library_host.c"])
         .args(link_arguments)
-        .current_dir(&project_dir)
+        .current_dir(project_dir)
         .output()
         .expect("Failed to execute the C compiler");
     assert_succeeded(&compiled, "the host program should be built.");
+    project_dir.join("library_host")
+}
 
-    // A program under ThreadSanitizer needs its address space laid out the same way on every run.
-    let host = project_dir.join("library_host");
-    let mut run = if sanitizer == "none" {
-        Command::new(&host)
-    } else {
-        let mut run = Command::new("setarch");
-        run.arg("-R").arg(&host);
-        run
-    };
-    let output = run
+/// Builds the `first_read` program at `-O max` as a dynamic library under the sanitizer named by
+/// `sanitizer`, has a C program built by `c_compiler` open it and read its global value from
+/// threads, and asserts that the C program ran to completion with no race reported.
+fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, sanitizer: &str) {
+    let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
+    let build = fix_command_at_opt_level("build", "max")
+        .args(["--output-type", "dylib"])
+        .args(["--sanitize", sanitizer])
+        .current_dir(&project_dir)
+        .output()
+        .expect("Failed to execute fix build");
+    assert_succeeded(&build, "the library should be built.");
+    let host = build_library_host(&project_dir, c_compiler, sanitizer);
+
+    let mut config = Configuration::develop_mode();
+    config.set_valgrind(ValgrindTool::None);
+    panic_if_err(config.set_sanitizer(panic_if_err(Sanitizer::from_str(sanitizer))));
+    let output = panic_if_err(config.program_run_command(&host))
         .arg(project_dir.join(OutputFileType::DynamicLibrary.default_file_name()))
         .output()
         .expect("Failed to execute the host program");

@@ -332,9 +332,9 @@ fn table_accessors(dir: &Path) -> Vec<String> {
     accessors
 }
 
-/// The accessors of `table` in a `--threaded` build of `TWO_GLOBALS_SOURCE`, as an executable and
-/// as a dynamic library, each with the directory its build is in.
-fn threaded_builds() -> Vec<(TempDir, Vec<String>)> {
+/// The directories of the `--threaded` builds of `TWO_GLOBALS_SOURCE`, as an executable and as a
+/// dynamic library, each built with `build_emitting_llvm_ir`.
+fn threaded_builds() -> Vec<TempDir> {
     // A dynamic library holds what its exported functions reach.
     let library_source = format!(
         "{}{}",
@@ -351,10 +351,7 @@ fn threaded_builds() -> Vec<(TempDir, Vec<String>)> {
     ]
     .iter()
     .map(|(source, output_type)| {
-        let temp_dir =
-            build_emitting_llvm_ir(source, &["--threaded", "--output-type", output_type]);
-        let accessors = table_accessors(temp_dir.path());
-        (temp_dir, accessors)
+        build_emitting_llvm_ir(source, &["--threaded", "--output-type", output_type])
     })
     .collect()
 }
@@ -366,8 +363,8 @@ fn threaded_builds() -> Vec<(TempDir, Vec<String>)> {
 /// keeps is read by an ordinary load, which LLVM lifts out.
 #[test]
 pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchronization() {
-    for (temp_dir, accessors) in threaded_builds() {
-        for accessor in accessors {
+    for temp_dir in threaded_builds() {
+        for accessor in table_accessors(temp_dir.path()) {
             assert!(
                 accessor.contains(TABLE_THREAD_FLAG),
                 "the accessor should test the flag of the running thread, and its body is:\n{}",
@@ -401,8 +398,8 @@ pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchroniz
 /// `fixruntime_run_once` at every read of the global.
 #[test]
 pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
-    for (_temp_dir, accessors) in threaded_builds() {
-        for accessor in accessors {
+    for temp_dir in threaded_builds() {
+        for accessor in table_accessors(temp_dir.path()) {
             let after_call = accessor
                 .split_once("@fixruntime_run_once(")
                 .map(|(_, after_call)| after_call)
