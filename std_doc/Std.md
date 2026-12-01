@@ -112,25 +112,19 @@ main = (
 
 #### mark_threaded
 
+**Deprecated**: Use `Std::FFI::pack_for_thread` instead.
+
 Type: `a -> a`
 
-Traverses all values reachable from the given value, and changes the reference counters of them into multi-threaded mode.
+Puts the reference counters of all values reachable from the given value into multi-threaded mode.
 
-Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built. A library that calls this function is used by turning multi-threading on there.
+This function is deprecated. Use `Std::FFI::pack_for_thread` instead: it changes the mode and returns the pointer to hand over in one call, so no operation can come between the two.
 
-##### How a value reaches another thread
+Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built.
 
-A value reaches another thread as a pointer: `Std::FFI::boxed_to_retained_ptr` turns a boxed value into a `Ptr`, and that pointer is what a threading library such as pthread is handed. A value of an unboxed type is wrapped in `Std::Box` first, so that there is a boxed value to take the pointer of. The whole sequence is therefore: wrap the value if its type is unboxed, call this function on it, call `Std::FFI::boxed_to_retained_ptr` on what this function returns, and hand the pointer over.
+##### Using this function
 
-##### Hand the result over immediately
-
-**Pass the value this function returns straight to `Std::FFI::boxed_to_retained_ptr`, and do nothing else with it in between.** The multi-threaded mode is a state stored in the object, and an operation on the value can put the object back into single-threaded mode: an operation that finds the object uniquely referenced updates it in place, which is sound only for an object no other thread reaches, and it records that by returning the object to single-threaded mode. Reading the value counts as such an operation, since asking whether a value is uniquely referenced is itself an operation on the object.
-
-The mode this sets is what every thread's reference counting reads, so a value already reachable from a second thread when the call runs is counted in one mode by one thread and in another by the other, and the counts each thread makes are lost to the other.
-
-##### Sending on a value received from another thread
-
-A value that arrived from another thread is in multi-threaded mode when it arrives, and any operation this thread performs on it can return it to single-threaded mode by the rule above. **Call this function again on a value being sent on, however it was obtained.** The rule is the same one as above: what is handed to `Std::FFI::boxed_to_retained_ptr` is what this function has just returned.
+Code that still uses this function hands a value over by calling `Std::FFI::boxed_to_retained_ptr` on what this function returns, wrapping a value of an unboxed type in `Std::Box` first. **Pass the value this function returns straight to `Std::FFI::boxed_to_retained_ptr`, and do nothing else with it in between**: an operation on the value, reading it included, can put the object back into single-threaded mode. Each time a value is sent to another thread, pass it through this function again, even if the value came from another thread.
 
 ##### Parameters
 
@@ -1697,7 +1691,7 @@ Type: `[a : Std::Boxed] Std::Ptr -> Std::IO a`
 Creates a boxed value from a retained pointer obtained by `boxed_to_retained_ptr`.
 
 NOTE:
-It is the user's responsibility to ensure that the argument is actually a pointer to the type of the return value, and undefined behavior will occur if it is not.
+It is the user's responsibility to ensure that the argument is actually a pointer to a value of the type this function returns; otherwise the behavior is undefined.
 
 NOTE:
 The result of a global value's initializer must not include a boxed value that existed before the initializer started, except the values of other global values.
@@ -1715,7 +1709,7 @@ Gets a retained pointer to a boxed value.
 This function is used to share ownership of Fix's boxed values with foreign languages.
 
 To get back the boxed value from the retained pointer, use `boxed_from_retained_ptr`.
-To release / retain the value in a foreign language, call the function pointer obtained by `get_funptr_release` or `get_funptr_retain` on the pointer.
+To release or retain the value in a foreign language, call the function pointer that `get_funptr_release` or `get_funptr_retain` returns.
 
 Note that the returned pointer points to the control block allocated by Fix, and does not necessary points to the data of the boxed value.
 If you want to get a pointer to the data of the boxed value, use `borrow_boxed`.
@@ -1740,11 +1734,11 @@ Gets errno which is set by C functions.
 
 Type: `[a : Std::Boxed] Std::Lazy a -> Std::Ptr`
 
-Returns a pointer to the function of type `void (*)(void*)` which releases a boxed value of type `a`.
+Returns a pointer to a function of type `void (*)(void*)`. The function releases a boxed value of type `a`.
 This function is used to release a pointer obtained by `boxed_to_retained_ptr`.
 
-Note that this function is requires a value of type `Lazy a`, not of `a`.
-So you can get release function for a boxed type `T` even when you don't have a value of type `T` -- you can just use `|_| undefined("") : T`:
+This function takes a value of type `Lazy a`, which only names the type `a`.
+So you can get the release function for a boxed type `T` even when you don't have a value of type `T` -- you can just use `|_| undefined("") : T`:
 
 ```fix
 type VoidType = box struct {};
@@ -1759,20 +1753,44 @@ main = (
 
 ##### Parameters
 
-* `lazy_value` - The lazy boxed value to indicate the type of the boxed value to be released.
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the boxed value to release.
+
+#### get_funptr_release_for_thread
+
+Type: `Std::Lazy a -> Std::Ptr`
+
+Returns a pointer to a function of type `void (*)(void*)`. The function releases a pointer that `pack_for_thread` returned for a value of type `a`.
+
+The document of `get_funptr_release` explains why this function takes a value of type `Lazy a`.
+
+##### Parameters
+
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the value the pointer was made from.
 
 #### get_funptr_retain
 
 Type: `[a : Std::Boxed] Std::Lazy a -> Std::Ptr`
 
-Returns a pointer to the function of type `void (*)(void*)` which retains a boxed value of type `a`.
+Returns a pointer to a function of type `void (*)(void*)`. The function retains a boxed value of type `a`.
 This function is used to retain a pointer obtained by `boxed_to_retained_ptr`.
 
-For the reason that this function requires a value of type `Lazy a`, not of `a`, see the document for `get_funptr_release`.
+The document of `get_funptr_release` explains why this function takes a value of type `Lazy a`.
 
 ##### Parameters
 
-* `lazy_value` - The lazy boxed value to indicate the type of the boxed value to be retained.
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the boxed value to retain.
+
+#### get_funptr_retain_for_thread
+
+Type: `Std::Lazy a -> Std::Ptr`
+
+Returns a pointer to a function of type `void (*)(void*)`. The function retains a pointer that `pack_for_thread` returned for a value of type `a`.
+
+The document of `get_funptr_release` explains why this function takes a value of type `Lazy a`.
+
+##### Parameters
+
+* `lazy_value` - A value of type `Lazy a`, where `a` is the type of the value the pointer was made from.
 
 #### mutate_boxed
 
@@ -1828,6 +1846,43 @@ Internal implementation of the `mutate_boxed` and `mutate_boxed_io` functions.
 * `act` - The action to perform on the pointer to the boxed value.
 * `value` - The boxed value to mutate.
 * `ios` - The `IOState` to use for the action.
+
+#### pack_for_thread
+
+Type: `a -> Std::IO Std::Ptr`
+
+Gets a pointer through which another thread can take the value.
+
+This function puts the reference counters of all values reachable from the given value into multi-threaded mode, in which they are updated atomically, and returns a retained pointer to the value.
+Hand the pointer to a threading library such as pthread, and take the value in the other thread with `unpack_from_thread`.
+A value reaches another thread safely only through a pointer this function returns.
+
+To release or retain the pointer in a foreign language, call the function pointer that `get_funptr_release_for_thread` or `get_funptr_retain_for_thread` returns.
+
+Building a program that calls this function requires multi-threading to be enabled by the `--threaded` compiler option or by the `threaded` field of the project file of the program being built.
+
+##### Parameters
+
+* `value` - The value to send to another thread.
+
+#### unpack_from_thread
+
+Type: `Std::Ptr -> Std::IO a`
+
+Takes the value from a pointer that `pack_for_thread` returned.
+
+The returned value takes over the reference the pointer holds. To take the value from one pointer more than once, retain the pointer first by calling the function pointer that `get_funptr_retain_for_thread` returns.
+
+NOTE:
+It is the user's responsibility to ensure that the pointer was returned by `pack_for_thread` for a value of the type this function returns; otherwise the behavior is undefined.
+
+NOTE:
+The result of a global value's initializer must not include a boxed value that existed before the initializer started, except the values of other global values.
+So, inside an initializer, if the pointer was made before the initializer started, do not put the returned value into the initializer's result. Doing so is undefined behavior.
+
+##### Parameters
+
+* `ptr` - The pointer `pack_for_thread` returned.
 
 ### namespace Std::FFI::Destructor
 
