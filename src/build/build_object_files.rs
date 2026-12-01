@@ -722,10 +722,9 @@ fn run_passes_or_panic(
 /// pipeline it cannot build, aborts the compilation.
 ///
 /// A sanitizer takes part on both sides of the pipeline, as it does in clang. Its attribute goes on
-/// the functions first. The attribute keeps the pipeline from adding an access the program does not
-/// make: LLVM may otherwise move a load ahead of the test that guards it, which is harmless to the
-/// program, but which the sanitizer would report as a race. The passes inserting the
-/// instrumentation run after the pipeline, since an access the optimizer removes is one the program
+/// the functions first. The attribute keeps the pipeline from speculatively moving a load ahead of
+/// the test that guards it, which is harmless to the program, but which the sanitizer would report
+/// as a race. The passes inserting the instrumentation run after the pipeline, since an access the optimizer removes is one the program
 /// never makes. They sit outside `Configuration::llvm_passes` because `--llvm-passes-file` replaces
 /// what that returns. Were the instrumentation part of it, a build could drop the instrumentation
 /// while still reporting itself as sanitized.
@@ -748,8 +747,8 @@ fn optimize_instrument_and_verify<'c>(
 
 /// Gives every function of `module` that has a body the attribute named `attribute_name`.
 ///
-/// The attribute of a sanitizer does two things: the optimization pipeline adds no access the
-/// program does not make to a function carrying it, and the instrumentation passes rewrite the
+/// The attribute of a sanitizer does two things: the optimization pipeline moves no load ahead of the
+/// test that guards it in a function carrying it, and the instrumentation passes rewrite the
 /// functions carrying it and leave the rest alone, which is how clang lets a translation unit opt
 /// out. Nothing else here sets it.
 fn add_attribute_to_defined_functions<'c>(module: &Module<'c>, attribute_name: &str) {
