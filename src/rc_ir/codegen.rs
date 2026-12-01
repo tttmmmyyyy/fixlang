@@ -814,12 +814,7 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         let flag_ty = init_flag_type(self.context);
         let init_flag_ptr = self
-            .add_global_variable(
-                &format!("InitFlag#{}", object_file_symbol_name(&global_init.symbol)),
-                flag_ty.into(),
-                flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
-                owned_linkage,
-            )
+            .add_init_flag("InitFlag", &global_init.symbol, owned_linkage)
             .as_pointer_value();
 
         let _builder_guard = self.push_builder();
@@ -886,6 +881,11 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         self.builder().position_at_end(init_bb);
         if !self.config.threaded {
+            assert!(
+                thread_flag_ptr.is_none(),
+                "a single-threaded build tests a thread-local flag for `{}`, which nothing here sets",
+                global_init.symbol.to_string()
+            );
             // Both stores stay here, so that every write to the storage and to the flag is in
             // front of a reader. That is what the lifting rests on: a reader that could not see
             // them would have to assume the call above writes them, and read both again on every
@@ -954,15 +954,26 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// (`Configuration::has_thread_local_init_flags`), which the local-exec model reaches without a
     /// call.
     fn add_thread_local_init_flag(&self, symbol: &FullName) -> PointerValue<'c> {
-        let flag_ty = init_flag_type(self.context);
-        let flag = self.add_global_variable(
-            &format!("ThreadInitFlag#{}", object_file_symbol_name(symbol)),
-            flag_ty.into(),
-            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
-            Some(Linkage::Internal),
-        );
+        let flag = self.add_init_flag("ThreadInitFlag", symbol, Some(Linkage::Internal));
         flag.set_thread_local_mode(Some(ThreadLocalMode::LocalExecTLSModel));
         flag.as_pointer_value()
+    }
+
+    /// The initialization flag `<prefix>#<name>` of the global `symbol`, which starts out
+    /// `INIT_FLAG_UNINITIALIZED`. `owned_linkage` is as `add_global_variable` takes it.
+    fn add_init_flag(
+        &self,
+        prefix: &str,
+        symbol: &FullName,
+        owned_linkage: Option<Linkage>,
+    ) -> GlobalValue<'c> {
+        let flag_ty = init_flag_type(self.context);
+        self.add_global_variable(
+            &format!("{}#{}", prefix, object_file_symbol_name(symbol)),
+            flag_ty.into(),
+            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
+            owned_linkage,
+        )
     }
 
     /// The module-level variable `name`, of type `ty`, holding one part of a global: the value
