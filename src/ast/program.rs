@@ -614,14 +614,11 @@ impl Program {
     pub fn root_value_exprs(&self) -> Vec<&Arc<ExprNode>> {
         self.entry_io_value
             .iter()
-            .chain(self.export_statements.iter().map(|stmt| {
-                stmt.value_expr.as_ref().unwrap_or_else(|| {
-                    panic!(
-                        "the exported value `{}` is read before it is instantiated",
-                        stmt.target.name.to_string()
-                    )
-                })
-            }))
+            .chain(
+                self.export_statements
+                    .iter()
+                    .map(|stmt| stmt.instantiated_value()),
+            )
             .collect()
     }
 
@@ -3517,8 +3514,8 @@ impl Program {
 #[derive(Serialize, Deserialize)]
 pub enum EndNode {
     /// A name used in an expression, with the type the name was inferred to have. The type is
-    /// `None` where the name stands outside an expression: the value an `FFI_EXPORT` or a
-    /// `DEPRECATED` pragma names, and a value written as an item of an import statement.
+    /// `None` where the name stands outside an expression: the value an `FFI_EXPORT`,
+    /// `DEPRECATED` or `TEST` pragma names, and a value written as an item of an import statement.
     Expr(Var, Option<Arc<TypeNode>>),
     /// A name a pattern binds, with the type the name was inferred to have.
     Pattern(Var, Option<Arc<TypeNode>>),

@@ -4,20 +4,20 @@ use crate::ast::name::{FullName, NameSpace};
 use crate::error::Errors;
 use crate::parse::sourcefile::Span;
 
-/// What a `FFI_EXPORT[...]`, `DEPRECATED[...]` or `TEST[...]` pragma names, by a path relative to
-/// where the pragma is written: the top level of a module, a `namespace { .. }` block, or a
-/// `trait { .. }` body.
+/// What an `FFI_EXPORT[...]`, `DEPRECATED[...]` or `TEST[...]` pragma names. A pragma writes it as a
+/// path relative to the place the pragma is in: the top level of a module, a `namespace { .. }`
+/// block, or, for `DEPRECATED[...]` alone, a `trait { .. }` body.
 #[derive(Clone)]
 pub struct PragmaTarget {
     /// The name of the target: the path the pragma writes, joined under `origin_namespace`. A path
     /// written absolute keeps `namespace.is_absolute`, which `check_path_is_relative` rejects.
     pub name: FullName,
-    /// The span of the last name of the path (`bar` in `TEST[Foo::bar];`), for the references and
-    /// the renaming of the language server. `None` for a pragma
-    /// the compiler registers itself.
+    /// The span of the last name of the path (`bar` in `TEST[Foo::bar];`), which the language server
+    /// lists as a reference and renames. `None` for a pragma the compiler registers itself.
     pub name_src: Option<Span>,
     /// The namespace the path is relative to. The body of a trait adds the name of the trait to the
-    /// namespace the trait is declared in.
+    /// namespace the trait is declared in. Empty for a pragma the compiler registers itself, whose
+    /// `name` is the full name.
     pub origin_namespace: NameSpace,
 }
 

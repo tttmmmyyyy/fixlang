@@ -75,7 +75,7 @@ pub fn run(prg: &mut Program, num_threads: usize) {
 
     // Replace export statements so that they use uncurried functions.
     for export in &mut prg.export_statements {
-        let exported_value = export.value_expr.as_ref().unwrap();
+        let exported_value = export.instantiated_value();
         let n_args = exported_value
             .type_
             .as_ref()
@@ -87,7 +87,6 @@ pub fn run(prg: &mut Program, num_threads: usize) {
         else {
             continue;
         };
-        export.target.name = uncurried_value.name.clone();
         export.value_expr = Some(expr_var_typed(
             uncurried_value.name.clone(),
             uncurried_value.ty.clone(),

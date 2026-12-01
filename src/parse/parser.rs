@@ -1498,7 +1498,7 @@ fn parse_trait_member_type_impl(
     })
 }
 
-/// Parse the path a pragma writes (the node of a full name) into the target it names, relative to
+/// Parse `pair`, the `Rule::fullname` a pragma writes, into the target it names relative to
 /// `ctx.namespace`.
 fn parse_pragma_target(pair: Pair<Rule>, ctx: &mut ParseContext) -> PragmaTarget {
     let (relative_path, name_span) = parse_fullname(pair, ctx);
@@ -1509,6 +1509,7 @@ fn parse_pragma_target(pair: Pair<Rule>, ctx: &mut ParseContext) -> PragmaTarget
     }
 }
 
+/// Parse an `FFI_EXPORT[<path>, <c_name>];` pragma into an `ExportStatement`.
 fn parse_export_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ExportStatement {
     assert_eq!(pair.as_rule(), Rule::export_statement);
     let span = Span::from_pair(&ctx.source, &pair);

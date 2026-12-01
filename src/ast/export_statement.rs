@@ -19,28 +19,27 @@ use crate::object::ObjectFieldType;
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
-// The export statement.
+/// The export statement.
 #[derive(Clone)]
 pub struct ExportStatement {
-    // The Fix value to be exported. `target.name` is the name of the value in the source code, and
-    // `value_expr` refers to the symbol it is instantiated to.
+    /// The Fix value to be exported. `value_expr` refers to the symbol it is instantiated to.
     pub target: PragmaTarget,
-    // The expression (symbol) to be exported.
-    // `None` at first, and set after the fix value is instantiated to a symbol.
+    /// The expression (symbol) to be exported.
+    /// `None` at first, and set after the fix value is instantiated to a symbol.
     pub value_expr: Option<Arc<ExprNode>>,
-    // The name of the exported function.
+    /// The name of the exported function.
     pub function_name: String,
-    // The type of the exported function.
-    // `None` at first, and set by `ExportedFunctionType::validate`.
+    /// The type of the exported function.
+    /// `None` at first, and set by `ExportedFunctionType::validate`.
     pub function_type: Option<ExportedFunctionType>,
-    // The source of the export statement.
+    /// The source of the export statement.
     pub src: Option<Span>,
 }
 
 impl ExportStatement {
-    // Create an export statement carrying what the source gives.
-    // `ExportedFunctionType::validate` fills in `function_type` later, and instantiation of the
-    // exported value fills in `value_expr`.
+    /// Creates an export statement carrying what the source gives.
+    /// `ExportedFunctionType::validate` fills in `function_type` later, and instantiation of the
+    /// exported value fills in `value_expr`.
     pub fn new(
         target: PragmaTarget,
         c_function_name: String,
@@ -53,6 +52,17 @@ impl ExportStatement {
             function_type: None,
             value_expr: None,
         }
+    }
+
+    /// The symbol the exported value is instantiated to. Panics where it has not been instantiated
+    /// yet.
+    pub fn instantiated_value(&self) -> &Arc<ExprNode> {
+        self.value_expr.as_ref().unwrap_or_else(|| {
+            panic!(
+                "the exported value `{}` is read before it is instantiated",
+                self.target.name.to_string()
+            )
+        })
     }
 
     /// Check that the C function name this statement gives is one C can spell and one the compiler
@@ -142,8 +152,7 @@ impl ExportStatement {
         // Get the Fix value to be exported. `value_expr` is a reference to the instantiated symbol
         // (see `instantiate_exported_value`), which the RC-IR back end has already implemented;
         // materialize that symbol's object here.
-        let fix_expr = self.value_expr.clone().unwrap();
-        let fix_name = fix_expr.get_var().name.clone();
+        let fix_name = self.instantiated_value().get_var().name.clone();
         let mut fix_value = gc.get_scoped_obj(&fix_name);
 
         // Pass the arguments to the Fix value.

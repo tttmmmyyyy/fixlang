@@ -1013,11 +1013,10 @@ fn main_unit_entry(program: &Program) -> MainUnitEntry {
         .export_statements
         .iter()
         .map(|stmt| {
-            let value = match &stmt.value_expr {
-                Some(expr) => expr.expr.stringify().to_string(),
-                None => stmt.target.name.to_string(),
-            };
-            (stmt.function_name.clone(), value)
+            (
+                stmt.function_name.clone(),
+                stmt.instantiated_value().expr.stringify().to_string(),
+            )
         })
         .collect();
     exports.sort();
