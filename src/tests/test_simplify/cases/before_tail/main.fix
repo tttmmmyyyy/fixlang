@@ -1,7 +1,8 @@
 module Main;
 
+// The second element is computed, so that `bounds` stays a global the program reads.
 bounds : (I64, I64);
-bounds = (3, 4);
+bounds = (3, "four".get_size);
 
 names : Array String;
 names = ["first", "second"];
