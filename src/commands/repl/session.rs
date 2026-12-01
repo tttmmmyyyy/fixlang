@@ -12,6 +12,7 @@ use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
 use crate::ast::program::{BodyLocation, ModuleInfo, Program};
 use crate::ast::types::Scheme;
+use crate::commands::repl::check_has_project;
 use crate::commands::run::{program_end_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
@@ -239,12 +240,15 @@ impl Session {
 
     /// Returns the session to the state it started in: forgets every import statement and
     /// definition, returns to the optimization level it started at, and reads the project again,
-    /// its project file and its sources. Where the project read again fails to compile, the
-    /// session keeps the project it read before, and answers with the errors.
+    /// its project file and its sources. Where the project is gone or fails to compile,
+    /// the session keeps the project it read before, and answers with the errors.
     pub fn reset(&mut self) -> Result<(), Errors> {
         self.imports.clear();
         self.definitions.clear();
         self.set_opt_level(self.start_opt_level);
+        if self.loads_project {
+            check_has_project(&self.base_config.compilation_directory)?;
+        }
         *self = Session::new(
             self.loads_project,
             self.start_opt_level,

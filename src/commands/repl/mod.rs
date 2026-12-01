@@ -126,15 +126,15 @@ pub fn repl_command(
 
 /// Starts a session on the first of these projects that loads: the project in `run_dir`, the
 /// directory the REPL was started in, and the project `repl_project` of `fix_config` names. Where
-/// neither loads, the session loads no project. A project that fails to load is reported, and
-/// the next one is tried.
+/// neither loads, the session loads no project. A directory that has no project, or whose project
+/// fails to load, is reported, and the next one is tried.
 fn start_default_session(
     opt_level: FixOptimizationLevel,
     run_dir: &Path,
     fix_config: &ConfigFile,
 ) -> Session {
     let mut project_dirs = vec![];
-    if run_dir.join(PROJECT_FILE_PATH).exists() {
+    if has_project(run_dir) {
         project_dirs.push(run_dir.to_path_buf());
     }
     project_dirs.extend(
@@ -145,6 +145,13 @@ fn start_default_session(
             .cloned(),
     );
     for dir in &project_dirs {
+        if !has_project(dir) {
+            eprintln!(
+                "There is no project in \"{}\", so the REPL goes on without it.",
+                dir.to_string_lossy()
+            );
+            continue;
+        }
         match start_session(Some(dir), opt_level, run_dir) {
             Ok(session) => return session,
             Err(_) => eprintln!(
@@ -173,7 +180,10 @@ fn start_session(
     run_dir: &Path,
 ) -> Result<Session, Errors> {
     let work_dir = match project_dir {
-        Some(dir) => dir.clone(),
+        Some(dir) => {
+            check_has_project(dir)?;
+            dir.clone()
+        }
         None => no_project_work_dir()?,
     };
     env::set_current_dir(&work_dir).map_err(|e| {
@@ -189,6 +199,23 @@ fn start_session(
         eprintln!("Loaded the project in \"{}\".", dir.to_string_lossy());
     }
     Ok(session)
+}
+
+/// Whether the directory `dir` has a project, which is a project file in it.
+fn has_project(dir: &Path) -> bool {
+    dir.join(PROJECT_FILE_PATH).exists()
+}
+
+/// Reports a directory `dir` that has no project.
+fn check_has_project(dir: &Path) -> Result<(), Errors> {
+    if has_project(dir) {
+        return Ok(());
+    }
+    Err(Errors::from_msg(format!(
+        "There is no project in \"{}\": \"{}\" does not exist.",
+        dir.to_string_lossy(),
+        dir.join(PROJECT_FILE_PATH).to_string_lossy()
+    )))
 }
 
 /// Whether the session goes on after an input.

@@ -606,6 +606,83 @@ mod integration_tests {
         assert!(stderr.contains("found `Std::String`"), "{}", stderr);
     }
 
+    /// Verifies that the REPL told to load the project of a directory that has no project file, or
+    /// that does not exist, reports it and ends, and creates nothing there.
+    #[test]
+    fn test_repl_ends_where_the_directory_it_is_told_has_no_project() {
+        let env = setup_test_env();
+        let empty = env.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        for dir in ["empty", "nothing"] {
+            let output = run_repl(env.path(), env.path(), &["--project", dir], "1 + 2\n");
+            let stderr = stderr_of(&output);
+            assert!(!output.status.success(), "{}", stderr);
+            assert_eq!(stdout_of(&output), "", "{}", stderr);
+            let report = format!(
+                "There is no project in \"{0}\": \"{0}/fixproj.toml\" does not exist.",
+                dir
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+        }
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        assert!(!env.path().join("nothing").exists());
+    }
+
+    /// Verifies that the REPL starts with no project where `repl_project` names a directory that
+    /// has no project file, or that does not exist, and reports it without pointing at
+    /// `fix check`.
+    #[test]
+    fn test_repl_starts_with_no_project_where_the_configured_directory_has_none() {
+        let env = setup_test_env();
+        let empty = env.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        for dir in ["empty", "nothing"] {
+            fs::write(
+                env.path().join(".fixconfig.toml"),
+                format!("repl_project = \"{}\"\n", dir),
+            )
+            .unwrap();
+            let output = run_repl(env.path(), env.path(), &[], "1 + 2\n");
+            let stderr = stderr_of(&output);
+            assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+            let report = format!(
+                "There is no project in \"{}\", so the REPL goes on without it.",
+                env.path().join(dir).to_string_lossy()
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+            assert!(!stderr.contains("fix check"), "{}", stderr);
+        }
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    }
+
+    /// Verifies that `:reset` reports a project whose project file is gone, and keeps the project
+    /// read before.
+    #[test]
+    fn test_repl_keeps_the_project_it_read_before_when_the_project_file_is_gone() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let project_file = library.join("fixproj.toml");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "\"rm {}\".borrow_c_str_io(|cmd| FFI_CALL_IO[CInt system(Ptr), cmd]).forget\n\
+                 :reset\nimport Geometry;\nsquare_area(3)\n",
+                project_file.to_string_lossy()
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert!(!project_file.exists(), "{}", stderr);
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+        assert!(
+            stderr.contains("There is no project in ")
+                && stderr.contains("the REPL goes on with the version read before."),
+            "{}",
+            stderr
+        );
+    }
+
     /// Verifies that a program runs in the directory the REPL was started in, even where the
     /// project is loaded from another directory, so that a relative file path is read from there.
     #[test]
