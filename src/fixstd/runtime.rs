@@ -258,6 +258,8 @@ pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
 /// the first thread to call it, and returns in every thread once `init` has returned in that one:
 ///
 /// ```text
+/// if flag, read with acquire ordering, is INIT_FLAG_INITIALIZED:
+///     return
 /// if compare-and-swap(flag: INIT_FLAG_UNINITIALIZED -> INIT_FLAG_INITIALIZING) succeeds:
 ///     init()
 ///     store INIT_FLAG_INITIALIZED into flag, with release ordering
@@ -270,6 +272,11 @@ pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
 /// one thread alone runs `init`. A thread finding the flag set reads it with acquire ordering, as
 /// the accessor does, so it sees what `init` stored before the release store set it. The
 /// compare-and-swap is relaxed: the thread that wins it reads nothing another thread wrote.
+///
+/// The read in front of the compare-and-swap serves a thread that first reads the value after
+/// another thread has computed it. Where each thread has a flag of its own
+/// (`Configuration::has_thread_local_init_flags`), every such thread arrives here once for each
+/// global, and a compare-and-swap would take the cache line away from the other threads.
 ///
 /// A thread that arrives while another runs `init` spins, calling `sched_yield` on each turn of the
 /// loop. Two threads meet here only when both read a global value for the first time at once.
@@ -285,7 +292,7 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
     let Some(func) = declare_or_lookup_runtime_function(gc, mode, RUNTIME_RUN_ONCE, fn_ty) else {
         return;
     };
-    // A global's accessor calls this only until the global is initialized.
+    // A global's accessor calls this only until the flag it tests is set.
     gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
     gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
     let flag_ptr = func.get_nth_param(0).unwrap().into_pointer_value();
@@ -295,12 +302,41 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
 
     let _builder_guard = gc.push_builder();
     let entry_bb = gc.context.append_basic_block(func, "entry");
+    let exchange_bb = gc.context.append_basic_block(func, "exchange");
     let init_bb = gc.context.append_basic_block(func, "initialize");
     let wait_bb = gc.context.append_basic_block(func, "wait");
     let yield_bb = gc.context.append_basic_block(func, "yield");
     let done_bb = gc.context.append_basic_block(func, "done");
 
+    // Branch to `done_bb` where the flag says the value is there, and to `not_yet_bb` elsewhere.
+    let branch_on_initialized = |gc: &Generator<'c, 'm>, not_yet_bb| {
+        let flag = gc
+            .build_load_ordered(
+                MemoryRegion::Data,
+                flag_ty,
+                flag_ptr,
+                Some(AtomicOrdering::Acquire),
+                "flag",
+            )
+            .into_int_value();
+        let initialized = gc
+            .builder()
+            .build_int_compare(
+                IntPredicate::EQ,
+                flag,
+                flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
+                "initialized",
+            )
+            .unwrap();
+        gc.builder()
+            .build_conditional_branch(initialized, done_bb, not_yet_bb)
+            .unwrap();
+    };
+
     gc.builder().position_at_end(entry_bb);
+    branch_on_initialized(gc, exchange_bb);
+
+    gc.builder().position_at_end(exchange_bb);
     let exchange = gc
         .builder()
         .build_cmpxchg(
@@ -334,27 +370,7 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
     gc.builder().build_return(None).unwrap();
 
     gc.builder().position_at_end(wait_bb);
-    let flag = gc
-        .build_load_ordered(
-            MemoryRegion::Data,
-            flag_ty,
-            flag_ptr,
-            Some(AtomicOrdering::Acquire),
-            "flag",
-        )
-        .into_int_value();
-    let initialized = gc
-        .builder()
-        .build_int_compare(
-            IntPredicate::EQ,
-            flag,
-            flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
-            "initialized",
-        )
-        .unwrap();
-    gc.builder()
-        .build_conditional_branch(initialized, done_bb, yield_bb)
-        .unwrap();
+    branch_on_initialized(gc, yield_bb);
 
     gc.builder().position_at_end(yield_bb);
     gc.call_runtime(RUNTIME_SCHED_YIELD, &[]);

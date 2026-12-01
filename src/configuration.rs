@@ -942,6 +942,18 @@ impl Configuration {
         false
     }
 
+    /// Whether each thread of the built program keeps, for each global value, a flag of its own
+    /// saying that it has found the value initialized.
+    ///
+    /// The flag is thread-local storage, which an executable on Linux reaches by an offset from the
+    /// thread pointer. A dynamic library, and a program on macOS, reach theirs through a call, which
+    /// every read of a global value outside a loop would pay for.
+    pub fn has_thread_local_init_flags(&self) -> bool {
+        self.threaded
+            && self.output_file_type == OutputFileType::Executable
+            && env::consts::OS == "linux"
+    }
+
     /// Whether a pass that runs from `level` upward runs in this build.
     ///
     /// # Arguments

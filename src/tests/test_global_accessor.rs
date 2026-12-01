@@ -76,11 +76,17 @@ const COUNTER_ACCESSOR: &str = "@\"Get#Main::counter#";
 /// The build works at `-O max` whatever level the suite runs at, which is where a program is
 /// divided into compilation units optimized one by one.
 fn build_emitting_llvm_ir(source: &str) -> TempDir {
+    build_emitting_llvm_ir_with(source, &[])
+}
+
+/// Build `source` as `build_emitting_llvm_ir` does, with `build_args` on the build command.
+fn build_emitting_llvm_ir_with(source: &str, build_args: &[&str]) -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let dir = temp_dir.path();
     let build = fix_build_source_command(dir, source, "max")
         .env(MAX_OPT_LEVEL_VAR, "max")
         .arg("--emit-llvm")
+        .args(build_args)
         .output()
         .expect("Failed to execute fix build");
     assert!(
@@ -314,6 +320,90 @@ pub fn test_a_global_read_from_another_unit_costs_no_call() {
     );
 
     assert_reading_costs_no_call(dir, COUNTER_ACCESSOR, "counter");
+}
+
+/// The flag a thread keeps for `table`, as the emitted LLVM IR quotes its name.
+const TABLE_THREAD_FLAG: &str = "@\"ThreadInitFlag#Main::table#";
+
+/// The accessors of `table` in the IR the build in `dir` generated, one per unit reading it.
+fn table_accessors(dir: &Path) -> Vec<String> {
+    let ir = emitted_llvm_ir(dir, EmittedIr::BeforeOptimization);
+    let accessors = llvm_function_bodies(&ir, TABLE_ACCESSOR);
+    assert!(
+        !accessors.is_empty(),
+        "the build should emit an accessor of `table`"
+    );
+    accessors
+}
+
+/// Reading a global in a loop costs a multi-threaded program no synchronization.
+///
+/// LLVM moves no acquire load out of a loop, so a reader testing the flag the threads share keeps
+/// the test, and everything it stands in the way of, on every turn. The flag each thread keeps is
+/// an ordinary variable, which a reader lifts out. Only Linux executables have one
+/// (`Configuration::has_thread_local_init_flags`).
+#[test]
+#[cfg(target_os = "linux")]
+pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchronization() {
+    let temp_dir = build_emitting_llvm_ir_with(TWO_GLOBALS_SOURCE, &["--threaded"]);
+    let dir = temp_dir.path();
+
+    for accessor in table_accessors(dir) {
+        assert!(
+            accessor.contains(TABLE_THREAD_FLAG),
+            "the accessor should test the flag of the running thread, and its body is:\n{}",
+            accessor
+        );
+        assert!(
+            !accessor.contains("load atomic"),
+            "the accessor should read nothing atomically, and its body is:\n{}",
+            accessor
+        );
+    }
+
+    // Nothing in the optimized program reads the flag the threads share, apart from the runtime
+    // function the first read in each thread calls, which takes it as an argument.
+    let optimized_ir = emitted_llvm_ir(dir, EmittedIr::AfterOptimization);
+    let shared_flag_reads: Vec<_> = optimized_ir
+        .lines()
+        .filter(|line| line.contains("load") && line.contains(TABLE_FLAG))
+        .collect();
+    assert!(
+        shared_flag_reads.is_empty(),
+        "no reader should read the shared flag of `table`:\n{}",
+        shared_flag_reads.join("\n")
+    );
+}
+
+/// A multi-threaded dynamic library tests the flag the threads share, and keeps no thread-local one,
+/// which it would reach through a call.
+#[test]
+pub fn test_a_threaded_dynamic_library_keeps_no_thread_local_flag() {
+    // A dynamic library holds what its exported functions reach.
+    let source = format!(
+        "{}{}",
+        TWO_GLOBALS_SOURCE,
+        r#"
+    entry : I64 -> I64;
+    entry = |i| table.@(i.bit_and(255));
+    FFI_EXPORT[entry, c_entry];
+"#
+    );
+    let temp_dir = build_emitting_llvm_ir_with(&source, &["--threaded", "--output-type", "dylib"]);
+    for accessor in table_accessors(temp_dir.path()) {
+        assert!(
+            accessor
+                .lines()
+                .any(|line| line.contains("load atomic") && line.contains(TABLE_FLAG)),
+            "the accessor should read the shared flag with acquire ordering, and its body is:\n{}",
+            accessor
+        );
+        assert!(
+            !accessor.contains(TABLE_THREAD_FLAG),
+            "the accessor should use no thread-local flag, and its body is:\n{}",
+            accessor
+        );
+    }
 }
 
 /// Assert that the RC IR dump opens no global of its own under `name`.
