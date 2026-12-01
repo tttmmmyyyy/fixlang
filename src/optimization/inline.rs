@@ -15,11 +15,12 @@
 
 use crate::{
     ast::{
-        expr::ExprNode,
+        expr::{Expr, ExprNode},
         name::FullName,
         program::{Program, Symbol},
         traverse::{EndVisitResult, ExprVisitor, VisitState},
         type_env::TypeEnv,
+        types::TypeNode,
     },
     fixstd::stdlib::is_std_fix,
     misc::{map_on_compiler_threads, Map, Set},
@@ -90,7 +91,7 @@ const MAX_ROUNDS: usize = 10;
 /// program stops changing or `MAX_ROUNDS` rounds have passed. A global that nothing names, and that
 /// is neither the entry point nor exported, is dropped along the way.
 ///
-/// A global whose body is an operation a copy of which costs no more than the operation itself
+/// A global whose body costs no more to hold in several places than in one
 /// (`is_free_to_duplicate`), a lambda wrapping a builtin operation, and a global that is one name
 /// standing for another go wherever the name occurs, the operands of builtin operations included;
 /// a lambda small enough (`INLINE_COST_THRESHOLD`) goes into the calls of it. A body that calls
@@ -358,25 +359,7 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
     let (params, body) = expr.destructure_lam_sequence();
     cost.is_builtin_lam = !params.is_empty() && body.is_builtin();
 
-    if expr.is_builtin() {
-        let op = &expr.get_builtin().op;
-        let is_free_to_duplicate = op.is_free_to_duplicate();
-        // An operation whose result holds a boxed part allocates that part, so a copy of it
-        // allocates once more, unless every boxed part is a constant in the program's data,
-        // which the operation declares non-local. So an operation declared free to duplicate
-        // answers with a type unboxed throughout, or declares its whole result non-local.
-        assert!(
-            !is_free_to_duplicate
-                || sym.ty.is_fully_unboxed(type_env)
-                || op.result_locality(&sym.ty, &[], type_env)
-                    == ExtShape::always(&sym.ty, type_env),
-            "the builtin operation `{}` declares a copy of itself free while it answers \
-             with `{}`, which holds a boxed part it may allocate",
-            op.name(),
-            sym.ty.to_string()
-        );
-        cost.is_free_to_duplicate = is_free_to_duplicate;
-    }
+    cost.is_free_to_duplicate = is_free_to_duplicate(expr, &sym.ty, type_env);
 
     cost.is_std_fix = is_std_fix(name);
 
@@ -392,6 +375,48 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
             use_count: cost_calculator.use_count,
         },
     )
+}
+
+/// Whether a copy of `expr`, which has type `ty`, costs no more than `expr` itself.
+///
+/// What qualifies is a builtin operation that declares it (`BuiltinOp::is_free_to_duplicate`), and
+/// a struct construction whose value holds no boxed part and whose fields are all, in turn, such
+/// operations or such constructions. The empty construction is one of them. Evaluating either has
+/// no effect, so a copy of it may stand where the name of the global holding it stood.
+fn is_free_to_duplicate(expr: &ExprNode, ty: &Arc<TypeNode>, type_env: &TypeEnv) -> bool {
+    if expr.is_builtin() {
+        let op = &expr.get_builtin().op;
+        let is_free_to_duplicate = op.is_free_to_duplicate();
+        // An operation whose result holds a boxed part allocates that part, so a copy of it
+        // allocates once more, unless every boxed part is a constant in the program's data,
+        // which the operation declares non-local. So an operation declared free to duplicate
+        // answers with a type unboxed throughout, or declares its whole result non-local.
+        assert!(
+            !is_free_to_duplicate
+                || ty.is_fully_unboxed(type_env)
+                || op.result_locality(ty, &[], type_env) == ExtShape::always(ty, type_env),
+            "the builtin operation `{}` declares a copy of itself free while it answers \
+             with `{}`, which holds a boxed part it may allocate",
+            op.name(),
+            ty.to_string()
+        );
+        return is_free_to_duplicate;
+    }
+    matches!(&*expr.expr, Expr::MakeStruct(..))
+        && ty.is_fully_unboxed(type_env)
+        && is_built_from_free_operations(expr)
+}
+
+/// Whether `expr` is a builtin operation free to duplicate, or a struct construction whose fields
+/// all are, in turn, one of the two.
+fn is_built_from_free_operations(expr: &ExprNode) -> bool {
+    match &*expr.expr {
+        Expr::Builtin(builtin) => builtin.op.is_free_to_duplicate(),
+        Expr::MakeStruct(_, fields) => fields
+            .iter()
+            .all(|(_, _, value)| is_built_from_free_operations(value)),
+        _ => false,
+    }
 }
 
 /// What one symbol costs to inline, and the shapes of its expression that decide where it may
@@ -440,9 +465,9 @@ impl InlineCost {
     /// Whether the symbol's expression may be substituted wherever the symbol is named, and not
     /// only where it is called.
     ///
-    /// What qualifies is what costs nothing to hold in several places: an operation a copy of
-    /// which costs no more than itself, a lambda whose body is one builtin operation, and a name
-    /// that stands for another name.
+    /// What qualifies is what costs nothing to hold in several places: an expression a copy of
+    /// which costs no more than itself (`is_free_to_duplicate`), a lambda whose body is one builtin
+    /// operation, and a name that stands for another name.
     fn may_be_inlined_at_non_call_site(&self) -> bool {
         if self.is_std_fix {
             return false;

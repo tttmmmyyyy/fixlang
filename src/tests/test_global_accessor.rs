@@ -6,6 +6,7 @@ use crate::tests::test_util::{
     EmittedIr,
 };
 use std::path::Path;
+use std::process::Command;
 use tempfile::TempDir;
 
 /// A program with two globals the compiler decides differently about.
@@ -710,4 +711,128 @@ fn test_an_iostate_is_made_where_it_is_used() {
     );
 
     assert_no_global_is_kept_for(&dump, IOSTATE_GLOBAL);
+}
+
+/// A program reading, in a loop, globals whose values hold no boxed part and are built from
+/// literals alone, next to globals that fall short of that in one way each.
+///
+/// The `built` globals are an empty structure, a structure of literals, a structure nested in
+/// another, and a structure naming another global. Of the `kept` ones, `kept_boxed` is boxed
+/// and `kept_computed` computes a field.
+const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
+    module Main;
+
+    type Empty = unbox struct {};
+    type Pair = unbox struct { x : I64, y : F64 };
+    type Nested = unbox struct { pair : Pair, z : U8, empty : Empty };
+    type Boxed = box struct { x : I64 };
+
+    trait a : Valued {
+        value : a -> I64;
+    }
+
+    impl Empty : Valued {
+        value = |_| 1;
+    }
+
+    built_empty : Empty;
+    built_empty = Empty {};
+
+    built_pair : Pair;
+    built_pair = Pair { x : 2, y : 3.0 };
+
+    built_nested : Nested;
+    built_nested = Nested { pair : Pair { x : 4, y : 5.0 }, z : 6_U8, empty : Empty {} };
+
+    built_naming : Nested;
+    built_naming = Nested { pair : built_pair, z : 7_U8, empty : built_empty };
+
+    kept_boxed : Boxed;
+    kept_boxed = Boxed { x : 8 };
+
+    kept_computed : Pair;
+    kept_computed = Pair { x : Iterator::range(0, 5).fold(0, |i, acc| acc + i), y : 0.0 };
+
+    main : IO ();
+    main = (
+        let total = Iterator::range(0, 1000).fold(0, |_, acc|
+            acc + built_empty.value + built_pair.@x + built_nested.@pair.@x
+            + built_naming.@z.to_I64 + built_naming.@pair.@y.to_I64
+            + kept_boxed.@x + kept_computed.@x
+        );
+        println(total.to_string)
+    );
+"#;
+
+/// A global holding a structure built from literals is built where it is used, as long as its value
+/// holds no boxed part. One that allocates or computes is kept, since a copy at each name would do
+/// that work at each name.
+#[test]
+fn test_a_structure_of_literals_is_built_where_it_is_used() {
+    let dump = build_run_and_read_rc_ir(
+        STRUCTURES_OF_LITERALS_SOURCE,
+        "max",
+        "35000",
+        "structures of literals read in a loop through globals",
+    );
+
+    for global in [
+        "Main::built_empty",
+        "Main::built_pair",
+        "Main::built_nested",
+        "Main::built_naming",
+    ] {
+        assert_no_global_is_kept_for(&dump, global);
+    }
+    for global in ["Main::kept_boxed", "Main::kept_computed"] {
+        assert!(
+            dump.lines()
+                .any(|line| line.starts_with("global ") && line.contains(global)),
+            "a global should be kept for `{}`, and the dump is:\n{}",
+            global,
+            dump
+        );
+    }
+}
+
+/// A program evaluating a global whose value has no bytes and whose initializer stops the program.
+const EFFECTFUL_EMPTY_GLOBAL_SOURCE: &str = r#"
+    module Main;
+
+    type Empty = unbox struct {};
+
+    stopping : Empty;
+    stopping = undefined("stopped by the initializer");
+
+    main : IO ();
+    main = eval stopping; println("not reached");
+"#;
+
+/// The initializer of a global whose value has no bytes runs when the global is evaluated.
+#[test]
+fn test_the_initializer_of_a_global_with_no_bytes_runs() {
+    let temp_dir = TempDir::new().expect("Failed to create temp directory");
+    let output = fix_build_source_command(temp_dir.path(), EFFECTFUL_EMPTY_GLOBAL_SOURCE, "max")
+        .env(MAX_OPT_LEVEL_VAR, "max")
+        .args(["-o", "prog"])
+        .output()
+        .expect("Failed to execute fix build");
+    assert!(
+        output.status.success(),
+        "the build should succeed.\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = Command::new(temp_dir.path().join("prog"))
+        .output()
+        .expect("Failed to run the compiled program");
+    assert!(
+        !run.status.success(),
+        "evaluating the global should stop the program"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("stopped by the initializer"),
+        "the program should report what stopped it, and its stderr is:\n{}",
+        stderr
+    );
 }
