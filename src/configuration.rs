@@ -1239,10 +1239,11 @@ impl Configuration {
         // of the program that is generated, which a backtrace of the built program shows.
         object_generation.push_text(&emit_symbols.to_string());
         object_generation.push_text(&max_split_scalars.to_string());
-        // The kind of the output file reaches the code in two ways: a dynamic library is generated
-        // with position-independent relocations (`get_target_machine`), and an executable is the
-        // only kind that carries the entry point (`elaborate_via_config`). An object built for one
-        // kind therefore fails to link into the other.
+        // The kind of the output file reaches the code in three ways: a dynamic library is generated
+        // with position-independent relocations (`get_target_machine`), an executable is the only
+        // kind that carries the entry point (`elaborate_via_config`), and an executable is the only
+        // kind whose global accessors use thread-local storage (`has_thread_local_init_flags`). An
+        // object built for one kind therefore fails to link into the other.
         object_generation.push_text(output_file_type.to_str());
         // A dynamic library's runtime is compiled position-independent.
         runtime_object.push_text(output_file_type.to_str());

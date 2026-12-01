@@ -247,8 +247,8 @@ fn build_sprintf_function<'c, 'm>(gc: &Generator<'c, 'm>, mode: BuildMode) {
     declare_external_runtime_function(gc, mode, RUNTIME_SPRINTF, fn_ty);
 }
 
-/// The integer type of a global value's initialization flag, which holds one of the
-/// `INIT_FLAG_*` values.
+/// The integer type of a global value's initialization flags, which hold one of the `INIT_FLAG_*`
+/// values.
 pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
     int_type_of_bits(context, INIT_FLAG_BITS)
 }

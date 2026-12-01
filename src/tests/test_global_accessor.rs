@@ -74,13 +74,8 @@ const COUNTER_ACCESSOR: &str = "@\"Get#Main::counter#";
 /// Build `source` with `--emit-llvm` in a directory of its own, and return that directory.
 ///
 /// The build works at `-O max` whatever level the suite runs at, which is where a program is
-/// divided into compilation units optimized one by one.
-fn build_emitting_llvm_ir(source: &str) -> TempDir {
-    build_emitting_llvm_ir_with(source, &[])
-}
-
-/// Build `source` as `build_emitting_llvm_ir` does, with `build_args` on the build command.
-fn build_emitting_llvm_ir_with(source: &str, build_args: &[&str]) -> TempDir {
+/// divided into compilation units optimized one by one. `build_args` go on the build command.
+fn build_emitting_llvm_ir(source: &str, build_args: &[&str]) -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let dir = temp_dir.path();
     let build = fix_build_source_command(dir, source, "max")
@@ -190,7 +185,7 @@ fn assert_reading_costs_no_call(dir: &Path, accessor: &str, global: &str) {
 /// it straight back in.
 #[test]
 pub fn test_the_initializer_of_a_shared_global_sits_outside_the_accessor() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), TABLE_INITIALIZER);
 
     // The readers the decision rests on.
@@ -218,7 +213,7 @@ pub fn test_the_initializer_of_a_shared_global_sits_outside_the_accessor() {
 /// code that reads the global, where it takes bounds checks out of loops.
 #[test]
 pub fn test_the_initializer_of_a_global_read_once_stays_where_its_reader_sees_it() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), READ_ONCE_INITIALIZER);
 
     // The reader the decision rests on.
@@ -242,7 +237,7 @@ pub fn test_the_initializer_of_a_global_read_once_stays_where_its_reader_sees_it
 /// storage again on every turn.
 #[test]
 pub fn test_a_reader_of_a_global_sees_every_write_to_it() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), TABLE_INITIALIZER);
     let accessor = sole_body(&ir, TABLE_ACCESSOR);
 
@@ -280,7 +275,7 @@ pub fn test_a_reader_of_a_global_sees_every_write_to_it() {
 /// reaching `table` some other way would keep this test green.
 #[test]
 pub fn test_reading_a_global_in_a_loop_costs_no_call() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let dir = temp_dir.path();
 
     // The generated IR holds the calls the optimized IR is then checked for: a program reaching
@@ -304,7 +299,7 @@ pub fn test_reading_a_global_in_a_loop_costs_no_call() {
 /// does.
 #[test]
 pub fn test_a_global_read_from_another_unit_costs_no_call() {
-    let temp_dir = build_emitting_llvm_ir(EXPORTED_GLOBAL_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(EXPORTED_GLOBAL_SOURCE, &[]);
     let dir = temp_dir.path();
 
     // The readers the property is about: a unit reading `counter` without a reader in another unit
@@ -345,7 +340,7 @@ fn table_accessors(dir: &Path) -> Vec<String> {
 #[test]
 #[cfg(target_os = "linux")]
 pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchronization() {
-    let temp_dir = build_emitting_llvm_ir_with(TWO_GLOBALS_SOURCE, &["--threaded"]);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &["--threaded"]);
     let dir = temp_dir.path();
 
     for accessor in table_accessors(dir) {
@@ -383,7 +378,7 @@ pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchroniz
 #[test]
 #[cfg(target_os = "linux")]
 pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
-    let temp_dir = build_emitting_llvm_ir_with(TWO_GLOBALS_SOURCE, &["--threaded"]);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &["--threaded"]);
     for accessor in table_accessors(temp_dir.path()) {
         let after_call = accessor
             .split_once("@fixruntime_run_once(")
@@ -420,7 +415,7 @@ pub fn test_a_threaded_dynamic_library_keeps_no_thread_local_flag() {
     FFI_EXPORT[entry, c_entry];
 "#
     );
-    let temp_dir = build_emitting_llvm_ir_with(&source, &["--threaded", "--output-type", "dylib"]);
+    let temp_dir = build_emitting_llvm_ir(&source, &["--threaded", "--output-type", "dylib"]);
     for accessor in table_accessors(temp_dir.path()) {
         assert!(
             accessor

@@ -30,7 +30,9 @@ use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::module::{Linkage, Module};
 use inkwell::types::{BasicType, BasicTypeEnum};
-use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
+use inkwell::values::{
+    BasicValue, BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue,
+};
 use inkwell::{AddressSpace, AtomicOrdering, IntPredicate, ThreadLocalMode};
 use std::sync::Arc;
 
@@ -80,13 +82,14 @@ impl<'c, 'm> Generator<'c, 'm> {
         }
     }
 
-    /// How many times a global is read for each time it is initialized, as the branch to the
-    /// initialization is weighted.
+    /// How many times a read of a global finds the flag it tests set, for each time it finds the
+    /// flag unset, as the branch to the initialization is weighted.
     ///
-    /// A global is initialized once and read as many times as the program reads it, so the true
-    /// ratio is the program's to give. This one is large enough to place the initialization on the
-    /// cold side of every decision that reads the weight.
-    const ACCESSES_PER_INITIALIZATION: u64 = 1 << 20;
+    /// The flag is set on the first read, or on the first read of each thread, and read as many
+    /// times as the program reads the global, so the true ratio is the program's to give. This one
+    /// is large enough to place the initialization on the cold side of every decision that reads
+    /// the weight.
+    const READS_PER_UNSET_FLAG: u64 = 1 << 20;
 
     /// Call `init_value_fn` and store what it returns into `global_var_ptr`.
     fn store_init_value(
@@ -705,7 +708,9 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// A unit generates the initializer where it computes the value, the storage and the flag where
     /// it keeps it, and the accessor where it reads it — which is where it keeps the value, and
     /// where it reads the value another unit keeps and publishes. Whatever it does not generate it
-    /// declares.
+    /// declares. Where threads have flags of their own
+    /// (`Configuration::has_thread_local_init_flags`), the unit defines the thread-local flag its
+    /// accessor tests beside that accessor.
     fn implement_rc_global(
         &mut self,
         global_init: &RcGlobalInit,
@@ -798,27 +803,31 @@ impl<'c, 'm> Generator<'c, 'm> {
         });
 
         // The storage for the initialized value, and the call-once flag.
-        let global_var_ptr = self.add_global_variable(
-            &format!("GlobalVar#{}", object_file_symbol_name(&global_init.symbol)),
-            obj_embed_ty,
-            obj_embed_ty.const_zero(),
-            owned_linkage,
-        );
+        let global_var_ptr = self
+            .add_global_variable(
+                &format!("GlobalVar#{}", object_file_symbol_name(&global_init.symbol)),
+                obj_embed_ty,
+                obj_embed_ty.const_zero(),
+                owned_linkage,
+            )
+            .as_pointer_value();
 
         let flag_ty = init_flag_type(self.context);
-        let init_flag_ptr = self.add_global_variable(
-            &format!("InitFlag#{}", object_file_symbol_name(&global_init.symbol)),
-            flag_ty.into(),
-            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
-            owned_linkage,
-        );
+        let init_flag_ptr = self
+            .add_global_variable(
+                &format!("InitFlag#{}", object_file_symbol_name(&global_init.symbol)),
+                flag_ty.into(),
+                flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
+                owned_linkage,
+            )
+            .as_pointer_value();
 
         let _builder_guard = self.push_builder();
         let entry_bb = self.context.append_basic_block(acc_fn, "entry");
         self.builder().position_at_end(entry_bb);
         let _di_scope_guard = self.push_debug_subprogram(acc_fn, global_init.init.source.clone());
 
-        // Compute and store the value on the first access alone.
+        // Compute and store the value on the first access of the program alone.
         //
         // The flag tested here decides what a reader can lift out of a loop. Where each thread has a
         // flag of its own, the flag is read and written with no ordering: the thread sets it after
@@ -863,15 +872,13 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap();
 
         // The flag is unset on the first access alone, or, where each thread has a flag of its own,
-        // on the first access of each thread. Saying so keeps the initialization away
-        // from the reads a program spends its time on.
+        // on the first access each thread makes from this unit. Saying so keeps the initialization
+        // away from the reads a program spends its time on.
         let i32_ty = self.context.i32_type();
         let weights = self.context.metadata_node(&[
             self.context.metadata_string("branch_weights").into(),
             i32_ty.const_int(1, false).into(),
-            i32_ty
-                .const_int(Self::ACCESSES_PER_INITIALIZATION, false)
-                .into(),
+            i32_ty.const_int(Self::READS_PER_UNSET_FLAG, false).into(),
         ]);
         branch
             .set_metadata(weights, self.context.get_kind_id("prof"))
@@ -948,13 +955,12 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// call.
     fn add_thread_local_init_flag(&self, symbol: &FullName) -> PointerValue<'c> {
         let flag_ty = init_flag_type(self.context);
-        let flag = self.module.add_global(
-            flag_ty,
-            None,
+        let flag = self.add_global_variable(
             &format!("ThreadInitFlag#{}", object_file_symbol_name(symbol)),
+            flag_ty.into(),
+            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
+            Some(Linkage::Internal),
         );
-        flag.set_initializer(&flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false));
-        flag.set_linkage(Linkage::Internal);
         flag.set_thread_local_mode(Some(ThreadLocalMode::LocalExecTLSModel));
         flag.as_pointer_value()
     }
@@ -971,7 +977,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         ty: BasicTypeEnum<'c>,
         initial_value: BasicValueEnum<'c>,
         owned_linkage: Option<Linkage>,
-    ) -> PointerValue<'c> {
+    ) -> GlobalValue<'c> {
         let variable = self.module.add_global(ty, None, name);
         match owned_linkage {
             Some(linkage) => {
@@ -980,7 +986,7 @@ impl<'c, 'm> Generator<'c, 'm> {
             }
             None => variable.set_linkage(Linkage::External),
         }
-        variable.as_basic_value_enum().into_pointer_value()
+        variable
     }
 }
 
