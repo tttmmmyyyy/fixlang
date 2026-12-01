@@ -400,20 +400,20 @@ pub fn test_an_argument_unchecked_at_the_error_is_located_as_the_expression_its_
     let source = r##"
 module Main;
 
-g : a -> Bool;
-g = |x| x < x;
+g : I64 -> Bool;
+g = |x| let h = 1; h(x);
 
 main : IO () = println(g(1).to_string);
 "##;
     test_source_fail(
         source,
         Configuration::develop_mode(),
-        "`x` of type `a` does not match the expected type `#1`.",
+        "`h` of type `Std::I64` does not match the expected type `#1 -> Std::Bool`.",
     );
     test_source_fail(
         source,
         Configuration::develop_mode(),
-        "`#1` is the type expected for `x`.\n\n5:13-5:14 in ",
+        "`#1` is the type expected for `x`.\n\n5:22-5:23 in ",
     );
 }
 
@@ -647,4 +647,414 @@ main : IO () = (
         Configuration::develop_mode(),
         "`#1` in (2) is `b` in the type of `Main::B::conv`.\n\n15:24-15:28 in ",
     );
+}
+
+/// A trait constraint that the type of a value required, and that is left undeduced until the next
+/// name is checked, is reported at the use of that value, with that value's type.
+#[test]
+pub fn test_a_constraint_failing_at_a_later_name_is_reported_at_the_value_that_required_it() {
+    let source = r##"
+module Main;
+
+main : IO () = (
+    let x = 1.0 % 2.0;
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` cannot be deduced.\n\
+         `Std::Rem::rem` of type `[a : Std::Rem] a -> a -> a` does not match the expected type `Std::F64 -> Std::F64 -> Std::F64`.\n\n\
+         5:17-5:18 in ",
+    );
+    test_source_fail_excludes(source, Configuration::develop_mode(), "Std::Monad::pure");
+}
+
+/// A constraint that an instance asks for, on the way to deducing a constraint a value required, is
+/// reported at the use of that value.
+#[test]
+pub fn test_a_constraint_an_instance_asks_for_is_reported_at_the_value_that_required_the_first() {
+    let source = r##"
+module Main;
+
+trait a : Foo {
+    foo : a -> I64;
+}
+
+impl [a : Foo] Array a : Foo {
+    foo = |xs| xs.get_size;
+}
+
+main : IO () = (
+    let n = foo([1.0]);
+    println(n.to_string)
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Main::Foo` cannot be deduced.\n\
+         `Main::Foo::foo` of type `[a : Main::Foo] a -> Std::I64` does not match the expected type `Std::Array Std::F64 -> Std::I64`.\n\n\
+         13:13-13:16 in ",
+    );
+}
+
+/// A constraint left from an earlier expression that fails for every value an overloaded name
+/// stands for is reported once, at the use of the value that required it.
+#[test]
+pub fn test_a_constraint_every_value_of_an_overloaded_name_fails_on_is_reported_at_its_value() {
+    let source = r##"
+module Main;
+
+namespace A {
+    g : I64 -> IO ();
+    g = |n| println(n.to_string);
+}
+
+namespace B {
+    g : I64 -> IO ();
+    g = |n| println((n + 1).to_string);
+}
+
+main : IO () = (
+    let x = 1.0 % 2.0;
+    g(1)
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` cannot be deduced.\n\
+         `Std::Rem::rem` of type `[a : Std::Rem] a -> a -> a` does not match the expected type `Std::F64 -> Std::F64 -> Std::F64`.\n\n\
+         15:17-15:18 in ",
+    );
+}
+
+/// A trait constraint left unsettled to the end of the body it is checked in is reported at the use
+/// of the value that required it.
+#[test]
+pub fn test_a_constraint_failing_at_the_end_of_the_body_is_reported_at_the_value_that_required_it()
+{
+    let source = r##"
+module Main;
+
+f : I64 = (
+    let x = 1.0 % 2.0;
+    0
+);
+
+main : IO () = println(f.to_string);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` is required in the type inference of this expression but cannot be deduced from assumptions.\n\n\
+         5:17-5:18 in ",
+    );
+}
+
+/// A trait constraint that the type of a value states, and that an associated type in the same type
+/// asks for as well, is reported at the use of that value.
+#[test]
+pub fn test_a_constraint_an_associated_type_also_asks_for_is_reported_at_the_value_that_states_it()
+{
+    let source = r##"
+module Main;
+
+main : IO () = (
+    let x = Iterator::get_first(1.0);
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Iterator` cannot be deduced.\n\
+         `Std::Iterator::get_first` of type `[iter : Std::Iterator] iter -> Std::Option (Std::Iterator::Item iter)` does not match the expected type `Std::F64 -> Std::Option (Std::Iterator::Item Std::F64)`.\n\n\
+         5:13-5:32 in ",
+    );
+}
+
+/// A trait constraint that the type of a value states, and that an associated type in that type asks
+/// for as well, is reported at the use of that value when it fails at a later name, whichever of the
+/// two asks for the constraint first.
+#[test]
+pub fn test_a_constraint_an_associated_type_asks_for_failing_at_a_later_name_is_reported_at_its_value(
+) {
+    let source = r##"
+module Main;
+
+h : [a : Iterator] a -> Option (Iterator::Item a) -> I64;
+h = |_, _| 0;
+
+main : IO () = (
+    let n = h(1.0, none());
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Iterator` cannot be deduced.\n`Main::h` of type ",
+    );
+    test_source_fail(source, Configuration::develop_mode(), "\n\n8:13-8:14 in ");
+    test_source_fail_excludes(source, Configuration::develop_mode(), "Std::Option::none");
+}
+
+/// A trait constraint that the type of a value states, and that an associated type in that type asks
+/// for as well, is reported at the use of that value when it is left unsettled to the end of the
+/// body.
+#[test]
+pub fn test_a_constraint_an_associated_type_asks_for_failing_at_the_end_of_the_body_is_reported_at_its_value(
+) {
+    let source = r##"
+module Main;
+
+f : I64 = (
+    let x = Iterator::get_first(1.0);
+    0
+);
+
+main : IO () = println(f.to_string);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Iterator` is required in the type inference of this expression but cannot be deduced from assumptions.\n\n\
+         5:13-5:32 in ",
+    );
+}
+
+/// A trait constraint whose deduction is circular, left from an earlier expression, is reported at
+/// the use of the value that required it.
+#[test]
+pub fn test_a_circular_constraint_failing_at_a_later_name_is_reported_at_the_value_that_required_it(
+) {
+    let source = r##"
+module Main;
+
+trait a : Marker {}
+
+type Foo a = unbox struct { x : a };
+
+impl [Foo a : Marker] Foo a : Marker {}
+
+need_marker : [a : Marker] a -> I64;
+need_marker = |_| 0;
+
+main : IO ();
+main = println(need_marker(Foo { x : 42 }).to_string);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Main::Foo Std::I64 : Main::Marker` cannot be deduced. The inference is circular.\n\
+         `Main::need_marker` of type ",
+    );
+    test_source_fail(source, Configuration::develop_mode(), "\n\n14:16-14:27 in ");
+}
+
+/// A trait constraint whose deduction never ends, left from an earlier expression, is
+/// reported at the use of the value that required it.
+#[test]
+pub fn test_an_endless_constraint_failing_at_a_later_name_is_reported_at_the_value_that_required_it(
+) {
+    let source = r##"
+module Main;
+
+trait a : Grow {}
+
+type W a = unbox struct { x : a };
+
+impl [W (W a) : Grow] W a : Grow {}
+
+need_grow : [a : Grow] a -> I64;
+need_grow = |_| 0;
+
+main : IO () = (
+    let h = |w| need_grow(w);
+    let n = h(W { x : 1 });
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Main::W Std::I64 : Main::Grow` cannot be deduced. The inference is too long: ",
+    );
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "`Main::need_grow` of type `[a : Main::Grow] a -> Std::I64` does not match the expected type `Main::W Std::I64 -> Std::I64`.\n\n\
+         14:17-14:26 in ",
+    );
+}
+
+/// A trait constraint that the type of a name's value requires, and that fails at that name, is
+/// reported with the type the name's context expected before the name was checked.
+#[test]
+pub fn test_a_constraint_failing_at_the_name_that_required_it_quotes_the_type_its_context_expects()
+{
+    let source = r##"
+module Main;
+
+main : IO () = (
+    let r = 1.0.rem;
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` cannot be deduced.\n\
+         `Std::Rem::rem` of type `[a : Std::Rem] a -> a -> a` does not match the expected type `Std::F64 -> #1`.\n\n\
+         5:17-5:20 in ",
+    );
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "`#1` is the type expected for `r`.\n\n5:9-5:10 in ",
+    );
+}
+
+/// A trait constraint that an instance asks for, on the way to a constraint that both the type of a
+/// value and an associated type in it require, is reported at the use of that value, whichever of
+/// the two asks for the constraint first.
+#[test]
+pub fn test_a_constraint_an_instance_asks_for_after_an_associated_type_is_reported_at_the_value() {
+    let source = r##"
+module Main;
+
+trait c : Container {
+    type Content c;
+    size_of : c -> I64;
+}
+
+type Bag a = box struct { items : Array a };
+
+impl [a : ToString] Bag a : Container {
+    type Content (Bag a) = a;
+    size_of = |b| b.@items.get_size;
+}
+
+type P = struct { v : I64 };
+
+impl P : Eq {
+    eq = |x, y| x.@v == y.@v;
+}
+
+get : [c : Container] c -> Content c;
+get = |_| undefined("");
+
+same : [d : Eq] d -> d -> Bool;
+same = |x, y| x == y;
+
+main : IO () = (
+    let f = |b| (
+        let x = get(b);
+        let y = same(x, x);
+        let z = 0;
+        let _ = z;
+        0
+    );
+    let bag = Bag { items : [] };
+    let n = f(bag);
+    let w : Bag P = bag;
+    pure()
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Main::P : Std::ToString` cannot be deduced.\n\
+         `Main::get` of type `[c : Main::Container] c -> Main::Container::Content c` does not match ",
+    );
+    test_source_fail(source, Configuration::develop_mode(), "\n\n30:17-30:20 in ");
+}
+
+/// Of the trait constraints left unsettled to the end of a body, one that the type of a value
+/// required is reported, at the use of that value.
+#[test]
+pub fn test_of_the_constraints_failing_at_the_end_of_the_body_one_a_value_required_is_reported() {
+    let source = r##"
+module Main;
+
+f : [a : Iterator] a -> Bool;
+f = |it| (
+    let x = it.get_first.as_some;
+    let b = x == x;
+    let y : Option (Iterator::Item (Iterator::Item a)) = none();
+    b
+);
+
+main : IO () = pure();
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::Iterator::Item a : Std::Eq` is required in the type inference of this expression but cannot be deduced from assumptions.\n\n\
+         7:15-7:17 in ",
+    );
+}
+
+/// A trait constraint that an earlier expression required and that already fails before the next
+/// name is checked is reported at the use of the value that required it, when the next name is
+/// overloaded and one of its values fails to match for a reason of its own.
+#[test]
+pub fn test_a_constraint_failing_before_an_overloaded_name_is_checked_is_reported_at_the_value_that_required_it(
+) {
+    let source = r##"
+module Main;
+
+namespace A {
+    g : I64 -> IO ();
+    g = |n| println(n.to_string);
+}
+
+namespace B {
+    g : I64 -> I64;
+    g = |n| n;
+}
+
+main : IO () = (
+    let x = 1.0 % 2.0;
+    g(1)
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` cannot be deduced.\n\
+         `Std::Rem::rem` of type `[a : Std::Rem] a -> a -> a` does not match the expected type ",
+    );
+    test_source_fail(source, Configuration::develop_mode(), "\n\n15:17-15:18 in ");
+    test_source_fail_excludes(source, Configuration::develop_mode(), "No value named `g`");
+}
+
+/// A trait constraint that an earlier expression required and that already fails before the next
+/// name is checked is reported at the use of the value that required it, when the next name has one
+/// value and that value fails to match for a reason of its own.
+#[test]
+pub fn test_a_constraint_failing_before_a_name_of_one_value_is_checked_is_reported_at_the_value_that_required_it(
+) {
+    let source = r##"
+module Main;
+
+g : I64 -> I64;
+g = |n| n;
+
+main : IO () = (
+    let x = 1.0 % 2.0;
+    g(1)
+);
+"##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        ": `Std::F64 : Std::Rem` cannot be deduced.\n\
+         `Std::Rem::rem` of type `[a : Std::Rem] a -> a -> a` does not match the expected type `Std::F64 -> Std::F64 -> Std::F64`.\n\n\
+         8:17-8:18 in ",
+    );
+    test_source_fail_excludes(source, Configuration::develop_mode(), "Main::g");
 }

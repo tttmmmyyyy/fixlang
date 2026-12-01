@@ -743,7 +743,7 @@ fn scan_namespace_for_auto_user(program: &Program, namespace_path: &[Name]) -> (
     let mut has_auto = false;
     let mut has_user = false;
     for (full, gv) in &program.global_values {
-        if full.namespace.names == namespace_path {
+        if full.namespace.is(namespace_path) {
             if gv.compiler_defined_method {
                 has_auto = true;
             } else {
@@ -819,7 +819,7 @@ fn collect_inline_qualified_edits(
     // under `namespace Point { ... }`, breaking calls like
     // `MinCostFlowGraph::create(...)` after the type is renamed.
     let predicate = |name: &FullName| -> bool {
-        if name.namespace.names != auto_ns {
+        if !name.namespace.is(auto_ns) {
             return false;
         }
         is_compiler_defined_method(program, name)

@@ -36,14 +36,14 @@ pub struct NameSpace {
 impl Hash for NameSpace {
     /// Hashes the names of the path; `is_absolute` takes no part, as it takes none in equality.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.names.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl PartialEq for NameSpace {
     /// Whether the two paths hold the same names; `is_absolute` takes no part.
     fn eq(&self, other: &Self) -> bool {
-        self.names == other.names
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -52,18 +52,37 @@ impl Eq for NameSpace {}
 impl PartialOrd for NameSpace {
     /// Orders by the rendered path, such as `Std::Iterator`.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.to_string().cmp(&other.to_string()))
+        Some(self.cmp(other))
     }
 }
 
 impl Ord for NameSpace {
-    /// Orders by the rendered path, such as `Std::Iterator`.
+    /// Orders by the rendered path (`to_string`), such as `Std::Iterator`.
     fn cmp(&self, other: &Self) -> Ordering {
         self.to_string().cmp(&other.to_string())
     }
 }
 
 impl NameSpace {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields. `Ord` orders by `to_string`, so the order agrees with equality
+    /// only while `to_string` tells apart every two values this tells apart.
+    ///
+    /// The pattern names every field, so that a field added to `NameSpace` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `NameSpace` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `NameSpace` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> &Vec<String> {
+        let NameSpace {
+            names,
+            is_absolute: _,
+        } = self;
+        names
+    }
+
     /// The empty path, which a name written with no qualification carries.
     pub fn local() -> Self {
         Self {
@@ -90,10 +109,14 @@ impl NameSpace {
         Self::new(names.iter().map(|s| s.to_string()).collect())
     }
 
-    /// Whether the path holds exactly `names`, the outermost first. `is_absolute` is ignored, as in
-    /// equality. Same as comparing with `NameSpace::from_strs(names)`, without building it.
-    pub fn is(&self, names: &[&str]) -> bool {
-        self.names == names
+    /// Whether the path holds exactly `names`, the outermost first, given as `&str`s or `Name`s.
+    /// `is_absolute` is ignored, as in equality. Same as comparing with a path built from `names`,
+    /// without building it.
+    pub fn is<N>(&self, names: &[N]) -> bool
+    where
+        String: PartialEq<N>,
+    {
+        self.eq_key().as_slice() == names
     }
 
     /// Whether the path holds no name, as the path of a name written with no qualification does.
@@ -253,20 +276,12 @@ impl NameSpace {
 
 /// An entity's name together with the path it is written under: `Std::Iterator::empty` is the name
 /// `empty` under the namespace `Std::Iterator`.
-#[derive(Eq, PartialEq, Clone, Serialize, Deserialize)]
+#[derive(Eq, PartialEq, Hash, Clone, Serialize, Deserialize)]
 pub struct FullName {
     /// The path the entity is written under.
     pub namespace: NameSpace,
     /// The name of the entity itself.
     pub name: String,
-}
-
-impl Hash for FullName {
-    /// Hashes the names of the namespace and the entity's name; `is_absolute` takes no part.
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.namespace.names.hash(state);
-        self.name.hash(state);
-    }
 }
 
 impl Debug for FullName {
@@ -285,14 +300,23 @@ impl PartialOrd for FullName {
     /// Orders by the rendered full name, such as `Std::Iterator::empty`; `is_absolute` takes no
     /// part.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.to_string().cmp(&other.to_string()))
+        Some(self.cmp(other))
     }
 }
 
 impl Ord for FullName {
-    /// Orders by the rendered full name, such as `Std::Iterator::empty`; `is_absolute` takes no
-    /// part.
+    /// Orders by the rendered full name (`to_string`), such as `Std::Iterator::empty`;
+    /// `is_absolute` takes no part.
+    ///
+    /// The derived `PartialEq` and `Hash` read every field, and the order has to agree with them:
+    /// a `BTreeMap` keeps two names the order calls equal as one. The pattern names every field, so
+    /// that a field added to `FullName` stops the build here. Before naming the new field in the
+    /// pattern, make `to_string` tell apart every two values that differ in it.
     fn cmp(&self, other: &Self) -> Ordering {
+        let FullName {
+            namespace: _,
+            name: _,
+        } = self;
         self.to_string().cmp(&other.to_string())
     }
 }
@@ -313,9 +337,14 @@ impl FullName {
 
     /// Whether this is the name `name` in the namespace that `ns` spells out. `is_absolute` is
     /// ignored, as in equality. Same as comparing with `FullName::from_strs(ns, name)`, without
-    /// building it.
+    /// building it. The pattern names every field, so that a field added to `FullName` stops the
+    /// build here. Before naming the new field in the pattern, read it here as equality does.
     pub fn is(&self, ns: &[&str], name: &str) -> bool {
-        self.namespace.is(ns) && self.name == name
+        let FullName {
+            namespace,
+            name: own_name,
+        } = self;
+        namespace.is(ns) && own_name == name
     }
 
     /// The name `name` written with no namespace.
@@ -489,5 +518,74 @@ impl FullName {
         if !self.is_local() {
             self.namespace.is_absolute = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FullName, Name, NameSpace};
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    /// The hash `value` gets from `DefaultHasher`.
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// A path or a name written with a leading `::` equals the one written without it: equality,
+    /// hashing and the order all leave `is_absolute` out, so a set, a map or a sorted list keyed by
+    /// names holds the two as one.
+    #[test]
+    fn test_a_leading_double_colon_leaves_a_name_as_it_is() {
+        let relative = NameSpace::from_strs(&["Std", "Iterator"]);
+        let mut absolute = relative.clone();
+        absolute.set_absolute();
+        assert!(absolute == relative);
+        assert_eq!(hash_of(&absolute), hash_of(&relative));
+        assert_eq!(absolute.cmp(&relative), Ordering::Equal);
+
+        let relative = FullName::from_strs(&["Std", "Iterator"], "empty");
+        let mut absolute = relative.clone();
+        absolute.set_absolute();
+        assert!(absolute.is_absolute());
+        assert_eq!(absolute, relative);
+        assert_eq!(hash_of(&absolute), hash_of(&relative));
+        assert_eq!(absolute.cmp(&relative), Ordering::Equal);
+
+        let other = FullName::from_strs(&["Std", "Iterator"], "range");
+        assert_ne!(absolute, other);
+        assert_ne!(absolute.cmp(&other), Ordering::Equal);
+    }
+
+    /// `is` answers as equality with a path built from the names it is given does, so a path or a
+    /// name written with a leading `::` is the one its names spell out.
+    #[test]
+    fn test_is_leaves_a_leading_double_colon_out() {
+        let mut path = NameSpace::from_strs(&["Std", "Iterator"]);
+        path.set_absolute();
+        assert!(
+            path.is(&["Std", "Iterator"]),
+            "`::Std::Iterator` is `Std::Iterator`"
+        );
+        let names: Vec<Name> = vec!["Std".to_string(), "Iterator".to_string()];
+        assert!(
+            path.is(&names),
+            "`::Std::Iterator` is `Std::Iterator` given as `Name`s"
+        );
+        assert!(!path.is(&["Std"]), "`::Std::Iterator` is not `Std`");
+
+        let mut name = FullName::from_strs(&["Std", "Iterator"], "empty");
+        name.set_absolute();
+        assert!(
+            name.is(&["Std", "Iterator"], "empty"),
+            "`::Std::Iterator::empty` is `Std::Iterator::empty`"
+        );
+        assert!(
+            !name.is(&["Std", "Iterator"], "range"),
+            "`::Std::Iterator::empty` is not `Std::Iterator::range`"
+        );
     }
 }

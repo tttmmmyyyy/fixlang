@@ -6,6 +6,7 @@ use crate::ast::import::{is_accessible, ImportItem, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
 use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
 use crate::ast::pattern::PatternNode;
+use crate::ast::test_statement::TestStatement;
 use crate::ast::traits::{TraitAlias, TraitDefn, TraitEnv, TraitId, TraitImpl};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::{describe_field_names, Field, TypeDeclValue, TypeDefn};
@@ -14,11 +15,12 @@ use crate::ast::types::{
     TypeNode,
 };
 use crate::configuration::{
-    Configuration, DeprecationMode, OutputFileType, ProjectSources, SubCommand,
+    Configuration, DeprecationMode, OutputFileType, ProjectSources, SubCommand, UserSourceFiles,
 };
 use crate::constants::{
-    C_ENTRY_POINT_NAME, DOT_FIXLANG, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
-    MAX_UNION_VARIANTS, STD_NAME, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
+    C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
+    MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
+    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
     STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
     STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_AS_SYMBOL, UNION_IS_SYMBOL,
     UNION_MOD_SYMBOL,
@@ -53,7 +55,6 @@ use crate::type_size::{no_size_reason, LayoutWalk};
 use build_time::build_time_utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 use std::mem::{replace, take};
@@ -67,8 +68,8 @@ use std::vec;
 #[derive(Clone)]
 pub struct Symbol {
     /// The name this symbol is known by, unique across the program. Instantiation builds it from
-    /// `generic_name` and a hash of `ty` (`determine_symbol_name`); a pass that mints a symbol
-    /// appends a segment of its own.
+    /// `generic_name` and `TypeNode::digest` of `ty` (`determine_symbol_name`); a pass that mints a
+    /// symbol appends a segment of its own.
     pub name: FullName,
     /// The name of the global value this symbol is an instantiation of, shared by the instantiations
     /// of it at every type.
@@ -544,16 +545,16 @@ pub struct Program {
     pub type_env: TypeEnv,
     /// The traits the program declares, with their aliases and their implementations.
     pub trait_env: TraitEnv,
-    /// The value the built program runs:
-    /// - the instantiation of `Main::main` in run or build mode,
-    /// - the instantiation of `Main::test` in test mode,
-    /// - `None` in library mode.
+    /// The value the built program runs: the instantiation of the value
+    /// `Configuration::entry_io_value_name` names, or `None` in library mode.
     pub entry_io_value: Option<Arc<ExprNode>>,
     /// The `FFI_EXPORT` statements, each naming a Fix value to publish under a C symbol.
     pub export_statements: Vec<ExportStatement>,
     /// `DEPRECATED[...]` pragmas, accumulated at parse time and consumed in
     /// elaboration to set per-symbol `deprecation` fields.
     pub deprecation_statements: Vec<DeprecationStatement>,
+    /// The `TEST[...]` pragmas, each declaring a global value as a test `fix test` runs.
+    pub test_statements: Vec<TestStatement>,
     /// The sizes of the tuples the program uses. The type `Std::Tuple{n}` and the trait
     /// implementations a tuple carries are generated for each size here, so two programs using
     /// different sets of sizes are elaborated with different sources of `Std`.
@@ -698,7 +699,12 @@ impl Program {
                 STRUCT_ACT_SYMBOL,
             ],
             TyConVariant::Union => &[UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
-            _ => return false,
+            TyConVariant::Primitive
+            | TyConVariant::Arrow
+            | TyConVariant::Array
+            | TyConVariant::DynamicObject
+            | TyConVariant::ArrayStorage
+            | TyConVariant::Opaque => return false,
         };
         ty_info
             .fields
@@ -711,21 +717,29 @@ impl Program {
             })
     }
 
-    /// The names of the modules declared in `files`, compared by absolute path. A file that
-    /// declares no module of this program contributes no name.
-    pub fn modules_from_files(&self, files: &[PathBuf]) -> Result<Vec<Name>, Errors> {
-        let mut abs_files = vec![];
-        for f in files {
-            abs_files.push(to_absolute_path(f)?);
-        }
-        let mut mod_names = vec![];
-        for mod_info in &self.modules {
-            let mod_file = mod_info.absolute_source_path()?;
-            if abs_files.contains(&mod_file) {
-                mod_names.push(mod_info.name.clone());
+    /// The modules declared in `files`, compared by absolute path, in the order of
+    /// `self.modules`. A file that declares no module of this program contributes no module.
+    pub fn modules_in_files(&self, files: &[PathBuf]) -> Result<Vec<&ModuleInfo>, Errors> {
+        let files = files
+            .iter()
+            .map(|file| to_absolute_path(file))
+            .collect::<Result<Set<_>, _>>()?;
+        let mut modules = vec![];
+        for module in &self.modules {
+            if files.contains(&module.absolute_source_path()?) {
+                modules.push(module);
             }
         }
-        Ok(mod_names)
+        Ok(modules)
+    }
+
+    /// The names of the modules declared in `files`, as `modules_in_files` finds them.
+    pub fn modules_from_files(&self, files: &[PathBuf]) -> Result<Vec<Name>, Errors> {
+        Ok(self
+            .modules_in_files(files)?
+            .into_iter()
+            .map(|module| module.name.clone())
+            .collect())
     }
 
     /// A program made of the one module `mod_info`, which declares nothing yet and imports itself
@@ -744,6 +758,7 @@ impl Program {
             entry_io_value: None,
             export_statements: vec![],
             deprecation_statements: vec![],
+            test_statements: vec![],
             deferred_errors: Errors::empty(),
             typed_modules: TypedModules::default(),
             import_required: Default::default(),
@@ -1692,7 +1707,7 @@ impl Program {
         tc: &TypeCheckContext,
     ) -> Result<(Arc<ExprNode>, ExportedFunctionType), Errors> {
         let (required_ty, exported_ty) = if let Some(required_ty) = required_ty {
-            self.check_value_has_type(value_name, &required_ty, required_src)?;
+            self.check_value_has_type(value_name, &required_ty, None, required_src)?;
             let exported_ty = ExportedFunctionType {
                 doms: vec![],
                 codom: make_unit_ty(),
@@ -1735,21 +1750,32 @@ impl Program {
     }
 
     /// Reports that the program has no global value `value_name`, or that its declared type differs
-    /// from `required_ty`. A value declared at a more general type, such as
-    /// `[m : Monad] m ()` where `IO ()` is required, is reported too. The errors are placed at the
-    /// declaration of the value and at `required_src`.
+    /// from `required_ty`, a type with no type variable. A value declared at a more general type,
+    /// such as `[m : Monad] m ()` where `IO ()` is required, is reported too. The errors are placed
+    /// at the declaration of the value and at `required_src`.
+    ///
+    /// # Arguments
+    /// * `reason` - Why the value is required to have the type, as a predicate of the value, such as
+    ///   "is run as a test by `fix test`". The error about the type states it.
     pub fn check_value_has_type(
         &self,
         value_name: &FullName,
         required_ty: &Arc<TypeNode>,
+        reason: Option<&str>,
         required_src: &Option<Span>,
     ) -> Result<(), Errors> {
+        assert!(
+            required_ty.is_ground(),
+            "a value is required to have `{}`, a type with a type variable",
+            required_ty.to_string()
+        );
         let gv = self.find_global_value(value_name, required_src)?;
-        if gv.scm.to_string_normalize() != required_ty.to_string() {
+        if gv.scm.has_constraints() || gv.scm.ty != *required_ty {
             return Err(Errors::from_msg_srcs(
                 format!(
-                    "The value `{}` should have type `{}`.",
+                    "The value `{}` {}should have type `{}`.",
                     value_name.to_string(),
+                    reason.map_or(String::new(), |reason| format!("{}, so it ", reason)),
                     required_ty.to_string()
                 ),
                 &[gv.scm.ty.get_source(), required_src],
@@ -1883,18 +1909,18 @@ impl Program {
     }
 
     /// The name the instantiation of the generic value `name` at type `ty` is known by: `name` with
-    /// a hash of `ty` appended. Two requests for the same type therefore name one symbol, and
-    /// requests for different types name different ones.
+    /// `TypeNode::digest` of `ty` appended. Two requests for the same type therefore name one
+    /// symbol, and requests for different types name different ones.
     fn determine_symbol_name(
         &self,
         name: &FullName,
         ty: &Arc<TypeNode>,
     ) -> Result<FullName, Errors> {
         let ty = ty.resolve_type_aliases(&self.type_env())?;
-        let hash = ty.hash();
+        let digest = ty.digest();
         let mut name = name.clone();
         name.name += INSTANCIATED_NAME_SEPARATOR;
-        name.name += &hash;
+        name.name += &digest;
         Ok(name)
     }
 
@@ -1926,6 +1952,8 @@ impl Program {
                         let scm = trait_impl.member_scheme(&member.name, trait_);
                         let scm_via_defn = trait_impl.member_scheme_by_defn(&member.name, trait_);
                         let expr = trait_impl.member_expr(&member.name);
+                        // An implementation the compiler builds rather than parses names its
+                        // members on no left-hand side.
                         let lhs_srcs = trait_impl
                             .member_lhs_srcs
                             .get(&member.name)
@@ -2142,7 +2170,7 @@ impl Program {
         // variadic argument is reported once per type it is inferred to have, since those
         // instantiations are what give one argument more than one type.
         let mut reported_c_functions: Set<Name> = Default::default();
-        let mut reported_variadic_args: BTreeSet<(Option<Span>, String)> = Default::default();
+        let mut reported_variadic_args: Set<(Option<Span>, Arc<TypeNode>)> = Default::default();
         let mut symbol_names: Vec<&FullName> = self.symbols.keys().collect();
         symbol_names.sort();
         for symbol_name in symbol_names {
@@ -2172,7 +2200,7 @@ impl Program {
                     let Some(msg) = unpassable_variadic_type_msg(arg_ty) else {
                         continue;
                     };
-                    if !reported_variadic_args.insert((arg.source.clone(), arg_ty.to_string())) {
+                    if !reported_variadic_args.insert((arg.source.clone(), arg_ty.clone())) {
                         continue;
                     }
                     errors.append(Errors::from_msg_srcs(msg, &[&arg.source]));
@@ -2214,9 +2242,11 @@ impl Program {
         }
     }
 
-    /// Reports the calls of `Std::mark_threaded` this program makes when multi-threading is off.
+    /// Reports the calls of `Std::mark_threaded` and `Std::FFI::pack_for_thread` this program makes
+    /// when multi-threading is off, and the calls of `Std::FFI::_pack_for_thread_ios`, which
+    /// `Std::FFI::pack_for_thread` is written with, made from anywhere else.
     ///
-    /// Multi-threading is what gives an object a mode to be put into, so `Std::mark_threaded` has
+    /// Multi-threading is what gives an object a mode to be put into, so these functions have
     /// nothing to work with without it. The setting belongs to the program being built, so a library
     /// that needs multi-threading reaches the user through this: the calls reported are the ones
     /// asking for the setting, in the files they were written in.
@@ -2228,20 +2258,44 @@ impl Program {
         if config.threaded {
             return Ok(());
         }
-        let mark_threaded = FullName::from_strs(&[STD_NAME], MARK_THREADED_NAME);
+        let names = [
+            FullName::from_strs(&[STD_NAME], MARK_THREADED_NAME),
+            FullName::from_strs(&[STD_NAME, FFI_NAME], PACK_FOR_THREAD_NAME),
+            FullName::from_strs(&[STD_NAME, FFI_NAME], PACK_FOR_THREAD_IOS_NAME),
+        ];
+        let mut errors = Errors::empty();
+        for name in &names {
+            errors.append(self.report_calls_requiring_multi_threading(name, &names));
+        }
+        errors.to_result()
+    }
+
+    /// The error that names every call of the generic value `name` this program reaches and says that
+    /// `name` requires multi-threading; empty where the program reaches no call.
+    ///
+    /// A call made in the body of one of `requiring` is left out: the call of that function is the
+    /// one reported.
+    fn report_calls_requiring_multi_threading(
+        &self,
+        name: &FullName,
+        requiring: &[FullName],
+    ) -> Errors {
         // A generic value is instantiated once per type it is used at, and every instance answers to
         // the name it was written as.
         let instances = self
             .symbols
             .values()
-            .filter(|symbol| symbol.generic_name == mark_threaded)
+            .filter(|symbol| &symbol.generic_name == name)
             .map(|symbol| symbol.name.clone())
             .collect::<Set<_>>();
         if instances.is_empty() {
-            return Ok(());
+            return Errors::empty();
         }
         let mut uses: Vec<(&FullName, Option<Span>)> = vec![];
         for symbol in self.symbols.values() {
+            if requiring.contains(&symbol.generic_name) {
+                continue;
+            }
             let expr = symbol.expr.as_ref().unwrap();
             expr.walk_var_uses(&mut |var, src| {
                 if instances.contains(&var.name) {
@@ -2249,18 +2303,21 @@ impl Program {
                 }
             });
         }
+        if uses.is_empty() {
+            return Errors::empty();
+        }
         // The symbols are held in a map, so an order is chosen here to keep the report the same from
-        // one build to the next.
-        uses.sort_by(|a, b| a.0.cmp(b.0));
+        // one build to the next: by symbol, and within a symbol by position in the source.
+        uses.sort();
         let srcs = uses.iter().map(|(_, src)| src).collect::<Vec<_>>();
-        Err(Errors::from_msg_srcs(
+        Errors::from_msg_srcs(
             format!(
                 "`{}` requires multi-threading. Enable it by `threaded = true` in the project file \
                  of the program being built, or by the `--threaded` compiler option.",
-                mark_threaded.to_string()
+                name.to_string()
             ),
             &srcs,
-        ))
+        )
     }
 
     /// The diagnostics read off the type-checked expressions of the user's own code: the uses of
@@ -2639,6 +2696,81 @@ impl Program {
             ));
         }
 
+        errors.to_result()
+    }
+
+    /// The global value each `FFI_EXPORT[...]`, `DEPRECATED[...]` and `TEST[...]` pragma names, with
+    /// the span of the last name of the path the pragma writes. A `DEPRECATED[...]` pragma naming a
+    /// trait member is listed with the name of the member.
+    pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &Span)> {
+        let exports = self
+            .export_statements
+            .iter()
+            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
+        let deprecations = self
+            .deprecation_statements
+            .iter()
+            .filter_map(|stmt| Some((&stmt.target_path, stmt.target_name_src.as_ref()?)));
+        let tests = self
+            .test_statements
+            .iter()
+            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
+        exports.chain(deprecations).chain(tests)
+    }
+
+    /// Checks the names the `TEST[...]` pragmas write: each names, by a path relative to where it is
+    /// written, a global value of the program, and no two of them name one value.
+    pub fn validate_test_statement_names(&self) -> Result<(), Errors> {
+        let mut errors = Errors::empty();
+        // The span of the pragma that first names each value.
+        let mut first_pragma_srcs: Map<FullName, Option<Span>> = Map::default();
+        for stmt in &self.test_statements {
+            if stmt.value_name.namespace.is_absolute {
+                errors.append(Errors::from_msg_srcs(
+                    "`TEST` cannot take an absolute path. Use a path relative to where the pragma \
+                     is written."
+                        .to_string(),
+                    &[&stmt.src],
+                ));
+                continue;
+            }
+            if let Some(first_src) = first_pragma_srcs.get(&stmt.value_name) {
+                errors.append(Errors::from_msg_srcs(
+                    format!(
+                        "The value `{}` is specified by multiple `TEST` pragmas.",
+                        stmt.value_name.to_string()
+                    ),
+                    &[&stmt.src, first_src],
+                ));
+                continue;
+            }
+            first_pragma_srcs.insert(stmt.value_name.clone(), stmt.src.clone());
+            if !self.global_values.contains_key(&stmt.value_name) {
+                errors.append(Errors::from_msg_srcs(
+                    format!(
+                        "The value `{}` specified by `TEST` was not found in `{}`.",
+                        stmt.value_name.to_string(),
+                        stmt.origin_namespace.to_string()
+                    ),
+                    &[&stmt.src],
+                ));
+            }
+        }
+        errors.to_result()
+    }
+
+    /// Checks that each value a `TEST[...]` pragma names is declared at type `IO ()`. Expects the
+    /// names to have passed `validate_test_statement_names`.
+    pub fn validate_test_statement_types(&self) -> Result<(), Errors> {
+        let mut errors = Errors::empty();
+        for stmt in &self.test_statements {
+            errors.eat_err(self.check_value_has_type(
+                &stmt.value_name,
+                &make_io_unit_ty(),
+                Some("is specified as a test by `TEST`"),
+                &stmt.src,
+            ));
+        }
         errors.to_result()
     }
 
@@ -3067,8 +3199,8 @@ impl Program {
     }
 
     /// Joins `other` into this program: its modules, its import statements, and everything it
-    /// declares — types, traits, global values, export and deprecation statements, and the tuple
-    /// sizes it uses.
+    /// declares — types, traits, global values, export, deprecation and test statements, and the
+    /// tuple sizes it uses.
     ///
     /// # Arguments
     /// * `extend` — when true, a module of `other` that this program already holds extends that
@@ -3145,6 +3277,9 @@ impl Program {
         // Merge deprecation statements.
         self.deprecation_statements
             .append(&mut other.deprecation_statements);
+
+        // Merge test statements.
+        self.test_statements.append(&mut other.test_statements);
 
         // Merge used_tuple_sizes.
         self.used_tuple_sizes.append(&mut other.used_tuple_sizes);
@@ -3298,8 +3433,8 @@ impl Program {
     }
 
     /// The smallest node of the program covering `pos`, searched over the global values, the type
-    /// definitions, the traits, the names written in the `FFI_EXPORT` and `DEPRECATED` pragmas, and
-    /// the import statements of the module the position's file declares.
+    /// definitions, the traits, the names written in the `FFI_EXPORT`, `DEPRECATED` and `TEST`
+    /// pragmas, and the import statements of the module the position's file declares.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         for (name, gv) in &self.global_values {
             let node = gv.find_node_at(name, pos);
@@ -3317,20 +3452,10 @@ impl Program {
         if node.is_some() {
             return node;
         }
-        // Cursor on the name token of an `FFI_EXPORT[...]` pragma.
-        for stmt in &self.export_statements {
-            if let Some(span) = &stmt.value_name_src {
-                if span.includes_pos_lsp(pos) {
-                    return Some(EndNode::Expr(Var::create(stmt.value_name.clone()), None));
-                }
-            }
-        }
-        // Cursor on the name token of a `DEPRECATED[...]` pragma.
-        for stmt in &self.deprecation_statements {
-            if let Some(span) = &stmt.target_name_src {
-                if span.includes_pos_lsp(pos) {
-                    return Some(EndNode::Expr(Var::create(stmt.target_path.clone()), None));
-                }
+        // Cursor on the name token of a pragma.
+        for (name, span) in self.pragma_value_names() {
+            if span.includes_pos_lsp(pos) {
+                return Some(EndNode::Expr(Var::create(name.clone()), None));
             }
         }
         let mod_name = self
@@ -3465,43 +3590,4 @@ pub enum EndNode {
     /// The type a `_` type wildcard written in a type annotation was inferred to, which hover
     /// displays.
     InferredType(Arc<TypeNode>),
-}
-
-/// The files of the user's own code, as absolute paths: `Configuration.root_source_files`, and the
-/// files that the diagnostics of `Configuration.generated_sources` point into, such as the input
-/// typed at the REPL. The diagnostics about what the user writes are scoped to these files.
-struct UserSourceFiles(Set<PathBuf>);
-
-impl UserSourceFiles {
-    /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
-    /// exists) is dropped, so a span in a file removed after it was parsed is outside them.
-    fn of(config: &Configuration) -> Self {
-        let generated_files = config
-            .generated_sources
-            .iter()
-            .flat_map(|generated| generated.source_files())
-            .map(|source| source.reported_path().clone());
-        UserSourceFiles(
-            config
-                .root_source_files
-                .iter()
-                .cloned()
-                .chain(generated_files)
-                .filter_map(|p| to_absolute_path(&p).ok())
-                .collect(),
-        )
-    }
-
-    /// Whether the absolute path `path` is one of the user's files.
-    fn contains_path(&self, path: &PathBuf) -> bool {
-        self.0.contains(path)
-    }
-
-    /// Whether `span` lies in one of the user's files. A span in the source assembled from a Fix
-    /// example lies in the file the example is written in.
-    fn contains_span(&self, span: &Span) -> bool {
-        to_absolute_path(span.input.reported_path())
-            .map(|path| self.contains_path(&path))
-            .unwrap_or(false)
-    }
 }

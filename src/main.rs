@@ -48,6 +48,7 @@ mod rc_ir;
 mod return_abi;
 mod target_triple;
 mod tbaa;
+mod test_build;
 #[cfg(test)]
 mod tests;
 mod tool;
@@ -61,7 +62,7 @@ use commands::{
     lsp::server::launch_language_server,
     repl::{self, ProjectChoice},
     run,
-    test::{self, TestSelection},
+    test::{self, default_test_threads, TestOptions, TestSelection},
 };
 use configuration::{
     BuildConfigType, Configuration, DeprecationMode, FixOptimizationLevel, LinkType,
@@ -414,20 +415,43 @@ fn run_cli() {
     let test_subc = add_run_and_test_options(
         App::new("test")
             .trailing_var_arg(true)
-            .about("Tests a Fix program. Executes `Test::test : IO ()`, and then the Fix examples (i.e., the code blocks marked `fix`) in the comments of the files listed in the `build` and `build.test` sections of the project file."),
+            .about("Runs the tests of a Fix program: `Test::test`, the values specified by `TEST[...]`, and the Fix examples (code blocks marked `fix`) in comments. The tests are collected from the files listed in the `build` and `build.test` sections of the project file."),
     )
     .arg(
         Arg::new("doc")
             .long("doc")
             .takes_value(false)
             .conflicts_with("no-doc")
-            .help("Run the Fix examples in the comments alone."),
+            .help("Run only the Fix examples in comments."),
     )
     .arg(
         Arg::new("no-doc")
             .long("no-doc")
             .takes_value(false)
-            .help("Run `Test::test` alone, leaving the Fix examples in the comments out."),
+            .help("Do not run the Fix examples in comments."),
+    )
+    .arg(
+        Arg::new("filter")
+            .long("filter")
+            .takes_value(true)
+            .value_name("TEXT")
+            .multiple_occurrences(true)
+            .help("Run only the tests whose names contain TEXT. Can be given more than once."),
+    )
+    .arg(
+        Arg::new("exact")
+            .long("exact")
+            .takes_value(false)
+            .requires("filter")
+            .help("Match `--filter` against the full name of a test."),
+    )
+    .arg(
+        Arg::new("test-threads")
+            .long("test-threads")
+            .takes_value(true)
+            .value_name("N")
+            .value_parser(value_parser!(u64).range(1..))
+            .help("Run up to N tests in parallel. The default is the number of CPUs."),
     );
 
     // "fix deps" subcommand
@@ -725,7 +749,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
 
         // Set `threaded`.
         if args.contains_id("threaded") {
-            config.set_threaded();
+            config.threaded = true;
         }
 
         // Set `sanitizer`.
@@ -946,11 +970,26 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             let selection = if args.contains_id("doc") {
                 TestSelection::DocTests
             } else if args.contains_id("no-doc") {
-                TestSelection::TestFunction
+                TestSelection::Declared
             } else {
                 TestSelection::All
             };
-            test::test_command(create_config(SubCommand::Test, args), selection);
+            let filters = args
+                .get_many::<String>("filter")
+                .unwrap_or_default()
+                .cloned()
+                .collect();
+            let threads = match args.get_one::<u64>("test-threads") {
+                Some(threads) => *threads as usize,
+                None => default_test_threads(),
+            };
+            let options = TestOptions {
+                selection,
+                filters,
+                exact: args.contains_id("exact"),
+                threads,
+            };
+            test::test_command(create_config(SubCommand::Test, args), options);
         }
         Some(("deps", args)) => match args.subcommand() {
             Some(("install", args)) => {

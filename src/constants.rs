@@ -1,6 +1,3 @@
-use inkwell::{context::Context, types::IntType, values::IntValue};
-use std::env;
-
 pub const NAMESPACE_SEPARATOR: &str = "::";
 pub const MODULE_SEPARATOR: &str = ".";
 
@@ -12,6 +9,11 @@ pub const IO_NAME: &str = "IO";
 pub const IO_DATA_NAME: &str = "runner";
 /// The `Std` value that puts the values reachable from a value into multi-threaded mode.
 pub const MARK_THREADED_NAME: &str = "mark_threaded";
+/// The `Std::FFI` value that puts the values reachable from a value into multi-threaded mode and
+/// gives a pointer through which another thread takes the value.
+pub const PACK_FOR_THREAD_NAME: &str = "pack_for_thread";
+/// The `Std::FFI` value `Std::FFI::pack_for_thread` is written with.
+pub const PACK_FOR_THREAD_IOS_NAME: &str = "_pack_for_thread_ios";
 pub const PTR_NAME: &str = "Ptr";
 pub const U8_NAME: &str = "U8";
 pub const I8_NAME: &str = "I8";
@@ -65,16 +67,23 @@ pub const MAIN_MODULE_NAME: &str = "Main";
 /// The name of the entry point in the object file: the function the C runtime calls once it has set
 /// the process up, which the compiler generates to run the program's `IO` action.
 pub const C_ENTRY_POINT_NAME: &str = "main";
-/// The name of the Fix value `fix test` starts from: `Test::test`, of type `IO ()`.
+/// The name of the value `Test::test`, of type `IO ()`, which `fix test` runs as a test without a
+/// `TEST[...]` pragma naming it.
 pub const TEST_FUNCTION_NAME: &str = "test";
-/// The name of the module whose namespace holds the test entry point `Test::test`.
+/// The name of the module whose namespace holds `Test::test`.
 pub const TEST_MODULE_NAME: &str = "Test";
 /// The name of the module a Fix example of a comment is written as. Its `main : IO ()` is what
 /// `fix test` starts the example from.
 pub const DOC_TEST_MODULE_NAME: &str = "DocTest";
-/// The environment variable that tells a program built from several Fix examples which of them to
-/// run, by its index among them.
-pub const DOC_TEST_EXAMPLE_ENV_VAR: &str = "FIX_DOC_TEST_EXAMPLE";
+/// The environment variable that tells a program built from several tests which of them to run, by
+/// its index among them.
+pub const TEST_INDEX_ENV_VAR: &str = "FIX_TEST_INDEX";
+/// The mark that has `fix test` report a test as ignored without building it, which a Fix example
+/// takes in its info string, as in ```` ```fix,ignore ````, and a `TEST[...]` pragma after the
+/// value it names, as in `TEST[f, ignore];`.
+pub const TEST_IGNORE_MARK: &str = "ignore";
+/// The boxed struct `Std::Box` wrapping one value.
+pub const BOX_NAME: &str = "Box";
 pub const BOXED_TRAIT_NAME: &str = "Boxed";
 pub const WITH_RETAINED_NAME: &str = "with_retained";
 #[allow(unused)]
@@ -495,20 +504,19 @@ pub const TUPLE_SIZE_BASE: u32 = 3;
 // Is tuple unboxed?
 pub const TUPLE_UNBOX: bool = true;
 
-// The type in LLVM corresponding to `pthread_once_t` of this system.
-pub fn pthread_once_init_flag_type<'c>(ctx: &'c Context) -> IntType<'c> {
-    // TODO: we should compile C program including "sizeof(pthread_once_t)" and run it to get the correct size.
-    if env::consts::OS == "macos" {
-        ctx.i128_type()
-    } else {
-        ctx.i32_type()
-    }
-}
+/// The width in bits of a global value's initialization flag, which holds one of the
+/// `INIT_FLAG_*` values.
+pub const INIT_FLAG_BITS: u32 = 8;
 
-// The value of `PTHREAD_ONCE_INIT` of this system.
-pub fn pthread_once_init_flag_value<'c>(ctx: &'c Context) -> IntValue<'c> {
-    pthread_once_init_flag_type(ctx).const_zero()
-}
+/// The value of a global value's initialization flag before the value is stored. A global's
+/// accessor reads the flag before it reads the value.
+pub const INIT_FLAG_UNINITIALIZED: u64 = 0;
+/// The value of a global value's initialization flag once the value is stored, which it keeps for
+/// the rest of the program.
+pub const INIT_FLAG_INITIALIZED: u64 = 1;
+/// The value of a global value's initialization flag while a thread of a `--threaded` build runs
+/// the function storing the value. `fixruntime_run_once` alone writes it.
+pub const INIT_FLAG_INITIALIZING: u64 = 2;
 
 pub const GLOBAL_VAR_NAME_ARGC: &str = "fixruntime_argc";
 pub const GLOBAL_VAR_NAME_ARGV: &str = "fixruntime_argv";
@@ -586,7 +594,7 @@ pub const BIND_RESULT_VAR_PREFIX: &str = "#bind_result";
 /// variable a user can write. A wildcard stands only in the type annotation
 /// of an expression or a pattern, and `validate_type_annotation` replaces
 /// each such name with a fresh inference variable once it has checked the
-/// annotation's kinds. `TypeNode::to_string_as_written` writes the name as `_`.
+/// annotation's kinds. `TypeNode::to_string` writes the name as `_`.
 pub const TYPE_WILDCARD_VAR_PREFIX: &str = "#typewildcard";
 
 // Formatting

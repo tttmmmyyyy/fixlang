@@ -12,7 +12,7 @@ use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
 use crate::ast::program::{BodyLocation, ModuleInfo, Program};
 use crate::ast::types::Scheme;
-use crate::commands::run::{program_end_report, with_temporary_executable};
+use crate::commands::run::{program_end_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
@@ -495,16 +495,16 @@ impl Session {
     /// was started in, with an empty standard input and the terminal's outputs.
     fn build_and_run(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         let config = self.config_of(assembled, SubCommand::Run);
-        let status = with_temporary_executable(config, |config, exec_path| {
-            let exec_path = config.compilation_directory.join(exec_path);
-            let mut command = config.program_run_command(&exec_path)?;
-            command
-                .current_dir(&self.run_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
-            Ok(command.status())
-        })?;
+        let executable = TemporaryExecutable::build(config)?;
+        let config = executable.config();
+        let exec_path = config.compilation_directory.join(executable.path());
+        let status = config
+            .program_run_command(&exec_path)?
+            .current_dir(&self.run_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status();
         match status {
             Ok(status) => {
                 report_status(status);

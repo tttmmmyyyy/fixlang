@@ -1219,10 +1219,7 @@ impl TraitEnv {
                 allowed_tyvars.push(arg.clone());
             }
             for used_tv in assoc_ty_impl.value.free_vars_vec() {
-                if allowed_tyvars
-                    .iter()
-                    .all(|allowed_tv| allowed_tv.name != used_tv.name)
-                {
+                if !allowed_tyvars.contains(&used_tv) {
                     return Err(Errors::from_msg_srcs(
                         format!("Unknown type variable `{}`.", used_tv.name),
                         &[&assoc_ty_impl.source],
@@ -1242,10 +1239,7 @@ impl TraitEnv {
                 let mut allowed_tyvars = vec![];
                 impl_.impl_type().free_vars_to_vec(&mut allowed_tyvars);
                 for (used_tv, tv_src) in collect_annotation_tyvars(&member_expr) {
-                    if allowed_tyvars
-                        .iter()
-                        .all(|allowed_tv| allowed_tv.name != used_tv.name)
-                    {
+                    if !allowed_tyvars.contains(&used_tv) {
                         return Err(Errors::from_msg_srcs(
                             format!("Unknown type variable `{}`.", used_tv.name),
                             &[&tv_src],

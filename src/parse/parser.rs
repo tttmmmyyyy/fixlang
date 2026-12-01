@@ -20,6 +20,7 @@ use crate::ast::{
     program::{GlobalValueDecl, GlobalValueDefn, ModuleInfo, Program},
     qual_pred::QualPred,
     qual_type::QualType,
+    test_statement::TestStatement,
     traits::{
         AssocTypeDefn, AssocTypeImpl, KindSignature, TraitAlias, TraitDefn, TraitId, TraitImpl,
         TraitMember,
@@ -34,7 +35,8 @@ use crate::configuration::{Configuration, DiagnosticsConfig, SubCommand};
 use crate::constants::{
     BIND_RESULT_VAR_PREFIX, COMPOSE_FUNCTION_NAME, F64_NAME, I64_NAME, INDEXABLE_TRAIT_ACT_NAME,
     INDEXABLE_TRAIT_NAME, IO_DATA_NAME, MODULE_SEPARATOR, MONAD_BIND_NAME, MONAD_NAME, PARAM_NAME,
-    PATTERN_WILDCARD_VAR_PREFIX, STD_NAME, STRUCT_ACT_SYMBOL, TYPE_WILDCARD_VAR_PREFIX,
+    PATTERN_WILDCARD_VAR_PREFIX, STD_NAME, STRUCT_ACT_SYMBOL, TEST_IGNORE_MARK,
+    TYPE_WILDCARD_VAR_PREFIX,
 };
 use crate::error::{Error, Errors};
 use crate::ffi::unsupported_128_bit_integer_msg;
@@ -1063,29 +1065,11 @@ fn parse_module_items<'a>(
 
     let mut fix_mod = Program::single_module(mod_info);
 
-    let mut type_defns: Vec<TypeDefn> = Vec::new();
-    let mut global_value_decls: Vec<GlobalValueDecl> = vec![];
-    let mut global_value_defns: Vec<GlobalValueDefn> = vec![];
-    let mut trait_infos: Vec<TraitDefn> = vec![];
-    let mut trait_aliases: Vec<TraitAlias> = vec![];
-    let mut trait_impls: Vec<TraitImpl> = vec![];
-    let mut export_statements: Vec<ExportStatement> = vec![];
-    let mut deprecation_statements: Vec<DeprecationStatement> = vec![];
+    let mut items = ModuleItems::default();
 
     for pair in pairs {
         match pair.as_rule() {
-            Rule::global_defns => errors.eat_err(parse_global_defns(
-                pair,
-                ctx,
-                &mut global_value_decls,
-                &mut global_value_defns,
-                &mut type_defns,
-                &mut trait_infos,
-                &mut trait_aliases,
-                &mut trait_impls,
-                &mut export_statements,
-                &mut deprecation_statements,
-            )),
+            Rule::global_defns => errors.eat_err(parse_global_defns(pair, ctx, &mut items)),
             Rule::import_statement => {
                 import_statements.push(parse_import_statement(pair, ctx));
             }
@@ -1093,13 +1077,14 @@ fn parse_module_items<'a>(
         }
     }
 
-    errors.eat_err(fix_mod.add_global_values(global_value_defns, global_value_decls));
-    fix_mod.add_type_defns(type_defns);
-    errors.eat_err(fix_mod.add_traits(trait_infos, trait_impls, trait_aliases));
+    errors.eat_err(fix_mod.add_global_values(items.global_value_defns, items.global_value_decls));
+    fix_mod.add_type_defns(items.type_defns);
+    errors.eat_err(fix_mod.add_traits(items.trait_defns, items.trait_impls, items.trait_aliases));
     errors.eat_err(fix_mod.add_import_statements(import_statements));
     fix_mod.used_tuple_sizes.append(&mut ctx.tuple_sizes);
-    fix_mod.export_statements = replace(&mut export_statements, vec![]);
-    fix_mod.deprecation_statements = replace(&mut deprecation_statements, vec![]);
+    fix_mod.export_statements = items.export_statements;
+    fix_mod.deprecation_statements = items.deprecation_statements;
+    fix_mod.test_statements = items.test_statements;
 
     fix_mod.inject_abs_path_implicit_imports(&ctx.module_name, take(&mut ctx.abs_path_uses));
 
@@ -1115,20 +1100,36 @@ fn parse_module_items<'a>(
     errors.to_result().map(|_| fix_mod)
 }
 
-/// Parse one `global_defns` node and append the recognised top-level items
-/// (declarations, definitions, type defns, traits, impls, exports,
-/// deprecations) into the matching output vectors.
+/// The items the top level of a module and the namespaces in it hold, in the order the parser
+/// reads them.
+#[derive(Default)]
+struct ModuleItems {
+    /// The type signatures of global values, as in `x : I64;`.
+    global_value_decls: Vec<GlobalValueDecl>,
+    /// The definitions of global values, as in `x = 1;`, including those written with their type
+    /// signatures, as in `x : I64 = 1;`.
+    global_value_defns: Vec<GlobalValueDefn>,
+    /// The definitions of structs, unions and type aliases.
+    type_defns: Vec<TypeDefn>,
+    /// The trait definitions, as in `trait a : ToFoo { ... }`.
+    trait_defns: Vec<TraitDefn>,
+    /// The trait aliases, as in `trait Foo = Bar + Baz;`.
+    trait_aliases: Vec<TraitAlias>,
+    /// The trait implementations, as in `impl I64 : ToFoo { ... }`.
+    trait_impls: Vec<TraitImpl>,
+    /// The `FFI_EXPORT[...]` pragmas.
+    export_statements: Vec<ExportStatement>,
+    /// The `DEPRECATED[...]` pragmas, including those written in trait bodies.
+    deprecation_statements: Vec<DeprecationStatement>,
+    /// The `TEST[...]` pragmas.
+    test_statements: Vec<TestStatement>,
+}
+
+/// Parse one `global_defns` node and add the items it holds to `items`.
 fn parse_global_defns(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
-    global_value_decls: &mut Vec<GlobalValueDecl>,
-    global_value_defns: &mut Vec<GlobalValueDefn>,
-    type_defns: &mut Vec<TypeDefn>,
-    trait_infos: &mut Vec<TraitDefn>,
-    trait_aliases: &mut Vec<TraitAlias>,
-    trait_impls: &mut Vec<TraitImpl>,
-    export_statements: &mut Vec<ExportStatement>,
-    deprecation_statements: &mut Vec<DeprecationStatement>,
+    items: &mut ModuleItems,
 ) -> Result<(), Errors> {
     assert_eq!(pair.as_rule(), Rule::global_defns);
     let mut errors = Errors::empty();
@@ -1137,52 +1138,51 @@ fn parse_global_defns(
     for pair in pairs {
         match pair.as_rule() {
             Rule::global_defns_in_namespace => {
-                errors.eat_err(parse_global_defns_in_namespace(
-                    pair,
-                    ctx,
-                    global_value_decls,
-                    global_value_defns,
-                    type_defns,
-                    trait_infos,
-                    trait_aliases,
-                    trait_impls,
-                    export_statements,
-                    deprecation_statements,
-                ));
+                errors.eat_err(parse_global_defns_in_namespace(pair, ctx, items));
             }
             Rule::type_defn => {
-                errors.eat_err_or(parse_type_defn(pair, ctx), |td| type_defns.push(td));
+                errors.eat_err_or(parse_type_defn(pair, ctx), |td| items.type_defns.push(td));
             }
             Rule::global_name_type_sign => {
                 errors.eat_err_or(parse_global_value_decl(pair, ctx), |(gvt, gvd)| {
-                    global_value_decls.push(gvt);
+                    items.global_value_decls.push(gvt);
                     if let Some(gvd) = gvd {
-                        global_value_defns.push(gvd)
+                        items.global_value_defns.push(gvd)
                     }
                 });
             }
             Rule::global_name_defn => {
                 errors.eat_err_or(parse_global_name_defn(pair, ctx), |gvd| {
-                    global_value_defns.push(gvd)
+                    items.global_value_defns.push(gvd)
                 });
             }
             Rule::trait_defn => {
-                errors.eat_err_or(parse_trait_defn(pair, ctx, deprecation_statements), |ti| {
-                    trait_infos.push(ti)
-                });
+                errors.eat_err_or(
+                    parse_trait_defn(pair, ctx, &mut items.deprecation_statements),
+                    |trait_defn| items.trait_defns.push(trait_defn),
+                );
             }
             Rule::trait_alias_defn => {
-                trait_aliases.push(parse_trait_alias(pair, ctx));
+                items.trait_aliases.push(parse_trait_alias(pair, ctx));
             }
             Rule::trait_impl => {
-                errors.eat_err_or(parse_trait_impl(pair, ctx), |ti| trait_impls.push(ti));
+                errors.eat_err_or(parse_trait_impl(pair, ctx), |trait_impl| {
+                    items.trait_impls.push(trait_impl)
+                });
             }
             Rule::export_statement => {
-                export_statements.push(parse_export_statement(pair, ctx));
+                items
+                    .export_statements
+                    .push(parse_export_statement(pair, ctx));
             }
             Rule::deprecated_statement => {
                 errors.eat_err_or(parse_deprecated_statement(pair, ctx), |stmt| {
-                    deprecation_statements.push(stmt);
+                    items.deprecation_statements.push(stmt);
+                });
+            }
+            Rule::test_statement => {
+                errors.eat_err_or(parse_test_statement(pair, ctx), |stmt| {
+                    items.test_statements.push(stmt);
                 });
             }
             _ => unreachable!(),
@@ -1196,14 +1196,7 @@ fn parse_global_defns(
 fn parse_global_defns_in_namespace(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
-    global_value_decls: &mut Vec<GlobalValueDecl>,
-    global_value_defns: &mut Vec<GlobalValueDefn>,
-    type_defns: &mut Vec<TypeDefn>,
-    trait_infos: &mut Vec<TraitDefn>,
-    trait_aliases: &mut Vec<TraitAlias>,
-    trait_impls: &mut Vec<TraitImpl>,
-    export_statements: &mut Vec<ExportStatement>,
-    deprecation_statements: &mut Vec<DeprecationStatement>,
+    items: &mut ModuleItems,
 ) -> Result<(), Errors> {
     assert_eq!(pair.as_rule(), Rule::global_defns_in_namespace);
     let src = Span::from_pair(&ctx.source, &pair);
@@ -1218,23 +1211,12 @@ fn parse_global_defns_in_namespace(
             &[&Some(src)],
         ));
     }
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx.namespace.append(namespace);
     for pair in pairs {
-        parse_global_defns(
-            pair,
-            ctx,
-            global_value_decls,
-            global_value_defns,
-            type_defns,
-            trait_infos,
-            trait_aliases,
-            trait_impls,
-            export_statements,
-            deprecation_statements,
-        )?;
+        parse_global_defns(pair, ctx, items)?;
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     Ok(())
 }
 
@@ -1299,7 +1281,7 @@ fn parse_trait_defn(
     // Push the trait name onto `ctx.namespace` for the duration of the body
     // so that pragmas like `DEPRECATED[member, ...]` resolve their relative
     // path against `<ctx.namespace>::<trait>`.
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx
         .namespace
         .append(NameSpace::new(vec![trait_name.clone()]));
@@ -1335,7 +1317,7 @@ fn parse_trait_defn(
             Err(errs) => body_errors.append(errs),
         }
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     body_errors.to_result()?;
     Ok(TraitDefn {
         trait_: TraitId::from_fullname(FullName::new(&ctx.namespace, &trait_name)),
@@ -1667,6 +1649,38 @@ fn parse_deprecated_statement(
         target_name_src: Some(name_span),
         origin_namespace: ctx.namespace.clone(),
         message,
+        src: Some(span),
+    })
+}
+
+/// Parse a `TEST[<path>];` or `TEST[<path>, ignore];` pragma into a `TestStatement`. A mark other
+/// than `ignore` is reported.
+fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<TestStatement, Errors> {
+    assert_eq!(pair.as_rule(), Rule::test_statement);
+    let span = Span::from_pair(&ctx.source, &pair);
+    let mut pairs = pair.into_inner();
+    pairs.next().unwrap(); // Skip `TEST`.
+    let (relative_path, name_span) = parse_fullname(pairs.next().unwrap(), ctx);
+    let marked = pairs.peek().unwrap().as_rule() == Rule::test_mark;
+    if marked {
+        let mark = pairs.next().unwrap();
+        if mark.as_str() != TEST_IGNORE_MARK {
+            return Err(Errors::from_msg_srcs(
+                format!(
+                    "`{}` is not a valid mark for `TEST`.\n\
+                     HINT: To skip the test, write `{}`.",
+                    mark.as_str(),
+                    TEST_IGNORE_MARK
+                ),
+                &[&Some(Span::from_pair(&ctx.source, &mark))],
+            ));
+        }
+    }
+    Ok(TestStatement {
+        value_name: relative_path.join_under(&ctx.namespace),
+        value_name_src: Some(name_span),
+        origin_namespace: ctx.namespace.clone(),
+        ignore: marked,
         src: Some(span),
     })
 }

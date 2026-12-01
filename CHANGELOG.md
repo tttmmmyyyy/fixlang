@@ -4,14 +4,25 @@
 
 ### Added
 
+#### Language
+
+- #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
+
 #### Tool
 
+- #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
 - #1079: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
+
+#### Std
+
+- #430, #1091: `Std::FFI::pack_for_thread` puts a value of any type into multi-threaded mode and returns a pointer to it for another thread, and `Std::FFI::unpack_from_thread` takes the value back from the pointer; `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to functions that a foreign language calls to release and retain the pointer. `Std::mark_threaded` is deprecated: use `Std::FFI::pack_for_thread`, which changes the mode and creates the pointer in one call, so the value cannot return to single-threaded mode in between.
 
 ### Changed
 
 #### Tool
 
+- #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
+- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
 - #1079: When a signal ends the program, `fix run` now reports it in the words `fix test` uses, as in `The program ended with signal: 11 (SIGSEGV).`. It used to say `Program terminated by signal 11`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
@@ -28,7 +39,9 @@
 - #1012, #1046: A type error about `true` or `false` used where another type is expected now names the type `Std::Bool`, as it does for a number literal: ``Expected `Std::I64`, found `Std::Bool`.``. It used to name the constructor `Std::Bool::_true` with the type `() -> Std::Bool`.
 - #1021, #1057: A kind mismatch, a type alias given too few arguments, a circular type alias, and an `impl` of an external trait for an external type now quote the type with the type variables the program writes, as in ``Kind mismatch in `Std::Array t t`.``. They used to rename the variables `a`, `b`, ..., as in ``Kind mismatch in `Std::Array a a`.``.
 - #1060, #1065: A type error now explains a type variable that comes from the type of a global value an expression uses, as in `` `#3` is `m` in the type of `Std::Iterator::fold_m`. ``, and points at that expression. It used to leave such a variable unexplained.
+- #267, #1045, #1081: A trait constraint that cannot be deduced is now reported at the value whose type requires it, together with that value's type: for `let x = 1.0 % 2.0;`, the error `` `Std::F64 : Std::Rem` cannot be deduced. `` points at `%`. When the type the constraint is on became known only later, the error used to point at the next name in the program, such as the `pure` on the following line, and quote that name's type.
 - #1018, #1021, #1057: A type wildcard `_` is now an error outside the type annotation of an expression or a pattern, such as in `f : Array _ -> I64` or `impl Array _ : Tr`. It used to be taken as a type variable that no other `_` shares, and its errors named it `#typewildcard0`. Write a type variable such as `a` there. A `_` in an annotation, as in `[1] : Array _ _` or `some(_ : _)`, is now quoted as `_` in errors, and one in an annotation inside an `impl` member with no signature of its own is no longer rejected as an unknown type variable.
+- #1063, #1086: `FFI_EXPORT` of a value whose type has a type variable and no constraint, such as `f : x -> x`, is now refused because the type has a type variable. It used to be refused for having a constraint unless the type variables were named `a`, `b`, ... in order.
 
 #### Tool
 
