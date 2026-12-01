@@ -561,6 +561,9 @@ pub const ERR_UNKNOWN_NAME: &str = "unknown-name";
 pub const ERR_AMBIGUOUS_NAME: &str = "ambiguous-name";
 pub const ERR_NO_VALUE_MATCH: &str = "no-value-match";
 pub const ERR_MISSING_TRAIT_IMPL: &str = "missing-trait-impl";
+/// The code of the error that a type variable in the type of an expression or a pattern is left
+/// unresolved.
+pub const ERR_CANNOT_INFER_TYPE: &str = "cannot-infer-type";
 pub const ERR_MISSING_STRUCT_FIELD: &str = "missing-struct-field";
 /// Diagnostic code emitted for each `Std::#hole` reference left in the
 /// program after elaboration.

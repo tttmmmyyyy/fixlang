@@ -22,8 +22,8 @@ use crate::{
         },
     },
     constants::{
-        ERR_AMBIGUOUS_NAME, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH, ERR_UNKNOWN_NAME,
-        WRAP_OPAQUE_TYVAR_PREFIX,
+        ERR_AMBIGUOUS_NAME, ERR_CANNOT_INFER_TYPE, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH,
+        ERR_UNKNOWN_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
     },
     elaboration::name_resolution::NameResolutionContext,
     elaboration::report_tyvar_names::ReportTyVarNames,
@@ -2946,6 +2946,7 @@ impl TypeCheckContext {
             ),
             &[src],
         );
+        err.code = Some(ERR_CANNOT_INFER_TYPE);
         err.add_srcs(
             self.tyvar_sources
                 .create_location_messages(&[fv.clone()], &names, None),

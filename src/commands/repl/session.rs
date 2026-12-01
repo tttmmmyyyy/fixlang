@@ -17,7 +17,9 @@ use crate::commands::run::{program_end_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
-use crate::constants::{FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME, STD_NAME};
+use crate::constants::{
+    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME, STD_NAME,
+};
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
@@ -279,7 +281,9 @@ impl Session {
 
     /// Evaluates the expression `text`: prints its value where its type implements `ToString`,
     /// and runs it where it is an `IO` action, printing the result where the result's type
-    /// implements `ToString` and is not `()`. Any other value is reported as an error.
+    /// implements `ToString` and is not `()`. Any other value is reported as an error: where a type
+    /// annotation is what it lacks to be printed, with the error the compiler reports for a type it
+    /// cannot infer.
     ///
     /// The program printing the value is built first, which is what most inputs ask for. Where it
     /// fails to build, the type of the expression decides what is done next.
@@ -306,7 +310,10 @@ impl Session {
                 Err(errors) => Err(errors),
             };
         }
-        if self.type_checks(&print_module) {
+        let type_is_undetermined = print_errors
+            .errors()
+            .any(|error| error.code == Some(ERR_CANNOT_INFER_TYPE));
+        if type_is_undetermined || self.type_checks(&print_module) {
             return Err(print_errors);
         }
         Err(Errors::from_msg(format!(

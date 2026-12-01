@@ -255,6 +255,29 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a value whose type is not determined is reported with the error the compiler
+    /// reports for a type it cannot infer, and is printed once its type is written.
+    #[test]
+    fn test_repl_reports_a_value_whose_type_is_not_determined() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "[]\nOption::none()\npure()\n[] : Array I64\n",
+        );
+        let stderr = stderr_of(&output);
+        for ty in ["Std::Array #1", "() -> Std::Option #1", "() -> #1 ()"] {
+            let report = format!(
+                "Cannot infer the type of this expression: inferred as `{}`, but the type variable `#1` is unresolved.",
+                ty
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+        }
+        assert!(!stderr.contains("cannot be evaluated"), "{}", stderr);
+        assert_eq!(stdout_of(&output), "[]\n", "{}", stderr);
+    }
+
     /// Verifies that an `IO` action whose result type implements `ToString` is run and its result
     /// printed, and that a `()` result is left unprinted.
     #[test]

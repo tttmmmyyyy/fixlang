@@ -18,9 +18,9 @@ use crate::configuration::{
     Configuration, DeprecationMode, OutputFileType, ProjectSources, SubCommand, UserSourceFiles,
 };
 use crate::constants::{
-    C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
-    MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
-    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
+    C_ENTRY_POINT_NAME, DOT_FIXLANG, ERR_CANNOT_INFER_TYPE, FFI_NAME, INSTANCIATED_NAME_SEPARATOR,
+    MARK_THREADED_NAME, MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME,
+    STD_NAME, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
     STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
     STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_AS_SYMBOL, UNION_IS_SYMBOL,
     UNION_MOD_SYMBOL,
@@ -1870,14 +1870,16 @@ impl Program {
             let tvs = ret_ty.free_vars_vec();
             let names = ReportTyVarNames::new(&tvs);
             // Must stay in sync with the same message in typecheck.rs (check_is_type_fixed).
-            return Err(Errors::from_msg_srcs(
+            let mut err = Error::from_msg_srcs(
                 format!(
                     "Cannot infer the type of this expression: inferred as `{}`, but the type variable `{}` is unresolved.\nHINT: add a type annotation to this expression.",
                     names.ty(ret_ty),
                     names.name(&tvs[0].name),
                 ),
                 &[&ret.source],
-            ));
+            );
+            err.code = Some(ERR_CANNOT_INFER_TYPE);
+            return Err(Errors::from_err(err));
         }
         Ok(ret)
     }
