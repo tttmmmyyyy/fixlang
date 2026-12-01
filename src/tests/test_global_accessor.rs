@@ -332,8 +332,8 @@ fn table_accessors(dir: &Path) -> Vec<String> {
     accessors
 }
 
-/// The directories of the `--threaded` builds of `TWO_GLOBALS_SOURCE`, as an executable and as a
-/// dynamic library, each built with `build_emitting_llvm_ir`.
+/// Builds `TWO_GLOBALS_SOURCE` with `--threaded`, as an executable and as a dynamic library, and
+/// returns the directories holding the LLVM IR the two builds emitted.
 fn threaded_builds() -> Vec<TempDir> {
     // A dynamic library holds what its exported functions reach.
     let library_source = format!(

@@ -825,9 +825,9 @@ impl<'c, 'm> Generator<'c, 'm> {
         //
         // The flag tested here decides whether LLVM can lift a read out of a loop. In a `--threaded`
         // build it is a flag each thread has for itself, read and written with no ordering, so LLVM
-        // can lift its test; it moves no acquire load of the flag the threads share. The thread sets
-        // its flag after its own call of `fixruntime_run_once` has returned, and by then the value
-        // the initializing thread stored is visible to it.
+        // can lift its test. The flag the threads share would need an acquire load, which LLVM moves
+        // out of no loop. The thread sets its flag after its own call of `fixruntime_run_once` has
+        // returned, and by then the value the initializing thread stored is visible to it.
         let tested_flag_ptr = if self.config.threaded {
             self.add_thread_local_init_flag(&global_init.symbol)
         } else {
@@ -874,8 +874,8 @@ impl<'c, 'm> Generator<'c, 'm> {
         if !self.config.threaded {
             // This store and the one setting the flag stay here, so that every write to the storage
             // and to the flag is in front of a reader. That is what the lifting rests on: a reader
-            // that could not see them would have to assume the call above writes them, and read both
-            // again on every turn of its loop.
+            // that could not see them would have to assume that the call storing the value writes
+            // them, and read both again on every turn of its loop.
             self.store_init_value(init_value_fn, global_var_ptr);
         } else {
             // `fixruntime_run_once` takes a function of no arguments and no result, so the store

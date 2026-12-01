@@ -272,8 +272,10 @@ fn test_instrumentation_is_not_taken_from_an_uninstrumented_build() {
 }
 
 /// Asserts that the program that wrote `output` ran to completion and that ThreadSanitizer reported
-/// nothing about it. `what` names what the program does, as a phrase that reads before "should race
-/// nowhere".
+/// nothing about it.
+///
+/// # Arguments
+/// * `what` — what the program does, as a phrase that reads before "should race nowhere".
 fn assert_ran_without_race(output: &Output, what: &str) {
     assert_eq!(
         thread_sanitizer_reports(output),
@@ -347,7 +349,9 @@ fn build_library_host(project_dir: &Path, sanitizer: &str) -> PathBuf {
 }
 
 /// Builds the `first_read` program at `-O max` as a dynamic library under the sanitizer named by
-/// `sanitizer`, has a C program open it and read its global value from threads, and asserts that the C program ran to completion with no race reported.
+/// `sanitizer`, has a C program open it and read its global value from threads, and asserts that the
+/// C program ran to completion with no race reported. The library and the C program themselves check
+/// that every thread read the whole value and that the initializer ran once.
 fn assert_first_read_of_a_library_from_threads_is_safe(sanitizer: &str) {
     let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
     let build = fix_command_at_opt_level("build", "max")
