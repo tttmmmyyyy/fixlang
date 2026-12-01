@@ -28,7 +28,7 @@ use crate::ast::{
     typedecl::{Field, Struct, TypeAlias, TypeDeclValue, TypeDefn, Union},
     types::{
         kind_arrow, kind_star, make_tyvar, tycon, type_arrow_with_arrow_src, type_from_tyvar,
-        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, Scheme, TyCon, TyVar, TypeNode,
+        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, TyCon, TyVar, TypeNode,
     },
 };
 use crate::configuration::{Configuration, DiagnosticsConfig, SubCommand};
@@ -1604,11 +1604,6 @@ fn parse_global_value_decl(
 
     // Parse type.
     let qual_type = parse_type_qualified(pairs.next().unwrap(), ctx)?;
-    let kind_signs = qual_type.kind_signs.clone();
-    let preds = qual_type.preds.clone();
-    let eqs = qual_type.eqs.clone();
-    let ty = qual_type.ty.clone();
-    let ty = Scheme::generalize(&kind_signs, preds, eqs, ty);
 
     // Parse expression (if exists).
     let mut gvd = None;
@@ -1625,8 +1620,8 @@ fn parse_global_value_decl(
 
     Ok((
         GlobalValueDecl {
-            name: name,
-            ty,
+            name,
+            qual_ty: qual_type,
             src: Some(name_src),
         },
         gvd,

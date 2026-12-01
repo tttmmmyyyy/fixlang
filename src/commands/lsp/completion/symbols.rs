@@ -32,11 +32,7 @@ pub(super) fn value_symbols(program: &Program) -> Vec<CompletionSymbol> {
         if is_internal_name(&full_name.to_string()) {
             continue;
         }
-        let scheme = gv
-            .syn_scm
-            .clone()
-            .unwrap_or(gv.scm.clone())
-            .to_string_normalize();
+        let scheme = gv.syn_qual_ty.to_scheme_string_normalize();
         symbols.push(CompletionSymbol {
             name: full_name.clone(),
             kind: CompletionItemKind::FUNCTION,
