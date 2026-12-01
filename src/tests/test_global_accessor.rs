@@ -44,7 +44,8 @@ const TABLE_INITIALIZER: &str = "@\"InitValue#Main::table#";
 /// The storage holding the value of `table`, as the emitted LLVM IR quotes its name.
 const TABLE_STORAGE: &str = "@\"GlobalVar#Main::table#";
 
-/// The flag saying whether `table` has been initialized, as the emitted LLVM IR quotes its name.
+/// The flag the threads share, saying whether `table` has been initialized, as the emitted LLVM IR
+/// quotes its name.
 const TABLE_FLAG: &str = "@\"InitFlag#Main::table#";
 
 /// The accessor of `read_once`, as the emitted LLVM IR quotes its name.

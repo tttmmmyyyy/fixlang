@@ -748,9 +748,10 @@ fn optimize_instrument_and_verify<'c>(
 
 /// Gives every function of `module` that has a body the attribute named `attribute_name`.
 ///
-/// The instrumentation passes rewrite the functions carrying their attribute and leave the rest
-/// alone, which is how clang lets a translation unit opt out. Nothing else here sets it, so without
-/// this the passes would run over the module and change nothing.
+/// The attribute of a sanitizer does two things: the optimization pipeline adds no access the
+/// program does not make to a function carrying it, and the instrumentation passes rewrite the
+/// functions carrying it and leave the rest alone, which is how clang lets a translation unit opt
+/// out. Nothing else here sets it.
 fn add_attribute_to_defined_functions<'c>(module: &Module<'c>, attribute_name: &str) {
     let attribute = module
         .get_context()

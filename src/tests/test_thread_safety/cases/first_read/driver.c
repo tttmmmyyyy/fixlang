@@ -74,7 +74,7 @@ static void *waiting_reader(void *unused) {
 }
 
 // A thread of the late group: reads the global value once a thread of the waiting group has read
-// it, and so finds the initialization flag set.
+// it, and so finds the initialization flag the threads share set.
 static void *late_reader(void *unused) {
     (void)unused;
     while (!__atomic_load_n(&read_done, __ATOMIC_RELAXED)) sched_yield();
