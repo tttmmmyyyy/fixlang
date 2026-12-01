@@ -82,8 +82,8 @@ impl<'c, 'm> Generator<'c, 'm> {
         }
     }
 
-    /// How many times a read of a global finds the flag it tests set, for each time it finds the
-    /// flag unset, as the branch to the initialization is weighted.
+    /// How many reads of a global find the flag set for each read that finds it unset. The branch
+    /// to the initialization is weighted by this ratio.
     ///
     /// The flag is set on the first read, or on the first read of each thread, and read as many
     /// times as the program reads the global, so the true ratio is the program's to give. This one
@@ -822,14 +822,14 @@ impl<'c, 'm> Generator<'c, 'm> {
         self.builder().position_at_end(entry_bb);
         let _di_scope_guard = self.push_debug_subprogram(acc_fn, global_init.init.source.clone());
 
-        // Compute and store the value on the first access of the program alone.
+        // Compute and store the value on the program's first access alone.
         //
-        // The flag tested here decides what a reader can lift out of a loop. Where each thread has a
-        // flag of its own, the flag is read and written with no ordering: the thread sets it after
-        // `fixruntime_run_once` has returned to that same thread, which is what makes the value the
-        // initializing thread stored visible to it. Otherwise a `--threaded` build reads the flag
-        // the threads share with acquire ordering, so that a thread finding the flag set also finds
-        // the value, and LLVM moves no acquire load out of a loop.
+        // The flag tested here decides whether LLVM can lift a read out of a loop. A flag each
+        // thread has for itself is read and written with no ordering, so LLVM can lift its test. The
+        // thread sets it after its own call of `fixruntime_run_once` has returned, and by then the
+        // value the initializing thread stored is visible to it. Where a `--threaded` build has no
+        // such flag, it reads the flag the threads share with acquire ordering, so that a thread
+        // finding the flag set also finds the value. LLVM moves no acquire load out of a loop.
         let thread_flag_ptr = self
             .config
             .has_thread_local_init_flags()
@@ -959,8 +959,12 @@ impl<'c, 'm> Generator<'c, 'm> {
         flag.as_pointer_value()
     }
 
-    /// The initialization flag `<prefix>#<name>` of the global `symbol`, which starts out
-    /// `INIT_FLAG_UNINITIALIZED`. `owned_linkage` is as `add_global_variable` takes it.
+    /// The initialization flag of the global `symbol`, named `<prefix>#<symbol>` and starting as
+    /// `INIT_FLAG_UNINITIALIZED`.
+    ///
+    /// # Arguments
+    /// * `owned_linkage` — the linkage the flag is defined under in the unit owning it; `None` in a
+    ///   unit that declares the flag another unit defines.
     fn add_init_flag(
         &self,
         prefix: &str,

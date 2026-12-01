@@ -333,9 +333,9 @@ fn table_accessors(dir: &Path) -> Vec<String> {
 
 /// Reading a global in a loop costs a multi-threaded program no synchronization.
 ///
-/// LLVM moves no acquire load out of a loop, so a reader testing the flag the threads share keeps
-/// the test, and everything it stands in the way of, on every turn. The flag each thread keeps is
-/// an ordinary variable, which a reader lifts out. Only Linux executables have one
+/// LLVM moves no acquire load out of a loop, so a reader testing the flag the threads share tests it
+/// on every turn, and the test keeps LLVM from lifting what comes after it. The flag each thread
+/// keeps is read by an ordinary load, which LLVM lifts out. Only Linux executables have that flag
 /// (`Configuration::has_thread_local_init_flags`).
 #[test]
 #[cfg(target_os = "linux")]

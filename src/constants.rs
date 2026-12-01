@@ -512,8 +512,8 @@ pub const INIT_FLAG_UNINITIALIZED: u64 = 0;
 /// The value of an initialization flag once the value of the global is stored, and of a thread's
 /// flag once that thread has found it stored. The flag keeps it from then on.
 pub const INIT_FLAG_INITIALIZED: u64 = 1;
-/// The value of the flag the threads share while a thread of a `--threaded` build runs
-/// the function storing the value. `fixruntime_run_once` alone writes it.
+/// The value of the flag the threads share while a thread of a `--threaded` build runs the function
+/// storing the value of the global. `fixruntime_run_once` alone writes it.
 pub const INIT_FLAG_INITIALIZING: u64 = 2;
 
 pub const GLOBAL_VAR_NAME_ARGC: &str = "fixruntime_argc";

@@ -626,9 +626,10 @@ pub struct Generator<'c, 'm> {
     imported: Arc<Set<FullName>>,
     /// The globals a unit other than the one owning them reads. The owner publishes their storage,
     /// their initialization flag and the function computing them, and a reader declares the three
-    /// and carries a copy of the accessor alone, with the thread-local flag that accessor tests
-    /// where there is one (`Configuration::has_thread_local_init_flags`), so that one value is
-    /// computed once and every read of it still inlines.
+    /// and carries a copy of the accessor alone, so that one value is computed once and every read
+    /// of it still inlines. Where each thread has flags of its own
+    /// (`Configuration::has_thread_local_init_flags`), the reader also defines the thread-local flag
+    /// its accessor tests.
     pub(crate) shared_globals: Arc<Set<FullName>>,
     /// Type definitions of the program, used to resolve a Fix type to its layout.
     type_env: TypeEnv,

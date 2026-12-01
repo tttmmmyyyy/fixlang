@@ -273,8 +273,8 @@ pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
 ///
 /// The flag is read before the compare-and-swap is tried, so a thread that first reads the value
 /// after another thread has computed it performs no write. Where each thread has flags of its own
-/// (`Configuration::has_thread_local_init_flags`), every thread arrives here that way once for each
-/// global and each compilation unit reading it.
+/// (`Configuration::has_thread_local_init_flags`), a thread calls this function once for each global
+/// it reads in each compilation unit, and one call alone of all of those computes the value.
 ///
 /// A thread that arrives while another runs `init` spins, calling `sched_yield` on each turn of the
 /// loop. Two threads meet here only when both read a global value for the first time at once.
