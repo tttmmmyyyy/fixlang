@@ -44,7 +44,8 @@ const TABLE_INITIALIZER: &str = "@\"InitValue#Main::table#";
 /// The storage holding the value of `table`, as the emitted LLVM IR quotes its name.
 const TABLE_STORAGE: &str = "@\"GlobalVar#Main::table#";
 
-/// The flag saying whether `table` has been initialized, as the emitted LLVM IR quotes its name.
+/// The flag the threads share, saying whether `table` has been initialized, as the emitted LLVM IR
+/// quotes its name.
 const TABLE_FLAG: &str = "@\"InitFlag#Main::table#";
 
 /// The accessor of `read_once`, as the emitted LLVM IR quotes its name.
@@ -74,13 +75,14 @@ const COUNTER_ACCESSOR: &str = "@\"Get#Main::counter#";
 /// Build `source` with `--emit-llvm` in a directory of its own, and return that directory.
 ///
 /// The build works at `-O max` whatever level the suite runs at, which is where a program is
-/// divided into compilation units optimized one by one.
-fn build_emitting_llvm_ir(source: &str) -> TempDir {
+/// divided into compilation units optimized one by one. `build_args` go on the build command.
+fn build_emitting_llvm_ir(source: &str, build_args: &[&str]) -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let dir = temp_dir.path();
     let build = fix_build_source_command(dir, source, "max")
         .env(MAX_OPT_LEVEL_VAR, "max")
         .arg("--emit-llvm")
+        .args(build_args)
         .output()
         .expect("Failed to execute fix build");
     assert!(
@@ -184,7 +186,7 @@ fn assert_reading_costs_no_call(dir: &Path, accessor: &str, global: &str) {
 /// it straight back in.
 #[test]
 pub fn test_the_initializer_of_a_shared_global_sits_outside_the_accessor() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), TABLE_INITIALIZER);
 
     // The readers the decision rests on.
@@ -212,7 +214,7 @@ pub fn test_the_initializer_of_a_shared_global_sits_outside_the_accessor() {
 /// code that reads the global, where it takes bounds checks out of loops.
 #[test]
 pub fn test_the_initializer_of_a_global_read_once_stays_where_its_reader_sees_it() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), READ_ONCE_INITIALIZER);
 
     // The reader the decision rests on.
@@ -236,7 +238,7 @@ pub fn test_the_initializer_of_a_global_read_once_stays_where_its_reader_sees_it
 /// storage again on every turn.
 #[test]
 pub fn test_a_reader_of_a_global_sees_every_write_to_it() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let ir = module_defining(temp_dir.path(), TABLE_INITIALIZER);
     let accessor = sole_body(&ir, TABLE_ACCESSOR);
 
@@ -274,7 +276,7 @@ pub fn test_a_reader_of_a_global_sees_every_write_to_it() {
 /// reaching `table` some other way would keep this test green.
 #[test]
 pub fn test_reading_a_global_in_a_loop_costs_no_call() {
-    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(TWO_GLOBALS_SOURCE, &[]);
     let dir = temp_dir.path();
 
     // The generated IR holds the calls the optimized IR is then checked for: a program reaching
@@ -298,7 +300,7 @@ pub fn test_reading_a_global_in_a_loop_costs_no_call() {
 /// does.
 #[test]
 pub fn test_a_global_read_from_another_unit_costs_no_call() {
-    let temp_dir = build_emitting_llvm_ir(EXPORTED_GLOBAL_SOURCE);
+    let temp_dir = build_emitting_llvm_ir(EXPORTED_GLOBAL_SOURCE, &[]);
     let dir = temp_dir.path();
 
     // The readers the property is about: a unit reading `counter` without a reader in another unit
@@ -314,6 +316,110 @@ pub fn test_a_global_read_from_another_unit_costs_no_call() {
     );
 
     assert_reading_costs_no_call(dir, COUNTER_ACCESSOR, "counter");
+}
+
+/// The flag a thread keeps for `table`, as the emitted LLVM IR quotes its name.
+const TABLE_THREAD_FLAG: &str = "@\"ThreadInitFlag#Main::table#";
+
+/// The accessors of `table` in the IR the build in `dir` generated, one per unit reading it.
+fn table_accessors(dir: &Path) -> Vec<String> {
+    let ir = emitted_llvm_ir(dir, EmittedIr::BeforeOptimization);
+    let accessors = llvm_function_bodies(&ir, TABLE_ACCESSOR);
+    assert!(
+        !accessors.is_empty(),
+        "the build should emit an accessor of `table`"
+    );
+    accessors
+}
+
+/// Builds `TWO_GLOBALS_SOURCE` with `--threaded`, as an executable and as a dynamic library, and
+/// returns the directories holding the LLVM IR the two builds emitted.
+fn threaded_builds() -> Vec<TempDir> {
+    // A dynamic library holds what its exported functions reach.
+    let library_source = format!(
+        "{}{}",
+        TWO_GLOBALS_SOURCE,
+        r#"
+    entry : I64 -> I64;
+    entry = |n| Iterator::range(0, n).fold(read_once, |i, acc| acc + table.@(i.bit_and(255)));
+    FFI_EXPORT[entry, c_entry];
+"#
+    );
+    [
+        (TWO_GLOBALS_SOURCE, "exe"),
+        (library_source.as_str(), "dylib"),
+    ]
+    .iter()
+    .map(|(source, output_type)| {
+        build_emitting_llvm_ir(source, &["--threaded", "--output-type", output_type])
+    })
+    .collect()
+}
+
+/// Reading a global in a loop costs a multi-threaded program no synchronization.
+///
+/// LLVM moves no acquire load out of a loop, so a reader testing the flag the threads share tests it
+/// on every turn, and the test keeps LLVM from lifting what comes after it. The flag each thread
+/// keeps is read by an ordinary load, which LLVM lifts out.
+#[test]
+pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchronization() {
+    for temp_dir in threaded_builds() {
+        for accessor in table_accessors(temp_dir.path()) {
+            assert!(
+                accessor.contains(TABLE_THREAD_FLAG),
+                "the accessor should test the flag of the running thread, and its body is:\n{}",
+                accessor
+            );
+            assert!(
+                !accessor.contains("load atomic"),
+                "the accessor should read nothing atomically, and its body is:\n{}",
+                accessor
+            );
+        }
+
+        // Nothing in the optimized program reads the flag the threads share, apart from the runtime
+        // function the first read in each thread calls, which takes it as an argument.
+        let optimized_ir = emitted_llvm_ir(temp_dir.path(), EmittedIr::AfterOptimization);
+        let shared_flag_reads: Vec<_> = optimized_ir
+            .lines()
+            .filter(|line| line.contains("load") && line.contains(TABLE_FLAG))
+            .collect();
+        assert!(
+            shared_flag_reads.is_empty(),
+            "no reader should read the shared flag of `table`:\n{}",
+            shared_flag_reads.join("\n")
+        );
+    }
+}
+
+/// A thread that has found a global initialized says so in the flag it keeps.
+///
+/// The accessor tests that flag, so a thread that left it unset would call
+/// `fixruntime_run_once` at every read of the global.
+#[test]
+pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
+    for temp_dir in threaded_builds() {
+        for accessor in table_accessors(temp_dir.path()) {
+            let after_call = accessor
+                .split_once("@fixruntime_run_once(")
+                .map(|(_, after_call)| after_call)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the accessor should call `fixruntime_run_once`, and its body is:\n{}",
+                        accessor
+                    )
+                });
+            assert!(
+                after_call
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("store")
+                        && line.contains(TABLE_THREAD_FLAG)),
+                "the accessor should set the flag of the running thread after the call, and its \
+                 body is:\n{}",
+                accessor
+            );
+        }
+    }
 }
 
 /// Assert that the RC IR dump opens no global of its own under `name`.

@@ -1,2 +1,2 @@
 driver.o : driver.c
-	gcc -c driver.c -o driver.o
+	gcc -fPIC -c driver.c -o driver.o

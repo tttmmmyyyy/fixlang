@@ -8,13 +8,14 @@ use crate::ast::{
     pattern::PatternNode,
     predicate::Predicate,
     qual_pred::QualPred,
+    qual_type::QualType,
     traits::{TraitId, TraitImpl},
     type_env::TypeEnv,
     typedecl::{Field, Struct, TypeDeclValue, TypeDefn},
     types::{
         apply_tycon_args, kind_arrow, kind_star, make_tyvar, tycon, type_arrow, type_from_tyvar,
-        type_tyapp, type_tycon, type_tyvar, type_tyvar_star, Kind, Scheme, TyCon, TyConInfo,
-        TyConVariant, TypeNode,
+        type_tyapp, type_tycon, type_tyvar, type_tyvar_star, Kind, TyCon, TyConInfo, TyConVariant,
+        TypeNode,
     },
 };
 use crate::constants::{
@@ -1462,20 +1463,18 @@ fn fix_body(b: &str, f: &str, x: &str) -> Arc<ExprNode> {
 }
 
 // fix = \f: ((a -> b) -> (a -> b)) -> \x: a -> fix_body(b, f, x): b
-pub fn fix() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn fix() -> (Arc<ExprNode>, QualType) {
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("x")], fix_body("b", "f", "x"), None),
         None,
     );
     let fixed_ty = type_arrow(type_tyvar_star("a"), type_tyvar_star("b"));
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(type_arrow(fixed_ty.clone(), fixed_ty.clone()), fixed_ty),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        type_arrow(fixed_ty.clone(), fixed_ty.clone()),
+        fixed_ty,
+    ));
+    (expr, qual_ty)
 }
 
 /// Converts an integer to another integer type, truncating it to the target width or widening it by
@@ -1553,7 +1552,7 @@ impl BuiltinOp for CastIntegralOp {
     }
 }
 
-/// The expression and the type scheme of a numeric cast trait member that converts from the
+/// The expression and the type of a numeric cast trait member that converts from the
 /// integer type `from` to the integer type `to`, such as the `Std::ToU8` member `u8` implemented
 /// for `Std::I64`.
 ///
@@ -1564,18 +1563,13 @@ pub fn cast_between_integral_function(
     from: Arc<TypeNode>,
     to: Arc<TypeNode>,
     to_alias: Option<Arc<TypeNode>>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const FROM_NAME: &str = "from";
     let from_name = FullName::local(FROM_NAME);
 
     let is_source_signed = from.is_signed_integer();
     let is_target_signed = to.is_signed_integer();
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to_alias.unwrap_or(to.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to_alias.unwrap_or(to.clone())));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -1589,7 +1583,7 @@ pub fn cast_between_integral_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Converts a floating point number to another floating point type, which is the one the operation
@@ -1658,7 +1652,7 @@ impl BuiltinOp for CastFloatOp {
     }
 }
 
-/// The expression and the type scheme of a numeric cast trait member that converts from the
+/// The expression and the type of a numeric cast trait member that converts from the
 /// floating-point type `from` to the floating-point type `to`, such as the `Std::ToF64` member
 /// `f64` implemented for `Std::F32`.
 ///
@@ -1669,14 +1663,9 @@ pub fn cast_between_float_function(
     from: Arc<TypeNode>,
     to: Arc<TypeNode>,
     to_alias: Option<Arc<TypeNode>>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const FROM_NAME: &str = "from";
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to_alias.unwrap_or(to.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to_alias.unwrap_or(to.clone())));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -1688,7 +1677,7 @@ pub fn cast_between_float_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Converts an integer to a floating point number of the type the operation is generated at.
@@ -1766,22 +1755,17 @@ impl BuiltinOp for CastIntToFloatOp {
     }
 }
 
-/// The expression and the type scheme of a numeric cast trait member that converts from the
+/// The expression and the type of a numeric cast trait member that converts from the
 /// integer type `from` to the floating-point type `to`, such as the `Std::ToF64` member `f64`
 /// implemented for `Std::I64`.
 pub fn cast_int_to_float_function(
     from: Arc<TypeNode>,
     to: Arc<TypeNode>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const FROM_NAME: &str = "from";
     let is_signed = from.is_signed_integer();
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to.clone()));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -1794,7 +1778,7 @@ pub fn cast_int_to_float_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// `value` rounded towards zero and converted to the integer type `to_int_ty`, with a value beyond
@@ -2015,22 +1999,17 @@ impl BuiltinOp for CastFloatToIntOp {
     }
 }
 
-/// The expression and the type scheme of a numeric cast trait member that converts from the
+/// The expression and the type of a numeric cast trait member that converts from the
 /// floating-point type `from` to the integer type `to`, such as the `Std::ToI64` member `i64`
 /// implemented for `Std::F64`.
 pub fn cast_float_to_int_function(
     from: Arc<TypeNode>,
     to: Arc<TypeNode>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const FROM_NAME: &str = "from";
     let is_signed = to.is_signed_integer();
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from.clone(), to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), to.clone()));
     let expr = expr_abs(
         vec![var_local(FROM_NAME)],
         expr_builtin(
@@ -2043,7 +2022,7 @@ pub fn cast_float_to_int_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The name of the standard-library value `shift_function` builds: `shift_left` when `is_left`
@@ -2216,16 +2195,11 @@ impl BuiltinOp for ShiftOp {
 ///
 /// The number of bits is the first argument and the value the second, which is what makes
 /// `v.shift_left(bits)` move the bits of `v`.
-pub fn shift_function(ty: Arc<TypeNode>, is_left: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn shift_function(ty: Arc<TypeNode>, is_left: bool) -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "val";
     const AMOUNT_NAME: &str = "amount";
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())));
     let expr = expr_abs(
         vec![var_local(AMOUNT_NAME)],
         expr_abs(
@@ -2243,7 +2217,7 @@ pub fn shift_function(ty: Arc<TypeNode>, is_left: bool) -> (Arc<ExprNode>, Arc<S
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// A way of combining the corresponding bits of two integers into one bit.
@@ -2346,16 +2320,11 @@ impl BuiltinOp for BitwiseOp {
 pub fn bitwise_operation_function(
     ty: Arc<TypeNode>,
     op_type: BitOperationType,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const LHS_NAME: &str = "lhs";
     const RHS_NAME: &str = "rhs";
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), type_arrow(ty.clone(), ty.clone())));
     let expr = expr_abs(
         vec![var_local(LHS_NAME)],
         expr_abs(
@@ -2373,7 +2342,7 @@ pub fn bitwise_operation_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// An operation on the bits of one integer that `UnaryBitOp` performs, answering with a value of
@@ -2518,15 +2487,10 @@ impl BuiltinOp for UnaryBitOp {
 pub fn unary_bit_function(
     ty: Arc<TypeNode>,
     operation: UnaryBitOperation,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const OPERAND_NAME: &str = "operand";
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty.clone(), ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty.clone(), ty.clone()));
     let expr = expr_abs(
         vec![var_local(OPERAND_NAME)],
         expr_builtin(
@@ -2539,7 +2503,7 @@ pub fn unary_bit_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Evaluates `Std::I64::_to_bytes`, and the same function of the other numeric types: a fresh byte
@@ -2610,16 +2574,11 @@ impl BuiltinOp for NumberToBytesOp {
 
 /// The bytes holding a number of type `ty`, in the byte order of the target.
 /// Type: ty -> Array U8
-pub fn number_to_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn number_to_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, QualType) {
     const NUMBER_NAME: &str = "number";
 
     let bytes_ty = type_tyapp(make_array_ty(), make_u8_ty());
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(ty, bytes_ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(ty, bytes_ty.clone()));
     let expr = expr_abs(
         vec![var_local(NUMBER_NAME)],
         expr_builtin(
@@ -2631,7 +2590,7 @@ pub fn number_to_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, Arc<Scheme
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Evaluates `Std::I64::_unsafe_from_bytes_size_unchecked`, and the same function of the other
@@ -2744,14 +2703,9 @@ impl BuiltinOp for BitCastOp {
 /// The bits of a `from` read as a `to` of the same width.
 ///
 /// Type: `from -> to`
-pub fn bit_cast_function(from: Arc<TypeNode>, to: Arc<TypeNode>) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn bit_cast_function(from: Arc<TypeNode>, to: Arc<TypeNode>) -> (Arc<ExprNode>, QualType) {
     const OPERAND_NAME: &str = "operand";
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(from, to.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(from, to.clone()));
     let expr = expr_abs(
         vec![var_local(OPERAND_NAME)],
         expr_builtin(
@@ -2763,23 +2717,18 @@ pub fn bit_cast_function(from: Arc<TypeNode>, to: Arc<TypeNode>) -> (Arc<ExprNod
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The number of type `ty` that the first bytes of a byte array hold, in the byte order of the
 /// target. The array is borrowed. The caller must ensure it holds at least as many bytes as the
 /// number takes.
 /// Type: Array U8 -> ty
-pub fn number_from_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn number_from_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, QualType) {
     const BYTES_NAME: &str = "bytes";
 
     let bytes_ty = type_tyapp(make_array_ty(), make_u8_ty());
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(bytes_ty, ty.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(bytes_ty, ty.clone()));
     let expr = expr_abs(
         vec![var_local(BYTES_NAME)],
         expr_builtin(
@@ -2791,7 +2740,7 @@ pub fn number_from_bytes_function(ty: Arc<TypeNode>) -> (Arc<ExprNode>, Arc<Sche
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Evaluates `Std::Ptr::add_offset`: the address a signed number of bytes past the given pointer.
@@ -2870,16 +2819,14 @@ impl BuiltinOp for AddOffsetOp {
 
 /// The address `offset` bytes past `ptr`, where the count is signed.
 /// Type: I64 -> Ptr -> Ptr
-pub fn add_offset_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn add_offset_function() -> (Arc<ExprNode>, QualType) {
     const OFFSET_NAME: &str = "offset";
     const PTR_NAME: &str = "ptr";
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(make_ptr_ty(), make_ptr_ty())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_ptr_ty(), make_ptr_ty()),
+    ));
     let expr = expr_abs(
         vec![var_local(OFFSET_NAME)],
         expr_abs(
@@ -2896,7 +2843,7 @@ pub fn add_offset_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Evaluates `Std::Ptr::offset_from`: the distance in bytes from one pointer to another, as a
@@ -2963,16 +2910,14 @@ impl BuiltinOp for OffsetFromOp {
 
 /// The distance in bytes from `origin` to `ptr`, as a signed count.
 /// Type: Ptr -> Ptr -> I64
-pub fn offset_from_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn offset_from_function() -> (Arc<ExprNode>, QualType) {
     const ORIGIN_NAME: &str = "origin";
     const PTR_NAME: &str = "ptr";
 
-    let scm = Scheme::generalize(
-        Default::default(),
-        vec![],
-        vec![],
-        type_arrow(make_ptr_ty(), type_arrow(make_ptr_ty(), make_i64_ty())),
-    );
+    let qual_ty = QualType::from_type(type_arrow(
+        make_ptr_ty(),
+        type_arrow(make_ptr_ty(), make_i64_ty()),
+    ));
     let expr = expr_abs(
         vec![var_local(ORIGIN_NAME)],
         expr_abs(
@@ -2989,7 +2934,7 @@ pub fn offset_from_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Evaluates `Array::_unsafe_empty_capacity_unchecked`: an array of size 0 whose storage has room
@@ -3067,7 +3012,7 @@ impl BuiltinOp for ArrayUnsafeEmptyOp {
 /// An array of size 0 whose storage holds room for `cap` elements, left uninitialized. The caller
 /// must ensure `cap >= 0`.
 /// Type: I64 -> Array a
-pub fn array_unsafe_empty() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_unsafe_empty() -> (Arc<ExprNode>, QualType) {
     const CAPACITY_NAME: &str = "cap";
     const ELEM_TYPE: &str = "a";
 
@@ -3085,8 +3030,8 @@ pub fn array_unsafe_empty() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(make_i64_ty(), array_ty));
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), array_ty));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::unsafe_get_bounds_unchecked`, which reads the element at an
@@ -3206,7 +3151,7 @@ impl BuiltinOp for ArrayUnsafeGetBoundsUncheckedOp {
 /// The element at `idx` of an array, retained for the caller, with no bounds check. The array is
 /// borrowed. The caller must ensure `0 <= idx < size`.
 /// Type: I64 -> Array a -> a
-pub fn array_unsafe_get_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_unsafe_get_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -3233,13 +3178,11 @@ pub fn array_unsafe_get_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty, elem_tyvar.clone())),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty, elem_tyvar.clone()),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_unsafe_truncate_bounds_unchecked`, which lowers an array's
@@ -3361,7 +3304,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
 /// Truncates an array to `new_len` elements, releasing the dropped tail, with an internal
 /// clone-if-shared and no size check. The caller must ensure `0 <= new_len <= the array's size`.
 /// Type: I64 -> Array a -> Array a
-pub fn array_truncate_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_truncate_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
     const LEN_NAME: &str = "new_len";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -3388,13 +3331,11 @@ pub fn array_truncate_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_unsafe_append_value_capacity_unchecked`, which fills the slots
@@ -3527,7 +3468,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
 /// Appends `count` copies of `value` to the end of an array, with an internal clone-if-shared and no
 /// capacity check. The caller must ensure `count >= 0` and `size + count <= capacity`.
 /// Type: a -> I64 -> Array a -> Array a
-pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "value";
     const COUNT_NAME: &str = "count";
     const ARR_NAME: &str = "array";
@@ -3560,16 +3501,11 @@ pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            elem_tyvar.clone(),
-            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        elem_tyvar.clone(),
+        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
+    ));
+    (expr, qual_ty)
 }
 
 /// Resize a uniquely owned array's storage to hold `new_cap` elements, then update its capacity
@@ -3866,7 +3802,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
 /// copying a shared one, with no check that `new_cap` fits the elements. The caller must ensure
 /// `new_cap >= size`; a smaller capacity causes undefined behavior.
 /// Type: I64 -> Array a -> Array a
-pub fn array_set_capacity_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_set_capacity_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
     const CAP_NAME: &str = "new_cap";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -3893,13 +3829,11 @@ pub fn array_set_capacity_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_unsafe_append_capacity_unchecked`, which consumes `src` into
@@ -4060,7 +3994,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
 /// and copying them (with a retain each) otherwise, with no capacity check. The caller must ensure
 /// `dst.size + src.size <= dst.capacity`; violating it causes undefined behavior.
 /// Type: Array a -> Array a -> Array a
-pub fn array_append_capacity_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_append_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
     const SRC_NAME: &str = "src";
     const DST_NAME: &str = "dst";
     const ELEM_TYPE: &str = "a";
@@ -4082,13 +4016,11 @@ pub fn array_append_capacity_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(array_ty.clone(), type_arrow(array_ty.clone(), array_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        array_ty.clone(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_unsafe_copy_capacity_bounds_unchecked`, which fills the slots
@@ -4237,7 +4169,7 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
 /// no bounds check. `src` is borrowed. The caller must ensure `0 <= begin <= end <= src.size` and
 /// `dst.size + (end - begin) <= dst.capacity`; violating either causes undefined behavior.
 /// Type: Array a -> I64 -> I64 -> Array a -> Array a
-pub fn array_copy_capacity_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_copy_capacity_bounds_unchecked() -> (Arc<ExprNode>, QualType) {
     const SRC_NAME: &str = "src";
     const BEGIN_NAME: &str = "begin";
     const END_NAME: &str = "end";
@@ -4268,19 +4200,14 @@ pub fn array_copy_capacity_bounds_unchecked() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
+    let qual_ty = QualType::from_type(type_arrow(
+        array_ty.clone(),
         type_arrow(
-            array_ty.clone(),
-            type_arrow(
-                make_i64_ty(),
-                type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-            ),
+            make_i64_ty(),
+            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
         ),
-    );
-    (expr, scm)
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_unsafe_grow_size`, which moves the array's length out over
@@ -4392,7 +4319,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
 /// capacity`, and fills the new slots before they are read; the element type must contain no boxed
 /// value.
 /// Type: I64 -> Array a -> Array a
-pub fn grow_size_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn grow_size_array() -> (Arc<ExprNode>, QualType) {
     const ARR_NAME: &str = "array";
     const LENGTH_NAME: &str = "length";
     const ELEM_TYPE: &str = "a";
@@ -4422,13 +4349,11 @@ pub fn grow_size_array() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(array_ty.clone(), array_ty),
+    ));
+    (expr, qual_ty)
 }
 
 /// Release the array value a clone replaces, which still holds the shared storage the clone was
@@ -4695,9 +4620,9 @@ impl BuiltinOp for ArraySetOp {
     }
 }
 
-/// The body and type scheme of `Array::set`, shared by the bounds-checked and the unchecked
+/// The body and type of `Array::set`, shared by the bounds-checked and the unchecked
 /// version. `bounds_checked` selects which of the two is built.
-fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
+fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
     let elem_ty = type_tyvar_star("a");
     let array_ty = type_tyapp(make_array_ty(), elem_ty.clone());
     let body = expr_builtin(
@@ -4721,30 +4646,25 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            make_i64_ty(),
-            type_arrow(elem_ty, type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(elem_ty, type_arrow(array_ty.clone(), array_ty)),
+    ));
+    (expr, qual_ty)
 }
 
 /// Stores `value` at `idx` of an array, cloning the array first where it is shared, and releasing
 /// the element the slot held. Panics where `idx` is outside `[0, size)`, unless the build disables
 /// runtime checks.
 /// Type: I64 -> a -> Array a -> Array a
-pub fn set_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn set_array() -> (Arc<ExprNode>, QualType) {
     set_array_common(true)
 }
 
 /// Stores `value` at `idx` of an array, cloning the array first where it is shared, and releasing
 /// the element the slot held, with no bounds check. The caller must ensure `0 <= idx < size`.
 /// Type: I64 -> a -> Array a -> Array a
-pub fn unsafe_set_bounds_unchecked_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn unsafe_set_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
     set_array_common(false)
 }
 
@@ -4874,9 +4794,9 @@ impl BuiltinOp for ArraySwapOp {
     }
 }
 
-/// The body and type scheme of `Array::swap`, shared by the bounds-checked and the unchecked
+/// The body and type of `Array::swap`, shared by the bounds-checked and the unchecked
 /// version. `bounds_checked` selects which of the two is built.
-fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
+fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
     let body = expr_builtin(
         Box::new(ArraySwapOp {
             assumed_state: RcState::Unknown,
@@ -4899,30 +4819,25 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            make_i64_ty(),
-            type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
-        ),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_i64_ty(), type_arrow(array_ty.clone(), array_ty)),
+    ));
+    (expr, qual_ty)
 }
 
 /// Exchanges the elements at `i` and `j` of an array, cloning the array first where it is shared.
 /// The two elements only change places, so their reference counts are unchanged. Panics where
 /// either index is outside `[0, size)`, unless the build disables runtime checks.
 /// Type: I64 -> I64 -> Array a -> Array a
-pub fn swap_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn swap_array() -> (Arc<ExprNode>, QualType) {
     swap_array_common(true)
 }
 
 /// Exchanges the elements at `i` and `j` of an array, cloning the array first where it is shared,
 /// with no bounds check. The caller must ensure both indices are in `[0, size)`.
 /// Type: I64 -> I64 -> Array a -> Array a
-pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
     swap_array_common(false)
 }
 
@@ -5102,7 +5017,7 @@ fn punched_out_locality(
 /// # Arguments
 /// * `force_unique` - when true, clone the array first where it is shared; when false, take the
 ///   array to be unique already.
-pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -5125,13 +5040,8 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
             None,
         ),
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(array_ty, res_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), type_arrow(array_ty, res_ty)));
+    (expr, qual_ty)
 }
 
 /// The body of the array plug: the element bound to `elem_name` is written into the hole of the
@@ -5256,7 +5166,7 @@ impl BuiltinOp for PunchedArrayPlugOp {
 /// # Arguments
 /// * `force_unique` - when true, clone the punched array first where it is shared, skipping the
 ///   hole; when false, take the array to be unique already.
-pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
     const ELEM_NAME: &str = "elem";
     const PUNCHED_NAME: &str = "punched";
     const ELEM_TYPE: &str = "a";
@@ -5278,13 +5188,8 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, Arc<Scheme>) {
             None,
         ),
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(elem_tyvar, type_arrow(punched_ty, array_ty)),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(elem_tyvar, type_arrow(punched_ty, array_ty)));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_check_range`, which passes an index through after panicking
@@ -5335,7 +5240,7 @@ impl BuiltinOp for ArrayCheckRangeOp {
 /// Evaluates to `idx`, panicking first where it falls outside `[0, size)`. The check is emitted
 /// only where the build enables runtime checks.
 /// Type: I64 -> I64 -> I64
-pub fn array_check_range() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
     const SIZE_NAME: &str = "size";
 
@@ -5350,13 +5255,11 @@ pub fn array_check_range() -> (Arc<ExprNode>, Arc<Scheme>) {
             None,
         ),
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), type_arrow(make_i64_ty(), make_i64_ty())),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        make_i64_ty(),
+        type_arrow(make_i64_ty(), make_i64_ty()),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::_check_size`, which passes a size through after panicking where
@@ -5401,7 +5304,7 @@ impl BuiltinOp for ArrayCheckSizeOp {
 /// Evaluates to `size`, panicking first where it is negative. The check is emitted only where the
 /// build enables runtime checks.
 /// Type: I64 -> I64
-pub fn array_check_size() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_check_size() -> (Arc<ExprNode>, QualType) {
     const SIZE_NAME: &str = "size";
 
     let expr = expr_abs_many(
@@ -5414,13 +5317,8 @@ pub fn array_check_size() -> (Arc<ExprNode>, Arc<Scheme>) {
             None,
         ),
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(make_i64_ty(), make_i64_ty()),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(make_i64_ty(), make_i64_ty()));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::@size`, which reads an array's length out of the array value,
@@ -5474,7 +5372,7 @@ impl BuiltinOp for ArrayGetSizeOp {
 
 /// The number of elements an array holds, which never exceeds its capacity.
 /// Type: Array a -> I64
-pub fn array_get_size() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_get_size() -> (Arc<ExprNode>, QualType) {
     const ARR_NAME: &str = "arr";
 
     let expr = expr_abs(
@@ -5489,8 +5387,8 @@ pub fn array_get_size() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(array_ty, make_i64_ty()));
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(array_ty, make_i64_ty()));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Array::@capacity`, which reads an array's capacity out of the array
@@ -5544,7 +5442,7 @@ impl BuiltinOp for ArrayGetCapacityOp {
 
 /// The number of elements an array's storage has room for.
 /// Type: Array a -> I64
-pub fn array_get_capacity() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_get_capacity() -> (Arc<ExprNode>, QualType) {
     const ARR_NAME: &str = "arr";
 
     let expr = expr_abs(
@@ -5559,8 +5457,8 @@ pub fn array_get_capacity() -> (Arc<ExprNode>, Arc<Scheme>) {
         None,
     );
     let array_ty = type_tyapp(make_array_ty(), type_tyvar_star("a"));
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(array_ty, make_i64_ty()));
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(array_ty, make_i64_ty()));
+    (expr, qual_ty)
 }
 
 /// Reads the field at `field_idx` out of the boxed struct `var_name` names: what the field getter
@@ -5754,7 +5652,7 @@ impl BuiltinOp for StructGetOp {
 /// The getter of a boxed struct reads the field with `StructGetOp`, which borrows the struct. An
 /// unboxed struct holds its fields' references itself, so its getter takes it apart with the struct
 /// pattern `S { f : v, _ }`, as source code that destructures the struct does.
-pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -5789,8 +5687,8 @@ pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Ar
     };
     let expr = expr_abs(vec![var_local(VAR_NAME)], body, None);
     let ty = type_arrow(str_ty, field.ty.clone());
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// Allocate a struct/tuple and fill it with the operand values, in field-declaration order. The
@@ -6427,7 +6325,7 @@ pub fn struct_punch(
     definition: &TypeDefn,
     field_name: &str,
     force_unique: bool,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6435,7 +6333,7 @@ pub fn struct_punch(
     let punched_ty = str_ty.to_punched_struct(field_idx as usize);
     let dst_ty = make_tuple_ty(vec![field.ty.clone(), punched_ty]);
     let ty = type_arrow(str_ty, dst_ty.clone());
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
 
     const VAR_NAME: &str = "struct_value";
     let expr = expr_abs(
@@ -6452,7 +6350,7 @@ pub fn struct_punch(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The body of a struct's `plug_in_x`: the value bound to `field_name` is moved into the hole of the
@@ -6685,14 +6583,14 @@ pub fn struct_plug_in(
     definition: &TypeDefn,
     field_name: &str,
     force_unique: bool,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
     let str_ty = definition.applied_type();
     let punched_ty = str_ty.to_punched_struct(field_idx as usize);
     let ty = type_arrow(punched_ty, type_arrow(field.ty.clone(), str_ty.clone()));
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
+    let qual_ty = QualType::from_type(ty);
 
     const PUNCHED_STRUCT_NAME: &str = "punched_struct_obj";
     const FIELD_NAME: &str = "field_obj";
@@ -6715,11 +6613,11 @@ pub fn struct_plug_in(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 // `mod` built-in function for a given struct.
-pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let ty = type_arrow(
@@ -6794,8 +6692,8 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Ar
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 // Field act function for a given struct.
@@ -6805,11 +6703,11 @@ pub fn struct_act(
     struct_name: &FullName,
     definition: &TypeDefn,
     field_name: &str,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     // Find the index and the `Field` instance of `field_name` in the given struct.
     let (_field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
-    // Create type scheme of this function.
+    // Create type of this function.
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
     // To determine the name of the type variable for Functor, avoid names used in `str_ty` and `field_ty`.
@@ -6831,13 +6729,11 @@ pub fn struct_act(
         type_tyapp(functor_ty.clone(), str_ty.clone()),
     );
     let ty = type_arrow(src_ty, dst_ty.clone());
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         vec![Predicate::make(
             TraitId::from_fullname(make_functor_name()),
             functor_ty,
         )],
-        vec![],
         ty,
     );
 
@@ -7003,7 +6899,7 @@ pub fn struct_act(
         expr_abs(vec![var_local("s")], body, None),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 // Field act function for a given struct, specialized for `Tuple2 X` functor for a given type `U`.
@@ -7023,12 +6919,12 @@ pub fn struct_act_tuple2(
     struct_name: &FullName,
     definition: &TypeDefn,
     field_name: &str,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
 
-    // Create type scheme: (F -> (U, F)) -> S -> (U, S)
+    // Create type: (F -> (U, F)) -> S -> (U, S)
     // We need a type variable for U
     let mut used_tyvar_names = Set::default();
     str_ty.collect_tyvar_names(&mut used_tyvar_names);
@@ -7149,8 +7045,8 @@ pub fn struct_act_tuple2(
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 // Field act function for a given struct, specialized for identity functor.
@@ -7170,7 +7066,7 @@ pub fn struct_act_identity(
     struct_name: &FullName,
     definition: &TypeDefn,
     field_name: &str,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
@@ -7273,8 +7169,8 @@ pub fn struct_act_identity(
         expr_abs(vec![var_local("x")], let_expr, None),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 // Field act function for a given struct, specialized for constant functor.
@@ -7293,12 +7189,12 @@ pub fn struct_act_const(
     struct_name: &FullName,
     definition: &TypeDefn,
     field_name: &str,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
 
-    // Create type scheme: (F -> Const r F) -> S -> Const r S
+    // Create type: (F -> Const r F) -> S -> Const r S
     // We need a type variable for r
     let mut used_tyvar_names = Set::default();
     str_ty.collect_tyvar_names(&mut used_tyvar_names);
@@ -7390,8 +7286,8 @@ pub fn struct_act_const(
         expr_abs(vec![var_local("s")], let_expr, None),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// Force a struct or union object to be unique: an unboxed or unique object is returned as it is,
@@ -7599,7 +7495,7 @@ pub fn struct_set(
     _struct_name: &FullName,
     definition: &TypeDefn,
     field_name: &str,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "val";
     const STRUCT_NAME: &str = "str";
 
@@ -7627,8 +7523,8 @@ pub fn struct_set(
         None,
     );
     let ty = type_arrow(field.ty.clone(), type_arrow(str_ty.clone(), str_ty.clone()));
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// Constructs a union value holding a given variant: the tag names the variant, and the payload
@@ -7776,12 +7672,12 @@ pub fn union_new_body(
 }
 
 /// The constructor `{variant}` of a union, which takes a payload to the union value holding that
-/// variant, with its type scheme.
+/// variant, with its type.
 pub fn union_new(
     union_name: &FullName,
     field_name: &Name,
     union: &TypeDefn,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     // Get field index.
     let (field_idx, _) = union.get_field_by_name(field_name).unwrap();
     let field_idx = field_idx as usize;
@@ -7794,13 +7690,13 @@ pub fn union_new(
     let union_ty = union.applied_type();
     let field_ty = union.fields()[field_idx].ty.clone();
     let ty = type_arrow(field_ty, union_ty);
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// The `as_{variant}` built-in of a union, which reads the payload of that variant out of a union
-/// value, with its type scheme.
-pub fn union_as(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, Arc<Scheme>) {
+/// value, with its type.
+pub fn union_as(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, QualType) {
     // Get field index.
     let (field_idx, _) = union.get_field_by_name(field_name).unwrap();
     let field_idx = field_idx as usize;
@@ -7818,8 +7714,8 @@ pub fn union_as(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, Arc<Sche
     let union_ty = union.applied_type();
     let field_ty = union.fields()[field_idx].ty.clone();
     let ty = type_arrow(union_ty, field_ty);
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// Reads the payload of a given variant out of a union value. Where runtime checks are on and the
@@ -8038,8 +7934,8 @@ pub fn union_as_body(
 }
 
 /// The `is_{variant}` built-in of a union, which tells whether a union value holds that variant,
-/// with its type scheme.
-pub fn union_is(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, Arc<Scheme>) {
+/// with its type.
+pub fn union_is(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, QualType) {
     // Get field index.
     let (field_idx, _) = union.get_field_by_name(field_name).unwrap();
     let field_idx = field_idx as usize;
@@ -8052,8 +7948,8 @@ pub fn union_is(field_name: &Name, union: &TypeDefn) -> (Arc<ExprNode>, Arc<Sche
     );
     let union_ty = union.applied_type();
     let ty = type_arrow(union_ty, make_bool_ty());
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// Tests whether a union holds a given variant, by comparing its tag. It reads the union without
@@ -8267,12 +8163,12 @@ impl BuiltinOp for UnionModOp {
 }
 
 /// The `mod_{variant}` built-in of a union, which takes a function on the payload to a function on
-/// the union value, with its type scheme.
+/// the union value, with its type.
 pub fn union_mod_function(
     _union_name: &FullName,
     field_name: &Name,
     union: &TypeDefn,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const UNION_NAME: &str = "union_value";
     const MODIFIER_NAME: &str = "modifier";
 
@@ -8303,8 +8199,8 @@ pub fn union_mod_function(
         type_arrow(field_ty.clone(), field_ty),
         type_arrow(union_ty.clone(), union_ty),
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `_undefined_internal`: with runtime checks on it prints the message and
@@ -8385,7 +8281,7 @@ impl BuiltinOp for UndefinedInternalOp {
 }
 
 // `_undefined_internal` built-in function
-pub fn undefined_internal_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const UNDEFINED_ARG_NAME: &str = "msg";
 
@@ -8400,16 +8296,11 @@ pub fn undefined_internal_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            type_tyapp(make_array_ty(), make_u8_ty()),
-            type_tyvar_star(A_NAME),
-        ),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        type_tyapp(make_array_ty(), make_u8_ty()),
+        type_tyvar_star(A_NAME),
+    ));
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Std::#hole`. Elaboration rejects any program containing a hole, so code
@@ -8452,11 +8343,11 @@ impl BuiltinOp for HoleOp {
 /// an empty expression position (e.g. `let x = 10; ` with no body).
 /// Type-checks at any type via the generic `a`. A post-pass scans for
 /// references to this name and emits ERR_HOLE.
-pub fn hole_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn hole_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     let expr = expr_builtin(Box::new(HoleOp {}), type_tyvar_star(A_NAME), None);
-    let scm = Scheme::generalize(&[], vec![], vec![], type_tyvar_star(A_NAME));
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_tyvar_star(A_NAME));
+    (expr, qual_ty)
 }
 
 /// Applies a function to a value while the value is held retained, and evaluates to what the function
@@ -8518,7 +8409,7 @@ impl BuiltinOp for WithRetainedOp {
 }
 
 // `with_retained : (a -> b) -> a -> b` built-in function
-pub fn with_retained_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn with_retained_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const B_NAME: &str = "b";
 
@@ -8539,16 +8430,11 @@ pub fn with_retained_function() -> (Arc<ExprNode>, Arc<Scheme>) {
             )
         }),
     );
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(
-            type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
-            type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
-        ),
-    );
-    (expr, scm)
+    let qual_ty = QualType::from_type(type_arrow(
+        type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
+        type_arrow(type_tyvar_star(A_NAME), type_tyvar_star(B_NAME)),
+    ));
+    (expr, qual_ty)
 }
 
 /// The function operand of `WithRetainedOp`, `BorrowPtrOp` and `MutatePtrOp`, and the environment
@@ -8840,15 +8726,13 @@ impl BuiltinOp for IsUniqueOp {
 // `Array::_unsafe_is_storage_unique`, which reads the storage refcount. The generated field `act`
 // on an unbox struct emits its unique branch directly instead of this op, so it does not need the
 // bound (see `struct_act`).
-pub fn is_unique_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn is_unique_function() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAR_NAME: &str = "x";
     let obj_type = type_tyvar_star(TYPE_NAME);
     let ret_type = make_tuple_ty(vec![make_bool_ty(), obj_type.clone()]);
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         vec![Predicate::make(make_boxed_trait(), obj_type.clone())],
-        vec![],
         type_arrow(obj_type.clone(), ret_type.clone()),
     );
     let expr = expr_abs(
@@ -8864,7 +8748,7 @@ pub fn is_unique_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Tests whether a flipped `Array`'s storage is uniquely referenced, reading the storage's reference
@@ -9028,12 +8912,12 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
 }
 
 // Std::Array::_unsafe_is_storage_unique : Array a -> (Bool, Array a)
-pub fn array_is_storage_unique_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_is_storage_unique_function() -> (Arc<ExprNode>, QualType) {
     const VAR_NAME: &str = "array";
     let elem_ty = type_tyvar_star("a");
     let array_ty = type_tyapp(make_array_ty(), elem_ty);
     let ret_type = make_tuple_ty(vec![make_bool_ty(), array_ty.clone()]);
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(array_ty, ret_type.clone()));
+    let qual_ty = QualType::from_type(type_arrow(array_ty, ret_type.clone()));
     let expr = expr_abs(
         vec![var_local(VAR_NAME)],
         expr_builtin(
@@ -9047,7 +8931,7 @@ pub fn array_is_storage_unique_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The type `Std::Box content`.
@@ -9196,19 +9080,17 @@ impl BuiltinOp for ToRetainedPtrIOSOp {
     }
 }
 
-/// Expression and scheme of the value `ToRetainedPtrIOSOp` computes for `kind`:
+/// Expression and type of the value `ToRetainedPtrIOSOp` computes for `kind`:
 /// `a -> IOState -> (IOState, Ptr)`, where `a` is required to be boxed for `RetainedPtrKind::Boxed`.
-pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAL_NAME: &str = "val";
     const IOS_NAME: &str = "ios";
     let obj_type = type_tyvar_star(TYPE_NAME);
     let ios_type = make_iostate_ty();
     let ret_type = make_tuple_ty(vec![ios_type.clone(), make_ptr_ty()]);
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         kind.predicates(&obj_type),
-        vec![],
         type_arrow(
             obj_type.clone(),
             type_arrow(ios_type.clone(), ret_type.clone()),
@@ -9226,7 +9108,7 @@ pub fn to_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, Arc<Scheme>
             None,
         ),
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Std::FFI::_boxed_from_retained_ptr_ios` and
@@ -9303,10 +9185,10 @@ impl BuiltinOp for FromRetainedPtrIOSOp {
     }
 }
 
-/// Expression and scheme of the value `FromRetainedPtrIOSOp` computes for `kind`:
+/// Expression and type of the value `FromRetainedPtrIOSOp` computes for `kind`:
 /// `Ptr -> IOState -> (IOState, a)`, where `a` is required to be boxed for
 /// `RetainedPtrKind::Boxed`.
-pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const PTR_NAME: &str = "ptr";
     const IOS_NAME: &str = "ios";
@@ -9314,10 +9196,8 @@ pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, Arc<Schem
     let ptr_type = make_ptr_ty();
     let ios_type = make_iostate_ty();
     let ret_type = make_tuple_ty(vec![ios_type.clone(), obj_type.clone()]);
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         kind.predicates(&obj_type),
-        vec![],
         type_arrow(
             ptr_type.clone(),
             type_arrow(ios_type.clone(), ret_type.clone()),
@@ -9335,7 +9215,7 @@ pub fn from_retained_ptr_ios(kind: RetainedPtrKind) -> (Arc<ExprNode>, Arc<Schem
             None,
         ),
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The reference-counting operation a function from `GetRcFunctionPtrOp` performs.
@@ -9452,22 +9332,20 @@ impl BuiltinOp for GetRcFunctionPtrOp {
     }
 }
 
-/// Expression and scheme of the value `GetRcFunctionPtrOp` computes for `operation` and `kind`:
+/// Expression and type of the value `GetRcFunctionPtrOp` computes for `operation` and `kind`:
 /// `Lazy a -> Ptr`, where `a` is required to be boxed for `RetainedPtrKind::Boxed`.
 pub fn get_rc_function_ptr(
     operation: RcFunctionOperation,
     kind: RetainedPtrKind,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     const VALUE_TY_NAME: &str = "a";
     const VAR_NAME: &str = "x";
 
     let value_type = type_tyvar_star(VALUE_TY_NAME);
     let arg_type = type_tyapp(make_lazy_ty(), value_type.clone());
     let ret_type = make_ptr_ty();
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         kind.predicates(&value_type),
-        vec![],
         type_arrow(arg_type.clone(), ret_type.clone()),
     );
     let expr = expr_abs(
@@ -9483,7 +9361,7 @@ pub fn get_rc_function_ptr(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// Wraps `ptr` as a Fix `Ptr` value.
@@ -9674,14 +9552,11 @@ impl BuiltinOp for GetLentPtrOp {
     }
 }
 
-/// The definition of a function `x_ty -> Ptr` evaluated by `GetLentPtrOp`, whose type scheme has
+/// The definition of a function `x_ty -> Ptr` evaluated by `GetLentPtrOp`, whose type has
 /// the predicates `preds`.
-fn get_lent_ptr_function(
-    x_ty: Arc<TypeNode>,
-    preds: Vec<Predicate>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+fn get_lent_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, QualType) {
     const X_NAME: &str = "x";
-    let scm = Scheme::generalize(&[], preds, vec![], type_arrow(x_ty, make_ptr_ty()));
+    let qual_ty = QualType::new(preds, type_arrow(x_ty, make_ptr_ty()));
     let expr = expr_abs(
         vec![var_local(X_NAME)],
         expr_builtin(
@@ -9693,16 +9568,16 @@ fn get_lent_ptr_function(
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// `Std::Array::_get_ptr : Array a -> Ptr`
-pub fn get_ptr_array() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn get_ptr_array() -> (Arc<ExprNode>, QualType) {
     get_lent_ptr_function(type_tyapp(make_array_ty(), type_tyvar_star("a")), vec![])
 }
 
 /// `Std::FFI::_get_boxed_ptr : [a : Boxed] a -> Ptr`
-pub fn get_get_boxed_ptr() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn get_get_boxed_ptr() -> (Arc<ExprNode>, QualType) {
     let a_ty = type_tyvar_star("a");
     let preds = vec![Predicate::make(make_boxed_trait(), a_ty.clone())];
     get_lent_ptr_function(a_ty, preds)
@@ -9786,15 +9661,13 @@ fn lent_ptr_result_tyvar(x_ty: &Arc<TypeNode>) -> Arc<TypeNode> {
 }
 
 /// The definition of a function `(Ptr -> b) -> x_ty -> b` evaluated by `BorrowPtrOp` with the empty
-/// environment, whose type scheme has the predicates `preds`. `x_ty` must not mention `b`.
-fn borrow_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, Arc<Scheme>) {
+/// environment, whose type has the predicates `preds`. `x_ty` must not mention `b`.
+fn borrow_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, QualType) {
     const F_NAME: &str = "f";
     const X_NAME: &str = "x";
     let b_ty = lent_ptr_result_tyvar(&x_ty);
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         preds,
-        vec![],
         type_arrow(
             type_arrow(make_ptr_ty(), b_ty.clone()),
             type_arrow(x_ty, b_ty.clone()),
@@ -9814,16 +9687,16 @@ fn borrow_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
             )
         }),
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// `Std::Array::borrow_elements : (Ptr -> b) -> Array a -> b`
-pub fn array_borrow_elements() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_borrow_elements() -> (Arc<ExprNode>, QualType) {
     borrow_ptr_function(type_tyapp(make_array_ty(), type_tyvar_star("a")), vec![])
 }
 
 /// `Std::FFI::borrow_boxed : [a : Boxed] (Ptr -> b) -> a -> b`
-pub fn borrow_boxed_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn borrow_boxed_function() -> (Arc<ExprNode>, QualType) {
     let a_ty = type_tyvar_star("a");
     let preds = vec![Predicate::make(make_boxed_trait(), a_ty.clone())];
     borrow_ptr_function(a_ty, preds)
@@ -9983,18 +9856,16 @@ const MUTATE_PTR_VALUE_PATH: [usize; 2] = [1, 0];
 
 /// The definition of a function
 /// `(Ptr -> IOState -> (IOState, b)) -> x_ty -> IOState -> (IOState, (x_ty, b))` evaluated by
-/// `MutatePtrOp` with the empty environment, whose type scheme has the predicates `preds`. `x_ty`
+/// `MutatePtrOp` with the empty environment, whose type has the predicates `preds`. `x_ty`
 /// must not mention `b`.
-fn mutate_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, Arc<Scheme>) {
+fn mutate_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprNode>, QualType) {
     const F_NAME: &str = "f";
     const X_NAME: &str = "x";
     const IOS_NAME: &str = "ios";
     let b_ty = lent_ptr_result_tyvar(&x_ty);
     let xb_ty = make_tuple_ty(vec![x_ty.clone(), b_ty.clone()]);
-    let scm = Scheme::generalize(
-        &[],
+    let qual_ty = QualType::new(
         preds,
-        vec![],
         type_arrow(
             type_arrow(make_ptr_ty(), make_io_runner_ty(b_ty)),
             type_arrow(x_ty, make_io_runner_ty(xb_ty.clone())),
@@ -10018,18 +9889,18 @@ fn mutate_ptr_function(x_ty: Arc<TypeNode>, preds: Vec<Predicate>) -> (Arc<ExprN
             )
         }),
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// `Std::Array::_mutate_elements_ios_internal
 ///   : (Ptr -> IOState -> (IOState, b)) -> Array a -> IOState -> (IOState, (Array a, b))`
-pub fn array_mutate_elements_ios_internal() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn array_mutate_elements_ios_internal() -> (Arc<ExprNode>, QualType) {
     mutate_ptr_function(type_tyapp(make_array_ty(), type_tyvar_star("a")), vec![])
 }
 
 /// `Std::FFI::_mutate_boxed_ios_internal
 ///   : [a : Boxed] (Ptr -> IOState -> (IOState, b)) -> a -> IOState -> (IOState, (a, b))`
-pub fn get_mutate_boxed_ios_internal() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn get_mutate_boxed_ios_internal() -> (Arc<ExprNode>, QualType) {
     let a_ty = type_tyvar_star("a");
     let preds = vec![Predicate::make(make_boxed_trait(), a_ty.clone())];
     mutate_ptr_function(a_ty, preds)
@@ -10073,11 +9944,11 @@ impl BuiltinOp for IOStateUnsafeCreateOp {
 }
 
 // IOState::_unsafe_create : IOState
-pub fn make_iostate_unsafe_create() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn make_iostate_unsafe_create() -> (Arc<ExprNode>, QualType) {
     let ios_ty = make_iostate_ty();
-    let scm = Scheme::generalize(&[], vec![], vec![], ios_ty.clone());
+    let qual_ty = QualType::from_type(ios_ty.clone());
     let expr = expr_builtin(Box::new(IOStateUnsafeCreateOp {}), ios_ty, None);
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 /// The builtin operation of `Std::FFI::Destructor::_make`.
@@ -10160,7 +10031,7 @@ impl BuiltinOp for DestructorMakeOp {
 }
 
 // Std::FFI::Destructor::_make : a -> (a -> IOState -> (IOState, a)) -> IOState -> (IOState, Destructor a);
-pub fn destructor_make() -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn destructor_make() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
 
     const VAR_NAME: &str = "x";
@@ -10169,18 +10040,13 @@ pub fn destructor_make() -> (Arc<ExprNode>, Arc<Scheme>) {
 
     let a_ty = type_tyvar_star(TYPE_NAME);
 
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
+    let qual_ty = QualType::from_type(type_arrow(
+        type_tyvar_star(TYPE_NAME),
         type_arrow(
-            type_tyvar_star(TYPE_NAME),
-            type_arrow(
-                type_arrow(a_ty.clone(), make_io_runner_ty(a_ty.clone())),
-                make_io_runner_ty(make_destructor_ty(a_ty.clone())),
-            ),
+            type_arrow(a_ty.clone(), make_io_runner_ty(a_ty.clone())),
+            make_io_runner_ty(make_destructor_ty(a_ty.clone())),
         ),
-    );
+    ));
 
     let expr = expr_abs_many(
         vec![
@@ -10199,7 +10065,7 @@ pub fn destructor_make() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
     );
 
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 // Run either an IO or an IOState runner based on the type of the given value.
@@ -10311,17 +10177,12 @@ impl BuiltinOp for MarkThreadedOp {
     }
 }
 
-/// Expression and scheme of `Std::mark_threaded : a -> a`.
-pub fn mark_threaded_function() -> (Arc<ExprNode>, Arc<Scheme>) {
+/// Expression and type of `Std::mark_threaded : a -> a`.
+pub fn mark_threaded_function() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAR_NAME: &str = "x";
     let obj_type = type_tyvar_star(TYPE_NAME);
-    let scm = Scheme::generalize(
-        &[],
-        vec![],
-        vec![],
-        type_arrow(obj_type.clone(), obj_type.clone()),
-    );
+    let qual_ty = QualType::from_type(type_arrow(obj_type.clone(), obj_type.clone()));
     let expr = expr_abs(
         vec![var_local(VAR_NAME)],
         expr_builtin(
@@ -10333,30 +10194,30 @@ pub fn mark_threaded_function() -> (Arc<ExprNode>, Arc<Scheme>) {
         ),
         None,
     );
-    (expr, scm)
+    (expr, qual_ty)
 }
 
 // `infinity` built-in value
-pub fn infinity_value(type_name: &str) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn infinity_value(type_name: &str) -> (Arc<ExprNode>, QualType) {
     let ty = make_floating_ty(type_name).unwrap();
     let expr = expr_builtin(
         Box::new(FloatLitOp { val: f64::INFINITY }),
         ty.clone(),
         None,
     );
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 // `quiet_nan` built-in value
-pub fn quiet_nan_value(type_name: &str) -> (Arc<ExprNode>, Arc<Scheme>) {
+pub fn quiet_nan_value(type_name: &str) -> (Arc<ExprNode>, QualType) {
     let quiet_nan_bits = u64::MAX ^ (1 << 63);
     let nan_val: f64 = f64::from_bits(quiet_nan_bits);
 
     let ty = make_floating_ty(type_name).unwrap();
     let expr = expr_builtin(Box::new(FloatLitOp { val: nan_val }), ty.clone(), None);
-    let scm = Scheme::generalize(&[], vec![], vec![], ty);
-    (expr, scm)
+    let qual_ty = QualType::from_type(ty);
+    (expr, qual_ty)
 }
 
 const UNARY_OPERATOR_RHS_NAME: &str = "rhs";

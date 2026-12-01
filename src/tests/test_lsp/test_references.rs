@@ -1041,4 +1041,22 @@ mod tests {
         }
         ctx.shutdown();
     }
+
+    /// The detail of a call hierarchy item is the signature of the value as it was written, with its
+    /// type aliases.
+    #[test]
+    fn test_call_hierarchy_detail_keeps_the_type_aliases_of_the_signature() {
+        let mut ctx = LspTestCtx::setup("signature_with_alias", &["main.fix"]);
+
+        let items = ctx.prepare_call_hierarchy("main.fix", 12, 0);
+        assert_eq!(items.len(), 1, "{:?}", items);
+        assert_eq!(
+            items[0]["detail"].as_str(),
+            Some("[a : Std::ToString] (a -> b) -> Main::Named a -> Main::Named b"),
+            "{:?}",
+            items
+        );
+
+        ctx.shutdown();
+    }
 }
