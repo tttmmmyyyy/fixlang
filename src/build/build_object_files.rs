@@ -720,43 +720,37 @@ fn run_passes_or_panic(
 /// Verifies `module`, runs the LLVM optimization pipeline the configuration selects over it,
 /// instruments it for the configured sanitizer, then verifies it again. A module LLVM rejects, or a
 /// pipeline it cannot build, aborts the compilation.
+///
+/// A sanitizer takes part on both sides of the pipeline, as it does in clang. Its attribute goes on
+/// the functions first. The attribute keeps the pipeline from speculatively moving a load ahead of
+/// the test that guards it, which is harmless to the program, but which the sanitizer would report
+/// as a race. The passes inserting the instrumentation run after the pipeline, since an access the
+/// optimizer removes is one the program never makes. They sit outside `Configuration::llvm_passes`
+/// because `--llvm-passes-file` replaces what that returns. Were the instrumentation part of it, a
+/// build could drop the instrumentation while still reporting itself as sanitized.
 fn optimize_instrument_and_verify<'c>(
     module: &Module<'c>,
     target_machine: &TargetMachine,
     config: &Configuration,
 ) {
     run_passes_or_panic(module, &["verify"], target_machine);
+    let instrumentation = config.sanitizer.instrumentation();
+    if let Some((attribute_name, _)) = instrumentation {
+        add_attribute_to_defined_functions(module, attribute_name);
+    }
     run_passes_or_panic(module, &config.llvm_passes(), target_machine);
-    instrument_for_sanitizer(module, target_machine, config);
+    if let Some((_, passes)) = instrumentation {
+        run_passes_or_panic(module, passes, target_machine);
+    }
     run_passes_or_panic(module, &["verify"], target_machine);
-}
-
-/// Instruments `module` for the configured sanitizer, so that its runtime sees the program's memory
-/// accesses.
-///
-/// The instrumentation runs after the optimization pipeline, which is where clang puts it: an
-/// access the optimizer removes is one the program never makes.
-///
-/// It sits outside `Configuration::llvm_passes` because `--llvm-passes-file` replaces what that
-/// returns. Were the instrumentation part of it, a build could drop the instrumentation while
-/// still reporting itself as sanitized.
-fn instrument_for_sanitizer<'c>(
-    module: &Module<'c>,
-    target_machine: &TargetMachine,
-    config: &Configuration,
-) {
-    let Some((attribute_name, passes)) = config.sanitizer.instrumentation() else {
-        return;
-    };
-    add_attribute_to_defined_functions(module, attribute_name);
-    run_passes_or_panic(module, passes, target_machine);
 }
 
 /// Gives every function of `module` that has a body the attribute named `attribute_name`.
 ///
-/// The instrumentation passes rewrite the functions carrying their attribute and leave the rest
-/// alone, which is how clang lets a translation unit opt out. Nothing else here sets it, so without
-/// this the passes would run over the module and change nothing.
+/// The attribute of a sanitizer does two things: the optimization pipeline moves no load ahead of the
+/// test that guards it in a function carrying it, and the instrumentation passes rewrite the
+/// functions carrying it and leave the rest alone, which is how clang lets a translation unit opt
+/// out. Nothing else here sets it.
 fn add_attribute_to_defined_functions<'c>(module: &Module<'c>, attribute_name: &str) {
     let attribute = module
         .get_context()
