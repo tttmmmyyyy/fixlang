@@ -951,7 +951,7 @@ impl Configuration {
     pub fn has_thread_local_init_flags(&self) -> bool {
         self.threaded
             && self.output_file_type == OutputFileType::Executable
-            && env::consts::OS == "linux"
+            && OS == "linux"
     }
 
     /// Whether a pass that runs from `level` upward runs in this build.
