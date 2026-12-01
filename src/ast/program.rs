@@ -6,6 +6,7 @@ use crate::ast::import::{is_accessible, ImportItem, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
 use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
 use crate::ast::pattern::PatternNode;
+use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::test_statement::TestStatement;
 use crate::ast::traits::{TraitAlias, TraitDefn, TraitEnv, TraitId, TraitImpl};
 use crate::ast::type_env::TypeEnv;
@@ -617,7 +618,7 @@ impl Program {
                 stmt.value_expr.as_ref().unwrap_or_else(|| {
                     panic!(
                         "the exported value `{}` is read before it is instantiated",
-                        stmt.value_name.to_string()
+                        stmt.target.name.to_string()
                     )
                 })
             }))
@@ -1040,9 +1041,11 @@ impl Program {
     /// is processed during elaboration just like a source-level pragma.
     pub fn add_deprecation(&mut self, target: FullName, message: String) {
         self.deprecation_statements.push(DeprecationStatement {
-            target_path: target,
-            target_name_src: None,
-            origin_namespace: NameSpace::local(),
+            target: PragmaTarget {
+                name: target,
+                name_src: None,
+                origin_namespace: NameSpace::local(),
+            },
             message,
             src: None,
         });
@@ -1638,7 +1641,7 @@ impl Program {
         let mut export_stmts = replace(&mut self.export_statements, vec![]);
         for stmt in &mut export_stmts {
             errors.eat_err_or(
-                self.instantiate_exported_value(&stmt.value_name, None, &stmt.src, tc),
+                self.instantiate_exported_value(&stmt.target.name, None, &stmt.src, tc),
                 |(instantiated_expr, exported_ty)| {
                     stmt.function_type = Some(exported_ty);
                     stmt.value_expr = Some(instantiated_expr);
@@ -2041,12 +2044,11 @@ impl Program {
         // Reject absolute-path forms (`FFI_EXPORT[::Foo::bar, c];`) and
         // run per-statement name validation.
         for stmt in &self.export_statements {
-            if stmt.value_name.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`FFI_EXPORT` cannot take an absolute path. Use a path relative to the surrounding namespace.".to_string(),
-                    &[&stmt.src],
-                ));
-            }
+            errors.eat_err(stmt.target.check_path_is_relative(
+                "FFI_EXPORT",
+                "the surrounding namespace",
+                &stmt.src,
+            ));
             errors.eat_err(stmt.validate_names(&stmt.src, output));
         }
 
@@ -2592,20 +2594,21 @@ impl Program {
 
         for stmt in stmts {
             // Reject absolute-path forms with a friendly error.
-            if stmt.target_path.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`DEPRECATED` cannot take an absolute path. Use a path relative to where the pragma is written.".to_string(),
-                    &[&stmt.src],
-                ));
+            if let Err(es) = stmt.target.check_path_is_relative(
+                "DEPRECATED",
+                "where the pragma is written",
+                &stmt.src,
+            ) {
+                errors.append(es);
                 continue;
             }
 
             // Reject duplicate pragmas pointing at the same target.
-            if let Some(prev_src) = already_deprecated.get(&stmt.target_path) {
+            if let Some(prev_src) = already_deprecated.get(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "Multiple `DEPRECATED` pragmas for the same target `{}`.",
-                        stmt.target_path.to_string()
+                        stmt.target.name.to_string()
                     ),
                     &[&stmt.src, prev_src],
                 ));
@@ -2617,14 +2620,14 @@ impl Program {
             };
 
             // Try direct global value lookup.
-            if let Some(gv) = self.global_values.get_mut(&stmt.target_path) {
+            if let Some(gv) = self.global_values.get_mut(&stmt.target.name) {
                 gv.deprecation = Some(info);
-                already_deprecated.insert(stmt.target_path.clone(), stmt.src.clone());
+                already_deprecated.insert(stmt.target.name.clone(), stmt.src.clone());
                 continue;
             }
 
             // Try trait member lookup: split target into (trait, member).
-            if let Some((trait_id, member_name)) = TraitId::split_member_fullname(&stmt.target_path)
+            if let Some((trait_id, member_name)) = TraitId::split_member_fullname(&stmt.target.name)
             {
                 if let Some(trait_defn) = self.trait_env.traits.get_mut(&trait_id) {
                     if let Some(member) = trait_defn
@@ -2633,22 +2636,22 @@ impl Program {
                         .find(|m| m.name == member_name)
                     {
                         member.deprecation = Some(info);
-                        already_deprecated.insert(stmt.target_path.clone(), stmt.src.clone());
+                        already_deprecated.insert(stmt.target.name.clone(), stmt.src.clone());
                         continue;
                     }
                 }
             }
 
             // Not found.
-            let container = if stmt.origin_namespace.names.is_empty() {
+            let container = if stmt.target.origin_namespace.names.is_empty() {
                 "the project root".to_string()
             } else {
-                format!("`{}`", stmt.origin_namespace.to_string())
+                format!("`{}`", stmt.target.origin_namespace.to_string())
             };
             errors.append(Errors::from_msg_srcs(
                 format!(
                     "`DEPRECATED` target `{}` was not found under {}. Targets must be a global value or a trait member declared as a child of where the pragma is written.",
-                    stmt.target_path.to_string(),
+                    stmt.target.name.to_string(),
                     container,
                 ),
                 &[&stmt.src],
@@ -2662,19 +2665,13 @@ impl Program {
     /// the span of the last name of the path the pragma writes. A `DEPRECATED[...]` pragma naming a
     /// trait member is listed with the name of the member.
     pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &Span)> {
-        let exports = self
-            .export_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
-        let deprecations = self
-            .deprecation_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.target_path, stmt.target_name_src.as_ref()?)));
-        let tests = self
-            .test_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
-        exports.chain(deprecations).chain(tests)
+        let exports = self.export_statements.iter().map(|stmt| &stmt.target);
+        let deprecations = self.deprecation_statements.iter().map(|stmt| &stmt.target);
+        let tests = self.test_statements.iter().map(|stmt| &stmt.target);
+        exports
+            .chain(deprecations)
+            .chain(tests)
+            .filter_map(|target| Some((&target.name, target.name_src.as_ref()?)))
     }
 
     /// Checks the names the `TEST[...]` pragmas write: each names, by a path relative to where it is
@@ -2684,32 +2681,30 @@ impl Program {
         // The span of the pragma that first names each value.
         let mut first_pragma_srcs: Map<FullName, Option<Span>> = Map::default();
         for stmt in &self.test_statements {
-            if stmt.value_name.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`TEST` cannot take an absolute path. Use a path relative to where the pragma \
-                     is written."
-                        .to_string(),
-                    &[&stmt.src],
-                ));
+            if let Err(es) =
+                stmt.target
+                    .check_path_is_relative("TEST", "where the pragma is written", &stmt.src)
+            {
+                errors.append(es);
                 continue;
             }
-            if let Some(first_src) = first_pragma_srcs.get(&stmt.value_name) {
+            if let Some(first_src) = first_pragma_srcs.get(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "The value `{}` is specified by multiple `TEST` pragmas.",
-                        stmt.value_name.to_string()
+                        stmt.target.name.to_string()
                     ),
                     &[&stmt.src, first_src],
                 ));
                 continue;
             }
-            first_pragma_srcs.insert(stmt.value_name.clone(), stmt.src.clone());
-            if !self.global_values.contains_key(&stmt.value_name) {
+            first_pragma_srcs.insert(stmt.target.name.clone(), stmt.src.clone());
+            if !self.global_values.contains_key(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "The value `{}` specified by `TEST` was not found in `{}`.",
-                        stmt.value_name.to_string(),
-                        stmt.origin_namespace.to_string()
+                        stmt.target.name.to_string(),
+                        stmt.target.origin_namespace.to_string()
                     ),
                     &[&stmt.src],
                 ));
@@ -2724,7 +2719,7 @@ impl Program {
         let mut errors = Errors::empty();
         for stmt in &self.test_statements {
             errors.eat_err(self.check_value_has_type(
-                &stmt.value_name,
+                &stmt.target.name,
                 &make_io_unit_ty(),
                 Some("is specified as a test by `TEST`"),
                 &stmt.src,

@@ -1015,7 +1015,7 @@ fn main_unit_entry(program: &Program) -> MainUnitEntry {
         .map(|stmt| {
             let value = match &stmt.value_expr {
                 Some(expr) => expr.expr.stringify().to_string(),
-                None => stmt.value_name.to_string(),
+                None => stmt.target.name.to_string(),
             };
             (stmt.function_name.clone(), value)
         })

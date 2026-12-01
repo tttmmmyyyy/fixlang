@@ -272,14 +272,14 @@ fn declared_tests(program: &Program, user_files: &UserSourceFiles) -> Vec<TestCa
     if let Some(gv) = program.global_values.get(&test_function) {
         let named_by_pragma = statements
             .iter()
-            .any(|statement| statement.value_name == test_function);
+            .any(|statement| statement.target.name == test_function);
         if !named_by_pragma && in_user_files(&gv.decl_src) {
             tests.push(TestCase::of_value(&test_function, &gv.decl_src, false));
         }
     }
     for statement in statements {
         tests.push(TestCase::of_value(
-            &statement.value_name,
+            &statement.target.name,
             &statement.src,
             statement.ignore,
         ));
