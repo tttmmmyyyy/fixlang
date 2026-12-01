@@ -1,4 +1,4 @@
-// AST types for the `DEPRECATED[name_path, "msg"];` pragma.
+//! The AST of the `DEPRECATED[name_path, "msg"];` pragma.
 
 use crate::ast::name::{FullName, NameSpace};
 use crate::parse::sourcefile::Span;

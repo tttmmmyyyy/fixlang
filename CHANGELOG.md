@@ -4,6 +4,14 @@
 
 ### Added
 
+#### Language
+
+- #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
+
+#### Tool
+
+- #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
+
 #### Std
 
 - #430, #1091: `Std::FFI::pack_for_thread` puts a value of any type into multi-threaded mode and returns a pointer to it for another thread, and `Std::FFI::unpack_from_thread` takes the value back from the pointer; `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return pointers to functions that a foreign language calls to release and retain the pointer. `Std::mark_threaded` is deprecated: use `Std::FFI::pack_for_thread`, which changes the mode and creates the pointer in one call, so the value cannot return to single-threaded mode in between.
@@ -17,6 +25,7 @@
 #### Tool
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
+- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed

@@ -9,7 +9,6 @@ pub mod typed_modules;
 use crate::ast::program::Program;
 use crate::configuration::{Configuration, OutputFileType, SubCommand, TypeCheckStore};
 use crate::error::Errors;
-use crate::fixstd::builtin::make_io_unit_ty;
 use crate::fixstd::stdlib::{make_std_mod, make_tuple_traits_mod};
 use crate::parse::parser::{parse_file_path, parse_renamed_source_file};
 use crate::tool::stopwatch::StopWatch;
@@ -70,6 +69,12 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // Validate constraints of global value type.
     program.validate_global_value_type_constraints()?;
 
+    // Check that each `TEST[...]` pragma names a global value. Runs before
+    // `validate_import_statements`, which would otherwise report a missing value at the reference
+    // the program built by `fix test` makes to it, and after `add_methods` and
+    // `create_trait_member_symbols`, which add global values.
+    program.validate_test_statement_names()?;
+
     // Check if all items referred in import statements are defined.
     // This check should be done after `add_methods` and `create_trait_member_symbols`.
     program.validate_import_statements()?;
@@ -83,6 +88,17 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // Runs after `set_kinds`, since which types an instance head denotes depends on the kinds of
     // the type variables in it.
     program.validate_overlapping_instances()?;
+
+    // Check that each value a `TEST[...]` pragma names has type `IO ()`. Runs after the namespaces
+    // and the type aliases in the declarations are resolved, since it compares the declared types.
+    program.validate_test_statement_types()?;
+
+    // Check that each test the program runs has type `IO ()`. Runs before the bodies are
+    // type-checked, since that check reports a test of another type as an error in the source of the
+    // dispatcher.
+    if let Some(test_build) = &config.test_build {
+        test_build.validate_test_types(&program)?;
+    }
 
     // If typechecking is not needed, return here.
     if !config.subcommand.typecheck() {
@@ -142,18 +158,6 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     program
         .deferred_errors
         .append(program.collect_diagnostics_of_typed_program(config));
-
-    // In a program built from several Fix examples, check that the `main` of each example has type
-    // `IO ()`, as an entry point must. The program calls each `main` as an `IO ()`, which a `main`
-    // of a more general type, such as `[m : Monad] m ()`, can be instantiated to; this check makes
-    // such an example fail here as it fails when built alone.
-    if let Some(example_build) = &config.example_build {
-        let mut errors = Errors::empty();
-        for main in example_build.dispatched_mains() {
-            errors.eat_err(program.check_value_has_type(&main, &make_io_unit_ty(), &None));
-        }
-        errors.to_result()?;
-    }
 
     // Instantiate the value the entry point runs.
     match config.output_file_type {
@@ -222,9 +226,9 @@ pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
         });
     }
     for (source, renaming) in config
-        .example_build
+        .test_build
         .iter()
-        .flat_map(|example_build| example_build.sources())
+        .flat_map(|test_build| test_build.sources())
     {
         let parse_result = parse_renamed_source_file(source, renaming, config);
         errors.eat_err_or(parse_result, |parsed_program| {

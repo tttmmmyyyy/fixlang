@@ -3,9 +3,8 @@ use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
 use crate::constants::{
     DEFAULT_COMPILATION_UNIT_SIZE, MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, MAX_SPLIT_SCALARS,
     OPTIMIZATION_LEVEL_BASIC, OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX,
-    OPTIMIZATION_LEVEL_NONE, TEST_FUNCTION_NAME, TEST_MODULE_NAME,
+    OPTIMIZATION_LEVEL_NONE,
 };
-use crate::doc_test::ExampleBuild;
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
 use crate::error::{panic_if_err, panic_with_msg, Errors};
@@ -13,12 +12,13 @@ use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
 use crate::metafiles::project_file::{ProjectName, ProjectOrigin};
 use crate::misc::{
-    path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported, warn_msg,
-    Map, Set,
+    path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported,
+    to_absolute_path, warn_msg, Map, Set,
 };
 use crate::parse::sourcefile::Span;
 use crate::preliminary_command::PreliminaryCommand;
 use crate::target_triple::build_target_triple;
+use crate::test_build::TestBuild;
 use build_time::build_time_utc;
 use inkwell::OptimizationLevel;
 use std::fmt;
@@ -493,9 +493,9 @@ pub struct Configuration {
     /// them, the root project and every dependency alike. `ProjectFile::set_config` adds them as it
     /// configures each project.
     pub project_sources: Vec<ProjectSources>,
-    /// The Fix examples of comments the build compiles beside the sources. The value
-    /// `ExampleBuild::entry` names is then the entry point of the program.
-    pub example_build: Option<ExampleBuild>,
+    /// The tests a build of `fix test` compiles beside the sources. The value `TestBuild::entry`
+    /// names is then the entry point of the program.
+    pub test_build: Option<TestBuild>,
     /// Object files given to the build, linked into the program beside the ones compiled from the
     /// sources.
     pub object_files: Vec<PathBuf>,
@@ -680,7 +680,7 @@ impl Configuration {
             extra_source_files: vec![],
             root_source_files: vec![],
             project_sources: vec![],
-            example_build: None,
+            test_build: None,
             object_files: vec![],
             fix_opt_level: env_vars::get_max_opt_level(),
             linked_libraries: vec![],
@@ -736,6 +736,13 @@ struct CacheHashSources {
 }
 
 impl Configuration {
+    /// A copy of this configuration that compiles the tests `build` beside the sources.
+    pub fn with_test_build(&self, build: TestBuild) -> Configuration {
+        let mut config = self.clone();
+        config.test_build = Some(build);
+        config
+    }
+
     /// The configuration `subcommand` runs under as a user of the compiler invokes it, working on
     /// as many threads as the machine has processors.
     pub fn release_mode(subcommand: SubCommand) -> Result<Configuration, Errors> {
@@ -1134,13 +1141,13 @@ impl Configuration {
             // Reach the generated code through what they decide, which is pushed in their place:
             // `llvm_passes` is the pipeline `llvm_passes_override` gives where it gives one and the
             // optimization level implies otherwise, `llvm_options` is what LLVM is told, of which
-            // `llvm_args` is the part the user names, `entry_io_value_name` is what the
-            // subcommand decides about the code, and `target_cpu_name` and `target_cpu_features`
-            // are the CPU the code is generated for, which the host, the patterns and valgrind
-            // decide.
+            // `llvm_args` is the part the user names, `entry_io_value_name` is what `test_build`
+            // decides about the code, and `target_cpu_name` and `target_cpu_features` are the CPU
+            // the code is generated for, which the host, the patterns and valgrind decide. The
+            // sources `test_build` adds are hashed as the other sources are.
             llvm_passes_override: _,
             llvm_args: _,
-            subcommand: _,
+            test_build: _,
             host_cpu: _,
             disable_cpu_features_regex: _,
             valgrind_tool: _,
@@ -1151,12 +1158,14 @@ impl Configuration {
             extra_source_files: _,
             root_source_files: _,
             project_sources: _,
-            example_build: _,
             preliminary_commands: _,
 
-            // How the compiler goes about its work, which leaves what it produces alone. How many
-            // symbols a compilation unit holds decides which object files a build has rather than
-            // what one of them holds, so `build_object_files_cache_hash` covers `cu_size`.
+            // How the compiler goes about its work, which leaves what it produces alone. The
+            // subcommand decides how far the compiler goes and what it does with the program it
+            // builds. How many symbols a compilation unit holds decides which object files a build
+            // has rather than what one of them holds, so `build_object_files_cache_hash` covers
+            // `cu_size`.
+            subcommand: _,
             cu_size: _,
             num_worker_thread: _,
             type_check_store: _,
@@ -1249,8 +1258,7 @@ impl Configuration {
         // measure whichever one compiled first.
         object_generation.push_list(&self.llvm_passes());
 
-        // Which value the entry point of the program runs. This is the whole of what the subcommand
-        // decides about the generated code, so `fix build` and `fix run` share their object files.
+        // Which value the entry point of the program runs, which a build of `fix test` decides.
         object_generation.push_text(&self.entry_io_value_name().to_string());
 
         // Each macro turns on a part of the runtime, and they are passed to the C compiler as they
@@ -1302,15 +1310,12 @@ impl Configuration {
     }
 
     /// The value of type `IO ()` the entry point of the program runs, which is what
-    /// `elaborate_via_config` instantiates it from: the entry of the Fix examples of a build of
-    /// them, `Test::test` for another test build, and `Main::main` otherwise.
+    /// `elaborate_via_config` instantiates it from: the entry of a build of `fix test`, and
+    /// `Main::main` otherwise.
     pub fn entry_io_value_name(&self) -> FullName {
-        if let Some(example_build) = &self.example_build {
-            example_build.entry()
-        } else if matches!(self.subcommand, SubCommand::Test) {
-            FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME)
-        } else {
-            FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME)
+        match &self.test_build {
+            Some(test_build) => test_build.entry(),
+            None => FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME),
         }
     }
 
@@ -1479,14 +1484,47 @@ impl Configuration {
     }
 }
 
+/// The files of the user's own code, `Configuration.root_source_files`, as absolute paths. The
+/// diagnostics about what the user writes are scoped to these files.
+pub struct UserSourceFiles(Set<PathBuf>);
+
+impl UserSourceFiles {
+    /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
+    /// exists) is dropped: no span can lie in it.
+    pub fn of(config: &Configuration) -> Self {
+        UserSourceFiles(
+            config
+                .root_source_files
+                .iter()
+                .filter_map(|p| to_absolute_path(p).ok())
+                .collect(),
+        )
+    }
+
+    /// Whether the absolute path `path` is one of the user's files.
+    pub fn contains_path(&self, path: &PathBuf) -> bool {
+        self.0.contains(path)
+    }
+
+    /// Whether `span` lies in one of the user's files. A span in the source assembled from a Fix
+    /// example lies in the file the example is written in.
+    pub fn contains_span(&self, span: &Span) -> bool {
+        to_absolute_path(span.input.reported_path())
+            .map(|path| self.contains_path(&path))
+            .unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         llvm_passes_for_speed, Configuration, FixOptimizationLevel, OutputFileType, Sanitizer,
         SubCommand, ValgrindTool,
     };
+    use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
+    use crate::test_build::TestBuild;
     use std::fs;
     use std::path::Path;
 
@@ -1730,12 +1768,14 @@ mod tests {
                 Box::new(|config: &mut Configuration| config.emit_symbols = true),
             ),
             (
-                "subcommand",
+                "test_build",
                 Box::new(|config: &mut Configuration| {
-                    // What the subcommand decides about the generated code is which entry point the
-                    // program is given, so the subcommand that differs here is the one whose entry
-                    // point runs the tests.
-                    config.subcommand = SubCommand::Test
+                    // What a build of `fix test` decides about the generated code is which value the
+                    // entry point runs.
+                    config.test_build = Some(TestBuild::of_value(FullName::from_strs(
+                        &["Lib"],
+                        "some_test",
+                    )))
                 }),
             ),
         ];
@@ -1860,11 +1900,10 @@ mod tests {
         assert_eq!(config.target_cpu_features(), format!("+{}", decodable[0]));
     }
 
-    /// `fix build` and `fix run` produce the same code from the same program, so they share the hash
-    /// naming the object files they may reuse. `fix test` gives the program another entry point,
-    /// which is what the subcommand decides about the code.
+    /// Every subcommand produces the same code from the same program, so they share the hash
+    /// naming the object files they may reuse.
     #[test]
-    fn test_the_object_generation_hash_separates_the_subcommands_by_their_entry_point() {
+    fn test_the_object_generation_hash_is_shared_by_the_subcommands() {
         let hash_of = |subcommand: SubCommand| {
             let mut config = Configuration::develop_mode();
             config.subcommand = subcommand;
@@ -1875,11 +1914,11 @@ mod tests {
             hash_of(SubCommand::Run),
             "a build and a run generate one program, so each may take the object files of the other."
         );
-        assert_ne!(
+        assert_eq!(
             hash_of(SubCommand::Build),
             hash_of(SubCommand::Test),
-            "a test build gives the program the entry point running the tests, so its object files \
-             are its own."
+            "the subcommand leaves the generated code alone: what a build of `fix test` changes in \
+             it is the entry point, which `test_build` gives."
         );
     }
 }

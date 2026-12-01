@@ -139,12 +139,21 @@ void fixruntime_clear_errno()
     errno = 0;
 }
 
-// The value of the environment variable `name`, or NULL where it is not set. The program `fix test`
-// builds from several Fix examples reads through it which example to run; a name of the runtime's
-// own leaves `getenv` to the program, to declare at whatever signature it likes.
+// The two functions below read and remove the environment variable `name`. The program `fix test`
+// builds from several tests reads through them which test to run, and removes the variable before
+// it runs the test. Names of the runtime's own leave `getenv` and `unsetenv` to the program, to
+// declare at whatever signatures it likes.
+
+// The value of the environment variable `name`, or NULL where it is not set.
 const char *fixruntime_getenv(const char *name)
 {
     return getenv(name);
+}
+
+// Removes the environment variable `name`, returning 0 on success and -1 on failure.
+int fixruntime_unsetenv(const char *name)
+{
+    return unsetenv(name);
 }
 
 // Each of the six reporters below prints what went wrong to standard error and stops the program:
