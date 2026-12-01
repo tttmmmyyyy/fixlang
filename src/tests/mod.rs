@@ -44,6 +44,7 @@ mod test_expression_spans;
 mod test_external_projects;
 mod test_ffi;
 mod test_file_io;
+mod test_fix_test;
 mod test_float_text_buffer;
 mod test_float_to_integer_conversion;
 mod test_format;

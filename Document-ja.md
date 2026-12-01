@@ -100,6 +100,7 @@
     - [レジストリファイル](#レジストリファイル)
     - [非推奨化（Deprecation）](#非推奨化deprecation)
     - [テスト](#テスト)
+        - [`TEST`によるテストの宣言（Experimental）](#testによるテストの宣言experimental)
         - [コメント中のFixの例（Experimental）](#コメント中のfixの例experimental)
     - [ドキュメントの生成](#ドキュメントの生成)
     - [Language Server Protocol](#language-server-protocol)
@@ -3372,11 +3373,64 @@ LSP では非推奨警告は `DiagnosticSeverity.WARNING` と `DiagnosticTag.DEP
 
 ## テスト
 
-`fix test`を実行すると、まず`Test::test : IO ()`が実行され、次にコメント中のFixの例（`fix`と指定したコードブロックのこと）が実行されます（[コメント中のFixの例（Experimental）](#コメント中のfixの例experimental)を参照）。
-また、このときは、プロジェクトファイルの`build`セクションに書かれているソースファイルのリストに加え、`build.test`セクションに書かれているソースファイルもコンパイルされます。
+`fix test`は、プロジェクトのテストを1つずつ別のプロセスで実行し、それぞれが通ったかどうかを報告します。テストは次のどれかで、プロジェクトファイルの`build`セクションか`build.test`セクションに書かれたファイルにあるものです：
 
-- `fix test --doc`とするとFixの例だけが、`fix test --no-doc`とすると`Test::test`だけが実行されます。
-- `Test::test`か例のどれかが失敗すると、`fix test`の終了ステータスは0以外になります。
+- `Test::test : IO ()`。
+- `TEST[...]`プラグマが指す、型が`IO ()`のグローバル値（[`TEST`によるテストの宣言（Experimental）](#testによるテストの宣言experimental)を参照）。
+- コメント中のFixの例、つまり`fix`と指定したコードブロック（[コメント中のFixの例（Experimental）](#コメント中のfixの例experimental)を参照）。
+
+`fix test`は、`build`セクションに書かれているソースファイルに加え、`build.test`セクションに書かれているソースファイルもコンパイルします。
+
+テストは、そのプログラムが終了ステータス0で終わると通ります。`assert_eq`の失敗、`undefined`、範囲外の添字があればテストは失敗します。テストが標準出力と標準エラーに書いたものは集めておき、テストが失敗したときに表示します。
+
+`fix test`の報告は次のようになります：
+
+```
+test Test::test ... ok
+test Lib::parse_empty ... FAILED
+doc test lib.fix:5 ... ok
+doc test lib.fix:23 ... ignored
+
+---- Lib::parse_empty (lib.fix:40) ----
+The program ended with signal: 6 (SIGABRT) (core dumped).
+Assertion failed!: parse("")
+
+failures:
+    Lib::parse_empty
+
+test result:   2 passed, 1 failed, 1 ignored.
+    tests:     1 passed, 1 failed, 0 ignored.
+    doc tests: 1 passed, 0 failed, 1 ignored.
+```
+
+テストの名前は、`Test::test`と`TEST[...]`のテストでは値の完全な名前（`Test::test`、`Lib::parse_empty`）、Fixの例では例が始まるファイルと行（`lib.fix:5`）です。
+
+`fix test`のオプションで、実行するテストと実行の仕方を選べます：
+
+- `--doc`とするとFixの例だけが、`--no-doc`とすると`Test::test`と`TEST[...]`のテストだけが実行されます。
+- `--filter <文字列>`とすると、名前にその文字列を含むテストだけが実行されます（例：`fix test --filter Lib::parse_`）。何度も書くと、どれかの文字列を名前に含むテストが実行されます。
+- `--exact`を付けると、名前が`--filter`の文字列と一致するテストだけが実行されます。
+- `--test-threads <n>`とすると、`<n>`個のテストを同時に実行します。既定はCPUの数です。同じファイルに書き込むテスト同士は、同時に実行すると互いを乱します。テストごとに別のファイルを使うか、`--test-threads 1`で実行してください。
+- `fix test -- arg1 arg2`のように`--`の後に書いた引数は、すべてのテストに渡されます。
+- `-o <パス>`とすると、オプションで選んだ1つのテストを実行し、その実行ファイルを`<パス>`に残します。テストは名前で選びます（例：`fix test --filter Lib::parse_empty --exact -o a.out`）。
+
+テストが1つでも失敗するか、オプションが選ぶテストが1つもないと、`fix test`の終了ステータスは0以外になります。
+
+### `TEST`によるテストの宣言（Experimental）
+
+この機能は実験的なもので、仕様は今後の版で変わることがあります。
+
+`TEST[{value_path}];`プラグマは、型が`IO ()`のグローバル値をテストとして宣言します：
+
+```
+parse_empty : IO ();
+parse_empty = assert_eq(|_|"", parse(""), []);
+TEST[parse_empty];
+```
+
+`TEST[...]`は、ファイルのトップレベルと`namespace { ... }`の中に書けます。`value_path`は、`DEPRECATED[...]`のパスと同じく、プラグマを書いた場所からの相対パスです（[非推奨化（Deprecation）](#非推奨化deprecation)を参照）。
+
+`TEST[{value_path}, ignore];`と書くと、テストは無視されます。`fix test`はそのテストを実行せず、無視したテストとして報告します。ネットワークにアクセスするテストや、毎回実行するには遅すぎるテストに使います。
 
 ### コメント中のFixの例（Experimental）
 
@@ -3440,8 +3494,6 @@ main : ::Std::IO () = (
 // ```
 ```
 
-モジュール名`DocTest`と、`DocTest.`で始まるモジュール名は、例のために予約されています。プロジェクトや依存プロジェクトにこうした名前のモジュールがあると、`fix test`は例をコンパイルするときにエラーを報告します。
-
 例の中で、インデントの後が`# `で始まる行は隠し行になります。隠し行は`# `を取り除いたうえでコンパイルされますが、`fix docs`が生成するドキュメントや言語サーバーのホバーには表示されません。`#`だけの行は、隠された空行として扱われます。モジュール宣言・import・`main`の頭部を隠し行にしておくと、ドキュメントには定義とその使い方だけが表示されます。次の例は、`#`で始まる行を除いた形で表示されます：
 
 ```
@@ -3468,7 +3520,7 @@ main : ::Std::IO () = (
 | `fix no_run` | コンパイル（型検査を含む）だけを行い、実行はしません。標準入力を読む例、ファイルやネットワークにアクセスする例、終了しない例に使います。 |
 | `fix ignore` | 何もしません。単独ではコンパイルできないコード片に使います。 |
 
-`fix test`が実行するのは、プロジェクトファイルの`build`セクションと`build.test`セクションに書かれたファイルのコメントにあるFixの例です。依存プロジェクトの例は実行されません。例は`Test::test`と同じ設定でビルドされるため、テスト用依存関係も使えます。
+`fix test`が実行するのは、プロジェクトファイルの`build`セクションと`build.test`セクションに書かれたファイルのコメントにあるFixの例です。例はほかのテストと同じ設定でビルドされるため、テスト用依存関係も使えます。
 
 ## ドキュメントの生成
 
