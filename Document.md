@@ -2552,6 +2552,8 @@ The pointer carries the responsibility for the reference count described in [Man
 
 While another thread holds a reference to a value, the value is shared, so a function such as `Std::Array::set` copies it instead of updating it in place.
 
+A call of a Fix function runs on one thread from its start to its end. A foreign function called during it, such as a coroutine library that switches stacks, must not resume the call on another thread. Doing so is undefined behavior.
+
 ### Checking for data races
 
 `--sanitize thread`, or the `sanitize` field of the project file, builds the program with
