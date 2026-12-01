@@ -717,8 +717,8 @@ fn test_an_iostate_is_made_where_it_is_used() {
 /// literals alone, next to globals that fall short of that in one way each.
 ///
 /// The `built` globals are an empty structure, a structure of literals, a structure nested in
-/// another, and a structure naming another global. Of the `kept` ones, `kept_boxed` is boxed
-/// and `kept_computed` computes a field.
+/// another, and a structure naming another global. Of the `kept` ones, `kept_boxed` is boxed,
+/// `kept_computed` computes a field, and `kept_wide` has many fields.
 const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     module Main;
 
@@ -726,6 +726,13 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     type Pair = unbox struct { x : I64, y : F64 };
     type Nested = unbox struct { pair : Pair, z : U8, empty : Empty };
     type Boxed = box struct { x : I64 };
+
+    type Wide = unbox struct {
+        w0 : I64, w1 : I64, w2 : I64, w3 : I64, w4 : I64, w5 : I64, w6 : I64, w7 : I64, w8 : I64, w9 : I64,
+        w10 : I64, w11 : I64, w12 : I64, w13 : I64, w14 : I64, w15 : I64, w16 : I64, w17 : I64, w18 : I64, w19 : I64,
+        w20 : I64, w21 : I64, w22 : I64, w23 : I64, w24 : I64, w25 : I64, w26 : I64, w27 : I64, w28 : I64, w29 : I64,
+        w30 : I64, w31 : I64, w32 : I64, w33 : I64, w34 : I64, w35 : I64, w36 : I64, w37 : I64, w38 : I64, w39 : I64
+    };
 
     trait a : Valued {
         value : a -> I64;
@@ -750,6 +757,14 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     kept_boxed : Boxed;
     kept_boxed = Boxed { x : 8 };
 
+    kept_wide : Wide;
+    kept_wide = Wide {
+        w0 : 0, w1 : 1, w2 : 2, w3 : 3, w4 : 4, w5 : 5, w6 : 6, w7 : 7, w8 : 8, w9 : 9,
+        w10 : 10, w11 : 11, w12 : 12, w13 : 13, w14 : 14, w15 : 15, w16 : 16, w17 : 17, w18 : 18, w19 : 19,
+        w20 : 20, w21 : 21, w22 : 22, w23 : 23, w24 : 24, w25 : 25, w26 : 26, w27 : 27, w28 : 28, w29 : 29,
+        w30 : 30, w31 : 31, w32 : 32, w33 : 33, w34 : 34, w35 : 35, w36 : 36, w37 : 37, w38 : 38, w39 : 39
+    };
+
     kept_computed : Pair;
     kept_computed = Pair { x : Iterator::range(0, 5).fold(0, |i, acc| acc + i), y : 0.0 };
 
@@ -758,7 +773,7 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
         let total = Iterator::range(0, 1000).fold(0, |_, acc|
             acc + built_empty.value + built_pair.@x + built_nested.@pair.@x
             + built_naming.@z.to_I64 + built_naming.@pair.@y.to_I64
-            + kept_boxed.@x + kept_computed.@x
+            + kept_boxed.@x + kept_wide.@w9 + kept_computed.@x
         );
         println(total.to_string)
     );
@@ -766,13 +781,14 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
 
 /// A global holding a structure built from literals is built where it is used, as long as its value
 /// holds no boxed part. One that allocates or computes is kept, since a copy at each name would do
-/// that work at each name.
+/// that work at each name, and so is one with many fields, since a copy of it is as long as they are
+/// many.
 #[test]
 fn test_a_structure_of_literals_is_built_where_it_is_used() {
     let dump = build_run_and_read_rc_ir(
         STRUCTURES_OF_LITERALS_SOURCE,
         "max",
-        "35000",
+        "44000",
         "structures of literals read in a loop through globals",
     );
 
@@ -784,7 +800,7 @@ fn test_a_structure_of_literals_is_built_where_it_is_used() {
     ] {
         assert_no_global_is_kept_for(&dump, global);
     }
-    for global in ["Main::kept_boxed", "Main::kept_computed"] {
+    for global in ["Main::kept_boxed", "Main::kept_computed", "Main::kept_wide"] {
         assert!(
             dump.lines()
                 .any(|line| line.starts_with("global ") && line.contains(global)),

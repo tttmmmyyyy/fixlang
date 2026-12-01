@@ -32,7 +32,8 @@ use crate::{
 };
 use std::{mem, sync::Arc};
 
-/// The `complexity` a body may reach and still be put where it is called.
+/// The `complexity` a body may reach and still be put where it is called, or, for the construction
+/// of a structure of literals, where it is named.
 ///
 /// What `complexity` weighs is what a copy of the body costs at a call site against the call it
 /// saves.
@@ -359,7 +360,7 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
     let (params, body) = expr.destructure_lam_sequence();
     cost.is_builtin_lam = !params.is_empty() && body.is_builtin();
 
-    cost.is_free_to_duplicate = is_free_to_duplicate(expr, &sym.ty, type_env);
+    cost.is_free_to_duplicate = is_free_to_duplicate(expr, &sym.ty, cost.complexity, type_env);
 
     cost.is_std_fix = is_std_fix(name);
 
@@ -377,13 +378,22 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
     )
 }
 
-/// Whether a copy of `expr`, which has type `ty`, costs no more than `expr` itself.
+/// Whether a copy of `expr`, which has type `ty` and the given `complexity`, costs no more than
+/// naming a global that holds its value.
 ///
 /// What qualifies is a builtin operation that declares it (`BuiltinOp::is_free_to_duplicate`), and
 /// a struct construction whose value holds no boxed part and whose fields are all, in turn, such
 /// operations or such constructions. The empty construction is one of them. Evaluating either has
 /// no effect, so a copy of it may stand where the name of the global holding it stood.
-fn is_free_to_duplicate(expr: &ExprNode, ty: &Arc<TypeNode>, type_env: &TypeEnv) -> bool {
+///
+/// A construction is as long as its value has fields, and a copy of it goes to every name, so one
+/// whose `complexity` exceeds `INLINE_COST_THRESHOLD` does not qualify.
+fn is_free_to_duplicate(
+    expr: &ExprNode,
+    ty: &Arc<TypeNode>,
+    complexity: usize,
+    type_env: &TypeEnv,
+) -> bool {
     if expr.is_builtin() {
         let op = &expr.get_builtin().op;
         let is_free_to_duplicate = op.is_free_to_duplicate();
@@ -403,6 +413,7 @@ fn is_free_to_duplicate(expr: &ExprNode, ty: &Arc<TypeNode>, type_env: &TypeEnv)
         return is_free_to_duplicate;
     }
     matches!(&*expr.expr, Expr::MakeStruct(..))
+        && complexity as i32 <= INLINE_COST_THRESHOLD
         && ty.is_fully_unboxed(type_env)
         && is_built_from_free_operations(expr)
 }
