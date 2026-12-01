@@ -15,11 +15,13 @@
 //! the other reads the value after the initializer has finished, with nothing but the global's
 //! accessor ordering its read after the initializing thread's writes.
 
+use crate::build::build::clang_path;
 use crate::configuration::{Configuration, OutputFileType, Sanitizer, ValgrindTool};
 use crate::error::panic_if_err;
 use crate::misc::{function_name, platform_thread_sanitizer_supported};
 use crate::tests::test_util::{
-    assert_succeeded, copy_dir_recursive, fix_command, fix_command_at_opt_level,
+    assert_succeeded, copy_dir_recursive, dlopen_link_arguments, fix_command,
+    fix_command_at_opt_level,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -269,26 +271,32 @@ fn test_instrumentation_is_not_taken_from_an_uninstrumented_build() {
     );
 }
 
+/// Asserts that the program that wrote `output` ran to completion and that ThreadSanitizer reported
+/// nothing about it. `what` names what the program does, as a phrase that reads before "should race
+/// nowhere".
+fn assert_ran_without_race(output: &Output, what: &str) {
+    assert_eq!(
+        thread_sanitizer_reports(output),
+        0,
+        "{} should race nowhere.\nstderr: {}",
+        what,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_succeeded(output, &format!("{} should run to completion.", what));
+}
+
 /// Builds the `first_read` program at `opt_level` under the sanitizer named by `sanitizer`, runs it,
 /// and asserts that it ran to completion with no race reported. The program itself checks that the
 /// initializer ran once and that every thread read the whole value.
 fn assert_first_read_from_threads_is_safe(opt_level: &str, sanitizer: &str) {
     let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
     let output = run_harness(&project_dir, opt_level, sanitizer, &[]);
-    assert_eq!(
-        thread_sanitizer_reports(&output),
-        0,
-        "reading a global value from threads during and after its initialization should race \
-         nowhere at -O {}.\nstderr: {}",
-        opt_level,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        output.status.success(),
-        "the program should run to completion at -O {}.\nstdout: {}\nstderr: {}",
-        opt_level,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+    assert_ran_without_race(
+        &output,
+        &format!(
+            "reading a global value from threads during and after its initialization at -O {}",
+            opt_level
+        ),
     );
 }
 
@@ -318,22 +326,19 @@ fn test_a_global_read_from_threads_is_race_free_optimized() {
     assert_first_read_from_threads_is_safe("max", "thread");
 }
 
-/// Builds the C program of `project_dir` that opens the project's dynamic library, by `c_compiler`
-/// under the sanitizer named by `sanitizer`, and returns the path of the program.
-fn build_library_host(project_dir: &Path, c_compiler: &Path, sanitizer: &str) -> PathBuf {
-    let mut compile = Command::new(c_compiler);
-    if sanitizer != "none" {
-        compile.arg(format!("-fsanitize={}", sanitizer));
-    }
-    // Linux keeps the loader in a library of its own.
-    let link_arguments: &[&str] = if cfg!(target_os = "linux") {
-        &["-ldl"]
+/// Builds the C program of `project_dir` that opens the project's dynamic library, under the
+/// sanitizer named by `sanitizer`, and returns the path of the program.
+fn build_library_host(project_dir: &Path, sanitizer: &str) -> PathBuf {
+    let mut compile = if sanitizer == "none" {
+        Command::new("gcc")
     } else {
-        &[]
+        let mut clang = Command::new(panic_if_err(clang_path()));
+        clang.arg(format!("-fsanitize={}", sanitizer));
+        clang
     };
     let compiled = compile
         .args(["-o", "library_host", "library_host.c"])
-        .args(link_arguments)
+        .args(dlopen_link_arguments())
         .current_dir(project_dir)
         .output()
         .expect("Failed to execute the C compiler");
@@ -342,9 +347,8 @@ fn build_library_host(project_dir: &Path, c_compiler: &Path, sanitizer: &str) ->
 }
 
 /// Builds the `first_read` program at `-O max` as a dynamic library under the sanitizer named by
-/// `sanitizer`, has a C program built by `c_compiler` open it and read its global value from
-/// threads, and asserts that the C program ran to completion with no race reported.
-fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, sanitizer: &str) {
+/// `sanitizer`, has a C program open it and read its global value from threads, and asserts that the C program ran to completion with no race reported.
+fn assert_first_read_of_a_library_from_threads_is_safe(sanitizer: &str) {
     let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
     let build = fix_command_at_opt_level("build", "max")
         .args(["--output-type", "dylib"])
@@ -353,7 +357,7 @@ fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, saniti
         .output()
         .expect("Failed to execute fix build");
     assert_succeeded(&build, "the library should be built.");
-    let host = build_library_host(&project_dir, c_compiler, sanitizer);
+    let host = build_library_host(&project_dir, sanitizer);
 
     let mut config = Configuration::develop_mode();
     config.set_valgrind(ValgrindTool::None);
@@ -362,20 +366,14 @@ fn assert_first_read_of_a_library_from_threads_is_safe(c_compiler: &Path, saniti
         .arg(project_dir.join(OutputFileType::DynamicLibrary.default_file_name()))
         .output()
         .expect("Failed to execute the host program");
-    assert_eq!(
-        thread_sanitizer_reports(&output),
-        0,
-        "reading a global value of a library from threads should race nowhere.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_succeeded(&output, "the host program should run to completion.");
+    assert_ran_without_race(&output, "reading a global value of a library from threads");
 }
 
 /// Verifies that the threads reading a global value of a dynamic library run its initializer once
 /// and each read the whole value.
 #[test]
 fn test_a_global_of_a_library_read_from_threads_is_initialized_once() {
-    assert_first_read_of_a_library_from_threads_is_safe(Path::new("gcc"), "none");
+    assert_first_read_of_a_library_from_threads_is_safe("none");
 }
 
 /// Verifies that the threads reading a global value of a dynamic library see what the initializing
@@ -385,10 +383,5 @@ fn test_a_global_of_a_library_read_from_threads_is_race_free() {
     if !skip_unless_thread_sanitizer_available(function_name!()) {
         return;
     }
-    let llvm_prefix = option_env!("LLVM_SYS_221_PREFIX")
-        .expect("the compiler is built with LLVM_SYS_221_PREFIX set");
-    assert_first_read_of_a_library_from_threads_is_safe(
-        &Path::new(llvm_prefix).join("bin/clang"),
-        "thread",
-    );
+    assert_first_read_of_a_library_from_threads_is_safe("thread");
 }

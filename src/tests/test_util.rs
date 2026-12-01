@@ -1325,6 +1325,16 @@ pub fn run_git(repo_dir: &Path, args: &[&str]) {
     assert!(status.success(), "`git {:?}` failed", args);
 }
 
+/// The arguments a C program calling `dlopen` has on its link line. Linux keeps the loader in a
+/// library of its own.
+pub fn dlopen_link_arguments() -> &'static [&'static str] {
+    if cfg!(target_os = "linux") {
+        &["-ldl"]
+    } else {
+        &[]
+    }
+}
+
 /// Asserts that `output` succeeded, quoting both streams otherwise.
 ///
 /// # Arguments
