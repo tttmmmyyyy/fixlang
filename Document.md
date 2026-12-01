@@ -100,6 +100,7 @@
     - [Registry file](#registry-file)
     - [Deprecation](#deprecation)
     - [Tests](#tests)
+        - [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)
         - [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)
     - [Generating documentation](#generating-documentation)
     - [Language Server Protocol](#language-server-protocol)
@@ -3265,11 +3266,64 @@ In the LSP, deprecation warnings are published with `DiagnosticSeverity.WARNING`
 
 ## Tests
 
-When you run `fix test`, it executes `Test::test : IO ()`, and then each Fix example (i.e., each code block marked `fix`) written in the comments (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)).
-Also, at this time, the source files listed in the `build.test` section of the project file are compiled in addition to the source files listed in the `build` section.
+`fix test` runs the tests of a project, each in its own process, and reports the results. The following are run as tests if they are in a file listed in the `build` or `build.test` section of the project file:
 
-- `fix test --doc` runs the Fix examples alone, and `fix test --no-doc` runs `Test::test` alone.
-- `fix test` exits with a non-zero status if `Test::test` or an example fails.
+- `Test::test : IO ()`
+- Global values of type `IO ()` specified by `TEST[...]` pragmas (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental))
+- Fix examples, i.e., code blocks marked `fix` in comments (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental))
+
+The files listed in the `build.test` section are compiled in addition to those listed in the `build` section.
+
+A test passes if its program exits with status 0. A failed `assert_eq`, `undefined`, or an out-of-range index makes the test fail. The output of a test (standard output and standard error) is shown only if the test fails.
+
+The report of `fix test` looks like this:
+
+```
+test Test::test ... ok
+test Lib::parse_empty ... FAILED
+doc test lib.fix:5 ... ok
+doc test lib.fix:23 ... ignored
+
+---- Lib::parse_empty (lib.fix:40) ----
+The program ended with signal: 6 (SIGABRT) (core dumped).
+Assertion failed!: parse("")
+
+failures:
+    Lib::parse_empty
+
+test result:   2 passed, 1 failed, 1 ignored.
+    tests:     1 passed, 1 failed, 0 ignored.
+    doc tests: 1 passed, 0 failed, 1 ignored.
+```
+
+The name of a test is the full name of its value (`Test::test`, `Lib::parse_empty`). The name of a Fix example is the file and the line where it starts (`lib.fix:5`).
+
+The following options control which tests run and how:
+
+- `--doc` runs only the Fix examples, and `--no-doc` runs only the other tests.
+- `--filter <text>` runs only the tests whose names contain `<text>`, for example `fix test --filter Lib::parse_`. If it is given more than once, the tests that match any of the texts are run.
+- `--exact` makes `--filter` match the full name of a test.
+- `--test-threads <n>` runs up to `<n>` tests in parallel. The default is the number of CPUs. If your tests write to the same file, use a different file for each test, or run them with `--test-threads 1`.
+- Arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
+- `-o <path>` runs a single test and saves its executable to `<path>`. Select the test by name, for example `fix test --filter Lib::parse_empty --exact -o a.out`.
+
+`fix test` exits with a non-zero status if any test fails or no tests are selected.
+
+### Declaring tests with `TEST` (Experimental)
+
+This feature is experimental, and its specification may change in a later version.
+
+The `TEST[{value_path}];` pragma declares a global value of type `IO ()` as a test:
+
+```
+parse_empty : IO ();
+parse_empty = assert_eq(|_|"", parse(""), []);
+TEST[parse_empty];
+```
+
+`TEST[...]` can be written at the top level of a file or inside `namespace { ... }`. As with `DEPRECATED[...]`, `value_path` is relative to where the pragma is written (see [Deprecation](#deprecation)).
+
+`TEST[{value_path}, ignore];` makes `fix test` skip the test. Use it for tests that access the network or are too slow to run every time.
 
 ### Fix examples in comments (Experimental)
 
@@ -3333,8 +3387,6 @@ Write an example in the source form to define types or functions:
 // ```
 ```
 
-The module name `DocTest`, and the module names beginning with `DocTest.`, are reserved for the examples: when `fix test` compiles an example, it reports an error if the project or a dependency has a module of such a name.
-
 A line of an example whose text begins with `# ` after its indentation is hidden: it is compiled with the `# ` removed, and it is not shown in the documentation `fix docs` generates or in the hover of the language server. A line of `#` alone is a hidden empty line. Hidden lines usually hold the module declaration, the imports and the head of `main`, so that the documentation shows the definitions and how to use them. The following example is shown without its lines starting with `#`:
 
 ```
@@ -3361,7 +3413,7 @@ Marks after `fix`, separated by spaces, change what `fix test` does with an exam
 | `fix no_run` | Compiles the example (including type checking) without running it. Use it for an example that reads the standard input, touches files or the network, or does not terminate. |
 | `fix ignore` | Does nothing. Use it for a fragment that does not compile on its own. |
 
-`fix test` runs the Fix examples of every comment in the files listed in the `build` and `build.test` sections of the project file. The examples in dependencies are not run. The examples are built with the same settings as `Test::test`, so they can use the test dependencies.
+`fix test` runs the Fix examples of every comment in the files listed in the `build` and `build.test` sections of the project file. The examples are built with the same settings as the other tests, so they can use the test dependencies.
 
 ## Generating documentation
 
