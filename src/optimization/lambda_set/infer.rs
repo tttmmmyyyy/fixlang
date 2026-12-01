@@ -269,7 +269,7 @@ pub fn infer(
         roots.push((entry.clone(), DynamicKind::Entry));
     }
     for export in &prg.export_statements {
-        roots.push((export.value_expr.clone().unwrap(), DynamicKind::Export));
+        roots.push((export.instantiated_value().clone(), DynamicKind::Export));
     }
     let entry_component = infer_component(prg, layout, &mut analysis, vec![], roots, false);
     analysis.components.push(entry_component);

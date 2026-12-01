@@ -108,7 +108,11 @@ pub fn test_deprecated_absolute_path_fails() {
         main : IO ();
         main = pure();
     "##;
-    test_source_fail(source, Configuration::develop_mode(), "absolute path");
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "`DEPRECATED` cannot take an absolute path",
+    );
 }
 
 /// Verifies that two `DEPRECATED` pragmas pointing at the same target are
@@ -242,7 +246,11 @@ pub fn test_ffi_export_absolute_path_fails() {
         main : IO ();
         main = pure();
     "##;
-    test_source_fail(source, Configuration::develop_mode(), "absolute path");
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "`FFI_EXPORT` cannot take an absolute path",
+    );
 }
 
 /// Verifies that the auto-generated `Std::<Type>::to_<type>` cast
