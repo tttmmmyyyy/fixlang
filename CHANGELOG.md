@@ -21,7 +21,7 @@
 #### Tool
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
-- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
+- #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed
