@@ -375,6 +375,37 @@ pub fn test_reading_a_global_in_a_loop_of_a_threaded_program_costs_no_synchroniz
     );
 }
 
+/// A thread that has found a global initialized says so in the flag it keeps.
+///
+/// The accessor tests that flag, so a thread that left it unset would call
+/// `fixruntime_run_once` at every read of the global. Only Linux executables have the flag
+/// (`Configuration::has_thread_local_init_flags`).
+#[test]
+#[cfg(target_os = "linux")]
+pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
+    let temp_dir = build_emitting_llvm_ir_with(TWO_GLOBALS_SOURCE, &["--threaded"]);
+    for accessor in table_accessors(temp_dir.path()) {
+        let after_call = accessor
+            .split_once("@fixruntime_run_once(")
+            .map(|(_, after_call)| after_call)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the accessor should call `fixruntime_run_once`, and its body is:\n{}",
+                    accessor
+                )
+            });
+        assert!(
+            after_call
+                .lines()
+                .any(|line| line.trim_start().starts_with("store")
+                    && line.contains(TABLE_THREAD_FLAG)),
+            "the accessor should set the flag of the running thread after the call, and its body \
+             is:\n{}",
+            accessor
+        );
+    }
+}
+
 /// A multi-threaded dynamic library tests the flag the threads share, and keeps no thread-local one,
 /// which it would reach through a call.
 #[test]
