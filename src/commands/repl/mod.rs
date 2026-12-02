@@ -246,6 +246,12 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             ))
         }
         "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
+        "show" | "reset" | "help" | "quit" | "q" if !argument.is_empty() => {
+            return Err(Errors::from_msg(format!(
+                "`:{}` takes no argument.",
+                name
+            )))
+        }
         "opt" => match FixOptimizationLevel::from_str(argument) {
             Some(level) => session.set_opt_level(level),
             None => {

@@ -890,6 +890,28 @@ mod integration_tests {
         assert!(stderr.contains("`:type` takes an expression"), "{}", stderr);
     }
 
+    /// Verifies that a command which takes no argument, given one, is reported and does nothing:
+    /// `:q now` leaves the session running.
+    #[test]
+    fn test_repl_reports_an_argument_to_a_command_without_one() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\n:reset now\n:show x\n:q now\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+        for command in [":reset", ":show", ":q"] {
+            assert!(
+                stderr.contains(&format!("`{}` takes no argument.", command)),
+                "{}",
+                stderr
+            );
+        }
+    }
+
     /// Verifies that an input is parsed alone: one that closes a bracket it did not open, as an
     /// expression and after `:type`, and an import statement with a definition after it, are
     /// reported at the position typed and left out of the session.
