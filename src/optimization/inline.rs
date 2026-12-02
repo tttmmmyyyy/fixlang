@@ -32,8 +32,8 @@ use crate::{
 };
 use std::{mem, sync::Arc};
 
-/// The `complexity` a body may reach and still be put where it is called, or, for the construction
-/// of a structure of literals, where it is named.
+/// The `complexity` a body may reach and still be put where it is called, or, for a struct
+/// construction, where it is named.
 ///
 /// What `complexity` weighs is what a copy of the body costs at a call site against the call it
 /// saves.
@@ -384,9 +384,9 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
 /// What qualifies is a builtin operation that declares it (`BuiltinOp::is_free_to_duplicate`), and
 /// a struct construction whose value holds no boxed part and whose fields are all, in turn, such
 /// operations or such constructions. The empty construction is one of them. Evaluating either has
-/// no effect, so a copy of it may stand where the name of the global holding it stood.
+/// no effect, so a copy of it may stand in place of each name of the global holding it.
 ///
-/// A construction is as long as its value has fields, and a copy of it goes to every name, so one
+/// The code of a construction grows with its fields, and every name gets a copy, so a construction
 /// whose `complexity` exceeds `INLINE_COST_THRESHOLD` does not qualify.
 fn is_free_to_duplicate(
     expr: &ExprNode,
@@ -475,9 +475,9 @@ impl InlineCost {
     /// Whether the symbol's expression may be substituted wherever the symbol is named, and not
     /// only where it is called.
     ///
-    /// What qualifies is what costs nothing to hold in several places: an expression a copy of
-    /// which costs no more than itself (`is_free_to_duplicate`), a lambda whose body is one builtin
-    /// operation, and a name that stands for another name.
+    /// What qualifies is what costs nothing to hold in several places: an expression whose copy
+    /// costs no more than naming the global (`is_free_to_duplicate`), a lambda whose body is one
+    /// builtin operation, and a name that stands for another name.
     fn may_be_inlined_at_non_call_site(&self) -> bool {
         if self.is_std_fix {
             return false;

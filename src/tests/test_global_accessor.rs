@@ -787,9 +787,8 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
 "#;
 
 /// A global holding a structure built from literals is built where it is used, as long as its value
-/// holds no boxed part. One that allocates or computes is kept, since a copy at each name would do
-/// that work at each name, and so is one with many fields, since a copy of it is as long as they are
-/// many.
+/// holds no boxed part. One that allocates or computes is kept, since each copy would repeat that
+/// work, and so is one with many fields, since its code grows with them.
 #[test]
 fn test_a_structure_of_literals_is_built_where_it_is_used() {
     let dump = build_run_and_read_rc_ir(
