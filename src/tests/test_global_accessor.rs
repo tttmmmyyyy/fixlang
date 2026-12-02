@@ -731,8 +731,8 @@ fn test_an_iostate_is_made_where_it_is_used() {
 /// literals alone, next to globals that fall short of that in one way each.
 ///
 /// The `built` globals are an empty structure, a structure of literals, a structure nested in
-/// another, a structure naming another global, and a structure of seven fields, the widest the
-/// compiler copies. Of the `kept` ones, `kept_boxed` is boxed, `kept_computed` computes a field,
+/// another, a structure naming another global, and a structure of seven fields, the widest that
+/// `MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME` admits. Of the `kept` ones, `kept_boxed` is boxed, `kept_computed` computes a field,
 /// `kept_operation` computes a field with one builtin operation, and `kept_wide` has one field more
 /// than that widest structure.
 const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
@@ -799,7 +799,7 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
 
 /// A global holding a structure built from literals is built where it is used, as long as its value
 /// holds no boxed part. One that allocates or computes is kept, since each copy would repeat that
-/// work, and so is one wider than the compiler copies to every name.
+/// work, and so is one wider than `MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME` admits.
 #[test]
 fn test_a_structure_of_literals_is_built_where_it_is_used() {
     let dump = build_run_and_read_rc_ir(
@@ -863,5 +863,34 @@ fn test_the_initializer_of_a_global_with_no_bytes_runs() {
         stderr.contains("stopped by the initializer"),
         "the program should report what stopped it, and its stderr is:\n{}",
         stderr
+    );
+}
+
+/// A global structure of twenty-nine literals, read four thousand times by `main`, builds in little
+/// memory. A copy of the structure at each read would leave the passes after inlining holding
+/// every field of every copy.
+#[test]
+fn test_a_wide_global_structure_read_many_times_builds_in_little_memory() {
+    const FIELDS: usize = 29;
+    const READS: usize = 4000;
+    let declarations = (0..FIELDS)
+        .map(|i| format!("w{i} : I64"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = (0..FIELDS)
+        .map(|i| format!("w{i} : {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_global_read_many_times_builds_in_little_memory(
+        &format!(
+            "type Wide = unbox struct {{ {declarations} }};\n\n\
+             wide : Wide;\nwide = Wide {{ {values} }};"
+        ),
+        |step| format!("(wide.@w{} + n) * {step}", step % FIELDS),
+        READS,
+        &format!(
+            "a global structure of {} literals read {} times",
+            FIELDS, READS
+        ),
     );
 }
