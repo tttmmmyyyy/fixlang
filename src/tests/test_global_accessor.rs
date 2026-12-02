@@ -428,10 +428,7 @@ pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
 /// A body put at each of the names that read it leaves the program nothing left to keep, so the
 /// dump declares no global there.
 fn assert_no_global_is_kept_for(dump: &str, name: &str) {
-    let standing_globals: Vec<_> = dump
-        .lines()
-        .filter(|line| line.starts_with("global ") && line.contains(name))
-        .collect();
+    let standing_globals = globals_kept_for(dump, name);
     assert!(
         standing_globals.is_empty(),
         "`{}` should cost no global of its own, and the dump opens {}:\n{}",
@@ -439,6 +436,23 @@ fn assert_no_global_is_kept_for(dump: &str, name: &str) {
         standing_globals.join("\n"),
         dump
     );
+}
+
+/// Assert that the RC IR dump opens a global of its own under `name`.
+fn assert_a_global_is_kept_for(dump: &str, name: &str) {
+    assert!(
+        !globals_kept_for(dump, name).is_empty(),
+        "a global should be kept for `{}`, and the dump is:\n{}",
+        name,
+        dump
+    );
+}
+
+/// The lines of the RC IR dump that open a global whose name contains `name`.
+fn globals_kept_for<'a>(dump: &'a str, name: &str) -> Vec<&'a str> {
+    dump.lines()
+        .filter(|line| line.starts_with("global ") && line.contains(name))
+        .collect()
 }
 
 /// A program that names one global string from three places.
@@ -812,13 +826,7 @@ fn test_a_structure_of_literals_is_built_where_it_is_used() {
         "Main::kept_operation",
         "Main::kept_wide",
     ] {
-        assert!(
-            dump.lines()
-                .any(|line| line.starts_with("global ") && line.contains(global)),
-            "a global should be kept for `{}`, and the dump is:\n{}",
-            global,
-            dump
-        );
+        assert_a_global_is_kept_for(&dump, global);
     }
 }
 
