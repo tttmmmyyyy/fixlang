@@ -1,11 +1,11 @@
-use crate::env_vars::MAX_OPT_LEVEL_VAR;
 use crate::tests::test_util::{
     assert_global_read_from_many_units_is_held_once,
-    assert_global_read_many_times_builds_in_little_memory, build_run_and_read_rc_ir,
+    assert_global_read_many_times_builds_in_little_memory, build_program, build_run_and_read_rc_ir,
     emitted_llvm_ir, emitted_llvm_ir_modules, fix_build_source_command, llvm_function_bodies,
     EmittedIr,
 };
 use std::path::Path;
+use std::process::Command;
 use tempfile::TempDir;
 
 /// A program with two globals the compiler decides differently about.
@@ -80,7 +80,6 @@ fn build_emitting_llvm_ir(source: &str, build_args: &[&str]) -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let dir = temp_dir.path();
     let build = fix_build_source_command(dir, source, "max")
-        .env(MAX_OPT_LEVEL_VAR, "max")
         .arg("--emit-llvm")
         .args(build_args)
         .output()
@@ -427,10 +426,7 @@ pub fn test_a_thread_sets_its_flag_once_it_has_found_a_global_initialized() {
 /// A body put at each of the names that read it leaves the program nothing left to keep, so the
 /// dump declares no global there.
 fn assert_no_global_is_kept_for(dump: &str, name: &str) {
-    let standing_globals: Vec<_> = dump
-        .lines()
-        .filter(|line| line.starts_with("global ") && line.contains(name))
-        .collect();
+    let standing_globals = globals_kept_for(dump, name);
     assert!(
         standing_globals.is_empty(),
         "`{}` should cost no global of its own, and the dump opens {}:\n{}",
@@ -438,6 +434,23 @@ fn assert_no_global_is_kept_for(dump: &str, name: &str) {
         standing_globals.join("\n"),
         dump
     );
+}
+
+/// Assert that the RC IR dump opens a global of its own under `name`.
+fn assert_a_global_is_kept_for(dump: &str, name: &str) {
+    assert!(
+        !globals_kept_for(dump, name).is_empty(),
+        "a global should be kept for `{}`, and the dump is:\n{}",
+        name,
+        dump
+    );
+}
+
+/// The lines of the RC IR dump that open a global whose name contains `name`.
+fn globals_kept_for<'a>(dump: &'a str, name: &str) -> Vec<&'a str> {
+    dump.lines()
+        .filter(|line| line.starts_with("global ") && line.contains(name))
+        .collect()
 }
 
 /// A program that names one global string from three places.
@@ -710,4 +723,172 @@ fn test_an_iostate_is_made_where_it_is_used() {
     );
 
     assert_no_global_is_kept_for(&dump, IOSTATE_GLOBAL);
+}
+
+/// A program reading, in a loop, globals whose values hold no boxed part and are built from
+/// literals alone, next to globals that fall short of that in one way each.
+///
+/// The `built` globals are an empty structure, a structure of literals, a structure nested in
+/// another, a structure naming another global, and a structure of seven fields, the widest that
+/// `MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME` admits. Of the `kept` ones, `kept_boxed` is boxed, `kept_computed` computes a field,
+/// `kept_operation` computes a field with one builtin operation, and `kept_wide` has one field more
+/// than that widest structure.
+const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
+    module Main;
+
+    type Empty = unbox struct {};
+    type Pair = unbox struct { x : I64, y : F64 };
+    type Nested = unbox struct { pair : Pair, z : U8, empty : Empty };
+    type Boxed = box struct { x : I64 };
+
+    type Seven = unbox struct { s0 : I64, s1 : I64, s2 : I64, s3 : I64, s4 : I64, s5 : I64, s6 : I64 };
+    type Wide = unbox struct {
+        w0 : I64, w1 : I64, w2 : I64, w3 : I64, w4 : I64, w5 : I64, w6 : I64, w7 : I64
+    };
+
+    trait a : Valued {
+        value : a -> I64;
+    }
+
+    impl Empty : Valued {
+        value = |_| 1;
+    }
+
+    built_empty : Empty;
+    built_empty = Empty {};
+
+    built_pair : Pair;
+    built_pair = Pair { x : 2, y : 3.0 };
+
+    built_nested : Nested;
+    built_nested = Nested { pair : Pair { x : 4, y : 5.0 }, z : 6_U8, empty : Empty {} };
+
+    built_naming : Nested;
+    built_naming = Nested { pair : built_pair, z : 7_U8, empty : built_empty };
+
+    kept_boxed : Boxed;
+    kept_boxed = Boxed { x : 8 };
+
+    built_seven : Seven;
+    built_seven = Seven { s0 : 0, s1 : 1, s2 : 2, s3 : 3, s4 : 4, s5 : 5, s6 : 6 };
+
+    kept_wide : Wide;
+    kept_wide = Wide { w0 : 0, w1 : 1, w2 : 2, w3 : 3, w4 : 4, w5 : 5, w6 : 6, w7 : 7 };
+
+    kept_computed : Pair;
+    kept_computed = Pair { x : Iterator::range(0, 5).fold(0, |i, acc| acc + i), y : 0.0 };
+
+    counted : I64;
+    counted = Iterator::range(0, 5).fold(0, |i, acc| acc + i);
+
+    kept_operation : Pair;
+    kept_operation = Pair { x : counted + counted, y : 0.0 };
+
+    main : IO ();
+    main = (
+        let total = Iterator::range(0, 1000).fold(0, |_, acc|
+            acc + built_empty.value + built_pair.@x + built_nested.@pair.@x
+            + built_naming.@z.to_I64 + built_naming.@pair.@y.to_I64
+            + kept_boxed.@x + kept_wide.@w7 + built_seven.@s6 + kept_computed.@x + kept_operation.@x
+        );
+        println(total.to_string)
+    );
+"#;
+
+/// A global holding a structure built from literals is built where it is used, as long as its value
+/// holds no boxed part. One that allocates or computes is kept, since each copy would repeat that
+/// work, and so is one wider than `MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME` admits.
+#[test]
+fn test_a_structure_of_literals_is_built_where_it_is_used() {
+    let dump = build_run_and_read_rc_ir(
+        STRUCTURES_OF_LITERALS_SOURCE,
+        "max",
+        "68000",
+        "structures of literals read in a loop through globals",
+    );
+
+    for global in [
+        "Main::built_empty",
+        "Main::built_pair",
+        "Main::built_nested",
+        "Main::built_naming",
+        "Main::built_seven",
+    ] {
+        assert_no_global_is_kept_for(&dump, global);
+    }
+    for global in [
+        "Main::kept_boxed",
+        "Main::kept_computed",
+        "Main::kept_operation",
+        "Main::kept_wide",
+    ] {
+        assert_a_global_is_kept_for(&dump, global);
+    }
+}
+
+/// A program evaluating a global whose value has no bytes and whose initializer stops the program.
+const EFFECTFUL_EMPTY_GLOBAL_SOURCE: &str = r#"
+    module Main;
+
+    type Empty = unbox struct {};
+
+    stopping : Empty;
+    stopping = undefined("stopped by the initializer");
+
+    main : IO ();
+    main = eval stopping; println("not reached");
+"#;
+
+/// The initializer of a global whose value has no bytes runs when the global is evaluated.
+#[test]
+fn test_the_initializer_of_a_global_with_no_bytes_runs() {
+    let (_temp_dir, program_path) = build_program(
+        EFFECTFUL_EMPTY_GLOBAL_SOURCE,
+        "max",
+        &[],
+        None,
+        "a global with no bytes whose initializer stops the program",
+    );
+    let run = Command::new(&program_path)
+        .output()
+        .expect("Failed to run the compiled program");
+    assert!(
+        !run.status.success(),
+        "evaluating the global should stop the program"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("stopped by the initializer"),
+        "the program should report what stopped it, and its stderr is:\n{}",
+        stderr
+    );
+}
+
+/// A global structure of twenty-nine literals, read four thousand times by `main`, builds in little
+/// memory. A copy of the structure at each read would leave the passes after inlining holding
+/// every field of every copy.
+#[test]
+fn test_a_wide_global_structure_read_many_times_builds_in_little_memory() {
+    const FIELDS: usize = 29;
+    const READS: usize = 4000;
+    let declarations = (0..FIELDS)
+        .map(|i| format!("w{i} : I64"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = (0..FIELDS)
+        .map(|i| format!("w{i} : {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_global_read_many_times_builds_in_little_memory(
+        &format!(
+            "type Wide = unbox struct {{ {declarations} }};\n\n\
+             wide : Wide;\nwide = Wide {{ {values} }};"
+        ),
+        |step| format!("(wide.@w{} + n) * {step}", step % FIELDS),
+        READS,
+        &format!(
+            "a global structure of {} literals read {} times",
+            FIELDS, READS
+        ),
+    );
 }

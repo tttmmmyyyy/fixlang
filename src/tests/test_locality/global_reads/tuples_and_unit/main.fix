@@ -1,13 +1,14 @@
 module Main;
 
 // Unit, `Tuple0`, a 5-tuple, `Array ()`, `Box ()`, and empty unboxed and boxed structs as globals
-// and in arrays.
+// and in arrays. The unit and `Tuple0` globals are read out of an array, so that each stays a global
+// the program reads.
 
 gunit : ();
-gunit = ();
+gunit = Array::fill(1, ()).@(0);
 
 gt0 : Tuple0;
-gt0 = ();
+gt0 = Array::fill(1, ()).@(0);
 
 gt1 : Box (Array I64);
 gt1 = Box::make(Array::from_map(3, |i| i + 1));
