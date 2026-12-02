@@ -32,19 +32,24 @@ use crate::{
 };
 use std::{mem, sync::Arc};
 
-/// The `complexity` a body may reach and still be put where it is called, or, for a struct
-/// construction, where it is named.
+/// The `complexity` a body may reach and still be put where it is called.
 ///
 /// What `complexity` weighs is what a copy of the body costs at a call site against the call it
 /// saves.
 /// It measures the expression the optimizer holds; the instructions the body finally generates
 /// exceed it, as reference counting and the bounds checks still to be inserted feed them too.
-///
-/// A struct construction that `is_free_to_duplicate` admits replaces a read of a global, and every
-/// name of that global gets a copy. Its `complexity` grows with its fields, so the bound keeps a wide
-/// construction from multiplying the code at each name: a structure of sixty literals read from four
-/// hundred places triples the time a build takes and quadruples its memory without the bound.
 const INLINE_COST_THRESHOLD: i32 = 30;
+
+/// The `complexity` a struct construction may reach and still be put wherever the global holding
+/// it is named.
+///
+/// Every name gets a copy, and the passes after inlining hold all the copies a function receives.
+/// Their memory grows faster than the copies do once the structures are wide: a function reading a
+/// structure of twenty-four literals from four thousand places takes 35 GB to build where reading
+/// it through the global takes 3.7 GB, while one of twenty fields takes no more than the global.
+/// The bound admits the structures a copy is worth making for, a pair, a vector of three, an empty
+/// structure, and keeps well below where the memory grows.
+const MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME: usize = 8;
 
 /// The nodes one round of substitution may add to a symbol's expression.
 ///
@@ -389,8 +394,8 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
 /// operations or such constructions. The empty construction is one of them. Evaluating either has
 /// no effect, so a copy of it may stand in place of each name of the global holding it.
 ///
-/// The code of a construction grows with its fields, and every name gets a copy, so a construction
-/// whose `complexity` exceeds `INLINE_COST_THRESHOLD` does not qualify.
+/// Every name gets a copy, so a construction whose `complexity` exceeds
+/// `MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME` does not qualify.
 fn is_free_to_duplicate(
     expr: &ExprNode,
     ty: &Arc<TypeNode>,
@@ -415,7 +420,7 @@ fn is_free_to_duplicate(
         );
         return is_free_to_duplicate;
     }
-    complexity as i32 <= INLINE_COST_THRESHOLD
+    complexity <= MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME
         && is_built_from_free_operations(expr)
         && ty.is_fully_unboxed(type_env)
 }

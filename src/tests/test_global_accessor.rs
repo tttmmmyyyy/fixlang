@@ -731,9 +731,10 @@ fn test_an_iostate_is_made_where_it_is_used() {
 /// literals alone, next to globals that fall short of that in one way each.
 ///
 /// The `built` globals are an empty structure, a structure of literals, a structure nested in
-/// another, and a structure naming another global. Of the `kept` ones, `kept_boxed` is boxed,
-/// `kept_computed` computes a field, `kept_operation` computes a field with one builtin operation,
-/// and `kept_wide` has many fields.
+/// another, a structure naming another global, and a structure of seven fields, the widest the
+/// compiler copies. Of the `kept` ones, `kept_boxed` is boxed, `kept_computed` computes a field,
+/// `kept_operation` computes a field with one builtin operation, and `kept_wide` has one field more
+/// than that widest structure.
 const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     module Main;
 
@@ -742,11 +743,9 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     type Nested = unbox struct { pair : Pair, z : U8, empty : Empty };
     type Boxed = box struct { x : I64 };
 
+    type Seven = unbox struct { s0 : I64, s1 : I64, s2 : I64, s3 : I64, s4 : I64, s5 : I64, s6 : I64 };
     type Wide = unbox struct {
-        w0 : I64, w1 : I64, w2 : I64, w3 : I64, w4 : I64, w5 : I64, w6 : I64, w7 : I64, w8 : I64, w9 : I64,
-        w10 : I64, w11 : I64, w12 : I64, w13 : I64, w14 : I64, w15 : I64, w16 : I64, w17 : I64, w18 : I64, w19 : I64,
-        w20 : I64, w21 : I64, w22 : I64, w23 : I64, w24 : I64, w25 : I64, w26 : I64, w27 : I64, w28 : I64, w29 : I64,
-        w30 : I64, w31 : I64, w32 : I64, w33 : I64, w34 : I64, w35 : I64, w36 : I64, w37 : I64, w38 : I64, w39 : I64
+        w0 : I64, w1 : I64, w2 : I64, w3 : I64, w4 : I64, w5 : I64, w6 : I64, w7 : I64
     };
 
     trait a : Valued {
@@ -772,13 +771,11 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     kept_boxed : Boxed;
     kept_boxed = Boxed { x : 8 };
 
+    built_seven : Seven;
+    built_seven = Seven { s0 : 0, s1 : 1, s2 : 2, s3 : 3, s4 : 4, s5 : 5, s6 : 6 };
+
     kept_wide : Wide;
-    kept_wide = Wide {
-        w0 : 0, w1 : 1, w2 : 2, w3 : 3, w4 : 4, w5 : 5, w6 : 6, w7 : 7, w8 : 8, w9 : 9,
-        w10 : 10, w11 : 11, w12 : 12, w13 : 13, w14 : 14, w15 : 15, w16 : 16, w17 : 17, w18 : 18, w19 : 19,
-        w20 : 20, w21 : 21, w22 : 22, w23 : 23, w24 : 24, w25 : 25, w26 : 26, w27 : 27, w28 : 28, w29 : 29,
-        w30 : 30, w31 : 31, w32 : 32, w33 : 33, w34 : 34, w35 : 35, w36 : 36, w37 : 37, w38 : 38, w39 : 39
-    };
+    kept_wide = Wide { w0 : 0, w1 : 1, w2 : 2, w3 : 3, w4 : 4, w5 : 5, w6 : 6, w7 : 7 };
 
     kept_computed : Pair;
     kept_computed = Pair { x : Iterator::range(0, 5).fold(0, |i, acc| acc + i), y : 0.0 };
@@ -794,7 +791,7 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
         let total = Iterator::range(0, 1000).fold(0, |_, acc|
             acc + built_empty.value + built_pair.@x + built_nested.@pair.@x
             + built_naming.@z.to_I64 + built_naming.@pair.@y.to_I64
-            + kept_boxed.@x + kept_wide.@w9 + kept_computed.@x + kept_operation.@x
+            + kept_boxed.@x + kept_wide.@w7 + built_seven.@s6 + kept_computed.@x + kept_operation.@x
         );
         println(total.to_string)
     );
@@ -802,13 +799,13 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
 
 /// A global holding a structure built from literals is built where it is used, as long as its value
 /// holds no boxed part. One that allocates or computes is kept, since each copy would repeat that
-/// work, and so is one with many fields, since its code grows with them.
+/// work, and so is one wider than the compiler copies to every name.
 #[test]
 fn test_a_structure_of_literals_is_built_where_it_is_used() {
     let dump = build_run_and_read_rc_ir(
         STRUCTURES_OF_LITERALS_SOURCE,
         "max",
-        "64000",
+        "68000",
         "structures of literals read in a loop through globals",
     );
 
@@ -817,6 +814,7 @@ fn test_a_structure_of_literals_is_built_where_it_is_used() {
         "Main::built_pair",
         "Main::built_nested",
         "Main::built_naming",
+        "Main::built_seven",
     ] {
         assert_no_global_is_kept_for(&dump, global);
     }
