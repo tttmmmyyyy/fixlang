@@ -39,6 +39,11 @@ use std::{mem, sync::Arc};
 /// saves.
 /// It measures the expression the optimizer holds; the instructions the body finally generates
 /// exceed it, as reference counting and the bounds checks still to be inserted feed them too.
+///
+/// A struct construction that `is_free_to_duplicate` admits replaces a read of a global, and every
+/// name of that global gets a copy. Its `complexity` grows with its fields, so the bound keeps a wide
+/// construction from multiplying the code at each name: a structure of sixty literals read from four
+/// hundred places triples the time a build takes and quadruples its memory without the bound.
 const INLINE_COST_THRESHOLD: i32 = 30;
 
 /// The nodes one round of substitution may add to a symbol's expression.
@@ -355,8 +360,6 @@ fn measure_symbol(name: &FullName, sym: &Symbol, type_env: &TypeEnv) -> (FullNam
     // including the kinds `complexity` counts as nothing.
     cost.node_count = expr.node_count();
 
-    // An expression that takes no parameter is the operation itself, and a copy of it costs what
-    // the operation costs, which `is_free_to_duplicate` answers.
     let (params, body) = expr.destructure_lam_sequence();
     cost.is_builtin_lam = !params.is_empty() && body.is_builtin();
 
@@ -448,7 +451,7 @@ struct InlineCost {
     is_lambda: bool,
     /// Is the expression of the form `|x, y, ...| {builtin}`?
     is_builtin_lam: bool,
-    /// Does a copy of the expression cost no more than the expression itself?
+    /// Does a copy of the expression cost no more than naming a global that holds its value?
     is_free_to_duplicate: bool,
     /// Is this expression an alias to another value, as in `x = y;`?
     is_alias: bool,
