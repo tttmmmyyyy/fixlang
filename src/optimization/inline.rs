@@ -412,10 +412,9 @@ fn is_free_to_duplicate(
         );
         return is_free_to_duplicate;
     }
-    matches!(&*expr.expr, Expr::MakeStruct(..))
-        && complexity as i32 <= INLINE_COST_THRESHOLD
-        && ty.is_fully_unboxed(type_env)
+    complexity as i32 <= INLINE_COST_THRESHOLD
         && is_built_from_free_operations(expr)
+        && ty.is_fully_unboxed(type_env)
 }
 
 /// Whether `expr` is a builtin operation free to duplicate, or a struct construction whose fields

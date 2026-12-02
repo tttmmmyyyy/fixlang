@@ -1,7 +1,7 @@
 use crate::env_vars::MAX_OPT_LEVEL_VAR;
 use crate::tests::test_util::{
     assert_global_read_from_many_units_is_held_once,
-    assert_global_read_many_times_builds_in_little_memory, build_run_and_read_rc_ir,
+    assert_global_read_many_times_builds_in_little_memory, build_program, build_run_and_read_rc_ir,
     emitted_llvm_ir, emitted_llvm_ir_modules, fix_build_source_command, llvm_function_bodies,
     EmittedIr,
 };
@@ -839,18 +839,14 @@ const EFFECTFUL_EMPTY_GLOBAL_SOURCE: &str = r#"
 /// The initializer of a global whose value has no bytes runs when the global is evaluated.
 #[test]
 fn test_the_initializer_of_a_global_with_no_bytes_runs() {
-    let temp_dir = TempDir::new().expect("Failed to create temp directory");
-    let output = fix_build_source_command(temp_dir.path(), EFFECTFUL_EMPTY_GLOBAL_SOURCE, "max")
-        .env(MAX_OPT_LEVEL_VAR, "max")
-        .args(["-o", "prog"])
-        .output()
-        .expect("Failed to execute fix build");
-    assert!(
-        output.status.success(),
-        "the build should succeed.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let (_temp_dir, program_path) = build_program(
+        EFFECTFUL_EMPTY_GLOBAL_SOURCE,
+        "max",
+        &[],
+        None,
+        "a global with no bytes whose initializer stops the program",
     );
-    let run = Command::new(temp_dir.path().join("prog"))
+    let run = Command::new(&program_path)
         .output()
         .expect("Failed to run the compiled program");
     assert!(
