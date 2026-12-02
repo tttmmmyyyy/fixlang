@@ -1,4 +1,3 @@
-use crate::env_vars::MAX_OPT_LEVEL_VAR;
 use crate::tests::test_util::{
     assert_global_read_from_many_units_is_held_once,
     assert_global_read_many_times_builds_in_little_memory, build_program, build_run_and_read_rc_ir,
@@ -81,7 +80,6 @@ fn build_emitting_llvm_ir(source: &str, build_args: &[&str]) -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
     let dir = temp_dir.path();
     let build = fix_build_source_command(dir, source, "max")
-        .env(MAX_OPT_LEVEL_VAR, "max")
         .arg("--emit-llvm")
         .args(build_args)
         .output()
