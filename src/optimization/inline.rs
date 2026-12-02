@@ -38,7 +38,7 @@ use std::{mem, sync::Arc};
 /// saves.
 /// It measures the expression the optimizer holds; the instructions the body finally generates
 /// exceed it, as reference counting and the bounds checks still to be inserted feed them too.
-const INLINE_COST_THRESHOLD: i32 = 30;
+const INLINE_COST_THRESHOLD: usize = 30;
 
 /// The `complexity` a struct construction may reach and still be put wherever the global holding
 /// it is named.
@@ -525,7 +525,7 @@ impl InlineCost {
         if self.is_builtin_lam {
             return true;
         }
-        self.complexity as i32 <= INLINE_COST_THRESHOLD
+        self.complexity <= INLINE_COST_THRESHOLD
     }
 }
 
