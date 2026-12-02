@@ -26,8 +26,8 @@ pub enum Input {
 /// is read as the empty expression.
 ///
 /// An input is cut off when the parser reaches its end before the input is over: an expression
-/// whose last `let` has no body after it, a bracket left open, a definition or an import statement
-/// without its `;`. An input the parser stops in the middle of is complete, and its error is
+/// whose last `let` has no body after it, a bracket or a block comment left open, a definition or an
+/// import statement without its `;`. An input the parser stops in the middle of is complete, and its error is
 /// reported when it is compiled.
 ///
 /// # Examples
@@ -48,7 +48,7 @@ pub fn parse_input(text: &str) -> Option<Input> {
             argument: argument.trim().to_string(),
         });
     }
-    if starts_with_keyword(text, "import") {
+    if starts_with_keyword(after_leading_comments(text), "import") {
         return (!is_cut_off(Rule::repl_import, text)).then(|| Input::Import(text.to_string()));
     }
     if let Some(name) = defined_name(text) {
@@ -72,6 +72,18 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
+/// The rest of `text` after the comments at its start and the white space around them.
+fn after_leading_comments(text: &str) -> &str {
+    let mut rest_from = 0;
+    for token in lex_tokens(text) {
+        if token.kind != LexTokenKind::Comment || !text[rest_from..token.start].trim().is_empty() {
+            break;
+        }
+        rest_from = token.end;
+    }
+    &text[rest_from..]
+}
+
 /// The name `text` defines, where it begins as a global value definition `name : type = ...`
 /// does. A text of the form `name : type` alone is an expression with a type annotation, so a
 /// definition is told apart by its `=`.
@@ -85,11 +97,13 @@ fn defined_name(text: &str) -> Option<Name> {
 }
 
 /// Whether `text`, what the user typed, is cut off before its end as an input of the form `rule`:
-/// it leaves a bracket open, or the parser reaches its end before the input is over. The parser
+/// it leaves a bracket or a block comment open, or the parser reaches its end before the input is
+/// over. The parser
 /// reads an expression missing at the end of the text as a hole there, as it does `let x = 10;` with
 /// nothing after it.
 fn is_cut_off(rule: Rule, text: &str) -> bool {
     leaves_bracket_open(text)
+        || leaves_block_comment_open(text)
         || match FixParser::parse(rule, text) {
             Ok(pairs) => pairs
                 .flatten()
@@ -120,6 +134,17 @@ fn leaves_bracket_open(text: &str) -> bool {
         outside_from = end;
     }
     depth > 0
+}
+
+/// Whether `text` ends inside a block comment, one whose `/*` has no `*/` after it.
+fn leaves_block_comment_open(text: &str) -> bool {
+    lex_tokens(text).last().is_some_and(|token| {
+        let token_text = &text[token.start..token.end];
+        token.kind == LexTokenKind::Comment
+            && token_text.starts_with("/*")
+            // `/*/` opens a comment and leaves it open, though it ends with `*/`.
+            && !(token_text.len() >= 4 && token_text.ends_with("*/"))
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +269,33 @@ mod tests {
         assert_eq!(parse_input("import Std::{Array}"), None);
         assert_eq!(parse_input("import Std::{Array} // the arrays"), None);
         assert_eq!(parse_input("imports"), expression("imports"));
+    }
+
+    /// Verifies that an import statement after comments is read as an import.
+    #[test]
+    fn an_import_after_comments_is_read_as_an_import() {
+        for text in [
+            "// the arrays\nimport Std::{Array};",
+            "/* the arrays */ import Std::{Array};",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::Import(text.to_string())));
+        }
+        assert_eq!(parse_input("// the arrays\nimport Std::{Array}"), None);
+    }
+
+    /// Verifies that a block comment left open waits for more, and that the input is read once the
+    /// comment is closed.
+    #[test]
+    fn an_open_block_comment_waits_for_more() {
+        assert_eq!(parse_input("/* a memo"), None);
+        assert_eq!(parse_input("/*/"), None);
+        assert_eq!(parse_input("1 + 2 /* a memo"), None);
+        assert_eq!(
+            parse_input("/* a\n memo */ 1 + 2"),
+            expression("/* a\n memo */ 1 + 2")
+        );
+        assert_eq!(parse_input("\"/*\""), expression("\"/*\""));
+        assert_eq!(parse_input("1 // a /* memo"), expression("1 // a /* memo"));
     }
 
     /// Verifies that a command is split into its name and its trimmed argument, which is empty
