@@ -44,10 +44,12 @@ const INLINE_COST_THRESHOLD: i32 = 30;
 /// it is named.
 ///
 /// Every name gets a copy, and the passes after inlining hold all the copies a function receives.
-/// Once the structures are wide, the memory those passes take grows faster than the copies do, and
-/// a function reading a wide structure from thousands of places can no longer be built. The bound
-/// admits the structures a copy is worth making for, a pair, a vector of three, an empty structure,
-/// and keeps them far narrower than that.
+/// For wide structures, the memory those passes take grows faster than the copies, and a function
+/// that reads a wide structure from thousands of places runs out of memory.
+/// `MAX_NODES_SUBSTITUTED_PER_ROUND` bounds only what one round adds, so it does not prevent this.
+/// A construction of literals counts one for itself and one for each literal, so the bound admits
+/// seven fields: enough for the structures worth copying, such as an empty structure, a pair or a
+/// vector of three, and far below the width where memory runs out.
 const MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME: usize = 8;
 
 /// The nodes one round of substitution may add to a symbol's expression.
