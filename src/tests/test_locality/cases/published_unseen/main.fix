@@ -1,0 +1,22 @@
+module Main;
+
+// A closure packs its parameter, so the packed value reaches it from a call the analysis does not
+// see: a closure value, chosen at run time. The analysis then proves nothing anywhere, and every
+// operation keeps reading the state.
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@(0).@size;
+    let senders : Array (Array I64 -> IO Ptr) = [
+        |x| FFI::pack_for_thread(x),
+        |x| FFI::pack_for_thread(x.push_back(n)),
+    ];
+    let send = senders.@(n % 1);
+
+    let a = [n, n + 1];
+    let ptr = *send(a);
+    assert_eq(|_|"the value", a.@(0) + a.@(1), 2 * n + 1);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"the value taken back", back.@(0), n);;
+    pure()
+);

@@ -39,6 +39,7 @@ use crate::rc_ir::ast::{
     RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
+use crate::rc_ir::publication::{Body, PublishedLeaves};
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
@@ -402,6 +403,17 @@ impl ExtShape {
         ExtShape(self.0.project(i))
     }
 
+    /// This shape proving nothing of the leaves at `paths`.
+    pub fn unproved_at(&self, paths: &Set<FieldPath>) -> ExtShape {
+        ExtShape(self.0.map_leaves(|path, cond| {
+            if paths.contains(path) {
+                LeafCond::always()
+            } else {
+                cond.clone()
+            }
+        }))
+    }
+
     /// Substitute the operands' shapes for the atoms of every leaf.
     pub fn substitute(&self, operands: &[ExtShape]) -> ExtShape {
         ExtShape(self.0.map_leaves(|_, cond| cond.substitute(operands)))
@@ -473,6 +485,10 @@ struct Walk<'a> {
     summaries: &'a Map<FuncRef, ExtShape>,
     /// The symbolic locality of every local binding the walk has passed.
     env: Map<FullName, ExtShape>,
+    /// The leaves an operation may mark threaded while a binding still reaches them, in every body.
+    published: &'a PublishedLeaves,
+    /// The published leaves of each binding of the body being walked.
+    published_here: Option<&'a Map<FullName, Set<FieldPath>>>,
     /// What this walk does besides computing shapes.
     mode: Mode<'a>,
 }
@@ -515,15 +531,32 @@ impl<'a> Walk<'a> {
     /// the input they are. Returns the shape of the body's value and the body, rewritten in clone
     /// mode and unchanged in survey mode.
     fn walk_func(&mut self, func: &RcFunc) -> (ExtShape, RcExprNode) {
+        self.published_here = self.published.in_body(&Body::Func(func.name.clone()));
         for (i, p) in func.params.iter().enumerate() {
             let shape = ExtShape::identity(&p.ty, self.type_env, i);
-            self.env.insert(p.name.clone(), shape);
+            self.bind(&p.name, shape);
         }
         if let Some(cap) = &func.capture {
             let shape = ExtShape::identity(&cap.ty, self.type_env, func.params.len());
-            self.env.insert(cap.name.clone(), shape);
+            self.bind(&cap.name, shape);
         }
         self.walk(&func.body)
+    }
+
+    /// Walk a global's initializer, which takes no input.
+    fn walk_global(&mut self, global: &RcGlobalInit) -> RcExprNode {
+        self.published_here = self.published.in_body(&Body::Global(global.symbol.clone()));
+        self.walk(&global.init).1
+    }
+
+    /// Bind `var` to `shape`, proving nothing of the leaves an operation may mark threaded while
+    /// `var` still reaches them.
+    fn bind(&mut self, var: &FullName, shape: ExtShape) {
+        let shape = match self.published_here.and_then(|leaves| leaves.get(var)) {
+            Some(paths) => shape.unproved_at(paths),
+            None => shape,
+        };
+        self.env.insert(var.clone(), shape);
     }
 
     /// Walk one node and everything it continues into, on a stack grown to fit a deep body.
@@ -539,14 +572,14 @@ impl<'a> Walk<'a> {
             RcExpr::Ret(x) => (self.shape_of(x), node.clone()),
             RcExpr::Let(x, RcRhs::Match(scrut, arms), k) => {
                 let (result, arms) = self.walk_match(scrut, arms);
-                self.env.insert(x.name.clone(), result);
+                self.bind(&x.name, result);
                 let (shape, k) = self.walk(k);
                 let build = || RcExpr::Let(x.clone(), RcRhs::Match(scrut.clone(), arms), k);
                 (shape, self.rebuild(node, build))
             }
             RcExpr::Let(x, rhs, k) => {
                 let (value, routed) = self.walk_rhs(x, rhs);
-                self.env.insert(x.name.clone(), value);
+                self.bind(&x.name, value);
                 let (shape, k) = self.walk(k);
                 let build = || {
                     let rhs = match routed {
@@ -883,8 +916,7 @@ impl<'a> Walk<'a> {
     fn bind_destructured_fields(&mut self, container: &RcVar, fields: &[(usize, RcVar)]) {
         let container_shape = self.shape_of(container);
         for (idx, fv) in fields {
-            self.env
-                .insert(fv.name.clone(), container_shape.project(*idx));
+            self.bind(&fv.name, container_shape.project(*idx));
         }
     }
 
@@ -901,7 +933,7 @@ impl<'a> Walk<'a> {
                     Some(tag) => scrut_shape.project(tag),
                     None => scrut_shape.clone(),
                 };
-                self.env.insert(binder.name.clone(), payload_shape);
+                self.bind(&binder.name, payload_shape);
             }
             let (arm_shape, body) = self.walk(&arm.body);
             joined = Some(match joined {
@@ -938,6 +970,7 @@ fn input_localities(func: &RcFunc, key: &[LocalityKey], type_env: &TypeEnv) -> V
 fn survey<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
+    published: &'a PublishedLeaves,
     summaries: &'a Map<FuncRef, ExtShape>,
 ) -> Walk<'a> {
     Walk {
@@ -945,6 +978,8 @@ fn survey<'a>(
         type_env,
         summaries,
         env: Map::default(),
+        published,
+        published_here: None,
         mode: Mode::Survey {
             has_dependent_site: false,
             dependent_calls: vec![],
@@ -957,10 +992,11 @@ fn survey<'a>(
 fn survey_gate_material(
     prog: &RcProgram,
     type_env: &TypeEnv,
+    published: &PublishedLeaves,
     summaries: &Map<FuncRef, ExtShape>,
     func: &RcFunc,
 ) -> (bool, Vec<FuncRef>) {
-    let mut walk = survey(prog, type_env, summaries);
+    let mut walk = survey(prog, type_env, published, summaries);
     walk.walk_func(func);
     match walk.mode {
         Mode::Survey {
@@ -980,7 +1016,11 @@ fn survey_gate_material(
 /// Starting from the bottom is what makes it precise. Soundness comes from the result being a
 /// post-fixed point, which the top would also give, but a recursive function started there would
 /// feed its own unproven answer back into itself and settle on `Always`.
-fn summarize(prog: &RcProgram, type_env: &TypeEnv) -> Map<FuncRef, ExtShape> {
+fn summarize(
+    prog: &RcProgram,
+    type_env: &TypeEnv,
+    published: &PublishedLeaves,
+) -> Map<FuncRef, ExtShape> {
     let mut summaries: Map<FuncRef, ExtShape> = prog
         .funcs
         .values()
@@ -990,7 +1030,7 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv) -> Map<FuncRef, ExtShape> {
         let mut changed = false;
         let mut next = summaries.clone();
         for func in prog.funcs.values() {
-            let (result, _) = survey(prog, type_env, &summaries).walk_func(func);
+            let (result, _) = survey(prog, type_env, published, &summaries).walk_func(func);
             let merged = summaries[&func.name].join(&result);
             if merged != summaries[&func.name] {
                 next.insert(func.name.clone(), merged);
@@ -1009,6 +1049,7 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv) -> Map<FuncRef, ExtShape> {
 fn annotate<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
+    published: &'a PublishedLeaves,
     summaries: &'a Map<FuncRef, ExtShape>,
     gate: &'a Set<FuncRef>,
     inputs: &'a [LocalityKey],
@@ -1019,6 +1060,8 @@ fn annotate<'a>(
         type_env,
         summaries,
         env: Map::default(),
+        published,
+        published_here: None,
         mode: Mode::Clone {
             inputs,
             gate,
@@ -1040,12 +1083,14 @@ fn annotate<'a>(
 fn clone_gate(
     prog: &RcProgram,
     type_env: &TypeEnv,
+    published: &PublishedLeaves,
     summaries: &Map<FuncRef, ExtShape>,
 ) -> Set<FuncRef> {
     let mut gated: Set<FuncRef> = Set::default();
     let mut dependent_calls: Map<FuncRef, Vec<FuncRef>> = Map::default();
     for func in prog.funcs.values() {
-        let (has_dependent_site, calls) = survey_gate_material(prog, type_env, summaries, func);
+        let (has_dependent_site, calls) =
+            survey_gate_material(prog, type_env, published, summaries, func);
         if has_dependent_site {
             gated.insert(func.name.clone());
         }
@@ -1056,9 +1101,10 @@ fn clone_gate(
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-pub fn specialize(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
-    let summaries = summarize(prog, type_env);
-    let gate = clone_gate(prog, type_env, &summaries);
+/// Nothing is proved of the `published` leaves.
+pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, published: &PublishedLeaves) -> RcProgram {
+    let summaries = summarize(prog, type_env, published);
+    let gate = clone_gate(prog, type_env, published, &summaries);
     let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new("l");
 
     // Keep every function's canonical version, which receives every path into this compilation unit.
@@ -1069,9 +1115,16 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     // A global initializer takes no argument, so its body resolves against no inputs.
     let mut globals: Vec<RcGlobalInit> = vec![];
     for g in prog.globals.iter() {
-        let init = annotate(prog, type_env, &summaries, &gate, &[], &mut clones)
-            .walk(&g.init)
-            .1;
+        let init = annotate(
+            prog,
+            type_env,
+            published,
+            &summaries,
+            &gate,
+            &[],
+            &mut clones,
+        )
+        .walk_global(g);
         globals.push(g.with_init(init));
     }
 
@@ -1080,9 +1133,17 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     while let Some((fref, key)) = clones.pop() {
         let func = prog.funcs[&fref].clone();
         let inputs = input_localities(&func, &key, type_env);
-        let body = annotate(prog, type_env, &summaries, &gate, &inputs, &mut clones)
-            .walk_func(&func)
-            .1;
+        let body = annotate(
+            prog,
+            type_env,
+            published,
+            &summaries,
+            &gate,
+            &inputs,
+            &mut clones,
+        )
+        .walk_func(&func)
+        .1;
         let clone = clones.finish_clone(&func, &key, body);
         let name = clone.name.clone();
         assert!(

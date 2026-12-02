@@ -7,6 +7,7 @@ use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
+use crate::rc_ir::publication::Crossing;
 use dyn_clone::DynClone;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -258,12 +259,23 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// defaulting fail silently. `fresh_holding` would pass an op that produces a boxed object its operands
     /// do not reach, which is the direction of error that corrupts memory; `always` would cost
     /// precision with no symptom to notice it by.
+    ///
+    /// The declaration also says which operands the result may hold objects of: a leaf whose
+    /// conditions name no atom of an operand holds none of that operand's objects, since otherwise
+    /// it would be claimed local while holding an object of a non-local operand.
+    /// `publication::published_leaves` traces values back through ops by that reading.
     fn result_locality(
         &self,
         result_ty: &Arc<TypeNode>,
         arg_tys: &[Arc<TypeNode>],
         type_env: &TypeEnv,
     ) -> ExtShape;
+
+    /// How this op lets a value reach beyond the thread running it, which is where
+    /// `publication::published_leaves` starts. Default: it does not.
+    fn crossing(&self) -> Crossing {
+        Crossing::None
+    }
 
     /// Downcast hook, for the few passes that special-case a concrete op.
     fn as_any(&self) -> &dyn Any;

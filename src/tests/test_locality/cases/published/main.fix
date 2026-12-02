@@ -1,0 +1,86 @@
+module Main;
+
+// Each part of `main` hands a value to `pack_for_thread` while another binding still reaches the
+// objects the pack puts into the threaded state, and then counts references through that binding.
+// Each part reaches those objects along a different path back from the packed value. In development
+// mode, an operation annotated local checks that its object is local, so an object the analysis
+// missed stops the program there.
+
+type Holder = box struct { arr : Array I64 };
+
+// Packs `x` and takes it back `k` times. Recursive, so that it stays a function of its own and the
+// packed value reaches it as a parameter.
+pack_times : I64 -> Array I64 -> IO (Array I64);
+pack_times = |k, x| (
+    if k == 0 { pure(x) };
+    let ptr = *FFI::pack_for_thread(x);
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    pack_times(k - 1, back)
+);
+
+// A `Holder` of `x`, made after `k` calls. Recursive, so that it stays a function of its own and its
+// result holds its parameter.
+hold_after : I64 -> Array I64 -> Holder;
+hold_after = |k, x| if k == 0 { Holder { arr : x } } else { hold_after(k - 1, x) };
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@(0).@size;
+
+    // The packed value itself.
+    let a = [n, n + 1];
+    let ptr = *FFI::pack_for_thread(a);
+    assert_eq(|_|"the value", a.@(0) + a.@(1), 2 * n + 1);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"the value taken back", back.@(0), n);;
+
+    // A value held by the packed container.
+    let inner = [n, n];
+    let outer = [inner, inner];
+    let ptr = *FFI::pack_for_thread(outer);
+    assert_eq(|_|"an element", inner.@(0) + inner.@(1), 2 * n);;
+    let back : Array (Array I64) = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"an element taken back", back.@(1).@(0), n);;
+
+    // A value handed to a function that packs its parameter.
+    let param = [n, n + 2];
+    let returned = *pack_times(2, param);
+    assert_eq(|_|"a parameter", param.@(0) + param.@(1), 2 * n + 2);;
+    assert_eq(|_|"a parameter returned", returned.@(1), n + 2);;
+
+    // A value held by the result of a function.
+    let kept = [n, n + 3];
+    let held = hold_after(2, kept);
+    let ptr = *FFI::pack_for_thread(held);
+    assert_eq(|_|"a value a result holds", kept.@(0) + kept.@(1), 2 * n + 3);;
+    let back : Holder = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a result taken back", back.@arr.@(1), n + 3);;
+
+    // A value taken out of a union by a `match`.
+    let payload = [n, n + 4];
+    let opt = Option::some(payload);
+    let matched = match opt { some(v) => v, none(_) => [] };
+    let ptr = *FFI::pack_for_thread(matched);
+    assert_eq(|_|"a payload", payload.@(0) + payload.@(1), 2 * n + 4);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a payload taken back", back.@(1), n + 4);;
+
+    // A value a closure captures.
+    let captured = [n, n + 5];
+    let f = |i| captured.@(i);
+    let ptr = *FFI::pack_for_thread(f);
+    assert_eq(|_|"a captured value", captured.@(0) + captured.@(1), 2 * n + 5);;
+    let back : I64 -> I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a closure taken back", back(1), n + 5);;
+
+    // A value handed to foreign code and rebuilt from the pointer.
+    let handed = Box::make([n, n + 6]);
+    let retained = *FFI::boxed_to_retained_ptr(handed);
+    let rebuilt : Box (Array I64) = *FFI::boxed_from_retained_ptr(retained);
+    let ptr = *FFI::pack_for_thread(rebuilt);
+    assert_eq(|_|"a value handed over", handed.@value.@(0) + handed.@value.@(1), 2 * n + 6);;
+    let back : Box (Array I64) = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value handed over taken back", back.@value.@(1), n + 6);;
+
+    pure()
+);
