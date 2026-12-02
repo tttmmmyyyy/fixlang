@@ -718,7 +718,8 @@ fn test_an_iostate_is_made_where_it_is_used() {
 ///
 /// The `built` globals are an empty structure, a structure of literals, a structure nested in
 /// another, and a structure naming another global. Of the `kept` ones, `kept_boxed` is boxed,
-/// `kept_computed` computes a field, and `kept_wide` has many fields.
+/// `kept_computed` computes a field, `kept_operation` computes a field with one builtin operation,
+/// and `kept_wide` has many fields.
 const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     module Main;
 
@@ -768,12 +769,18 @@ const STRUCTURES_OF_LITERALS_SOURCE: &str = r#"
     kept_computed : Pair;
     kept_computed = Pair { x : Iterator::range(0, 5).fold(0, |i, acc| acc + i), y : 0.0 };
 
+    counted : I64;
+    counted = Iterator::range(0, 5).fold(0, |i, acc| acc + i);
+
+    kept_operation : Pair;
+    kept_operation = Pair { x : counted + counted, y : 0.0 };
+
     main : IO ();
     main = (
         let total = Iterator::range(0, 1000).fold(0, |_, acc|
             acc + built_empty.value + built_pair.@x + built_nested.@pair.@x
             + built_naming.@z.to_I64 + built_naming.@pair.@y.to_I64
-            + kept_boxed.@x + kept_wide.@w9 + kept_computed.@x
+            + kept_boxed.@x + kept_wide.@w9 + kept_computed.@x + kept_operation.@x
         );
         println(total.to_string)
     );
@@ -788,7 +795,7 @@ fn test_a_structure_of_literals_is_built_where_it_is_used() {
     let dump = build_run_and_read_rc_ir(
         STRUCTURES_OF_LITERALS_SOURCE,
         "max",
-        "44000",
+        "64000",
         "structures of literals read in a loop through globals",
     );
 
@@ -800,7 +807,12 @@ fn test_a_structure_of_literals_is_built_where_it_is_used() {
     ] {
         assert_no_global_is_kept_for(&dump, global);
     }
-    for global in ["Main::kept_boxed", "Main::kept_computed", "Main::kept_wide"] {
+    for global in [
+        "Main::kept_boxed",
+        "Main::kept_computed",
+        "Main::kept_operation",
+        "Main::kept_wide",
+    ] {
         assert!(
             dump.lines()
                 .any(|line| line.starts_with("global ") && line.contains(global)),
