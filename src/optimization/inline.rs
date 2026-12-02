@@ -44,11 +44,10 @@ const INLINE_COST_THRESHOLD: i32 = 30;
 /// it is named.
 ///
 /// Every name gets a copy, and the passes after inlining hold all the copies a function receives.
-/// Their memory grows faster than the copies do once the structures are wide: a function reading a
-/// structure of twenty-four literals from four thousand places takes 35 GB to build where reading
-/// it through the global takes 3.7 GB, while one of twenty fields takes no more than the global.
-/// The bound admits the structures a copy is worth making for, a pair, a vector of three, an empty
-/// structure, and keeps well below where the memory grows.
+/// Once the structures are wide, the memory those passes take grows faster than the copies do, and
+/// a function reading a wide structure from thousands of places can no longer be built. The bound
+/// admits the structures a copy is worth making for, a pair, a vector of three, an empty structure,
+/// and keeps them far narrower than that.
 const MAX_COMPLEXITY_OF_A_CONSTRUCTION_AT_EVERY_NAME: usize = 8;
 
 /// The nodes one round of substitution may add to a symbol's expression.
