@@ -28,6 +28,21 @@ hold_after = |k, x| if k == 0 { Holder { arr : x } } else { hold_after(k - 1, x)
 some_after : I64 -> Array I64 -> Option (Array I64);
 some_after = |k, x| if k == 0 { some(x) } else { some_after(k - 1, x) };
 
+// A value marked threaded in place inside a global's initializer, read through the binding it had
+// before.
+marked_in_init : I64;
+marked_in_init = (
+    let a = Array::from_map(2, |i| i + 1);
+    let t = a.mark_threaded;
+    a.@(0) + a.@(1) + t.@(1)
+);
+
+type Boxed = box union { arr_ : Array I64, num_ : I64 };
+
+// `arr_(x)` after `k` calls. Recursive, so that the caller's `match` cannot see which variant it is.
+arr_after : I64 -> Array I64 -> Boxed;
+arr_after = |k, x| if k == 0 { Boxed::arr_(x) } else { arr_after(k - 1, x) };
+
 main : IO ();
 main = (
     let n = (*IO::get_args).@(0).@size;
@@ -100,6 +115,27 @@ main = (
     let threaded = marked.mark_threaded;
     assert_eq(|_|"a value marked", marked.@(0) + marked.@(1), 2 * n + 8);;
     assert_eq(|_|"a value marked read back", threaded.@(1), n + 8);;
+
+    // A value marked threaded in a global's initializer.
+    assert_eq(|_|"a value marked in an initializer", marked_in_init, 5);;
+
+    // A value a closure value hands back from its argument.
+    let arg = [n, n + 9];
+    let ptr = *FFI::pack_for_thread(|x : Array I64| x);
+    let ident : Array I64 -> Array I64 = *FFI::unpack_from_thread(ptr);
+    let result = ident(arg);
+    let ptr = *FFI::pack_for_thread(result);
+    assert_eq(|_|"a value a closure value hands back", arg.@(0) + arg.@(1), 2 * n + 9);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value a closure value hands back taken back", back.@(1), n + 9);;
+
+    // A boxed union bound whole by the catch-all arm of a `match`.
+    let boxed = arr_after(2, [n, n + 10]);
+    let ptr = *match boxed { num_(_) => FFI::pack_for_thread(Boxed::num_(0)), other => FFI::pack_for_thread(other) };
+    let sum = match boxed { arr_(a) => a.@(0) + a.@(1), num_(k) => k };
+    assert_eq(|_|"a union bound whole", sum, 2 * n + 10);;
+    let back : Boxed = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a union bound whole taken back", back.as_arr_.@(1), n + 10);;
 
     pure()
 );

@@ -427,6 +427,17 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a threaded build proves the locality of what nothing puts into the threaded
+    /// state, and proves nothing of what `pack_for_thread` does.
+    #[test]
+    fn test_locality_of_a_threaded_build() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "published_dump");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        assert_rc_state(&dump, "fresh", "deeplocal");
+        assert_rc_state(&dump, "packed", "");
+    }
+
     /// Verifies that the release borrow-ification leaves on a global is dropped as global. Reference
     /// counting is inserted for locals, but the borrow rewrite adds a release naming whatever was
     /// passed at a borrowed position — a global included — so resolving an operand by whether it is
@@ -554,8 +565,9 @@ mod runtime_tests {
     /// or `mark_threaded` puts objects into the threaded state that other bindings still reach: the
     /// packed value itself, a value it holds, a parameter of a function that packs it, a value a
     /// function's result holds, a payload taken out by a `match`, a captured value, a value a
-    /// closure captures and packs, a value handed to foreign code and rebuilt, and a value marked
-    /// threaded in place.
+    /// closure captures and packs, a value handed to foreign code and rebuilt, a value marked
+    /// threaded in place, a value marked in a global's initializer, a value a closure value hands
+    /// back, and a boxed union bound whole by a `match`.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
         let source = include_str!("test_locality/cases/published/main.fix");
