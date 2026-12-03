@@ -34,7 +34,9 @@
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::misc::{grow_stack, Map, Set};
-use crate::rc_ir::ast::{FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar};
+use crate::rc_ir::ast::{
+    for_each_node, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtCond;
 
@@ -470,7 +472,7 @@ fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> S
         .map(|f| &f.body)
         .chain(prog.globals.iter().map(|g| &g.init));
     for body in bodies {
-        crate::rc_ir::ast::for_each_node(body, &mut |node| match node.expr.as_ref() {
+        for_each_node(body, &mut |node| match node.expr.as_ref() {
             RcExpr::Let(_, rhs, _) => match rhs {
                 RcRhs::Var(y) => note_if_func(y),
                 RcRhs::App(_, args) | RcRhs::Builtin(_, args) | RcRhs::Closure(_, args) => {

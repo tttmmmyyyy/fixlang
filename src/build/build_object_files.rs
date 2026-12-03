@@ -36,7 +36,7 @@ use crate::{
         lower::lower_program,
         print::{program_to_string_annotated, Annotations},
         provenance::analyze_program,
-        publication::{self, PublishedLeaves},
+        publication::{published_leaves, PublishedLeaves},
         rc_insert::insert_rc,
         simplify::simplify,
         unique_check_elim, validate,
@@ -162,7 +162,7 @@ fn optimize_rc_program(
     // bindings. Where one of them may have come from a caller the analysis does not see, every
     // operation keeps the runtime dispatch.
     let published = if config.threaded {
-        publication::published_leaves(&prog, type_env)
+        published_leaves(&prog, type_env)
     } else {
         Some(PublishedLeaves::none())
     };
