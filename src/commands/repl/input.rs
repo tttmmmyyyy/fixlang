@@ -9,8 +9,9 @@ use std::iter;
 /// What the user typed at the prompt, once it is complete.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
-    /// A command for the REPL itself, such as `:type 1 + 2`: the name after the `:` and the text
-    /// after the name, both trimmed.
+    /// A command for the REPL itself, such as `:type 1 + 2`: a `:` with a name right after it, and
+    /// the text after the name, trimmed. A text beginning with `::`, such as
+    /// `::Std::I64::abs(-3)`, is an expression.
     Command { name: String, argument: String },
     /// An import statement.
     Import(String),
@@ -39,7 +40,11 @@ pub enum Input {
 /// ```
 pub fn parse_input(text: &str) -> Option<Input> {
     let text = text.trim_end();
-    if let Some(command) = text.trim_start().strip_prefix(':') {
+    if let Some(command) = text
+        .trim_start()
+        .strip_prefix(':')
+        .filter(|command| command.starts_with(|c: char| c.is_ascii_alphabetic()))
+    {
         let (name, argument) = command
             .split_once(char::is_whitespace)
             .unwrap_or((command, ""));
@@ -299,7 +304,7 @@ mod tests {
     }
 
     /// Verifies that a command is split into its name and its trimmed argument, which is empty
-    /// where none is given.
+    /// where none is given, and that a text beginning with `::` is an expression.
     #[test]
     fn a_command_carries_its_argument() {
         assert_eq!(
@@ -308,6 +313,10 @@ mod tests {
                 name: "type".to_string(),
                 argument: "1 + 2".to_string()
             })
+        );
+        assert_eq!(
+            parse_input("::Std::I64::abs(-3)"),
+            expression("::Std::I64::abs(-3)")
         );
         assert_eq!(
             parse_input(":quit"),
