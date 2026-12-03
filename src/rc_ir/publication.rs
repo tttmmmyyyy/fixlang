@@ -10,8 +10,8 @@
 //! reaches. Locality inference then proves nothing of those leaves, and carries that forward to every
 //! value made from them.
 //!
-//! The answer is flow-insensitive: a reported leaf proves nothing even where it runs before the
-//! operation that marks it.
+//! The answer is flow-insensitive: locality inference proves nothing of a reported leaf, even at the
+//! points that run before the operation that marks it.
 //!
 //! Three things bound where an object can come from:
 //!
@@ -85,7 +85,7 @@ impl PublishedLeaves {
 /// Where a value's objects may come from outside the body holding it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Source {
-    /// The leaf at the path of parameter `.1` of the function.
+    /// A leaf of a parameter of the function: the parameter's index and the leaf's path.
     Param(FuncRef, usize, FieldPath),
     /// The capture of the function, which takes every leaf of every value a `Closure` of it captured.
     Capture(FuncRef),
@@ -151,12 +151,16 @@ impl BodyGraph {
 
 /// Builds the `BodyGraph` of one body.
 struct GraphBuilder<'a> {
+    /// The program, whose function table tells a direct call from a call of a closure value.
     prog: &'a RcProgram,
+    /// The type environment, which gives the boxed leaves of each binding's type.
     type_env: &'a TypeEnv,
+    /// The graph built so far.
     graph: BodyGraph,
 }
 
 impl<'a> GraphBuilder<'a> {
+    /// A builder starting from an empty graph.
     fn new(prog: &'a RcProgram, type_env: &'a TypeEnv) -> GraphBuilder<'a> {
         GraphBuilder {
             prog,
@@ -397,9 +401,9 @@ fn sources_of(
 }
 
 /// The step that `source`, a place the callee's result may take objects from, stands for at a direct
-/// call of `callee` with `args`: the argument's leaf for a parameter of the callee, and the source
-/// itself for a capture, which a direct call does not pass, for a source of another function, and for
-/// foreign code. `None` for a global argument, whose objects are no binding's.
+/// call of `callee` with `args`. A parameter of the callee stands for the leaf of the argument
+/// passed. Every other source stands for itself, since a direct call passes no capture. `None` when
+/// the argument is a global, whose objects belong to no binding.
 fn at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
     match source {
         Source::Param(f, i, path) if f == callee => {

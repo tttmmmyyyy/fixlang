@@ -263,7 +263,6 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// The declaration also says which operands the result may hold objects of: a leaf whose
     /// conditions name no atom of an operand holds none of that operand's objects, since otherwise
     /// it would be claimed local while holding an object of a non-local operand.
-    /// `publication::published_leaves` traces values back through ops by that reading.
     fn result_locality(
         &self,
         result_ty: &Arc<TypeNode>,
@@ -271,8 +270,7 @@ pub trait BuiltinOp: DynClone + Send + Sync {
         type_env: &TypeEnv,
     ) -> ExtShape;
 
-    /// How this op lets a value reach beyond the thread running it, which is where
-    /// `publication::published_leaves` starts. Default: it does not.
+    /// How this op lets a value reach beyond the thread running it. Default: it does not.
     fn crossing(&self) -> Crossing {
         Crossing::None
     }

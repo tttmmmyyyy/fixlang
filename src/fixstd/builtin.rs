@@ -9188,10 +9188,10 @@ impl BuiltinOp for FromRetainedPtrIOSOp {
         ExtShape::always(result_ty, type_env)
     }
 
-    /// A pointer `pack_for_thread` made names a graph that is threaded already, so only a value
-    /// rebuilt from a pointer `boxed_to_retained_ptr` made can be one a binding of this thread
-    /// still reaches.
     fn crossing(&self) -> Crossing {
+        // A pointer made by `pack_for_thread` points to objects that are threaded already. Only a
+        // value rebuilt from a pointer made by `boxed_to_retained_ptr` can still be reached by a
+        // binding of this thread.
         match self.kind {
             RetainedPtrKind::Boxed => Crossing::RebuildsFromForeign,
             RetainedPtrKind::PackedForThread => Crossing::None,
