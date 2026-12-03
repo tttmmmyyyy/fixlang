@@ -83,8 +83,10 @@ impl PublishedLeaves {
 /// Where a value's objects may come from outside the body holding it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Source {
-    /// The leaf at the path of input `.1` of the function: a parameter, or the capture past them.
-    Input(FuncRef, usize, FieldPath),
+    /// The leaf at the path of parameter `.1` of the function.
+    Param(FuncRef, usize, FieldPath),
+    /// The capture of the function, which takes every leaf of every value a `Closure` of it captured.
+    Capture(FuncRef),
     /// A value foreign code handed back.
     Foreign,
 }
@@ -130,6 +132,11 @@ impl BodyGraph {
             .push(pred);
     }
 
+    /// The binding a function's body returns.
+    fn returned(&self) -> &RcVar {
+        self.ret.as_ref().expect("a function body returns a value")
+    }
+
     /// The edges back from the leaf `path` of `x`.
     fn preds_of(&self, x: &FullName, path: &FieldPath) -> &[Pred] {
         self.preds
@@ -148,28 +155,43 @@ struct GraphBuilder<'a> {
 }
 
 impl<'a> GraphBuilder<'a> {
-    /// The boxed leaf paths of `v` that a binding of this body holds. A global holds none: its
-    /// objects are global, and marking an object threaded leaves a global one as it is.
-    fn local_leaves(&self, v: &RcVar) -> Vec<FieldPath> {
-        if v.name.is_global() {
-            return vec![];
+    fn new(prog: &'a RcProgram, type_env: &'a TypeEnv) -> GraphBuilder<'a> {
+        GraphBuilder {
+            prog,
+            type_env,
+            graph: BodyGraph::default(),
         }
-        boxed_leaf_paths(&v.ty, self.type_env)
+    }
+
+    /// Record that the leaf `path` of `x` may take objects from the leaf `source_path` of `source`.
+    /// A global source adds no edge: see `local_leaf_paths`.
+    fn add_leaf(&mut self, x: &FullName, path: &FieldPath, source: &RcVar, source_path: FieldPath) {
+        if !source.name.is_global() {
+            let pred = Pred::Leaf(source.name.clone(), source_path);
+            self.graph.add(x, path, pred);
+        }
+    }
+
+    /// Record that every leaf of `x` may take objects from `source` given the leaf's path.
+    fn from_source(&mut self, x: &RcVar, source: impl Fn(&FieldPath) -> Source) {
+        for path in boxed_leaf_paths(&x.ty, self.type_env) {
+            let pred = Pred::Source(source(&path));
+            self.graph.add(&x.name, &path, pred);
+        }
     }
 
     /// Record that every leaf of `x` may take objects from every leaf of each of `sources`.
     fn from_all(&mut self, x: &RcVar, sources: &[&RcVar]) {
-        let preds: Vec<Pred> = sources
-            .iter()
-            .flat_map(|s| {
-                self.local_leaves(s)
-                    .into_iter()
-                    .map(|p| Pred::Leaf(s.name.clone(), p))
-            })
-            .collect();
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
-            for pred in &preds {
-                self.graph.add(&x.name, &path, pred.clone());
+            self.from_all_at(x, &path, sources);
+        }
+    }
+
+    /// Record that the leaf `path` of `x` may take objects from every leaf of each of `sources`.
+    fn from_all_at(&mut self, x: &RcVar, path: &FieldPath, sources: &[&RcVar]) {
+        for s in sources {
+            for p in local_leaf_paths(s, self.type_env) {
+                self.add_leaf(&x.name, path, s, p);
             }
         }
     }
@@ -177,14 +199,10 @@ impl<'a> GraphBuilder<'a> {
     /// Record that the leaf `path` of `x` may take objects from the leaf `prefix ++ path` of `source`,
     /// for every leaf of `x`: `x` is a part of `source`.
     fn part_of(&mut self, x: &RcVar, source: &RcVar, prefix: &[usize]) {
-        if source.name.is_global() {
-            return;
-        }
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
             let mut source_path = prefix.to_vec();
             source_path.extend(path.iter().copied());
-            self.graph
-                .add(&x.name, &path, Pred::Leaf(source.name.clone(), source_path));
+            self.add_leaf(&x.name, &path, source, source_path);
         }
     }
 
@@ -231,11 +249,7 @@ impl<'a> GraphBuilder<'a> {
                         }
                         ExtCond::IfAny(atoms) => {
                             for atom in atoms {
-                                let arg = &args[atom.input];
-                                if !arg.name.is_global() {
-                                    let pred = Pred::Leaf(arg.name.clone(), atom.path.clone());
-                                    self.graph.add(&x.name, &path, pred);
-                                }
+                                self.add_leaf(&x.name, &path, &args[atom.input], atom.path.clone());
                             }
                         }
                     }
@@ -244,12 +258,7 @@ impl<'a> GraphBuilder<'a> {
                     Crossing::None => {}
                     Crossing::MarksThreaded(i) => self.graph.marked.push(args[i].clone()),
                     Crossing::HandsToForeign(i) => self.graph.handed.push(args[i].clone()),
-                    Crossing::RebuildsFromForeign => {
-                        for path in boxed_leaf_paths(&x.ty, self.type_env) {
-                            self.graph
-                                .add(&x.name, &path, Pred::Source(Source::Foreign));
-                        }
-                    }
+                    Crossing::RebuildsFromForeign => self.from_source(x, |_| Source::Foreign),
                 }
             }
             RcRhs::Closure(f, caps) => {
@@ -279,10 +288,7 @@ impl<'a> GraphBuilder<'a> {
             RcRhs::Match(scrut, arms) => {
                 for arm in arms {
                     if let Some(binder) = &arm.binder {
-                        match arm.tag {
-                            Some(tag) => self.part_of(binder, scrut, &[tag]),
-                            None => self.part_of(binder, scrut, &[]),
-                        }
+                        self.part_of(binder, scrut, arm.tag.as_slice());
                     }
                     let arm_value = self.walk(&arm.body);
                     self.part_of(x, &arm_value, &[]);
@@ -290,30 +296,25 @@ impl<'a> GraphBuilder<'a> {
             }
         }
     }
+}
 
-    /// Record that the leaf `path` of `x` may take objects from every leaf of each of `sources`.
-    fn from_all_at(&mut self, x: &RcVar, path: &FieldPath, sources: &[&RcVar]) {
-        for s in sources {
-            for p in self.local_leaves(s) {
-                self.graph.add(&x.name, path, Pred::Leaf(s.name.clone(), p));
-            }
-        }
+/// The boxed leaf paths of `v` that a binding holds. A global holds none: its objects are global,
+/// and marking an object threaded leaves a global one as it is.
+fn local_leaf_paths(v: &RcVar, type_env: &TypeEnv) -> Vec<FieldPath> {
+    if v.name.is_global() {
+        return vec![];
     }
+    boxed_leaf_paths(&v.ty, type_env)
 }
 
 /// The graph of a function's body, its inputs included.
 fn func_graph(prog: &RcProgram, type_env: &TypeEnv, func: &RcFunc) -> BodyGraph {
-    let mut builder = GraphBuilder {
-        prog,
-        type_env,
-        graph: BodyGraph::default(),
-    };
-    let inputs = func.params.iter().chain(func.capture.iter());
-    for (i, input) in inputs.enumerate() {
-        for path in boxed_leaf_paths(&input.ty, type_env) {
-            let source = Source::Input(func.name.clone(), i, path.clone());
-            builder.graph.add(&input.name, &path, Pred::Source(source));
-        }
+    let mut builder = GraphBuilder::new(prog, type_env);
+    for (i, param) in func.params.iter().enumerate() {
+        builder.from_source(param, |path| Source::Param(func.name.clone(), i, path.clone()));
+    }
+    if let Some(cap) = &func.capture {
+        builder.from_source(cap, |_| Source::Capture(func.name.clone()));
     }
     let ret = builder.walk(&func.body);
     builder.graph.ret = Some(ret);
@@ -322,11 +323,7 @@ fn func_graph(prog: &RcProgram, type_env: &TypeEnv, func: &RcFunc) -> BodyGraph 
 
 /// The graph of a global initializer.
 fn global_graph(prog: &RcProgram, type_env: &TypeEnv, init: &RcExprNode) -> BodyGraph {
-    let mut builder = GraphBuilder {
-        prog,
-        type_env,
-        graph: BodyGraph::default(),
-    };
+    let mut builder = GraphBuilder::new(prog, type_env);
     builder.walk(init);
     builder.graph
 }
@@ -349,7 +346,6 @@ enum Step {
 fn steps_back(
     graph: &BodyGraph,
     summaries: &Summaries,
-    prog: &RcProgram,
     x: &FullName,
     path: &FieldPath,
 ) -> Vec<Step> {
@@ -361,7 +357,7 @@ fn steps_back(
             Pred::Call(index, q) => {
                 let (callee, args) = &graph.calls[*index];
                 for s in summaries[callee].get(q).into_iter().flatten() {
-                    out.extend(at_call(prog, callee, args, s));
+                    out.extend(at_call(callee, args, s));
                 }
                 out.push(Step::Callee(callee.clone(), q.clone()));
             }
@@ -375,7 +371,6 @@ fn steps_back(
 fn sources_of(
     graph: &BodyGraph,
     summaries: &Summaries,
-    prog: &RcProgram,
     start: (FullName, FieldPath),
 ) -> Set<Source> {
     let mut seen: Set<(FullName, FieldPath)> = Set::default();
@@ -385,7 +380,7 @@ fn sources_of(
         if !seen.insert((x.clone(), path.clone())) {
             continue;
         }
-        for step in steps_back(graph, summaries, prog, &x, &path) {
+        for step in steps_back(graph, summaries, &x, &path) {
             match step {
                 Step::Leaf(y, q) => stack.push((y, q)),
                 Step::Source(s) => {
@@ -403,9 +398,9 @@ fn sources_of(
 /// call of `callee` with `args`: the argument's leaf for a parameter of the callee, and the source
 /// itself for a capture, which a direct call does not pass, for a source of another function, and for
 /// foreign code. `None` for a global argument, whose objects are no binding's.
-fn at_call(prog: &RcProgram, callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
+fn at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
     match source {
-        Source::Input(f, i, path) if f == callee && *i < prog.funcs[callee].params.len() => {
+        Source::Param(f, i, path) if f == callee => {
             let arg = &args[*i];
             if arg.name.is_global() {
                 None
@@ -429,12 +424,12 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv, graphs: &Map<Body, BodyGraph>
         let mut changed = false;
         for (fref, func) in &prog.funcs {
             let graph = &graphs[&Body::Func(fref.clone())];
-            let ret = graph.ret.as_ref().expect("a function body returns a value");
+            let ret = graph.returned();
             if ret.name.is_global() {
                 continue;
             }
             for path in boxed_leaf_paths(&func.ret_ty, type_env) {
-                let sources = sources_of(graph, &summaries, prog, (ret.name.clone(), path.clone()));
+                let sources = sources_of(graph, &summaries, (ret.name.clone(), path.clone()));
                 let known = summaries.get_mut(fref).unwrap().entry(path).or_default();
                 for s in sources {
                     changed |= known.insert(s);
@@ -525,10 +520,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     }
 
     let leaves_of = |body: &Body, v: &RcVar| -> Vec<Visit> {
-        if v.name.is_global() {
-            return vec![];
-        }
-        boxed_leaf_paths(&v.ty, type_env)
+        local_leaf_paths(v, type_env)
             .into_iter()
             .map(|p| Visit::Leaf(body.clone(), v.name.clone(), p, Reach::Out))
             .collect()
@@ -580,7 +572,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                 }
                 walked.insert(key, reach);
                 let graph = &graphs[&body];
-                for step in steps_back(graph, &summaries, prog, &x, &path) {
+                for step in steps_back(graph, &summaries, &x, &path) {
                     match step {
                         Step::Leaf(y, q) => stack.push(Visit::Leaf(body.clone(), y, q, reach)),
                         Step::Source(s) => {
@@ -589,11 +581,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                             }
                         }
                         Step::Callee(callee, q) => {
-                            let callee_graph = &graphs[&Body::Func(callee.clone())];
-                            let ret = callee_graph
-                                .ret
-                                .as_ref()
-                                .expect("a function body returns a value");
+                            let ret = graphs[&Body::Func(callee.clone())].returned();
                             if !ret.name.is_global() {
                                 stack.push(Visit::Leaf(
                                     Body::Func(callee),
@@ -611,7 +599,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                     continue;
                 }
                 match &source {
-                    Source::Input(f, i, path) if *i < prog.funcs[f].params.len() => {
+                    Source::Param(f, i, path) => {
                         if unseen.contains(f) {
                             return None;
                         }
@@ -627,8 +615,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                             }
                         }
                     }
-                    Source::Input(f, _, _) => {
-                        // The capture: whatever any closure of `f` captured.
+                    Source::Capture(f) => {
                         for (body, caps) in closures_of.get(f).into_iter().flatten() {
                             for cap in caps.iter() {
                                 stack.extend(leaves_of(body, cap));
