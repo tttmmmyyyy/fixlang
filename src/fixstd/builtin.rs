@@ -9188,16 +9188,6 @@ impl BuiltinOp for FromRetainedPtrIOSOp {
         ExtShape::always(result_ty, type_env)
     }
 
-    fn crossing(&self) -> Crossing {
-        // A pointer made by `pack_for_thread` points to objects that are threaded already. Only a
-        // value rebuilt from a pointer made by `boxed_to_retained_ptr` can still be reached by a
-        // binding of this thread.
-        match self.kind {
-            RetainedPtrKind::Boxed => Crossing::RebuildsFromForeign,
-            RetainedPtrKind::PackedForThread => Crossing::None,
-        }
-    }
-
     fn as_any(&self) -> &dyn Any {
         self
     }

@@ -27,9 +27,11 @@
 //!   closure value can call, the entry point, an exported function — has callers this analysis does
 //!   not see, so reaching one of its parameters leaves the answer unbounded.
 //!
-//! Foreign code is the remaining way an object travels: `Std::FFI::boxed_to_retained_ptr` hands it
-//! over, and `Std::FFI::boxed_from_retained_ptr` hands it back as a new value. A value handed back
-//! may be any value ever handed over, so reaching one reaches all of them.
+//! Foreign code is the remaining way an object travels. `Std::FFI::boxed_to_retained_ptr` hands it
+//! over, and it may come back anywhere foreign code reaches: rebuilt by
+//! `Std::FFI::boxed_from_retained_ptr` in any body, the result of a closure value that rebuilds it,
+//! or written through a pointer into a container. So when anything is marked threaded, every value
+//! handed over is reported, with whatever its objects came from.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -51,9 +53,6 @@ pub enum Crossing {
     /// The operation hands the operand at this index to foreign code as a retained pointer, from
     /// which foreign code can rebuild the value (`boxed_to_retained_ptr`).
     HandsToForeign(usize),
-    /// The operation rebuilds its result from a retained pointer foreign code gives it
-    /// (`boxed_from_retained_ptr`).
-    RebuildsFromForeign,
 }
 
 /// A body of the program: a function's, or a global initializer's.
@@ -89,8 +88,6 @@ enum Source {
     Param(FuncRef, usize, FieldPath),
     /// The capture of the function, which takes every leaf of every value a `Closure` of it captured.
     Capture(FuncRef),
-    /// A value foreign code handed back.
-    Foreign,
 }
 
 /// One place a binding's leaf may take objects from.
@@ -264,7 +261,6 @@ impl<'a> GraphBuilder<'a> {
                     Crossing::None => {}
                     Crossing::MarksThreaded(i) => self.graph.marked.push(args[i].clone()),
                     Crossing::HandsToForeign(i) => self.graph.handed.push(args[i].clone()),
-                    Crossing::RebuildsFromForeign => self.add_source(x, |_| Source::Foreign),
                 }
             }
             RcRhs::Closure(f, caps) => {
@@ -542,12 +538,16 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     if stack.is_empty() {
         return Some(PublishedLeaves::none());
     }
+    for (body, graph) in &graphs {
+        for v in &graph.handed {
+            stack.extend(leaves_of(body, v));
+        }
+    }
 
     let summaries = summarize(prog, type_env, &graphs);
     let unseen = functions_called_unseen(prog, &graphs);
     let mut calls_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
     let mut closures_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
-    let mut handed: Vec<(Body, &RcVar)> = vec![];
     for (body, graph) in &graphs {
         for (callee, args) in &graph.calls {
             calls_of
@@ -560,9 +560,6 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                 .entry(f.clone())
                 .or_default()
                 .push((body.clone(), caps));
-        }
-        for v in &graph.handed {
-            handed.push((body.clone(), v));
         }
     }
 
@@ -628,11 +625,6 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                             for cap in caps.iter() {
                                 stack.extend(leaves_of(body, cap));
                             }
-                        }
-                    }
-                    Source::Foreign => {
-                        for (body, v) in &handed {
-                            stack.extend(leaves_of(body, v));
                         }
                     }
                 }

@@ -577,6 +577,17 @@ mod runtime_tests {
         test_source(source, config);
     }
 
+    /// Verifies that the annotations of a threaded build hold at run time where a value handed to
+    /// foreign code comes back along a path no rebuild in the walked code shows: from a closure value
+    /// that rebuilds it, and written through a pointer into a container.
+    #[test]
+    fn test_annotations_hold_where_a_value_handed_to_foreign_code_comes_back_unseen() {
+        let source = include_str!("test_locality/cases/published_foreign/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
     /// Verifies that the annotations of a threaded build hold at run time where a destructor packs
     /// the value it is given, which reaches it from a call the analysis does not see.
     #[test]

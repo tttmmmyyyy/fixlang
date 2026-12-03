@@ -1,0 +1,44 @@
+module Main;
+
+// Each part of `main` hands a value to foreign code with `boxed_to_retained_ptr`, lets it come back
+// along a path no `boxed_from_retained_ptr` of the walked code shows, packs what came back, and then
+// counts references through the binding it had before. In development mode, an operation annotated
+// local checks that its object is local, so an object the analysis missed stops the program there.
+//
+// The parts sit apart from `published/main.fix`, whose value rebuilt in plain sight would publish
+// every value handed to foreign code and so hide a part that fails.
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@(0).@size;
+
+    // A value handed to foreign code and rebuilt by a closure value.
+    let handed_away = Box::make([n, n + 11]);
+    let retained = *FFI::boxed_to_retained_ptr(handed_away);
+    let ptr = *FFI::pack_for_thread(|q : Ptr| FFI::boxed_from_retained_ptr(q) : IO (Box (Array I64)));
+    let rebuild : Ptr -> IO (Box (Array I64)) = *FFI::unpack_from_thread(ptr);
+    let rebuilt_away = *rebuild(retained);
+    let ptr = *FFI::pack_for_thread(rebuilt_away);
+    assert_eq(|_|"a value a closure value rebuilds", handed_away.@value.@(0) + handed_away.@value.@(1), 2 * n + 11);;
+    let back : Box (Array I64) = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value a closure value rebuilds taken back", back.@value.@(1), n + 11);;
+
+    // A value handed to foreign code and written through a pointer into a container.
+    let written = Box::make([n, n + 12]);
+    let retained = *FFI::boxed_to_retained_ptr(written);
+    let source_ptrs = [retained];
+    let saved = Array::fill(1, nullptr);
+    let container = Box::make(Box::make([n + 100]));
+    let (container, saved) = container.mutate_boxed(|q| (
+        let (saved, _) = *saved.mutate_elements_io(|s| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), s, q, 8.c_size_t]);
+        source_ptrs.borrow_elements_io(|s| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), q, s, 8.c_size_t]);;
+        pure(saved)
+    ));
+    let replaced : Box (Array I64) = *FFI::boxed_from_retained_ptr(saved.@(0));
+    let ptr = *FFI::pack_for_thread(container);
+    assert_eq(|_|"a value written into a container", written.@value.@(0) + written.@value.@(1), 2 * n + 12);;
+    let back : Box (Box (Array I64)) = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value written into a container taken back", back.@value.@value.@(1) + replaced.@value.@(0), 2 * n + 112);;
+
+    pure()
+);
