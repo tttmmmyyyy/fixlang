@@ -567,7 +567,8 @@ mod runtime_tests {
     /// function's result holds, a payload taken out by a `match`, a captured value, a value a
     /// closure captures and packs, a value handed to foreign code and rebuilt, a value marked
     /// threaded in place, a value marked in a global's initializer, a value a closure value hands
-    /// back, and a boxed union bound whole by a `match`.
+    /// back, a boxed union bound whole by a `match`, and a value a function makes and returns along
+    /// with another binding reaching it.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
         let source = include_str!("test_locality/cases/published/main.fix");

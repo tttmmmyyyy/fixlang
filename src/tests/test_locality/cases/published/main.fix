@@ -37,6 +37,28 @@ marked_in_init = (
     a.@(0) + a.@(1) + t.@(1)
 );
 
+// One array made here, returned twice, after `k` calls. Recursive, so that it stays a function of its
+// own and the array is made inside it.
+make_twice : I64 -> I64 -> (Array I64, Array I64);
+make_twice = |k, n| (
+    if k == 0 { let a = [n, n + 1]; (a, a) };
+    make_twice(k - 1, n)
+);
+
+// An array made here and an array holding it, after `k` calls.
+make_nested : I64 -> I64 -> (Array I64, Array (Array I64));
+make_nested = |k, n| (
+    if k == 0 { let inner = [n, n + 1]; (inner, [inner, inner]) };
+    make_nested(k - 1, n)
+);
+
+// An array made here and a `Holder` of it, after `k` calls.
+make_held : I64 -> I64 -> (Array I64, Holder);
+make_held = |k, n| (
+    if k == 0 { let a = [n, n + 1]; (a, Holder { arr : a }) };
+    make_held(k - 1, n)
+);
+
 type Boxed = box union { arr_ : Array I64, num_ : I64 };
 
 // `arr_(x)` after `k` calls. Recursive, so that the caller's `match` cannot see which variant it is.
@@ -136,6 +158,28 @@ main = (
     assert_eq(|_|"a union bound whole", sum, 2 * n + 10);;
     let back : Boxed = *FFI::unpack_from_thread(ptr);
     assert_eq(|_|"a union bound whole taken back", back.as_arr_.@(1), n + 10);;
+
+    // A value a function makes and returns twice, packed through one of the two.
+    let (made, made_too) = make_twice(2, n);
+    let ptr = *FFI::pack_for_thread(made);
+    assert_eq(|_|"a value a function made", made_too.@(0) + made_too.@(1), 2 * n + 1);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value a function made taken back", back.@(1), n + 1);;
+
+    // A value a function makes, read through a container the function also returns.
+    let (inner_made, outer_made) = make_nested(2, n);
+    let ptr = *FFI::pack_for_thread(inner_made);
+    let element = outer_made.@(0);
+    assert_eq(|_|"an element a function made", element.@(0) + element.@(1), 2 * n + 1);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"an element a function made taken back", back.@(1), n + 1);;
+
+    // A value a function makes, marked threaded in place, read through a `Holder` it also returns.
+    let (held_made, holder_made) = make_held(2, n);
+    let threaded_made = held_made.mark_threaded;
+    let field = holder_made.@arr;
+    assert_eq(|_|"a field a function made", field.@(0) + field.@(1), 2 * n + 1);;
+    assert_eq(|_|"a field a function made read back", threaded_made.@(1), n + 1);;
 
     pure()
 );

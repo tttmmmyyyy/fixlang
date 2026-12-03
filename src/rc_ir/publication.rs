@@ -18,7 +18,10 @@
 //! - **An operation's result** holds objects of the operands its `result_locality` names, and of no
 //!   other (see `BuiltinOp::result_locality`).
 //! - **A direct call's result** holds objects of the inputs the callee's body can trace its result
-//!   back to, which `summarize` computes for every function to a fixed point.
+//!   back to, which `summarize` computes for every function to a fixed point, and objects the callee
+//!   made. The walk enters the callee at its result, so the bindings that made those objects are
+//!   reported too; it leaves the callee's inputs to the summary, which names the arguments of this
+//!   call alone.
 //! - **A function's input** comes from the arguments of its direct calls, and a capture from the
 //!   values a `Closure` captures. A function whose parameters receive values from elsewhere — one a
 //!   closure value can call, the entry point, an exported function — has callers this analysis does
@@ -331,6 +334,42 @@ fn global_graph(prog: &RcProgram, type_env: &TypeEnv, init: &RcExprNode) -> Body
 /// For each function, the places outside its body each leaf of its result may take objects from.
 type Summaries = Map<FuncRef, Map<FieldPath, Set<Source>>>;
 
+/// One step back from a leaf of a body.
+enum Step {
+    /// To the leaf at the path of another binding of the same body.
+    Leaf(FullName, FieldPath),
+    /// To a place outside the body.
+    Source(Source),
+    /// Into the body of a direct call's callee, at the leaf at the path of its result.
+    Callee(FuncRef, FieldPath),
+}
+
+/// The steps back from the leaf `path` of `x`, a binding of `graph`'s body. A direct call's result
+/// steps to what the callee's summary names, as it stands at the call, and into the callee.
+fn steps_back(
+    graph: &BodyGraph,
+    summaries: &Summaries,
+    prog: &RcProgram,
+    x: &FullName,
+    path: &FieldPath,
+) -> Vec<Step> {
+    let mut out = vec![];
+    for pred in graph.preds_of(x, path) {
+        match pred {
+            Pred::Leaf(y, q) => out.push(Step::Leaf(y.clone(), q.clone())),
+            Pred::Source(s) => out.push(Step::Source(s.clone())),
+            Pred::Call(index, q) => {
+                let (callee, args) = &graph.calls[*index];
+                for s in summaries[callee].get(q).into_iter().flatten() {
+                    out.extend(at_call(prog, callee, args, s));
+                }
+                out.push(Step::Callee(callee.clone(), q.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// Every place outside `graph`'s body that the leaf `start` may take objects from, following the
 /// edges back through the body and through each direct call by the callee's summary.
 fn sources_of(
@@ -346,54 +385,35 @@ fn sources_of(
         if !seen.insert((x.clone(), path.clone())) {
             continue;
         }
-        for pred in graph.preds_of(&x, &path) {
-            match pred {
-                Pred::Leaf(y, q) => stack.push((y.clone(), q.clone())),
-                Pred::Source(s) => {
-                    out.insert(s.clone());
+        for step in steps_back(graph, summaries, prog, &x, &path) {
+            match step {
+                Step::Leaf(y, q) => stack.push((y, q)),
+                Step::Source(s) => {
+                    out.insert(s);
                 }
-                Pred::Call(index, q) => {
-                    let (callee, args) = &graph.calls[*index];
-                    for s in summaries[callee].get(q).into_iter().flatten() {
-                        match at_call(prog, callee, args, s) {
-                            AtCall::Leaf(y, q) => stack.push((y, q)),
-                            AtCall::Nothing => {}
-                            AtCall::Source => {
-                                out.insert(s.clone());
-                            }
-                        }
-                    }
-                }
+                // The callee's sources are in its summary, which the call already stepped to.
+                Step::Callee(..) => {}
             }
         }
     }
     out
 }
 
-/// What a callee's source stands for at a direct call with `args`.
-enum AtCall {
-    /// The leaf at the path of the caller's binding: the argument, for a parameter of the callee.
-    Leaf(FullName, FieldPath),
-    /// Nothing: the argument is a global, whose objects are no binding's.
-    Nothing,
-    /// The source itself: a capture, which a direct call does not pass, a source of another
-    /// function, or foreign code.
-    Source,
-}
-
-/// What `source`, a place the callee's result may take objects from, stands for at a direct call of
-/// `callee` with `args`.
-fn at_call(prog: &RcProgram, callee: &FuncRef, args: &[RcVar], source: &Source) -> AtCall {
+/// The step that `source`, a place the callee's result may take objects from, stands for at a direct
+/// call of `callee` with `args`: the argument's leaf for a parameter of the callee, and the source
+/// itself for a capture, which a direct call does not pass, for a source of another function, and for
+/// foreign code. `None` for a global argument, whose objects are no binding's.
+fn at_call(prog: &RcProgram, callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
     match source {
         Source::Input(f, i, path) if f == callee && *i < prog.funcs[callee].params.len() => {
             let arg = &args[*i];
             if arg.name.is_global() {
-                AtCall::Nothing
+                None
             } else {
-                AtCall::Leaf(arg.name.clone(), path.clone())
+                Some(Step::Leaf(arg.name.clone(), path.clone()))
             }
         }
-        _ => AtCall::Source,
+        _ => Some(Step::Source(source.clone())),
     }
 }
 
@@ -473,10 +493,20 @@ fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> S
 
 /// One step of the walk back from the marked operands.
 enum Visit {
-    /// The leaf at the path of a binding of the body.
-    Leaf(Body, FullName, FieldPath),
+    /// The leaf at the path of a binding of the body, and how far the walk goes on from it.
+    Leaf(Body, FullName, FieldPath, Reach),
     /// A place outside every body: a function's input, or foreign code.
     Source(Source),
+}
+
+/// How far the walk goes on from a leaf.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Through the body, the callees it calls, and on to the body's sources.
+    Out,
+    /// Through the body and the callees it calls. The walk reaches a leaf this way when it enters a
+    /// callee from a call's result, and the call has stepped to the callee's sources by its summary.
+    Within,
 }
 
 /// The leaves of every binding that may hold an object some operation marks threaded while the
@@ -500,7 +530,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
         }
         boxed_leaf_paths(&v.ty, type_env)
             .into_iter()
-            .map(|p| Visit::Leaf(body.clone(), v.name.clone(), p))
+            .map(|p| Visit::Leaf(body.clone(), v.name.clone(), p, Reach::Out))
             .collect()
     };
     let mut stack: Vec<Visit> = vec![];
@@ -536,32 +566,41 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
         }
     }
 
-    let mut published = PublishedLeaves::none();
+    // The leaves walked, each with how far the walk went on from it.
+    let mut walked: Map<(Body, FullName, FieldPath), Reach> = Map::default();
     let mut seen_sources: Set<Source> = Set::default();
     while let Some(visit) = stack.pop() {
         match visit {
-            Visit::Leaf(body, x, path) => {
-                let leaves = published.0.entry(body.clone()).or_default();
-                if !leaves.entry(x.clone()).or_default().insert(path.clone()) {
-                    continue;
+            Visit::Leaf(body, x, path, reach) => {
+                let key = (body.clone(), x.clone(), path.clone());
+                match walked.get(&key) {
+                    Some(Reach::Out) => continue,
+                    Some(Reach::Within) if reach == Reach::Within => continue,
+                    _ => {}
                 }
+                walked.insert(key, reach);
                 let graph = &graphs[&body];
-                for pred in graph.preds_of(&x, &path) {
-                    match pred {
-                        Pred::Leaf(y, q) => {
-                            stack.push(Visit::Leaf(body.clone(), y.clone(), q.clone()))
+                for step in steps_back(graph, &summaries, prog, &x, &path) {
+                    match step {
+                        Step::Leaf(y, q) => stack.push(Visit::Leaf(body.clone(), y, q, reach)),
+                        Step::Source(s) => {
+                            if reach == Reach::Out {
+                                stack.push(Visit::Source(s))
+                            }
                         }
-                        Pred::Source(s) => stack.push(Visit::Source(s.clone())),
-                        Pred::Call(index, q) => {
-                            let (callee, args) = &graph.calls[*index];
-                            for s in summaries[callee].get(q).into_iter().flatten() {
-                                match at_call(prog, callee, args, s) {
-                                    AtCall::Leaf(y, q) => {
-                                        stack.push(Visit::Leaf(body.clone(), y, q))
-                                    }
-                                    AtCall::Nothing => {}
-                                    AtCall::Source => stack.push(Visit::Source(s.clone())),
-                                }
+                        Step::Callee(callee, q) => {
+                            let callee_graph = &graphs[&Body::Func(callee.clone())];
+                            let ret = callee_graph
+                                .ret
+                                .as_ref()
+                                .expect("a function body returns a value");
+                            if !ret.name.is_global() {
+                                stack.push(Visit::Leaf(
+                                    Body::Func(callee),
+                                    ret.name.clone(),
+                                    q,
+                                    Reach::Within,
+                                ));
                             }
                         }
                     }
@@ -583,6 +622,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                                     body.clone(),
                                     arg.name.clone(),
                                     path.clone(),
+                                    Reach::Out,
                                 ));
                             }
                         }
@@ -603,6 +643,16 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
                 }
             }
         }
+    }
+    let mut published = PublishedLeaves::none();
+    for (body, x, path) in walked.into_keys() {
+        published
+            .0
+            .entry(body)
+            .or_default()
+            .entry(x)
+            .or_default()
+            .insert(path);
     }
     Some(published)
 }
