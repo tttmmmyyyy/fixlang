@@ -446,22 +446,22 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv, graphs: &Map<Body, BodyGraph>
 /// a closure value can call, the ones a name outside a call's callee position refers to, and the
 /// roots, which the C world calls.
 fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> Set<FuncRef> {
-    let mut out: Set<FuncRef> = prog
+    let mut unseen: Set<FuncRef> = prog
         .roots
         .iter()
         .map(|name| FuncRef { name: name.clone() })
         .collect();
     for graph in graphs.values() {
         for (f, _) in &graph.closures {
-            out.insert(f.clone());
+            unseen.insert(f.clone());
         }
     }
-    let mut note = |v: &RcVar| {
+    let mut note_if_func = |v: &RcVar| {
         let f = FuncRef {
             name: v.name.clone(),
         };
         if prog.funcs.contains_key(&f) {
-            out.insert(f);
+            unseen.insert(f);
         }
     };
     let bodies = prog
@@ -472,18 +472,18 @@ fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> S
     for body in bodies {
         crate::rc_ir::ast::for_each_node(body, &mut |node| match node.expr.as_ref() {
             RcExpr::Let(_, rhs, _) => match rhs {
-                RcRhs::Var(y) => note(y),
+                RcRhs::Var(y) => note_if_func(y),
                 RcRhs::App(_, args) | RcRhs::Builtin(_, args) | RcRhs::Closure(_, args) => {
-                    args.iter().for_each(&mut note)
+                    args.iter().for_each(&mut note_if_func)
                 }
-                RcRhs::Match(scrut, _) => note(scrut),
+                RcRhs::Match(scrut, _) => note_if_func(scrut),
             },
-            RcExpr::Ret(v) | RcExpr::Eval(v, _) => note(v),
-            RcExpr::DestructureUnboxed(v, _, _) => note(v),
+            RcExpr::Ret(v) | RcExpr::Eval(v, _) => note_if_func(v),
+            RcExpr::DestructureUnboxed(v, _, _) => note_if_func(v),
             RcExpr::Retain(..) | RcExpr::Release(..) => {}
         });
     }
-    out
+    unseen
 }
 
 /// One step of the walk back from the marked operands.
