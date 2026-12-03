@@ -23,6 +23,10 @@ pack_times = |k, x| (
 hold_after : I64 -> Array I64 -> Holder;
 hold_after = |k, x| if k == 0 { Holder { arr : x } } else { hold_after(k - 1, x) };
 
+// `some(x)` after `k` calls. Recursive, so that the caller's `match` cannot see which variant it is.
+some_after : I64 -> Array I64 -> Option (Array I64);
+some_after = |k, x| if k == 0 { some(x) } else { some_after(k - 1, x) };
+
 main : IO ();
 main = (
     let n = (*IO::get_args).@(0).@size;
@@ -58,7 +62,7 @@ main = (
 
     // A value taken out of a union by a `match`.
     let payload = [n, n + 4];
-    let opt = Option::some(payload);
+    let opt = some_after(2, payload);
     let matched = match opt { some(v) => v, none(_) => [] };
     let ptr = *FFI::pack_for_thread(matched);
     assert_eq(|_|"a payload", payload.@(0) + payload.@(1), 2 * n + 4);;
@@ -72,6 +76,14 @@ main = (
     assert_eq(|_|"a captured value", captured.@(0) + captured.@(1), 2 * n + 5);;
     let back : I64 -> I64 = *FFI::unpack_from_thread(ptr);
     assert_eq(|_|"a closure taken back", back(1), n + 5);;
+
+    // A value a closure captures and packs itself.
+    let captured_packed = [n, n + 7];
+    let g = |_| FFI::pack_for_thread(captured_packed);
+    let ptr = *g(0);
+    assert_eq(|_|"a value a closure packs", captured_packed.@(0) + captured_packed.@(1), 2 * n + 7);;
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"a value a closure packs taken back", back.@(1), n + 7);;
 
     // A value handed to foreign code and rebuilt from the pointer.
     let handed = Box::make([n, n + 6]);

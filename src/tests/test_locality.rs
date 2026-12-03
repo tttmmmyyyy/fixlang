@@ -553,8 +553,8 @@ mod runtime_tests {
     /// Verifies that the annotations of a threaded build hold at run time where `pack_for_thread`
     /// puts objects into the threaded state that other bindings still reach: the packed value
     /// itself, a value it holds, a parameter of a function that packs it, a value a function's result
-    /// holds, a payload taken out by a `match`, a captured value, and a value handed to foreign code
-    /// and rebuilt.
+    /// holds, a payload taken out by a `match`, a captured value, a value a closure captures and
+    /// packs, and a value handed to foreign code and rebuilt.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
         let source = include_str!("test_locality/cases/published/main.fix");
@@ -563,11 +563,10 @@ mod runtime_tests {
         test_source(source, config);
     }
 
-    /// Verifies that the annotations of a threaded build hold at run time where a closure value
-    /// packs its parameter, so that the packed value reaches it from a call the analysis does not
-    /// see.
+    /// Verifies that the annotations of a threaded build hold at run time where a destructor packs
+    /// the value it is given, which reaches it from a call the analysis does not see.
     #[test]
-    fn test_annotations_hold_where_a_closure_packs_its_parameter() {
+    fn test_annotations_hold_where_a_destructor_packs_its_value() {
         let source = include_str!("test_locality/cases/published_unseen/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;
