@@ -7,9 +7,11 @@
 //! of numbers (whose storage is a constant the program's data holds, marked global where it stands),
 //! `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr` and
 //! `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a shared
-//! container — leaves the state byte alone. A forward may-analysis over
-//! the value flow therefore decides the question, provided it distinguishes two facts about a
-//! value, because reference counting is *shallow*: a retain touches only the root object, a release
+//! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
+//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach;
+//! `publication::published_leaves` finds those bindings, and the walk proves nothing of them from
+//! where they are bound. A forward may-analysis over the value flow therefore decides the question,
+//! provided it distinguishes two facts about a value, because reference counting is *shallow*: a retain touches only the root object, a release
 //! recurses into children only at zero and through a dispatching traverser, and `is_unique` reads
 //! only the root.
 //! So `DeepLocal ⊑ RootLocal ⊑ MayExt`: the root fact is what an annotation needs, and the deep
@@ -472,9 +474,10 @@ impl CloneKey for Vec<LocalityKey> {
 
 /// One forward walk of a body under the transfer rules, threading an environment that maps each
 /// local binding to the symbolic locality of its value. A binding's value is decided where it is
-/// bound and never changes afterwards (nothing moves a live object out of the local state in a
-/// non-threaded build), so the environment only grows and a branch needs no join of exit
-/// environments.
+/// bound and never changes afterwards, so the environment only grows and a branch needs no join of
+/// exit environments. What would change it is an operation moving a live object out of the local
+/// state while the binding still reaches it, which only a threaded build has; there the published
+/// leaves are bound with nothing proved of them.
 struct Walk<'a> {
     /// The program as it stands before this pass: where a direct call's callee is looked up, and
     /// where each clone's body is read from.

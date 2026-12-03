@@ -3,9 +3,8 @@ module Main;
 // Each part of `main` puts objects into the threaded state, with `pack_for_thread` or
 // `mark_threaded`, while another binding still reaches them, and then counts references through that
 // binding. Each part reaches those objects along a different path back from the value put into the
-// threaded state. In development
-// mode, an operation annotated local checks that its object is local, so an object the analysis
-// missed stops the program there.
+// threaded state. In development mode, an operation annotated local checks that its object is local,
+// so an object the analysis missed stops the program there.
 
 type Holder = box struct { arr : Array I64 };
 
