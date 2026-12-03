@@ -113,7 +113,10 @@ develop mode では `build_assert_refcnt_state_local` が、注釈したすべ�
 - (e) グローバル値のオブジェクトは印を付け直されない。`mark_threaded_one` は `GLOBAL` の
   オブジェクトの状態を保つ。
 - (f) 別のスレッドが local のオブジェクトに届く道は、`THREADED` にする 2 つの操作と、外部へ渡して
-  作り直す 1 組だけである。
+  作り直す 1 組だけである。これは `Std::FFI` の文書の約束に頼る。`boxed_from_retained_ptr` に
+  渡してよいのは `boxed_to_retained_ptr` で得たポインタだけで、`borrow_boxed` や
+  `borrow_elements` で外部のコードに見せた値の中のポインタを読み出して作り直すことは、約束の
+  外である。この約束の外のプログラムは、この解析をすり抜けうる。
 
 ### 手順
 
@@ -154,6 +157,11 @@ walk が呼び出される関数の本体に結果から入るようにして直
 `mutate_boxed` の中でポインタを通して容器へ書き込んだ値は、それに当たらない。外部へ渡した値を
 すべてたどり始めの点にして直した。`src/tests/test_locality/cases/published_foreign/main.fix` が
 この 2 つの形を固定している。
+
+3 回目の探索では、約束の外のプログラムで 2 つの反例が出た。`borrow_boxed` と `borrow_elements` で
+外部のコードに見せた容器の中から、boxed なフィールドや要素のポインタを読み出し、
+`boxed_from_retained_ptr` で作り直して公開する形である。前提 (f) が除いている形なので、直して
+いない。
 
 ## 粗く扱っているもの
 
