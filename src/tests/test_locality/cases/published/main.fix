@@ -1,8 +1,9 @@
 module Main;
 
-// Each part of `main` hands a value to `pack_for_thread` while another binding still reaches the
-// objects the pack puts into the threaded state, and then counts references through that binding.
-// Each part reaches those objects along a different path back from the packed value. In development
+// Each part of `main` puts objects into the threaded state, with `pack_for_thread` or
+// `mark_threaded`, while another binding still reaches them, and then counts references through that
+// binding. Each part reaches those objects along a different path back from the value put into the
+// threaded state. In development
 // mode, an operation annotated local checks that its object is local, so an object the analysis
 // missed stops the program there.
 
@@ -93,6 +94,12 @@ main = (
     assert_eq(|_|"a value handed over", handed.@value.@(0) + handed.@value.@(1), 2 * n + 6);;
     let back : Box (Array I64) = *FFI::unpack_from_thread(ptr);
     assert_eq(|_|"a value handed over taken back", back.@value.@(1), n + 6);;
+
+    // A value marked threaded in place, read through the binding it had before.
+    let marked = [n, n + 8];
+    let threaded = marked.mark_threaded;
+    assert_eq(|_|"a value marked", marked.@(0) + marked.@(1), 2 * n + 8);;
+    assert_eq(|_|"a value marked read back", threaded.@(1), n + 8);;
 
     pure()
 );

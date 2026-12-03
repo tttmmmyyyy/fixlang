@@ -551,10 +551,11 @@ mod runtime_tests {
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where `pack_for_thread`
-    /// puts objects into the threaded state that other bindings still reach: the packed value
-    /// itself, a value it holds, a parameter of a function that packs it, a value a function's result
-    /// holds, a payload taken out by a `match`, a captured value, a value a closure captures and
-    /// packs, and a value handed to foreign code and rebuilt.
+    /// or `mark_threaded` puts objects into the threaded state that other bindings still reach: the
+    /// packed value itself, a value it holds, a parameter of a function that packs it, a value a
+    /// function's result holds, a payload taken out by a `match`, a captured value, a value a
+    /// closure captures and packs, a value handed to foreign code and rebuilt, and a value marked
+    /// threaded in place.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
         let source = include_str!("test_locality/cases/published/main.fix");
