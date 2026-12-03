@@ -179,7 +179,7 @@ impl<'a> GraphBuilder<'a> {
     }
 
     /// Record that every leaf of `x` may take objects from `source` given the leaf's path.
-    fn from_source(&mut self, x: &RcVar, source: impl Fn(&FieldPath) -> Source) {
+    fn add_source(&mut self, x: &RcVar, source: impl Fn(&FieldPath) -> Source) {
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
             let pred = Pred::Source(source(&path));
             self.graph.add(&x.name, &path, pred);
@@ -187,14 +187,14 @@ impl<'a> GraphBuilder<'a> {
     }
 
     /// Record that every leaf of `x` may take objects from every leaf of each of `sources`.
-    fn from_all(&mut self, x: &RcVar, sources: &[&RcVar]) {
+    fn add_all(&mut self, x: &RcVar, sources: &[&RcVar]) {
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
-            self.from_all_at(x, &path, sources);
+            self.add_all_at(x, &path, sources);
         }
     }
 
     /// Record that the leaf `path` of `x` may take objects from every leaf of each of `sources`.
-    fn from_all_at(&mut self, x: &RcVar, path: &FieldPath, sources: &[&RcVar]) {
+    fn add_all_at(&mut self, x: &RcVar, path: &FieldPath, sources: &[&RcVar]) {
         for s in sources {
             for p in local_leaf_paths(s, self.type_env) {
                 self.add_leaf(&x.name, path, s, p);
@@ -204,7 +204,7 @@ impl<'a> GraphBuilder<'a> {
 
     /// Record that the leaf `path` of `x` may take objects from the leaf `prefix ++ path` of `source`,
     /// for every leaf of `x`: `x` is a part of `source`.
-    fn part_of(&mut self, x: &RcVar, source: &RcVar, prefix: &[usize]) {
+    fn add_part_of(&mut self, x: &RcVar, source: &RcVar, prefix: &[usize]) {
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
             let mut source_path = prefix.to_vec();
             source_path.extend(path.iter().copied());
@@ -231,7 +231,7 @@ impl<'a> GraphBuilder<'a> {
             }
             RcExpr::DestructureUnboxed(container, fields, k) => {
                 for (i, field) in fields {
-                    self.part_of(field, container, &[*i]);
+                    self.add_part_of(field, container, &[*i]);
                 }
                 self.walk(k)
             }
@@ -241,7 +241,7 @@ impl<'a> GraphBuilder<'a> {
     /// Add the edges of `let x = rhs`.
     fn bind(&mut self, x: &RcVar, rhs: &RcRhs) {
         match rhs {
-            RcRhs::Var(y) => self.part_of(x, y, &[]),
+            RcRhs::Var(y) => self.add_part_of(x, y, &[]),
             RcRhs::Builtin(op, args) => {
                 let arg_tys: Vec<_> = args.iter().map(|a| a.ty.clone()).collect();
                 let declared = op.result_locality(&x.ty, &arg_tys, self.type_env);
@@ -251,7 +251,7 @@ impl<'a> GraphBuilder<'a> {
                     match &declared.leaf_at(&path).deep {
                         ExtCond::Always => {
                             let all: Vec<&RcVar> = args.iter().collect();
-                            self.from_all_at(x, &path, &all);
+                            self.add_all_at(x, &path, &all);
                         }
                         ExtCond::IfAny(atoms) => {
                             for atom in atoms {
@@ -264,13 +264,13 @@ impl<'a> GraphBuilder<'a> {
                     Crossing::None => {}
                     Crossing::MarksThreaded(i) => self.graph.marked.push(args[i].clone()),
                     Crossing::HandsToForeign(i) => self.graph.handed.push(args[i].clone()),
-                    Crossing::RebuildsFromForeign => self.from_source(x, |_| Source::Foreign),
+                    Crossing::RebuildsFromForeign => self.add_source(x, |_| Source::Foreign),
                 }
             }
             RcRhs::Closure(f, caps) => {
                 self.graph.closures.push((f.clone(), caps.clone()));
                 let caps: Vec<&RcVar> = caps.iter().collect();
-                self.from_all(x, &caps);
+                self.add_all(x, &caps);
             }
             RcRhs::App(callee, args) => {
                 let cref = FuncRef {
@@ -288,16 +288,16 @@ impl<'a> GraphBuilder<'a> {
                     // of what it captured.
                     let mut sources: Vec<&RcVar> = args.iter().collect();
                     sources.push(callee);
-                    self.from_all(x, &sources);
+                    self.add_all(x, &sources);
                 }
             }
             RcRhs::Match(scrut, arms) => {
                 for arm in arms {
                     if let Some(binder) = &arm.binder {
-                        self.part_of(binder, scrut, arm.tag.as_slice());
+                        self.add_part_of(binder, scrut, arm.tag.as_slice());
                     }
                     let arm_value = self.walk(&arm.body);
-                    self.part_of(x, &arm_value, &[]);
+                    self.add_part_of(x, &arm_value, &[]);
                 }
             }
         }
@@ -317,12 +317,12 @@ fn local_leaf_paths(v: &RcVar, type_env: &TypeEnv) -> Vec<FieldPath> {
 fn func_graph(prog: &RcProgram, type_env: &TypeEnv, func: &RcFunc) -> BodyGraph {
     let mut builder = GraphBuilder::new(prog, type_env);
     for (i, param) in func.params.iter().enumerate() {
-        builder.from_source(param, |path| {
+        builder.add_source(param, |path| {
             Source::Param(func.name.clone(), i, path.clone())
         });
     }
     if let Some(cap) = &func.capture {
-        builder.from_source(cap, |_| Source::Capture(func.name.clone()));
+        builder.add_source(cap, |_| Source::Capture(func.name.clone()));
     }
     let ret = builder.walk(&func.body);
     builder.graph.ret = Some(ret);
@@ -365,7 +365,7 @@ fn steps_back(
             Pred::Call(index, q) => {
                 let (callee, args) = &graph.calls[*index];
                 for s in summaries[callee].get(q).into_iter().flatten() {
-                    out.extend(at_call(callee, args, s));
+                    out.extend(step_at_call(callee, args, s));
                 }
                 out.push(Step::Callee(callee.clone(), q.clone()));
             }
@@ -406,7 +406,7 @@ fn sources_of(
 /// call of `callee` with `args`. A parameter of the callee stands for the leaf of the argument
 /// passed. Every other source stands for itself, since a direct call passes no capture. `None` when
 /// the argument is a global, whose objects belong to no binding.
-fn at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
+fn step_at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
     match source {
         Source::Param(f, i, path) if f == callee => {
             let arg = &args[*i];
