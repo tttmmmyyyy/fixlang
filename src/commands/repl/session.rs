@@ -444,11 +444,22 @@ impl Session {
         )
     }
 
-    /// The name of the module of a new input, one no module of the session has.
+    /// The name of the module of a new input, one no module of the session and no module of the
+    /// sources it loads has.
     fn new_module_name(&mut self) -> Name {
-        let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input_number);
-        self.next_input_number += 1;
-        module
+        loop {
+            let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input_number);
+            self.next_input_number += 1;
+            let loaded = self
+                .base_config
+                .parsed_source_files
+                .values()
+                .flat_map(|program| &program.modules)
+                .any(|info| info.name == module);
+            if !loaded {
+                return module;
+            }
+        }
     }
 
     /// The configuration of a build of the subcommand `subcommand` that compiles `assembled`

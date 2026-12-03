@@ -437,6 +437,38 @@ mod integration_tests {
         assert!(!stderr.contains("is deprecated"), "{}", stderr);
     }
 
+    /// Verifies that a project with modules named as the REPL names the modules of the inputs is
+    /// loaded, and that its modules and the inputs are both used.
+    #[test]
+    fn test_repl_loads_a_project_with_modules_named_as_the_inputs() {
+        let env = setup_test_env();
+        let project = env.path().join("named");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("fixproj.toml"),
+            "[general]\nname = \"named\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"one.fix\", \"two.fix\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("one.fix"),
+            "module Repl.Input1;\nfirst : I64 = 1;\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("two.fix"),
+            "module Repl.Input2;\nsecond : I64 = 2;\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &project,
+            env.path(),
+            &[],
+            "import Repl.Input1;\nimport Repl.Input2;\nthree : I64 = first + second;\nthree\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+    }
+
     /// Verifies that an import statement ending in a line comment holds for later inputs, and that
     /// `:show` writes it as typed.
     #[test]
