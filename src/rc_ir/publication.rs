@@ -317,7 +317,9 @@ fn local_leaf_paths(v: &RcVar, type_env: &TypeEnv) -> Vec<FieldPath> {
 fn func_graph(prog: &RcProgram, type_env: &TypeEnv, func: &RcFunc) -> BodyGraph {
     let mut builder = GraphBuilder::new(prog, type_env);
     for (i, param) in func.params.iter().enumerate() {
-        builder.from_source(param, |path| Source::Param(func.name.clone(), i, path.clone()));
+        builder.from_source(param, |path| {
+            Source::Param(func.name.clone(), i, path.clone())
+        });
     }
     if let Some(cap) = &func.capture {
         builder.from_source(cap, |_| Source::Capture(func.name.clone()));
