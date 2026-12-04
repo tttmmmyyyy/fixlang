@@ -1,5 +1,6 @@
 //! Publication analysis on the RC IR: which bindings of a threaded build may hold an object that an
-//! operation puts into the threaded state while the binding still reaches it.
+//! operation puts into the threaded state, or hands to foreign code, while the binding still reaches
+//! it.
 //!
 //! `Std::FFI::pack_for_thread` and `Std::mark_threaded` put every object their operand reaches into
 //! `RefcntState::THREADED`. Any other binding reaching one of those objects then holds a threaded
@@ -30,8 +31,9 @@
 //! Foreign code is the remaining way an object travels. `Std::FFI::boxed_to_retained_ptr` hands it
 //! over, and it may come back anywhere foreign code reaches: rebuilt by
 //! `Std::FFI::boxed_from_retained_ptr` in any body, the result of a closure value that rebuilds it,
-//! or written through a pointer into a container. So when anything is marked threaded, every value
-//! handed over is reported, with whatever its objects came from.
+//! or written through a pointer into a container, and foreign code may pass it on to another Fix
+//! image that marks it threaded. So every value handed over is reported, with whatever its objects
+//! came from.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -70,7 +72,8 @@ pub enum Body {
 pub struct PublishedLeaves(Map<Body, Map<FullName, Set<FieldPath>>>);
 
 impl PublishedLeaves {
-    /// No leaf is published: the answer for a program in which nothing is marked threaded.
+    /// No leaf is published: the answer for a program that marks nothing threaded and hands nothing
+    /// to foreign code.
     pub fn none() -> PublishedLeaves {
         PublishedLeaves::default()
     }
@@ -508,8 +511,8 @@ enum Reach {
     Within,
 }
 
-/// The leaves of every binding that may hold an object some operation marks threaded while the
-/// binding still reaches it. `None` where such an object may have come from a caller the analysis
+/// The leaves of every binding that may hold an object some operation marks threaded, or hands to
+/// foreign code, while the binding still reaches it. `None` where such an object may have come from a caller the analysis
 /// does not see, which leaves every binding unbounded.
 pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<PublishedLeaves> {
     let mut graphs: Map<Body, BodyGraph> = Map::default();
@@ -531,17 +534,12 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     };
     let mut stack: Vec<Visit> = vec![];
     for (body, graph) in &graphs {
-        for v in &graph.marked {
+        for v in graph.marked.iter().chain(&graph.handed) {
             stack.extend(leaves_of(body, v));
         }
     }
     if stack.is_empty() {
         return Some(PublishedLeaves::none());
-    }
-    for (body, graph) in &graphs {
-        for v in &graph.handed {
-            stack.extend(leaves_of(body, v));
-        }
     }
 
     let summaries = summarize(prog, type_env, &graphs);

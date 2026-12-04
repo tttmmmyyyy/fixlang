@@ -8,7 +8,8 @@
 //! `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr` and
 //! `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a shared
 //! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
-//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach;
+//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach, and
+//! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
 //! `publication::published_leaves` finds those bindings, and the walk proves nothing of them from
 //! where they are bound. A forward may-analysis over the value flow therefore decides the question,
 //! provided it distinguishes two facts about a value, because reference counting is *shallow*: a retain touches only the root object, a release

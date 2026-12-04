@@ -438,6 +438,17 @@ mod integration_tests {
         assert_rc_state(&dump, "packed", "");
     }
 
+    /// Verifies that a threaded build proves nothing of a value handed to foreign code, even where
+    /// the program itself puts nothing into the threaded state.
+    #[test]
+    fn test_locality_of_a_value_handed_to_foreign_code_in_a_threaded_build() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "published_handed_dump");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        assert_rc_state(&dump, "fresh", "deeplocal");
+        assert_rc_state(&dump, "handed", "");
+    }
+
     /// Verifies that the release borrow-ification leaves on a global is dropped as global. Reference
     /// counting is inserted for locals, but the borrow rewrite adds a release naming whatever was
     /// passed at a borrowed position — a global included — so resolving an operand by whether it is
