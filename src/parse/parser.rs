@@ -277,8 +277,7 @@ impl DoContext {
                 result_var: var,
             } = self.monads.pop().unwrap();
             expr = expr_abs(vec![var], expr, src.clone());
-            let mut bind_function = FullName::from_strs(&[STD_NAME, MONAD_NAME], MONAD_BIND_NAME);
-            bind_function.global_to_absolute();
+            let bind_function = FullName::absolute_std(MONAD_NAME, MONAD_BIND_NAME);
             let bind_function = expr_var(bind_function, Some(operator_src));
             expr = expr_app(bind_function, vec![expr], src.clone());
             expr = expr_app(expr, vec![monad], src.clone())
@@ -2137,8 +2136,7 @@ fn parse_expr_and_then_sequence(
     while exprs.len() > 0 {
         let (next_expr, next_expr_span) = exprs.pop().unwrap();
         let op_span = op_spans.pop().unwrap();
-        let mut bind_function = FullName::from_strs(&[STD_NAME, MONAD_NAME], MONAD_BIND_NAME);
-        bind_function.global_to_absolute();
+        let bind_function = FullName::absolute_std(MONAD_NAME, MONAD_BIND_NAME);
         let bind_function = expr_var(bind_function, Some(op_span.clone()));
         let bind_next_expr_span = op_span.unite(&next_expr_span);
         let lazy_next_expr = expr_abs(vec![var_local(PARAM_NAME)], next_expr, Some(next_expr_span));
@@ -2164,14 +2162,6 @@ fn parse_combinator_sequence(
     pair.into_inner()
         .map(|pair| parse_with_src(pair, ctx, inner_parser))
         .collect()
-}
-
-/// The absolute name of the method `method_name` of the trait `trait_name` of `Std`, such as
-/// `::Std::Add::add`.
-fn std_trait_method_fullname(trait_name: &str, method_name: &str) -> FullName {
-    let mut fullname = FullName::from_strs(&[STD_NAME, trait_name], method_name);
-    fullname.global_to_absolute();
-    fullname
 }
 
 /// What a binary operator compiles to: the method of a `Std` trait, and the shape of the
@@ -2203,7 +2193,7 @@ impl BinaryOpInfo {
 
     /// The absolute name of the trait method the operator applies, such as `::Std::Add::add`.
     fn method_fullname(&self) -> FullName {
-        std_trait_method_fullname(&self.trait_name, &self.method_name)
+        FullName::absolute_std(&self.trait_name, &self.method_name)
     }
 
     /// The same operator, with `unary_op` applied to the result of the method.
@@ -2427,7 +2417,7 @@ impl UnaryOpInfo {
 
     /// The absolute name of the trait method the operator applies, such as `::Std::Neg::neg`.
     fn method_fullname(&self) -> FullName {
-        std_trait_method_fullname(&self.trait_name, &self.method_name)
+        FullName::absolute_std(&self.trait_name, &self.method_name)
     }
 }
 
