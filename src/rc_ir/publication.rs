@@ -386,11 +386,19 @@ fn sources_of(
 
 /// The step that `source`, a place the callee's result may take objects from, stands for at a direct
 /// call of `callee` with `args`. A parameter of the callee stands for the leaf of the argument
-/// passed. Every other source stands for itself, since a direct call passes no capture. `None` when
-/// the argument is a global, whose objects belong to no binding.
+/// passed. A capture stands for itself, since a direct call passes no capture. `None` when the
+/// argument is a global, whose objects belong to no binding.
 fn step_at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Step> {
     match source {
-        Source::Param(f, i, path) if f == callee => {
+        Source::Param(f, i, path) => {
+            // A summary names the parameters of its own function alone: each call inside the
+            // function stands its callee's parameters for the arguments passed.
+            assert!(
+                f == callee,
+                "the summary of {} names a parameter of {}",
+                callee.name.to_string(),
+                f.name.to_string()
+            );
             let arg = &args[*i];
             if arg.name.is_global() {
                 None
@@ -398,7 +406,7 @@ fn step_at_call(callee: &FuncRef, args: &[RcVar], source: &Source) -> Option<Ste
                 Some(Step::Leaf(arg.name.clone(), path.clone()))
             }
         }
-        _ => Some(Step::Source(source.clone())),
+        Source::Capture(_) => Some(Step::Source(source.clone())),
     }
 }
 
