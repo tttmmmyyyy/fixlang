@@ -89,10 +89,9 @@ pub struct Symbol {
 }
 
 /// A global value required at a type, whose symbol `instantiate_symbol` has yet to build.
-#[derive(Clone)]
-pub struct InstantiationRequest {
+struct InstantiationRequest {
     /// The symbol to build, with no expression yet.
-    pub symbol: Symbol,
+    symbol: Symbol,
     /// The type of the reference that required the value, before its opaque types are resolved:
     /// the value's declared type with each of its type variables given the type the referring
     /// code decided. `symbol.ty` is this type with its opaque types resolved.
@@ -102,7 +101,7 @@ pub struct InstantiationRequest {
     /// member's opaque type at `a`, a reference has the type `I64 -> Main::h::?x Leaf`, which
     /// gives `a` the type `Leaf`. In `symbol.ty`, the iterator type that `Inner`'s implementation
     /// for `Leaf` returns stands in place of `Main::h::?x Leaf`, and `a` is given no type there.
-    pub ty_before_resolution: Arc<TypeNode>,
+    ty_before_resolution: Arc<TypeNode>,
 }
 
 /// Declaration (name and its type) of global value.
@@ -597,7 +596,7 @@ pub struct Program {
     pub symbols: Map<FullName, Symbol>,
     /// The instantiations required so far whose expression is yet to be built, which is where
     /// instantiation keeps the work it has left.
-    pub deferred_instantiation: Vec<InstantiationRequest>,
+    deferred_instantiation: Vec<InstantiationRequest>,
 
     /* Dependency information */
     /// Every module linked into the program, each with the sources it is made of.
@@ -1657,13 +1656,23 @@ impl Program {
         let mut args = Substitution::default();
         for tv in scm.ty.free_vars_vec() {
             let arg = tc.substitute_type(&type_from_tyvar(tv.clone()));
-            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types);
-            let arg = tc
-                .substitute_and_reduce_type(&arg)
+            let arg = self
+                .resolve_opaque_types_and_reduce(&arg, &mut tc)
                 .expect("an associated type of a type-checked program reduces");
             assert!(args.merge(&Substitution::single(&tv.name, arg)));
         }
         args.substitute_type(&scm.ty)
+    }
+
+    /// `ty` with its opaque types resolved, and the associated types that the resolution exposes
+    /// reduced by `tc`.
+    fn resolve_opaque_types_and_reduce(
+        &self,
+        ty: &Arc<TypeNode>,
+        tc: &mut TypeCheckContext,
+    ) -> Result<Arc<TypeNode>, Errors> {
+        let ty = resolve_opaque_type_in_type(ty, &self.opaque_types);
+        tc.substitute_and_reduce_type(&ty)
     }
 
     /// Instantiates every symbol queued in `deferred_instantiation`, moving each
@@ -1927,8 +1936,7 @@ impl Program {
         ty_before_resolution: &Arc<TypeNode>,
         tc: &mut TypeCheckContext,
     ) -> Result<FullName, Errors> {
-        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types);
-        let ty = tc.substitute_and_reduce_type(&ty)?;
+        let ty = self.resolve_opaque_types_and_reduce(ty_before_resolution, tc)?;
         let inst_name = self.determine_symbol_name(name, &ty)?;
         if !self.symbols.contains_key(&inst_name)
             && self
