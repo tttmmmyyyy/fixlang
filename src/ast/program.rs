@@ -13,7 +13,7 @@ use crate::ast::traits::{TraitAlias, TraitDefn, TraitEnv, TraitId, TraitImpl};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::{describe_field_names, Field, TypeDeclValue, TypeDefn};
 use crate::ast::types::{
-    is_opaque_tyvar, AssocType, OpaqueTyConResolution, Scheme, TyAliasInfo, TyCon, TyConVariant,
+    is_opaque_tyvar, type_from_tyvar, AssocType, OpaqueTyConResolution, Scheme, TyAliasInfo, TyCon, TyConVariant,
     TypeNode,
 };
 use crate::configuration::{
@@ -32,7 +32,7 @@ use crate::elaboration::desugar_opaque::{
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
 use crate::elaboration::report_tyvar_names::ReportTyVarNames;
-use crate::elaboration::typecheck::{TypeCheckContext, UnifOrOtherErr};
+use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
 use crate::elaboration::typecheckcache::{entity_identity, EntityIdentity, SharedTypeCheckCache};
 use crate::elaboration::typed_modules::{warning_facts, TypedModules, WarningFact};
 use crate::error::{
@@ -86,6 +86,22 @@ pub struct Symbol {
     /// symbol leaves it `false`, so no request reaches the back end; the field and the path that
     /// carries it to code generation are here for a pass that decides to make one.
     pub inline_into_callers: bool,
+}
+
+/// A global value required at a type, whose symbol `instantiate_symbol` has yet to build.
+#[derive(Clone)]
+pub struct InstantiationRequest {
+    /// The symbol to build, with no expression yet.
+    pub symbol: Symbol,
+    /// The type of the reference that required the value, before its opaque types are resolved:
+    /// the value's declared type with each of its type variables given the type the referring
+    /// code decided. `symbol.ty` is this type with its opaque types resolved.
+    ///
+    /// It keeps the types the declared type variables are given, which the resolution can lose.
+    /// For `h : [a : Inner, ?x : Iterator, Item ?x = a] I64 -> ?x` whose body returns a trait
+    /// member's opaque type at `a`, the reference has the type `I64 -> Main::h::?x Leaf`, while
+    /// `symbol.ty` is `I64 -> ` the concrete iterator, which `a` stands nowhere in.
+    pub ty_before_resolution: Arc<TypeNode>,
 }
 
 /// Declaration (name and its type) of global value.
@@ -580,7 +596,7 @@ pub struct Program {
     pub symbols: Map<FullName, Symbol>,
     /// The instantiations required so far whose expression is yet to be built, which is where
     /// instantiation keeps the work it has left.
-    pub deferred_instantiation: Vec<Symbol>,
+    pub deferred_instantiation: Vec<InstantiationRequest>,
 
     /* Dependency information */
     /// Every module linked into the program, each with the sources it is made of.
@@ -1533,37 +1549,33 @@ impl Program {
         errors.to_result()
     }
 
-    /// Fills `sym.expr` with the typed expression of `sym.generic_name`
-    /// specialized to `sym.ty`, picking the matching implementation when the
-    /// symbol is a trait method.
+    /// Builds the symbol `request` asks for: the typed expression of its generic value specialized
+    /// to the types the request gives the value's type variables, picking the matching
+    /// implementation when the value is a trait member.
     ///
     /// Assumes that the bodies of all global values have been checked, by
     /// `check_bodies_through_typed_modules` or `check_bodies_through_memory_cache`.
     fn instantiate_symbol(
         &mut self,
-        sym: &mut Symbol,
+        request: InstantiationRequest,
         tc: &TypeCheckContext,
-    ) -> Result<(), Errors> {
+    ) -> Result<Symbol, Errors> {
+        let mut sym = request.symbol;
         assert!(sym.expr.is_none());
-        // Resolve opaque types in sym.ty before method selection,
-        // so that trait method implementations can be matched against concrete types.
-        sym.ty = resolve_opaque_type_in_type(&sym.ty, &self.opaque_types);
-        // Select method implementation whose type unifies with the required type `sym.ty`.
-        // Also resolve opaque types in method_ty so both sides use concrete types.
-        let opaque_types = &self.opaque_types;
-        let method_type_matches = |method: &TraitMemberImpl| -> Result<bool, Errors> {
-            let method_ty = resolve_opaque_type_in_type(&method.scm_via_defn.ty, opaque_types);
-            tc.are_unifiable(&method_ty, &sym.ty)
-        };
+        let gv = self.global_values.get(&sym.generic_name).unwrap();
+        let instance_ty = self.instance_type_with_resolved_args(
+            gv.scm(),
+            &request.ty_before_resolution,
+            tc,
+        );
 
         // Select the body to specialize.
-        let gv = self.global_values.get(&sym.generic_name).unwrap();
         let impl_idx = match &gv.expr {
             SymbolExpr::Simple(_) => None,
             SymbolExpr::Method(impls) => {
                 let mut matching = None;
                 for (i, method) in impls.iter().enumerate() {
-                    if method_type_matches(method)? {
+                    if tc.are_unifiable(&method.scm_via_defn.ty, &instance_ty)? {
                         matching = Some(i);
                         break;
                     }
@@ -1572,7 +1584,7 @@ impl Program {
                     panic!(
                         "no implementation of `{}` has the type `{}`",
                         sym.generic_name.to_string(),
-                        sym.ty.to_string()
+                        instance_ty.to_string()
                     )
                 }))
             }
@@ -1585,12 +1597,12 @@ impl Program {
             tc,
         )?;
 
-        // Specialize the typed expression to `sym.ty` and resolve opaque types.
+        // Specialize the typed expression, and then resolve its opaque types.
         let mut tc = tc.clone();
         tc.assert_freshness();
-        let expr_ty =
-            resolve_opaque_type_in_type(te.expr.type_.as_ref().unwrap(), &self.opaque_types);
-        tc.unify(&expr_ty, &sym.ty).ok().unwrap();
+        tc.unify(te.expr.type_.as_ref().unwrap(), &instance_ty)
+            .ok()
+            .unwrap();
         for eq in &te.equalities {
             tc.unify(&eq.lhs(), &eq.value).ok().unwrap();
         }
@@ -1600,14 +1612,57 @@ impl Program {
         // verify that every type variable was solved).
         tc.check_types_are_fixed(&expr)?;
         let expr = remove_opaque_wrapper_func(expr);
+        // The references in the body are instantiated before the resolution, which loses the
+        // types the referenced values' type variables are given (`InstantiationRequest`).
+        let expr = self.instantiate_expr(&expr, &mut tc)?;
         let expr = resolve_opaque_tycon_in_expr(&expr, &self.opaque_types);
         // Reduce associated types newly exposed by opaque-tycon resolution:
         // an opaque rhs may carry an `AssocTy` whose arguments only become
         // concrete here (e.g. `Item it` with `it := RangeIterator` becomes
         // `Item RangeIterator`, reducible to `I64` via the trait instance).
         let expr = tc.fix_types(expr)?;
-        sym.expr = Some(self.instantiate_expr(&expr)?);
-        Ok(())
+        assert!(
+            expr.type_.as_ref().unwrap() == &sym.ty,
+            "the body of `{}` has the type `{}`, where its reference has `{}`",
+            sym.generic_name.to_string(),
+            expr.type_.as_ref().unwrap().to_string(),
+            sym.ty.to_string()
+        );
+        sym.expr = Some(expr);
+        Ok(sym)
+    }
+
+    /// The type of `scm` with each of its type variables given the type `instance` gives it, that
+    /// type's opaque types resolved.
+    ///
+    /// The type variables of `scm` are what decide which body an instance of it runs, so each is
+    /// given a type whose opaque types are resolved, as the implementation a trait member's
+    /// instance runs is selected by: in `?r Leaf -> Outer::outer_iter::?z (?r Leaf)`, where `?r Leaf`
+    /// resolves to `Wrap Leaf`, the trait's type variable is given `Wrap Leaf`, which the
+    /// implementation for `Wrap a` matches. The opaque types `scm` itself writes stay, applied to
+    /// these types, since the body's type writes the same ones.
+    ///
+    /// # Arguments
+    /// * `instance` — an instance of the type of `scm` that holds no type variable.
+    fn instance_type_with_resolved_args(
+        &self,
+        scm: &Arc<Scheme>,
+        instance: &Arc<TypeNode>,
+        tc: &TypeCheckContext,
+    ) -> Arc<TypeNode> {
+        let mut tc = tc.clone();
+        tc.assert_freshness();
+        tc.unify(&scm.ty, instance).ok().unwrap();
+        let mut args = Substitution::default();
+        for tv in scm.ty.free_vars_vec() {
+            let arg = tc.substitute_type(&type_from_tyvar(tv.clone()));
+            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types);
+            let arg = tc
+                .substitute_and_reduce_type(&arg)
+                .expect("an associated type of a type-checked program reduces");
+            assert!(args.merge(&Substitution::single(&tv.name, arg)));
+        }
+        args.substitute_type(&scm.ty)
     }
 
     /// Instantiates every symbol queued in `deferred_instantiation`, moving each
@@ -1615,12 +1670,10 @@ impl Program {
     /// the queue drains.
     pub fn instantiate_symbols(&mut self, tc: &TypeCheckContext) -> Result<(), Errors> {
         let mut errors = Errors::empty();
-        while !self.deferred_instantiation.is_empty() {
-            let sym = self.deferred_instantiation.pop().unwrap();
-            let name = sym.name.clone();
-            let mut sym = sym.clone();
-            errors.eat_err(self.instantiate_symbol(&mut sym, tc));
-            self.symbols.insert(name, sym);
+        while let Some(request) = self.deferred_instantiation.pop() {
+            let mut sym = request.symbol.clone();
+            errors.eat_err_or(self.instantiate_symbol(request, tc), |built| sym = built);
+            self.symbols.insert(sym.name.clone(), sym);
         }
         errors.to_result()
     }
@@ -1697,7 +1750,7 @@ impl Program {
             )?;
             (gv.scm().ty.clone(), exported_ty)
         };
-        let symbol_name = self.require_instantiation(&value_name, &required_ty)?;
+        let symbol_name = self.require_instantiation(&value_name, &required_ty, &mut tc.clone())?;
         self.instantiate_symbols(tc)?;
         let expr = expr_var_typed(symbol_name, required_ty);
         Ok((expr, exported_ty))
@@ -1756,49 +1809,57 @@ impl Program {
     /// value is instantiated at for the type the reference has, queueing each such instantiation.
     /// An expression whose type still holds a type variable is reported as one whose type cannot be
     /// inferred.
-    fn instantiate_expr(&mut self, expr: &Arc<ExprNode>) -> Result<Arc<ExprNode>, Errors> {
+    ///
+    /// # Arguments
+    /// * `expr` — an expression whose opaque types are not resolved yet.
+    /// * `tc` — the context `expr` was specialized in, which resolves the type of a reference.
+    fn instantiate_expr(
+        &mut self,
+        expr: &Arc<ExprNode>,
+        tc: &mut TypeCheckContext,
+    ) -> Result<Arc<ExprNode>, Errors> {
         let ret = match &*expr.expr {
             Expr::Var(v) => {
                 if v.name.is_local() {
                     expr.clone()
                 } else {
                     let instance =
-                        self.require_instantiation(&v.name, &expr.type_.as_ref().unwrap())?;
+                        self.require_instantiation(&v.name, expr.type_.as_ref().unwrap(), tc)?;
                     let v = v.set_name(instance);
                     expr.set_var_var(v)
                 }
             }
             Expr::Builtin(_) => expr.clone(),
             Expr::App(fun, args) => {
-                let fun = self.instantiate_expr(fun)?;
-                let args = collect_results(args.iter().map(|arg| self.instantiate_expr(arg)))?;
+                let fun = self.instantiate_expr(fun, tc)?;
+                let args = collect_results(args.iter().map(|arg| self.instantiate_expr(arg, tc)))?;
                 expr.set_app_func(fun).set_app_args(args)
             }
-            Expr::Lam(_, body) => expr.set_lam_body(self.instantiate_expr(body)?),
+            Expr::Lam(_, body) => expr.set_lam_body(self.instantiate_expr(body, tc)?),
             Expr::Let(_, bound, val) => {
-                let bound = self.instantiate_expr(bound)?;
-                let val = self.instantiate_expr(val)?;
+                let bound = self.instantiate_expr(bound, tc)?;
+                let val = self.instantiate_expr(val, tc)?;
                 expr.set_let_bound(bound).set_let_value(val)
             }
             Expr::If(cond, then_expr, else_expr) => {
-                let cond = self.instantiate_expr(cond)?;
-                let then_expr = self.instantiate_expr(then_expr)?;
-                let else_expr = self.instantiate_expr(else_expr)?;
+                let cond = self.instantiate_expr(cond, tc)?;
+                let then_expr = self.instantiate_expr(then_expr, tc)?;
+                let else_expr = self.instantiate_expr(else_expr, tc)?;
                 expr.set_if_cond(cond)
                     .set_if_then(then_expr)
                     .set_if_else(else_expr)
             }
             Expr::Match(cond, pat_vals) => {
-                let cond = self.instantiate_expr(cond)?;
+                let cond = self.instantiate_expr(cond, tc)?;
                 let mut new_pat_vals = vec![];
                 for (pat, e) in pat_vals {
-                    let e = self.instantiate_expr(e)?;
+                    let e = self.instantiate_expr(e, tc)?;
                     new_pat_vals.push((pat.clone(), e));
                 }
                 expr.set_match_cond(cond).set_match_pat_vals(new_pat_vals)
             }
             Expr::TyAnno(e, _) => {
-                let e = self.instantiate_expr(e)?;
+                let e = self.instantiate_expr(e, tc)?;
                 expr.set_tyanno_expr(e)
             }
             Expr::MakeStruct(_, fields) => expr.set_make_struct_fields(
@@ -1808,7 +1869,7 @@ impl Program {
                         Ok((
                             field_name.clone(),
                             field_src.clone(),
-                            self.instantiate_expr(field_expr)?,
+                            self.instantiate_expr(field_expr, tc)?,
                         ))
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -1816,17 +1877,17 @@ impl Program {
             Expr::ArrayLit(elems) => expr.set_array_lit_elems(
                 elems
                     .iter()
-                    .map(|e| self.instantiate_expr(e))
+                    .map(|e| self.instantiate_expr(e, tc))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             Expr::FFICall(_, _, _, _, args, _) => expr.set_ffi_call_args(
                 args.iter()
-                    .map(|e| self.instantiate_expr(e))
+                    .map(|e| self.instantiate_expr(e, tc))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             Expr::Eval(side, main) => {
-                let side = self.instantiate_expr(side)?;
-                let main = self.instantiate_expr(main)?;
+                let side = self.instantiate_expr(side, tc)?;
+                let main = self.instantiate_expr(main, tc)?;
                 expr.set_eval_side(side).set_eval_main(main)
             }
         };
@@ -1850,27 +1911,39 @@ impl Program {
         Ok(ret)
     }
 
-    /// Ask that the generic value `name` be instantiated at type `ty`, and return the name that
-    /// instantiation is known by. Asking twice for the same name and type yields that one name and
-    /// queues one symbol, whose expression is filled in when the queue is drained.
+    /// Ask that the generic value `name` be instantiated at the type a reference to it has, and
+    /// return the name that instantiation is known by. Asking twice for the same name and type
+    /// yields that one name and queues one symbol, whose expression is filled in when the queue is
+    /// drained.
+    ///
+    /// # Arguments
+    /// * `ty_before_resolution` — the type of the reference before its opaque types are resolved
+    ///   (`InstantiationRequest::ty_before_resolution`).
+    /// * `tc` — a context that reduces the associated types the resolution exposes.
     pub fn require_instantiation(
         &mut self,
         name: &FullName,
-        ty: &Arc<TypeNode>,
+        ty_before_resolution: &Arc<TypeNode>,
+        tc: &mut TypeCheckContext,
     ) -> Result<FullName, Errors> {
-        let inst_name = self.determine_symbol_name(name, ty)?;
+        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types);
+        let ty = tc.substitute_and_reduce_type(&ty)?;
+        let inst_name = self.determine_symbol_name(name, &ty)?;
         if !self.symbols.contains_key(&inst_name)
             && self
                 .deferred_instantiation
                 .iter()
-                .all(|symbol| symbol.name != inst_name)
+                .all(|request| request.symbol.name != inst_name)
         {
-            self.deferred_instantiation.push(Symbol {
-                name: inst_name.clone(),
-                generic_name: name.clone(),
-                ty: ty.clone(),
-                expr: None,
-                inline_into_callers: false,
+            self.deferred_instantiation.push(InstantiationRequest {
+                symbol: Symbol {
+                    name: inst_name.clone(),
+                    generic_name: name.clone(),
+                    ty,
+                    expr: None,
+                    inline_into_callers: false,
+                },
+                ty_before_resolution: ty_before_resolution.clone(),
             });
         }
         Ok(inst_name)
