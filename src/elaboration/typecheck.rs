@@ -2332,24 +2332,29 @@ impl TypeCheckContext {
         for pred in &mut predicates {
             self.substitute_predicate(pred);
         }
-        if let Some(pred) = predicates.iter().find(|pred| {
-            let mut vars = vec![];
-            pred.free_vars_to_vec(&mut vars);
-            !generalizes(&vars)
-        }) {
-            let e = UnificationErr::Unsatisfiable(pred.clone());
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
-        }
         let mut equalities = mem::take(&mut self.equalities);
         for eq in &mut equalities {
             self.substitute_equality(eq);
         }
-        if let Some(eq) = equalities.iter().find(|eq| {
-            let mut vars = vec![];
-            eq.free_vars_to_vec(&mut vars);
-            !generalizes(&vars)
-        }) {
-            let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
+        // A constraint on a variable the scheme does not generalize is one the expression leaves
+        // unsatisfied.
+        let unsatisfied_pred = predicates
+            .iter()
+            .filter(|pred| {
+                let mut vars = vec![];
+                pred.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|pred| UnificationErr::Unsatisfiable(pred.clone()));
+        let unsatisfied_eq = equalities
+            .iter()
+            .filter(|eq| {
+                let mut vars = vec![];
+                eq.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|eq| UnificationErr::Disjoint(eq.lhs(), eq.value.clone()));
+        if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
             return Err(Errors::from_err(self.undeducible_error(e, &src)));
         }
         Ok((
