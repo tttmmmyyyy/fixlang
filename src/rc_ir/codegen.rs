@@ -10,11 +10,11 @@ use crate::ast::name::FullName;
 use crate::ast::types::TypeNode;
 use crate::configuration::Configuration;
 use crate::constants::{
-    pthread_once_init_flag_type, pthread_once_init_flag_value, CLOSURE_CAPTURE_IDX,
-    CLOSURE_FUNPTR_IDX, DYNAMIC_OBJ_CAP_IDX,
+    CLOSURE_CAPTURE_IDX, CLOSURE_FUNPTR_IDX, DYNAMIC_OBJ_CAP_IDX, INIT_FLAG_INITIALIZED,
+    INIT_FLAG_UNINITIALIZED,
 };
 use crate::fixstd::builtin::make_dynamic_object_ty;
-use crate::fixstd::runtime::RUNTIME_PTHREAD_ONCE;
+use crate::fixstd::runtime::{init_flag_type, RUNTIME_RUN_ONCE};
 use crate::generator::{
     enum_attribute_kind_id, global_accessor_name, module_functions, object_file_symbol_name,
     Generator, Object,
@@ -30,7 +30,9 @@ use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::module::{Linkage, Module};
 use inkwell::types::{BasicType, BasicTypeEnum};
-use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
+use inkwell::values::{
+    BasicValue, BasicValueEnum, FunctionValue, GlobalValue, IntValue, PointerValue,
+};
 use inkwell::{AddressSpace, IntPredicate};
 use std::sync::Arc;
 
@@ -80,13 +82,14 @@ impl<'c, 'm> Generator<'c, 'm> {
         }
     }
 
-    /// How many times a global is read for each time it is initialized, as the branch to the
-    /// initialization is weighted.
+    /// How many reads of a global find the flag set for each read that finds it unset. The branch
+    /// to the initialization is weighted by this ratio.
     ///
-    /// A global is initialized once and read as many times as the program reads it, so the true
-    /// ratio is the program's to give. This one is large enough to place the initialization on the
-    /// cold side of every decision that reads the weight.
-    const ACCESSES_PER_INITIALIZATION: u64 = 1 << 20;
+    /// The flag is set on the first read, or on the first read of each thread, and read as many
+    /// times as the program reads the global, so the true ratio is the program's to give. This one
+    /// is large enough to place the initialization on the cold side of every decision that reads
+    /// the weight.
+    const READS_PER_UNSET_FLAG: u64 = 1 << 20;
 
     /// Call `init_value_fn` and store what it returns into `global_var_ptr`.
     fn store_init_value(
@@ -705,7 +708,8 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// A unit generates the initializer where it computes the value, the storage and the flag where
     /// it keeps it, and the accessor where it reads it — which is where it keeps the value, and
     /// where it reads the value another unit keeps and publishes. Whatever it does not generate it
-    /// declares.
+    /// declares. In a `--threaded` build, the unit defines the thread-local flag its accessor tests
+    /// beside that accessor.
     fn implement_rc_global(
         &mut self,
         global_init: &RcGlobalInit,
@@ -798,85 +802,84 @@ impl<'c, 'm> Generator<'c, 'm> {
         });
 
         // The storage for the initialized value, and the call-once flag.
-        let global_var_ptr = self.add_global_variable(
-            &format!("GlobalVar#{}", object_file_symbol_name(&global_init.symbol)),
-            obj_embed_ty,
-            obj_embed_ty.const_zero(),
-            owned_linkage,
-        );
-
-        let (flag_ty, flag_init_val) = if self.config.threaded {
-            (
-                pthread_once_init_flag_type(self.context),
-                pthread_once_init_flag_value(self.context),
+        let global_var_ptr = self
+            .add_global_variable(
+                &format!("GlobalVar#{}", object_file_symbol_name(&global_init.symbol)),
+                obj_embed_ty,
+                obj_embed_ty.const_zero(),
+                owned_linkage,
             )
-        } else {
-            let ty = self.context.i8_type();
-            (ty, ty.const_zero())
-        };
-        let init_flag_ptr = self.add_global_variable(
-            &format!("InitFlag#{}", object_file_symbol_name(&global_init.symbol)),
-            flag_ty.into(),
-            flag_init_val.into(),
-            owned_linkage,
-        );
+            .as_pointer_value();
+
+        let flag_ty = init_flag_type(self.context);
+        let init_flag_ptr = self
+            .add_init_flag("InitFlag", &global_init.symbol, owned_linkage)
+            .as_pointer_value();
 
         let _builder_guard = self.push_builder();
         let entry_bb = self.context.append_basic_block(acc_fn, "entry");
         self.builder().position_at_end(entry_bb);
         let _di_scope_guard = self.push_debug_subprogram(acc_fn, global_init.init.source.clone());
 
-        // Compute and store the value on the first access alone.
-        let end_bb = if !self.config.threaded {
-            let flag = self
-                .build_load(MemoryRegion::Data, flag_ty, init_flag_ptr, "load_init_flag")
-                .into_int_value();
-            let is_zero = self
-                .builder()
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    flag,
-                    flag.get_type().const_zero(),
-                    "flag_is_zero",
-                )
-                .unwrap();
-            let store_bb = self.context.append_basic_block(acc_fn, "flag_is_zero");
-            let end_bb = self.context.append_basic_block(acc_fn, "flag_is_nonzero");
-            let branch = self
-                .builder()
-                .build_conditional_branch(is_zero, store_bb, end_bb)
-                .unwrap();
-
-            // The flag is zero on the first access alone. Saying so keeps the store away from the
-            // reads a program spends its time on.
-            let i32_ty = self.context.i32_type();
-            let weights = self.context.metadata_node(&[
-                self.context.metadata_string("branch_weights").into(),
-                i32_ty.const_int(1, false).into(),
-                i32_ty
-                    .const_int(Self::ACCESSES_PER_INITIALIZATION, false)
-                    .into(),
-            ]);
-            branch
-                .set_metadata(weights, self.context.get_kind_id("prof"))
-                .unwrap();
-
-            // Both stores stay here, so that every write to the storage and to the flag is in
-            // front of a reader. That is what the lifting rests on: a reader that could not see
-            // them would have to assume the call above writes them, and read both again on every
-            // turn of its loop.
-            self.builder().position_at_end(store_bb);
-            self.store_init_value(init_value_fn, global_var_ptr);
-            self.build_store(
-                MemoryRegion::Data,
-                init_flag_ptr,
-                flag_ty.const_int(1, false),
-            );
-            self.builder().build_unconditional_branch(end_bb).unwrap();
-            end_bb
+        // Compute and store the value on the program's first access alone.
+        //
+        // The flag tested here decides whether LLVM can lift a read out of a loop. In a `--threaded`
+        // build it is a flag each thread has for itself, read and written with no ordering, so LLVM
+        // can lift its test. The flag the threads share would need an acquire load, which LLVM moves
+        // out of no loop. The thread sets its flag after its own call of `fixruntime_run_once` has
+        // returned, and by then the value the initializing thread stored is visible to it.
+        let tested_flag_ptr = if self.config.threaded {
+            self.add_thread_local_init_flag(&global_init.symbol)
         } else {
-            // `pthread_once` takes a function of no arguments and no result, so the store happens
-            // inside that function, where a reader cannot see it.
+            init_flag_ptr
+        };
+        let flag = self
+            .build_load(
+                MemoryRegion::Data,
+                flag_ty,
+                tested_flag_ptr,
+                "load_init_flag",
+            )
+            .into_int_value();
+        let is_not_initialized = self
+            .builder()
+            .build_int_compare(
+                IntPredicate::NE,
+                flag,
+                flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
+                "is_not_initialized",
+            )
+            .unwrap();
+        let init_bb = self.context.append_basic_block(acc_fn, "not_initialized");
+        let end_bb = self.context.append_basic_block(acc_fn, "initialized");
+        let branch = self
+            .builder()
+            .build_conditional_branch(is_not_initialized, init_bb, end_bb)
+            .unwrap();
+
+        // The flag is unset on the first access alone, or, in a `--threaded` build, on the first
+        // access each thread makes from this unit. Saying so keeps the initialization away from the
+        // reads a program spends its time on.
+        let i32_ty = self.context.i32_type();
+        let weights = self.context.metadata_node(&[
+            self.context.metadata_string("branch_weights").into(),
+            i32_ty.const_int(1, false).into(),
+            i32_ty.const_int(Self::READS_PER_UNSET_FLAG, false).into(),
+        ]);
+        branch
+            .set_metadata(weights, self.context.get_kind_id("prof"))
+            .unwrap();
+
+        self.builder().position_at_end(init_bb);
+        if !self.config.threaded {
+            // This store and the one setting the flag stay here, so that every write to the storage
+            // and to the flag is in front of a reader. That is what the lifting rests on: a reader
+            // that could not see them would have to assume that the call storing the value writes
+            // them, and read both again on every turn of its loop.
+            self.store_init_value(init_value_fn, global_var_ptr);
+        } else {
+            // `fixruntime_run_once` takes a function of no arguments and no result, so the store
+            // happens inside that function.
             let once_fn = self.module.add_function(
                 &format!("InitOnce#{}", object_file_symbol_name(&global_init.symbol)),
                 self.context.void_type().fn_type(&[], false),
@@ -893,16 +896,19 @@ impl<'c, 'm> Generator<'c, 'm> {
                 self.set_debug_location(None);
             }
             self.call_runtime(
-                RUNTIME_PTHREAD_ONCE,
+                RUNTIME_RUN_ONCE,
                 &[
                     init_flag_ptr.into(),
                     once_fn.as_global_value().as_pointer_value().into(),
                 ],
             );
-            let end_bb = self.context.append_basic_block(acc_fn, "end_bb");
-            self.builder().build_unconditional_branch(end_bb).unwrap();
-            end_bb
-        };
+        }
+        self.build_store(
+            MemoryRegion::Data,
+            tested_flag_ptr,
+            flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
+        );
+        self.builder().build_unconditional_branch(end_bb).unwrap();
 
         // Return the stored value.
         self.builder().position_at_end(end_bb);
@@ -919,6 +925,36 @@ impl<'c, 'm> Generator<'c, 'm> {
         }
     }
 
+    /// The thread-local flag saying whether the running thread has found the global `symbol`
+    /// initialized in this unit. It is internal to the unit, so the unit's accesses to it are all
+    /// LLVM has to consider.
+    fn add_thread_local_init_flag(&self, symbol: &FullName) -> PointerValue<'c> {
+        let flag = self.add_init_flag("ThreadInitFlag", symbol, Some(Linkage::Internal));
+        flag.set_thread_local(true);
+        flag.as_pointer_value()
+    }
+
+    /// The initialization flag of the global `symbol`, named `<prefix>#<symbol>` and starting as
+    /// `INIT_FLAG_UNINITIALIZED`.
+    ///
+    /// # Arguments
+    /// * `owned_linkage` — the linkage the flag is defined under in the unit owning it; `None` in a
+    ///   unit that declares the flag another unit defines.
+    fn add_init_flag(
+        &self,
+        prefix: &str,
+        symbol: &FullName,
+        owned_linkage: Option<Linkage>,
+    ) -> GlobalValue<'c> {
+        let flag_ty = init_flag_type(self.context);
+        self.add_global_variable(
+            &format!("{}#{}", prefix, object_file_symbol_name(symbol)),
+            flag_ty.into(),
+            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false).into(),
+            owned_linkage,
+        )
+    }
+
     /// The module-level variable `name`, of type `ty`, holding one part of a global: the value
     /// itself, or the flag saying the value has been computed.
     ///
@@ -931,7 +967,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         ty: BasicTypeEnum<'c>,
         initial_value: BasicValueEnum<'c>,
         owned_linkage: Option<Linkage>,
-    ) -> PointerValue<'c> {
+    ) -> GlobalValue<'c> {
         let variable = self.module.add_global(ty, None, name);
         match owned_linkage {
             Some(linkage) => {
@@ -940,7 +976,7 @@ impl<'c, 'm> Generator<'c, 'm> {
             }
             None => variable.set_linkage(Linkage::External),
         }
-        variable.as_basic_value_enum().into_pointer_value()
+        variable
     }
 }
 
@@ -976,8 +1012,8 @@ const GLOBAL_ACCESSOR_ATTRIBUTE: &str = "fix-global-accessor";
 /// program's entry point, which `build_object_files` implements after the unit's own code. A reader
 /// counted short leaves the initializer in an accessor that its readers then pay a call for.
 ///
-/// A `--threaded` build reaches its initializer through `pthread_once`, so its accessor is a call
-/// and a load whatever the initializer's size, and the attribute decides nothing.
+/// A `--threaded` build reaches its initializer through `fixruntime_run_once`, so the initializer
+/// stays out of the accessor whatever its size, and the attribute decides nothing.
 pub(crate) fn keep_initializers_out_of_shared_accessors(module: &Module, config: &Configuration) {
     let noinline = module
         .get_context()

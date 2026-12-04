@@ -5,8 +5,9 @@ use crate::{
         predicate::Predicate,
         program::Program,
         qual_pred::QualPred,
+        qual_type::QualType,
         traits::{TraitId, TraitImpl},
-        types::{type_arrow, type_tycon, Scheme, TyCon, TypeNode},
+        types::{type_arrow, type_tycon, TyCon, TypeNode},
     },
     configuration::Configuration,
     constants::{
@@ -16,8 +17,8 @@ use crate::{
         C_UNSIGNED_INT_NAME, C_UNSIGNED_LONG_LONG_NAME, C_UNSIGNED_LONG_NAME,
         C_UNSIGNED_SHORT_NAME, DESTRUCTOR_NAME, F32_NAME, F64_NAME, FFI_NAME, HOLE_NAME, I16_NAME,
         I32_NAME, I64_NAME, I8_NAME, INSTANCIATED_NAME_SEPARATOR, IOSTATE_NAME, IO_NAME,
-        MARK_THREADED_NAME, PTR_NAME, PUNCHED_ARRAY_NAME, STD_NAME, TUPLE_NAME, U16_NAME, U32_NAME,
-        U64_NAME, U8_NAME, WITH_RETAINED_NAME,
+        MARK_THREADED_NAME, PACK_FOR_THREAD_IOS_NAME, PTR_NAME, PUNCHED_ARRAY_NAME, STD_NAME,
+        TUPLE_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME, WITH_RETAINED_NAME,
     },
     error::Errors,
     fixstd::builtin::{
@@ -28,14 +29,13 @@ use crate::{
         array_is_storage_unique_function, array_mutate_elements_ios_internal, array_punch,
         array_set_capacity_bounds_unchecked, array_truncate_bounds_unchecked, array_unsafe_empty,
         array_unsafe_get_bounds_unchecked, bit_cast_function, bitwise_operation_function,
-        borrow_boxed_function, boxed_from_retained_ptr_ios, boxed_to_retained_ptr_ios,
-        boxed_trait_instance, cast_between_float_function, cast_between_integral_function,
-        cast_float_to_int_function, cast_int_to_float_function, destructor_make,
-        divide_trait_instance_float, divide_trait_instance_int, eq_trait_instance_float,
-        eq_trait_instance_int, eq_trait_instance_ptr, fix, floating_types, get_get_boxed_ptr,
-        get_mutate_boxed_ios_internal, get_ptr_array, get_release_function_of_boxed_value,
-        get_retain_function_of_boxed_value, grow_size_array, hole_function, infinity_value,
-        integral_types, is_unique_function, less_than_or_equal_to_trait_instance_float,
+        borrow_boxed_function, boxed_trait_instance, cast_between_float_function,
+        cast_between_integral_function, cast_float_to_int_function, cast_int_to_float_function,
+        destructor_make, divide_trait_instance_float, divide_trait_instance_int,
+        eq_trait_instance_float, eq_trait_instance_int, eq_trait_instance_ptr, fix, floating_types,
+        from_retained_ptr_ios, get_get_boxed_ptr, get_mutate_boxed_ios_internal, get_ptr_array,
+        get_rc_function_ptr, grow_size_array, hole_function, infinity_value, integral_types,
+        is_unique_function, less_than_or_equal_to_trait_instance_float,
         less_than_or_equal_to_trait_instance_int, less_than_trait_instance_float,
         less_than_trait_instance_int, make_bool_ty, make_dynamic_object_ty, make_f32_ty,
         make_f64_ty, make_floating_ty, make_integral_ty, make_iostate_unsafe_create,
@@ -44,9 +44,10 @@ use crate::{
         negate_trait_instance_int, not_trait_instance_bool, number_from_bytes_function,
         number_to_bytes_function, offset_from_function, punched_array_plug, quiet_nan_value,
         remainder_trait_instance_int, set_array, shift_function, subtract_trait_instance_float,
-        subtract_trait_instance_int, swap_array, swap_bounds_unchecked_array, unary_bit_function,
-        undefined_internal_function, unsafe_set_bounds_unchecked_array, with_retained_function,
-        BitOperationType, UnaryBitOperation,
+        subtract_trait_instance_int, swap_array, swap_bounds_unchecked_array, to_retained_ptr_ios,
+        unary_bit_function, undefined_internal_function, unsafe_set_bounds_unchecked_array,
+        with_retained_function, BitOperationType, RcFunctionOperation, RetainedPtrKind,
+        UnaryBitOperation,
     },
     misc::{make_map, upper_camel_to_lower_snake, Map},
     parse::parser::parse_and_save_to_temporary_file,
@@ -58,10 +59,11 @@ use std::sync::Arc;
 pub const FIX_NAME: &str = "fix";
 
 /// Is this symbol `Std::fix` or an instance of it? An instance is named after the original,
-/// followed by `INSTANCIATED_NAME_SEPARATOR` and the hash of the type it is instantiated at, so the
-/// separator is what tells `fix#<hash>` apart from a name that only begins with `fix`.
+/// followed by `INSTANCIATED_NAME_SEPARATOR` and the `TypeNode::digest` of the type it is
+/// instantiated at, so the separator is what tells `fix#<digest>` apart from a name that only
+/// begins with `fix`.
 pub fn is_std_fix(name: &FullName) -> bool {
-    if name.namespace.names != [STD_NAME] {
+    if !name.namespace.is(&[STD_NAME]) {
         return false;
     }
     match name.name.strip_prefix(FIX_NAME) {
@@ -74,30 +76,30 @@ pub fn is_std_fix(name: &FullName) -> bool {
 /// definitions the compiler supplies.
 const STD_SOURCE: &str = include_str!("std.fix");
 
-/// Body and scheme for a deprecated `Std::<From>::to_<To>` global that delegates
+/// Body and type for a deprecated `Std::<From>::to_<To>` global that delegates
 /// to its canonical replacement, the trait method `Std::To<To>::<method>`.
 ///
-/// The trait's own method already has type `[a : To<To>] a -> <To>`, so the scheme is
+/// The trait's own method already has type `[a : To<To>] a -> <To>`, so the type is
 /// `from -> return_ty` with no constraints; the constraint is satisfied by an instance
 /// registered in `make_numeric_cast_traits_mod`.
 ///
 /// # Arguments
 ///
-/// * `return_ty` - The value type as it should appear in the global's scheme: the Fix type itself
+/// * `return_ty` - The value type as it should appear in the global's signature: the Fix type itself
 ///   for Fix-target casts, or the C alias (e.g. `CInt`) for FFI-target casts.
 fn cast_delegation(
     from: &Arc<TypeNode>,
     to_name: &str,
     return_ty: Arc<TypeNode>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     let mut trait_method = FullName::from_strs(
         &[STD_NAME, &format!("To{}", to_name)],
         &upper_camel_to_lower_snake(to_name),
     );
     trait_method.set_absolute();
     let body = expr_var(trait_method, None);
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(from.clone(), return_ty));
-    (body, scm)
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), return_ty));
+    (body, qual_ty)
 }
 
 /// Registers a deprecated `Std::<From>::to_<To>` cast: it gets a body that
@@ -686,34 +688,70 @@ pub fn make_std_mod(config: &Configuration) -> Result<Program, Errors> {
     ));
 
     // FFI
-    errors.eat_err(fix_module.add_global_value(
-        FullName::from_strs(&[STD_NAME, FFI_NAME], "_boxed_to_retained_ptr_ios"),
-        boxed_to_retained_ptr_ios(),
-        None,
-        None,
-        Some(include_str!("../docs/std_ffi_boxed_to_retained_ptr_ios.md").to_string()),
-    ));
-    errors.eat_err(fix_module.add_global_value(
-        FullName::from_strs(&[STD_NAME, FFI_NAME], "_boxed_from_retained_ptr_ios"),
-        boxed_from_retained_ptr_ios(),
-        None,
-        None,
-        Some(include_str!("../docs/std_ffi_boxed_from_retained_ptr_ios.md").to_string()),
-    ));
-    errors.eat_err(fix_module.add_global_value(
-        FullName::from_strs(&[STD_NAME, FFI_NAME], "get_funptr_release"),
-        get_release_function_of_boxed_value(),
-        None,
-        None,
-        Some(include_str!("../docs/std_ffi_get_funptr_release.md").to_string()),
-    ));
-    errors.eat_err(fix_module.add_global_value(
-        FullName::from_strs(&[STD_NAME, FFI_NAME], "get_funptr_retain"),
-        get_retain_function_of_boxed_value(),
-        None,
-        None,
-        Some(include_str!("../docs/std_ffi_get_funptr_retain.md").to_string()),
-    ));
+    for (name, value, doc) in [
+        (
+            "_boxed_to_retained_ptr_ios",
+            to_retained_ptr_ios(RetainedPtrKind::Boxed),
+            include_str!("../docs/std_ffi_boxed_to_retained_ptr_ios.md"),
+        ),
+        (
+            "_boxed_from_retained_ptr_ios",
+            from_retained_ptr_ios(RetainedPtrKind::Boxed),
+            include_str!("../docs/std_ffi_boxed_from_retained_ptr_ios.md"),
+        ),
+        (
+            PACK_FOR_THREAD_IOS_NAME,
+            to_retained_ptr_ios(RetainedPtrKind::PackedForThread),
+            include_str!("../docs/std_ffi_pack_for_thread_ios.md"),
+        ),
+        (
+            "_unpack_from_thread_ios",
+            from_retained_ptr_ios(RetainedPtrKind::PackedForThread),
+            include_str!("../docs/std_ffi_unpack_from_thread_ios.md"),
+        ),
+    ] {
+        errors.eat_err(fix_module.add_global_value(
+            FullName::from_strs(&[STD_NAME, FFI_NAME], name),
+            value,
+            None,
+            None,
+            Some(doc.to_string()),
+        ));
+    }
+    for (name, operation, kind, doc) in [
+        (
+            "get_funptr_release",
+            RcFunctionOperation::Release,
+            RetainedPtrKind::Boxed,
+            include_str!("../docs/std_ffi_get_funptr_release.md"),
+        ),
+        (
+            "get_funptr_retain",
+            RcFunctionOperation::Retain,
+            RetainedPtrKind::Boxed,
+            include_str!("../docs/std_ffi_get_funptr_retain.md"),
+        ),
+        (
+            "get_funptr_release_for_thread",
+            RcFunctionOperation::Release,
+            RetainedPtrKind::PackedForThread,
+            include_str!("../docs/std_ffi_get_funptr_release_for_thread.md"),
+        ),
+        (
+            "get_funptr_retain_for_thread",
+            RcFunctionOperation::Retain,
+            RetainedPtrKind::PackedForThread,
+            include_str!("../docs/std_ffi_get_funptr_retain_for_thread.md"),
+        ),
+    ] {
+        errors.eat_err(fix_module.add_global_value(
+            FullName::from_strs(&[STD_NAME, FFI_NAME], name),
+            get_rc_function_ptr(operation, kind),
+            None,
+            None,
+            Some(doc.to_string()),
+        ));
+    }
     errors.eat_err(fix_module.add_global_value(
         FullName::from_strs(&[STD_NAME, FFI_NAME], "_get_boxed_ptr"),
         get_get_boxed_ptr(),

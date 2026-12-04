@@ -10,7 +10,8 @@
 
 use crate::configuration::{Configuration, FixOptimizationLevel, OutputFileType};
 use crate::tests::test_util::{
-    assert_succeeded, fix_command_at_opt_level, setup_case_projects, test_source,
+    assert_succeeded, dlopen_link_arguments, fix_command_at_opt_level, setup_case_projects,
+    test_source,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -62,13 +63,7 @@ fn run_driver_on_library(
 ) -> (PathBuf, Output) {
     let (_temp_dir, project_dir) = setup_case_projects(CASES, case);
     let library = build_library(&project_dir, opt_level);
-    // Linux keeps the loader in a library of its own, which the driver names on its link line.
-    let link_arguments: &[&str] = if cfg!(target_os = "linux") {
-        &["-ldl"]
-    } else {
-        &[]
-    };
-    let driver = build_driver(&project_dir, link_arguments);
+    let driver = build_driver(&project_dir, dlopen_link_arguments());
 
     let output = Command::new(&driver)
         .arg(&library)

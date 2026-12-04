@@ -22,8 +22,8 @@ use crate::{
         },
     },
     constants::{
-        ERR_AMBIGUOUS_NAME, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH, ERR_UNKNOWN_NAME,
-        WRAP_OPAQUE_TYVAR_PREFIX,
+        ERR_AMBIGUOUS_NAME, ERR_CANNOT_INFER_TYPE, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH,
+        ERR_UNKNOWN_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
     },
     elaboration::name_resolution::NameResolutionContext,
     elaboration::report_tyvar_names::ReportTyVarNames,
@@ -455,8 +455,8 @@ impl Substitution {
                         return Ok(None);
                     }
                 }
-                if fixed_tyvars.iter().any(|tv| tv.name == v1.name) {
-                    if ty1.to_string() == ty2.to_string() {
+                if fixed_tyvars.contains(v1) {
+                    if ty1 == ty2 {
                         return Ok(Some(Self::default()));
                     } else {
                         return Ok(None);
@@ -532,8 +532,10 @@ pub enum InstantiationMode {
     /// Each variable the scheme generalizes is replaced by a fresh type variable, and each
     /// constraint becomes one the type checking has to deduce. `site`, when given, is where an
     /// expression uses the value that has this scheme; diagnostics point there each fresh variable
-    /// that replaces a variable written in the source.
-    Require { site: Option<InstantiationSite> },
+    /// that replaces a variable written in the source, and each constraint that cannot be deduced.
+    Require {
+        site: Option<Arc<InstantiationSite>>,
+    },
     /// Each variable the scheme generalizes stays as the scheme writes it and is fixed against
     /// replacement, and each constraint becomes one that later deductions may use.
     Assume,
@@ -541,10 +543,15 @@ pub enum InstantiationMode {
 
 /// Where an expression uses a global value. Instantiating the value's type scheme replaces each of
 /// its variables with a fresh one, and diagnostics point here each fresh one that replaces a
-/// variable written in the source.
+/// variable written in the source. A constraint of the scheme that cannot be deduced is reported
+/// here as well, as the value failing to match the type the expression expects.
 pub struct InstantiationSite {
     /// The value the expression uses.
     value: Arc<FullName>,
+    /// The type scheme of the value.
+    scheme: Arc<Scheme>,
+    /// The type the expression expects of the value.
+    expected_ty: Arc<TypeNode>,
     /// The span of the expression that uses it.
     span: Span,
 }
@@ -1069,6 +1076,13 @@ impl TypeCheckContext {
         let mut eqs = scheme.equalities.clone();
         match mode {
             InstantiationMode::Require { site } => {
+                if let Some(site) = &site {
+                    assert!(
+                        Arc::ptr_eq(&site.scheme, scheme),
+                        "the site of `{}` carries the scheme instantiated",
+                        site.value.to_string()
+                    );
+                }
                 // Instantiate type variables.
                 let mut sub = Substitution::default();
                 for tv in &scheme.gen_vars {
@@ -1113,6 +1127,7 @@ impl TypeCheckContext {
                 // Add constraints to the TypeCheckerContext.
                 for pred in &mut preds {
                     sub.substitute_predicate(pred);
+                    pred.required_by = site.clone();
                 }
                 self.predicates.append(&mut preds);
                 for eq in eqs {
@@ -1174,10 +1189,8 @@ impl TypeCheckContext {
                 // with a fresh inference variable, keeping the wildcard's kind, so
                 // that it unifies freely.
                 (&mut wildcard_sub, self.new_tyvar_by(&tv))
-            } else if let Some(fixed_tv) = self
-                .fixed_tyvars
-                .iter()
-                .find(|fixed_tv| fixed_tv.name == tv.name)
+            } else if let Some(fixed_tv) =
+                self.fixed_tyvars.iter().find(|fixed_tv| **fixed_tv == tv)
             {
                 // A named type variable must be one generalized by the current
                 // scheme. Substitute the fixed variable to carry over its kind.
@@ -1291,18 +1304,24 @@ impl TypeCheckContext {
                         (TypeCheckContext, FullName, Arc<Scheme>, UnificationErr),
                     >,
                 > = vec![];
+                // The site of this use under each candidate. Each constraint the candidate's scheme
+                // states carries that site.
+                let mut sites_of_candidates = vec![];
                 for (ns, scm) in &candidates {
                     let fullname = FullName::new(ns, &var.name.name);
+                    let site = ei.source.clone().map(|span| {
+                        Arc::new(InstantiationSite {
+                            value: Arc::new(fullname.clone()),
+                            scheme: scm.clone(),
+                            expected_ty: ty.clone(),
+                            span,
+                        })
+                    });
+                    sites_of_candidates.extend(site.clone());
                     let mut tc = self.clone();
-                    let var_ty = UnifOrOtherErr::extract_others(tc.instantiate_scheme(
-                        &scm,
-                        InstantiationMode::Require {
-                            site: ei.source.clone().map(|span| InstantiationSite {
-                                value: Arc::new(fullname.clone()),
-                                span,
-                            }),
-                        },
-                    ))?;
+                    let var_ty = UnifOrOtherErr::extract_others(
+                        tc.instantiate_scheme(&scm, InstantiationMode::Require { site }),
+                    )?;
                     if let Err(e) = var_ty {
                         candidates_check_res.push(Err((tc, fullname, scm.clone(), e)))
                     } else if let Err(e) =
@@ -1320,10 +1339,12 @@ impl TypeCheckContext {
                     .filter(|cand| cand.is_ok())
                     .count();
                 if ok_count == 0 {
-                    let expected_type = self.substitute_type(&ty);
-                    let failures = candidates_check_res
+                    let failed_checks = candidates_check_res
                         .iter()
                         .filter_map(|cand| cand.as_ref().err())
+                        .collect::<Vec<_>>();
+                    let failures = failed_checks
+                        .iter()
                         .map(|(tc, fullname, scm, e)| {
                             (
                                 self.tyvar_sources_with_those_created_in(tc),
@@ -1333,46 +1354,72 @@ impl TypeCheckContext {
                             )
                         })
                         .collect::<Vec<_>>();
-                    let mut error = if let [(tyvar_sources, fullname, scm, e)] = failures.as_slice()
-                    {
-                        // A value with no type variable of its own, mismatched with the expected
-                        // type as a whole, is reported by the sentence naming the two types.
-                        let whole = scm.gen_vars.is_empty().then(|| (&scm.ty, &expected_type));
-                        let mut tvs = vec![];
-                        scm.free_vars_to_vec(&mut tvs);
-                        expected_type.free_vars_to_vec(&mut tvs);
-                        // The variable standing for a `*x` has a name the source never writes, so
-                        // the message quotes the `*x`.
-                        let subject = if fullname.is_bind_result() {
-                            let src = ei
-                                .source
-                                .as_ref()
-                                .expect("the variable for the result of a `*x` spans the `*x`");
-                            match short_span_snippet(src) {
-                                Some(snippet) => format!("`{}`", snippet),
-                                None => "This expression".to_string(),
-                            }
-                        } else {
-                            format!("`{}`", fullname.to_string())
-                        };
-                        tyvar_sources.create_mismatch_report(e, whole, tvs, &ei.source, |names| {
-                            format!(
-                                "{} of type `{}` does not match the expected type `{}`.",
-                                subject,
-                                names.scheme(scm),
-                                names.ty(&expected_type),
-                            )
+                    // A constraint left from an earlier expression that already fails before any
+                    // value of this name is checked is reported at the expression that required it.
+                    let report_without_candidates = {
+                        let mut without_candidates = self.clone();
+                        let failure =
+                            UnifOrOtherErr::extract_others(without_candidates.reduce_predicates())?
+                                .err();
+                        failure.and_then(|e| {
+                            let site = e.required_by()?;
+                            Some(without_candidates.create_use_mismatch_report_at_site(
+                                &without_candidates.tyvar_sources,
+                                site,
+                                &e,
+                            ))
                         })
+                    };
+                    // A constraint left from an earlier expression can also fail once this name
+                    // settles the type it is on. When every candidate fails on one such constraint,
+                    // it is reported at the expression that required it, with the types the failed
+                    // check settled.
+                    let report_at_earlier_use = report_without_candidates.or_else(|| {
+                        let site = failed_checks
+                            .iter()
+                            .map(|(_, _, _, e)| e.required_by())
+                            .reduce(|site1, site2| match (site1, site2) {
+                                (Some(site1), Some(site2)) if Arc::ptr_eq(site1, site2) => {
+                                    Some(site1)
+                                }
+                                _ => None,
+                            })
+                            .expect(
+                                "a name with no candidate is reported before the candidates are checked",
+                            )
+                            .filter(|site| {
+                                !sites_of_candidates
+                                    .iter()
+                                    .any(|own| Arc::ptr_eq(own, site))
+                            })?;
+                        let (tc, _, _, e) = failed_checks[0];
+                        let (tyvar_sources, _, _, _) = &failures[0];
+                        Some(tc.create_use_mismatch_report_at_site(tyvar_sources, site, e))
+                    });
+                    let at_earlier_use = report_at_earlier_use.is_some();
+                    let mut error = if let Some(error) = report_at_earlier_use {
+                        error
+                    } else if let [(tyvar_sources, fullname, scm, e)] = failures.as_slice() {
+                        self.create_use_mismatch_report(
+                            tyvar_sources,
+                            fullname,
+                            scm,
+                            &self.substitute_type(&ty),
+                            e,
+                            &ei.source,
+                        )
                     } else {
                         self.create_no_candidate_matches_report(
                             &var.name,
-                            &expected_type,
+                            &self.substitute_type(&ty),
                             &failures,
                             &ei.source,
                         )
                     };
                     error.code = Some(ERR_NO_VALUE_MATCH);
-                    error.data = Some(Value::String(var.name.to_string()));
+                    // The name this expression writes is what the editor offers to import, so a
+                    // report on an earlier expression carries none.
+                    error.data = (!at_earlier_use).then(|| Value::String(var.name.to_string()));
                     return Err(Errors::from_err(error));
                 } else if ok_count >= 2 {
                     // FullName of candidates.
@@ -1801,6 +1848,66 @@ impl TypeCheckContext {
         &self.tyvar_sources
     }
 
+    /// Build the error saying that `value`, of type scheme `scm`, used by the expression at
+    /// `source`, does not match `expected_ty`, the type the expression expects of it. `e` is the
+    /// failure of unifying the two or of deducing a constraint of `scm`.
+    fn create_use_mismatch_report(
+        &self,
+        tyvar_sources: &TyVarSources,
+        value: &FullName,
+        scm: &Arc<Scheme>,
+        expected_ty: &Arc<TypeNode>,
+        e: &UnificationErr,
+        source: &Option<Span>,
+    ) -> Error {
+        // A value with no type variable of its own, mismatched with the expected type as a whole,
+        // is reported by the sentence naming the two types.
+        let whole = scm.gen_vars.is_empty().then(|| (&scm.ty, expected_ty));
+        let mut tvs = vec![];
+        scm.free_vars_to_vec(&mut tvs);
+        expected_ty.free_vars_to_vec(&mut tvs);
+        // The variable standing for a `*x` has a name the source never writes, so the message
+        // quotes the `*x`.
+        let subject = if value.is_bind_result() {
+            let src = source
+                .as_ref()
+                .expect("the variable for the result of a `*x` spans the `*x`");
+            match short_span_snippet(src) {
+                Some(snippet) => format!("`{}`", snippet),
+                None => "This expression".to_string(),
+            }
+        } else {
+            format!("`{}`", value.to_string())
+        };
+        tyvar_sources.create_mismatch_report(e, whole, tvs, source, |names| {
+            format!(
+                "{} of type `{}` does not match the expected type `{}`.",
+                subject,
+                names.scheme(scm),
+                names.ty(expected_ty),
+            )
+        })
+    }
+
+    /// Build the error saying that the use `site` does not match the type it was expected to have,
+    /// with the types this context has inferred so far. `e` is the failure of deducing a constraint
+    /// of the scheme of that use.
+    fn create_use_mismatch_report_at_site(
+        &self,
+        tyvar_sources: &TyVarSources,
+        site: &InstantiationSite,
+        e: &UnificationErr,
+    ) -> Error {
+        self.create_use_mismatch_report(
+            tyvar_sources,
+            &site.value,
+            &self.substitution.substitute_scheme(&site.scheme),
+            &self.substitute_type(&site.expected_ty),
+            &self.substitution.substitute_unification_error(e),
+            &Some(site.span.clone()),
+        )
+    }
+
     /// Build the error reported at `source` where none of the values the
     /// name `name` stands for has the type `expected_ty`: a line naming the
     /// expected type, then a line for each value in `failures` with its
@@ -1842,7 +1949,7 @@ impl TypeCheckContext {
             let mut own_tvs = vec![];
             scm.free_vars_to_vec(&mut own_tvs);
             e.free_vars_to_vec(&mut own_tvs);
-            own_tvs.retain(|tv| !expected_tvs.iter().any(|etv| etv.name == tv.name));
+            own_tvs.retain(|tv| !expected_tvs.contains(tv));
             let names = line_names(&own_tvs);
             lines.push(format!(
                 "- ({}) `{}` of type `{}`: {}",
@@ -2020,7 +2127,7 @@ impl TypeCheckContext {
             let given_a_type = ty
                 .free_vars_vec()
                 .iter()
-                .all(|fv| instance_vars.iter().any(|iv| iv.name == fv.name));
+                .all(|fv| instance_vars.contains(fv));
             if !given_a_type {
                 if !is_opaque_tyvar(&tv.name) {
                     return None;
@@ -2164,6 +2271,8 @@ impl TypeCheckContext {
             return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
         if self.predicates.len() > 0 {
+            // `reduce_predicates` puts the predicates a use required first, so the report points
+            // at a use when one is left.
             let pred = &self.predicates[0];
             let e = UnificationErr::Unsatisfiable(pred.clone());
             return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
@@ -2223,32 +2332,49 @@ impl TypeCheckContext {
         for pred in &mut predicates {
             self.substitute_predicate(pred);
         }
-        if let Some(pred) = predicates.iter().find(|pred| {
-            let mut vars = vec![];
-            pred.free_vars_to_vec(&mut vars);
-            !generalizes(&vars)
-        }) {
-            let e = UnificationErr::Unsatisfiable(pred.clone());
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
-        }
         let mut equalities = mem::take(&mut self.equalities);
         for eq in &mut equalities {
             self.substitute_equality(eq);
         }
-        if let Some(eq) = equalities.iter().find(|eq| {
-            let mut vars = vec![];
-            eq.free_vars_to_vec(&mut vars);
-            !generalizes(&vars)
-        }) {
-            let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
+        // A constraint on a variable the scheme does not generalize is one the expression leaves
+        // unsatisfied.
+        let unsatisfied_pred = predicates
+            .iter()
+            .filter(|pred| {
+                let mut vars = vec![];
+                pred.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|pred| UnificationErr::Unsatisfiable(pred.clone()));
+        let unsatisfied_eq = equalities
+            .iter()
+            .filter(|eq| {
+                let mut vars = vec![];
+                eq.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|eq| UnificationErr::Disjoint(eq.lhs(), eq.value.clone()));
+        if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
             return Err(Errors::from_err(self.undeducible_error(e, &src)));
         }
-        Ok((expr, Scheme::generalize(&[], predicates, equalities, ty)))
+        Ok((
+            expr,
+            Scheme::generalize(QualType {
+                preds: predicates,
+                eqs: equalities,
+                kind_signs: vec![],
+                ty,
+            }),
+        ))
     }
 
     /// The error reported when a constraint the inference requires cannot be deduced from the
-    /// assumptions, with a note on where each type variable it mentions arose.
+    /// assumptions, with a note on where each type variable it mentions arose. It points at the use
+    /// of the value that required the constraint, or at `src` for a constraint no use required.
     fn undeducible_error(&self, unif_err: UnificationErr, src: &Option<Span>) -> Error {
+        let src = &unif_err
+            .required_by()
+            .map_or(src.clone(), |site| Some(site.span.clone()));
         let unif_err = self.substitution.substitute_unification_error(&unif_err);
         let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
         let printed_err = names.rename_unification_error(&unif_err);
@@ -2359,13 +2485,8 @@ impl TypeCheckContext {
                 )?;
 
                 // The first argument should implement the trait of the associated type.
-                let pred = Predicate {
-                    trait_id: assoc_ty.trait_id(),
-                    ty: args[0].clone(),
-                    src: None,
-                    trait_src: None,
-                };
-                self.predicates.push(pred);
+                self.predicates
+                    .push(Predicate::make(assoc_ty.trait_id(), args[0].clone()));
 
                 let ty = ty.set_assocty_args(args);
 
@@ -2454,11 +2575,7 @@ impl TypeCheckContext {
         for _ in 0..2 {
             match &ty1.ty {
                 Type::TyVar(var1) => {
-                    if !self
-                        .fixed_tyvars
-                        .iter()
-                        .any(|fixed_tv| fixed_tv.name == var1.name)
-                    {
+                    if !self.fixed_tyvars.contains(var1) {
                         return self.unify_tyvar(var1.clone(), ty2.clone());
                     }
                 }
@@ -2595,14 +2712,11 @@ impl TypeCheckContext {
         tyvar1: Arc<TyVar>,
         ty2: Arc<TypeNode>,
     ) -> Result<(), UnifOrOtherErr> {
-        assert!(!self
-            .fixed_tyvars
-            .iter()
-            .any(|fixed_tv| fixed_tv.name == tyvar1.name));
+        assert!(!self.fixed_tyvars.contains(&tyvar1));
 
         match &ty2.ty {
             Type::TyVar(tyvar2) => {
-                if tyvar1.name == tyvar2.name {
+                if tyvar1 == *tyvar2 {
                     // Avoid adding circular subsitution.
                     return Ok(());
                 }
@@ -2630,12 +2744,38 @@ impl TypeCheckContext {
 
     /// Reduces predicates stored in `self.predicates` as long as possible.
     /// If a predicate is unsatisfiable, returns `Err`.
+    ///
+    /// The predicates that the use of a value required are deduced first. Each predicate their
+    /// deduction reaches carries that use, and keeps it when a predicate no use required reaches it
+    /// again later. An error on such a predicate carries the use as well, so the report can point at
+    /// that use. This matters for a predicate an associated type asks for: no use requires it, and it
+    /// often fails on the same type as a predicate a use required. Reducing an associated type adds
+    /// such predicates to `self.predicates` during the deduction, and they are deduced after the
+    /// ones a use required.
+    ///
+    /// The predicates left to be deduced later keep this order: those a use required come first.
     pub(crate) fn reduce_predicates(&mut self) -> Result<(), UnifOrOtherErr> {
         let mut irreducible_preds = vec![];
         let mut deduction = PredicateDeduction::default();
-        while let Some(pred) = self.predicates.pop() {
+        let (mut required_by_uses, required_by_none): (Vec<_>, Vec<_>) =
+            mem::take(&mut self.predicates)
+                .into_iter()
+                .partition(|pred| pred.required_by.is_some());
+        self.predicates = required_by_none;
+        while let Some(pred) = required_by_uses.pop().or_else(|| self.predicates.pop()) {
             self.reduce_predicate(pred, &mut irreducible_preds, &mut deduction)?;
         }
+        assert!(
+            irreducible_preds
+                .iter()
+                .skip_while(|pred| pred.required_by.is_some())
+                .all(|pred| pred.required_by.is_none()),
+            "a predicate a use required is left after one no use required: {:?}",
+            irreducible_preds
+                .iter()
+                .map(|pred| (pred.to_string(), pred.required_by.is_some()))
+                .collect::<Vec<_>>()
+        );
         self.predicates = irreducible_preds;
         Ok(())
     }
@@ -2676,12 +2816,12 @@ impl TypeCheckContext {
         // deductions, which costs a turn of the deduction before a circle through an associated
         // type closes on a spelling it has already met. The depth bound below is what ends a
         // deduction that keeps finding new spellings.
-        let pred_str = pred.to_string();
-        if deduction.settled.contains(&pred_str) {
+        let asked = pred.clone();
+        if deduction.settled.contains(&asked) {
             return Ok(());
         }
-        if deduction.on_path.contains(&pred_str) {
-            return Err(UnificationErr::Circular(deduction.way_round(&pred_str)).into());
+        if deduction.on_path.contains(&asked) {
+            return Err(UnificationErr::Circular(deduction.way_round(&asked)).into());
         }
         pred.ty = self.substitute_and_reduce_type(&pred.ty)?;
         // An instance whose context asks for what it gives, on a larger type, never asks twice for
@@ -2718,17 +2858,12 @@ impl TypeCheckContext {
                     .into_iter()
                     .map(|mut ctx_pred| {
                         match_subst.substitute_predicate(&mut ctx_pred);
+                        ctx_pred.required_by = pred.required_by.clone();
                         ctx_pred
                     })
                     .collect();
-                self.reduce_instance_context(
-                    &pred,
-                    &pred_str,
-                    context,
-                    irreducible_preds,
-                    deduction,
-                )?;
-                deduction.settled.insert(pred_str);
+                self.reduce_instance_context(&pred, &asked, context, irreducible_preds, deduction)?;
+                deduction.settled.insert(asked);
                 return Ok(());
             } else if !unifiable {
                 // If match fails, then we cannot reduce the predicate at now.
@@ -2742,21 +2877,24 @@ impl TypeCheckContext {
             return Err(UnificationErr::Unsatisfiable(pred).into());
         }
         irreducible_preds.push(pred);
-        deduction.settled.insert(pred_str);
+        deduction.settled.insert(asked);
         return Ok(());
     }
 
     /// Deduce the constraints the instance that gives `pred` asks for, with `pred` on the deduction
     /// while they are deduced, so that a deduction coming back to `pred` is seen for what it is.
+    ///
+    /// # Arguments
+    /// * `asked` — `pred` as it was asked for, before the associated types in it were reduced.
     fn reduce_instance_context(
         &mut self,
         pred: &Predicate,
-        pred_str: &str,
+        asked: &Predicate,
         context: Vec<Predicate>,
         irreducible_preds: &mut Vec<Predicate>,
         deduction: &mut PredicateDeduction,
     ) -> Result<(), UnifOrOtherErr> {
-        deduction.enter(pred, pred_str);
+        deduction.enter(pred, asked);
         let deduced = context
             .into_iter()
             .try_for_each(|ctx_pred| self.reduce_predicate(ctx_pred, irreducible_preds, deduction));
@@ -2809,20 +2947,9 @@ impl TypeCheckContext {
         ty: &Arc<TypeNode>,
     ) -> Option<Errors> {
         let tvs = ty.free_vars_vec();
-        let fv = tvs
-            .iter()
-            .find(|fv| !self.fixed_tyvars.iter().any(|tv| tv.name == fv.name))?;
+        let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
         let names = ReportTyVarNames::new(&tvs);
-        // Must stay in sync with the same message in program.rs (instantiate_expr).
-        let mut err = Error::from_msg_srcs(
-            format!(
-                "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
-                src_type,
-                names.ty(ty),
-                names.name(&fv.name),
-            ),
-            &[src],
-        );
+        let mut err = cannot_infer_type_error(src_type, src, ty, &fv.name, &names);
         err.add_srcs(
             self.tyvar_sources
                 .create_location_messages(&[fv.clone()], &names, None),
@@ -3480,44 +3607,44 @@ fn short_span_snippet(span: &Span) -> Option<String> {
 /// begun and has yet to end, and `settled` the ones whose deduction ended.
 #[derive(Default)]
 struct PredicateDeduction {
-    /// The predicates whose deduction the current one is inside, outermost first, each with its
-    /// printed form. The printed form is what tells one predicate from another here, and it is kept
-    /// so that the way out costs no more printing than the way in did.
-    path: Vec<(Predicate, String)>,
-    /// The printed form of each predicate on `path`. Meeting one of these again is meeting a
+    /// The predicates whose deduction the current one is inside, outermost first. Each entry holds
+    /// the predicate with its associated types reduced, and the predicate as it was asked for,
+    /// before that reduction. The asked form is what tells one deduction from another here.
+    path: Vec<(Predicate, Predicate)>,
+    /// The asked form of each predicate on `path`. Meeting one of these again is meeting a
     /// predicate whose deduction needs itself.
-    on_path: Set<String>,
-    /// The printed form of each predicate whose deduction ended. Recorded on the way out, so that a
+    on_path: Set<Predicate>,
+    /// The asked form of each predicate whose deduction ended. Recorded on the way out, so that a
     /// predicate the deduction is still inside is not taken for one already deduced. It keeps a
     /// predicate that several instance contexts ask for from being deduced once for each of them.
-    settled: Set<String>,
+    settled: Set<Predicate>,
 }
 
 impl PredicateDeduction {
-    /// Record that the deduction of `pred`, whose printed form is `pred_str`, has begun.
-    fn enter(&mut self, pred: &Predicate, pred_str: &str) {
-        self.on_path.insert(pred_str.to_string());
-        self.path.push((pred.clone(), pred_str.to_string()));
+    /// Record that the deduction of `pred`, asked for as `asked`, has begun.
+    fn enter(&mut self, pred: &Predicate, asked: &Predicate) {
+        self.on_path.insert(asked.clone());
+        self.path.push((pred.clone(), asked.clone()));
     }
 
     /// Record that the deduction entered last has ended.
     fn leave(&mut self) {
-        let (_pred, pred_str) = self
+        let (_pred, asked) = self
             .path
             .pop()
             .expect("a deduction ends only after it has begun");
-        self.on_path.remove(&pred_str);
+        self.on_path.remove(&asked);
     }
 
-    /// The way from the predicate printed as `pred_str` round to it again, that predicate at both
+    /// The way from the predicate asked for as `asked` round to it again, that predicate at both
     /// ends.
-    fn way_round(&self, pred_str: &str) -> Vec<Predicate> {
+    fn way_round(&self, asked: &Predicate) -> Vec<Predicate> {
         let start = self
             .path
             .iter()
-            .position(|(_ancestor, ancestor_str)| ancestor_str == pred_str)
+            .position(|(_ancestor, ancestor_asked)| ancestor_asked == asked)
             .expect("the caller found the predicate among the deductions it is inside");
-        let (repeated, _repeated_str) = &self.path[start];
+        let (repeated, _repeated_asked) = &self.path[start];
         self.way_from(start, repeated)
     }
 
@@ -3530,7 +3657,7 @@ impl PredicateDeduction {
     fn way_from(&self, start: usize, last: &Predicate) -> Vec<Predicate> {
         self.path[start..]
             .iter()
-            .map(|(ancestor, _ancestor_str)| ancestor.clone())
+            .map(|(ancestor, _ancestor_asked)| ancestor.clone())
             .chain([last.clone()])
             .collect()
     }
@@ -3799,6 +3926,18 @@ impl UnificationErr {
         buf
     }
 
+    /// The use of a global value whose type required the constraint this error is about, for a
+    /// constraint that cannot be deduced.
+    fn required_by(&self) -> Option<&Arc<InstantiationSite>> {
+        match self {
+            UnificationErr::Unsatisfiable(p) => p.required_by.as_ref(),
+            UnificationErr::Circular(way) | UnificationErr::Endless(way) => {
+                Self::reported_predicate(way).required_by.as_ref()
+            }
+            UnificationErr::Disjoint(_, _) | UnificationErr::IndivisibleOpaque(_, _) => None,
+        }
+    }
+
     /// The predicate a failed deduction is about: the one the report names.
     fn reported_predicate(way: &[Predicate]) -> &Predicate {
         way.first()
@@ -3955,4 +4094,27 @@ mod tests {
             "every node and pattern of the substitute should carry a type"
         );
     }
+}
+
+/// The error reported where the source at `src`, a `what` such as "expression" or "pattern", has
+/// the type `ty`, in which the type variable `unresolved` is left unresolved. `names` names the type
+/// variables of `ty` as the message shows them.
+pub fn cannot_infer_type_error(
+    what: &str,
+    src: &Option<Span>,
+    ty: &Arc<TypeNode>,
+    unresolved: &Name,
+    names: &ReportTyVarNames,
+) -> Error {
+    let mut err = Error::from_msg_srcs(
+        format!(
+            "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
+            what,
+            names.ty(ty),
+            names.name(unresolved),
+        ),
+        &[src],
+    );
+    err.code = Some(ERR_CANNOT_INFER_TYPE);
+    err
 }

@@ -421,28 +421,17 @@ impl TraitDefn {
         errors.to_result()
     }
 
-    /// The type scheme of a member, the trait's own constraint included: in
-    /// `trait a : ToString { to_string : a -> String }`, the scheme of `to_string` is
-    /// `[a : ToString] a -> String`.
+    /// The type of a member as a global value: the declared type `qual_ty` of the member with the
+    /// trait's own constraint put in front of its constraints.
     ///
-    /// `syntactic` asks for the type as written, with its type aliases still standing.
-    pub fn member_scheme(&self, name: &Name, syntactic: bool) -> Arc<Scheme> {
-        let member = self
-            .members
-            .iter()
-            .find(|member| member.name == *name)
-            .unwrap();
-        let mut qual_ty = if syntactic {
-            member.syn_qual_ty.as_ref().unwrap().clone()
-        } else {
-            member.qual_ty.clone()
-        };
-        let mut preds = vec![Predicate::make(
-            self.trait_.clone(),
-            type_from_tyvar(self.type_var.clone()),
-        )];
-        preds.append(&mut qual_ty.preds);
-        Scheme::generalize(&qual_ty.kind_signs, preds, qual_ty.eqs, qual_ty.ty)
+    /// # Examples
+    /// In `trait a : ToString { to_string : a -> String }`, the declared type `a -> String` of
+    /// `to_string` becomes `[a : ToString] a -> String`.
+    pub fn qualify_member_type(&self, mut qual_ty: QualType) -> QualType {
+        let trait_constraint =
+            Predicate::make(self.trait_.clone(), type_from_tyvar(self.type_var.clone()));
+        qual_ty.preds.insert(0, trait_constraint);
+        qual_ty
     }
 
     /// The type of a member as the declaration writes it: in
@@ -696,7 +685,12 @@ impl TraitImpl {
         preds.extend(qual_ty.preds);
         let mut eqs = self.qual_pred.eq_constraints.clone();
         eqs.extend(qual_ty.eqs);
-        Scheme::generalize(&kind_signs, preds, eqs, qual_ty.ty)
+        Scheme::generalize(QualType {
+            preds,
+            eqs,
+            kind_signs,
+            ty: qual_ty.ty,
+        })
     }
 
     /// Get expression that implements a member.
@@ -1220,10 +1214,7 @@ impl TraitEnv {
                 allowed_tyvars.push(arg.clone());
             }
             for used_tv in assoc_ty_impl.value.free_vars_vec() {
-                if allowed_tyvars
-                    .iter()
-                    .all(|allowed_tv| allowed_tv.name != used_tv.name)
-                {
+                if !allowed_tyvars.contains(&used_tv) {
                     return Err(Errors::from_msg_srcs(
                         format!("Unknown type variable `{}`.", used_tv.name),
                         &[&assoc_ty_impl.source],
@@ -1243,10 +1234,7 @@ impl TraitEnv {
                 let mut allowed_tyvars = vec![];
                 impl_.impl_type().free_vars_to_vec(&mut allowed_tyvars);
                 for (used_tv, tv_src) in collect_annotation_tyvars(&member_expr) {
-                    if allowed_tyvars
-                        .iter()
-                        .all(|allowed_tv| allowed_tv.name != used_tv.name)
-                    {
+                    if !allowed_tyvars.contains(&used_tv) {
                         return Err(Errors::from_msg_srcs(
                             format!("Unknown type variable `{}`.", used_tv.name),
                             &[&tv_src],
@@ -1439,7 +1427,7 @@ impl TraitEnv {
         for (trait_id, insts) in &self.impls {
             for inst in insts {
                 let mut vars = vec![];
-                inst.qual_pred.free_vars_vec(&mut vars);
+                inst.qual_pred.free_vars_to_vec(&mut vars);
                 insert_to_map_vec(
                     &mut qps,
                     trait_id,

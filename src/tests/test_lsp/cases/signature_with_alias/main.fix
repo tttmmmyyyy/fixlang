@@ -1,0 +1,24 @@
+module Main;
+
+type Named v = (String, v);
+
+trait t : Labeled {
+    label : Named t -> String;
+}
+
+impl I64 : Labeled {
+    label = |(name, x)| name + x.to_string;
+}
+
+relabel : [y : ToString] (y -> z) -> Named y -> Named z;
+relabel = |f, (name, x)| (name + x.to_string, f(x));
+
+repeat_named : [?it : Iterator, Iterator::Item ?it = e] I64 -> Named e -> ?it;
+repeat_named = |n, (_, x)| Iterator::range(0, n).map(|_| x);
+
+main : IO ();
+main = (
+    let named = relabel(|x| x + 1, ("a", 1));
+    let sum = repeat_named(2, named).fold(0, |x, s| s + x);
+    println(label(("b", sum)))
+);

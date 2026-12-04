@@ -3,7 +3,7 @@ use crate::ast::kind_scope::{KindEnv, KindScope};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
-use crate::ast::qual_type::bracket_constraints;
+use crate::ast::qual_type::{scheme_parts_to_string, QualType};
 use crate::ast::traits::{KindSignature, TraitEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
@@ -24,11 +24,11 @@ use crate::fixstd::builtin::{
     U8_TYPE,
 };
 use crate::generator::Generator;
+use crate::hash::md5_hex;
 use crate::misc::{collect_results, number_to_varname, Map, Set};
 use crate::object::{ty_to_object_ty, ObjectType};
 use crate::parse::sourcefile::{SourcePos, Span};
 use crate::rc_ir::ast::RcState;
-use core::panic;
 use inkwell::types::{BasicTypeEnum, StructType};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -50,11 +50,10 @@ impl PartialEq for TyVar {
     /// Compares the name alone, which is what decides which variable this is; see the note on
     /// `Hash`.
     ///
-    /// Every place the compiler compares two type variables by hand reads the name alone, and the
-    /// kind a variable carries is set later than the variable itself, so reading it here answers a
-    /// question about kinds with whichever value happened to be stored.
+    /// The kind a variable carries is set later than the variable itself, so reading it here would
+    /// answer a question about kinds with whichever value happened to be stored.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -64,11 +63,25 @@ impl Hash for TyVar {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`: the name is what decides
     /// which variable this is, and the kind is an attribute the variable carries.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl TyVar {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TyVar` stops the build here. Before
+    /// naming the new field in the pattern, read where values of `TyVar` are compared and hashed —
+    /// the `==` comparisons, and the sets and maps keyed by `TyVar` — and judge from those uses
+    /// whether two values differing only in the new field have to count as different. A field that
+    /// records where a value was written, or that keeps a result to save computing it again, stays
+    /// out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Name {
+        let TyVar { name, kind: _ } = self;
+        name
+    }
+
     /// A copy of this type variable carrying `kind`, leaving this one as it is.
     pub fn set_kind(&self, kind: Arc<Kind>) -> Arc<TyVar> {
         let mut ret = self.clone();
@@ -98,7 +111,7 @@ impl PartialEq for AssocType {
     /// Compares the name alone, which is what decides which associated type this is; where the
     /// name was written stays out of the comparison.
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.eq_key() == other.eq_key()
     }
 }
 
@@ -107,11 +120,26 @@ impl Eq for AssocType {}
 impl Hash for AssocType {
     /// Hashes the name alone, agreeing with the equality of `PartialEq`.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        self.eq_key().hash(state);
     }
 }
 
 impl AssocType {
+    /// The fields that equality and hashing read. `PartialEq` compares this and `Hash` hashes it,
+    /// so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `AssocType` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `AssocType` are compared
+    /// and hashed — the `==` comparisons, and the sets and maps keyed by `AssocType` — and judge
+    /// from those uses whether two values differing only in the new field have to count as
+    /// different. A field that records where a value was written, or that keeps a result to save
+    /// computing it again, stays out; a field that tells two different values apart is returned
+    /// here.
+    fn eq_key(&self) -> &FullName {
+        let AssocType { name, src: _ } = self;
+        name
+    }
+
     /// Gives this associated type's name its full name, read in the context `ctx` carries.
     ///
     /// # Arguments
@@ -501,13 +529,33 @@ impl PartialEq for TypeNode {
     /// Compares the type expressions; the source information a node carries stays out of the
     /// comparison.
     fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty
+        self.eq_key() == other.eq_key()
     }
 }
 
 impl Eq for TypeNode {}
 
 impl TypeNode {
+    /// The fields that equality and hashing read. `PartialEq` compares this, as `type_node_eq` does
+    /// for the nodes inside a type, and `type_hash` hashes it, so they read the same fields.
+    ///
+    /// The pattern names every field, so that a field added to `TypeNode` stops the build here.
+    /// Before naming the new field in the pattern, read where values of `TypeNode` are compared and
+    /// hashed — the `==` comparisons, and the sets and maps keyed by `TypeNode` — and judge from
+    /// those uses whether two values differing only in the new field have to count as different. A
+    /// field that records where a value was written, or that keeps a result to save computing it
+    /// again, stays out; a field that tells two different values apart is returned here.
+    fn eq_key(&self) -> &Type {
+        let TypeNode {
+            ty,
+            info: _,
+            hash_cache: _,
+            ground_cache: _,
+            depth_cache: _,
+        } = self;
+        ty
+    }
+
     /// The hash of the type expression, which is what `PartialEq` compares; the source information
     /// the node carries stays out of both. The answer is kept on the node (`hash_cache`), so hashing
     /// a type that shares a subterm many times costs one visit per node rather than one per
@@ -515,7 +563,7 @@ impl TypeNode {
     pub fn type_hash(&self) -> u64 {
         *self.hash_cache.get_or_init(|| {
             let mut hasher = DefaultHasher::new();
-            self.ty.hash(&mut hasher);
+            self.eq_key().hash(&mut hasher);
             hasher.finish()
         })
     }
@@ -688,6 +736,18 @@ impl TypeNode {
         }
     }
 
+    /// Whether a type alias of `type_env` stands in this type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        match &self.ty {
+            Type::TyVar(_) => false,
+            Type::TyCon(tycon) => type_env.aliases.contains_key(tycon),
+            Type::TyApp(head, arg) => {
+                head.names_type_alias(type_env) || arg.names_type_alias(type_env)
+            }
+            Type::AssocTy(_, args) => args.iter().any(|arg| arg.names_type_alias(type_env)),
+        }
+    }
+
     /// Whether the head of this type is a type constructor, as `Array` heads `Array a`.
     fn is_head_tycon(&self) -> bool {
         match &self.ty {
@@ -727,18 +787,12 @@ impl TypeNode {
 
     /// Whether this type is a type variable standing on its own.
     pub fn is_tyvar(&self) -> bool {
-        match &self.ty {
-            Type::TyVar(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyVar(_))
     }
 
     /// Whether this type is a type constructor standing on its own, with no argument applied.
     pub fn is_tycon(&self) -> bool {
-        match &self.ty {
-            Type::TyCon(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyCon(_))
     }
 
     /// The type constructor this type is. Panics for a type that is not a type constructor
@@ -1244,8 +1298,8 @@ impl TypeNode {
     /// One step of the `resolve_type_aliases` walk.
     ///
     /// # Arguments
-    /// * `type_name_path` — the types the walk has expanded on the way to this one, each with its
-    ///   normalized string. A type whose normalized string is met twice is an alias leading back
+    /// * `walk_path` — the types the walk has expanded on the way to this one, each with its
+    ///   normal form (`normalize`). A type whose normal form is met twice is an alias leading back
     ///   to itself, and the report quotes it as written where the walk first met it. The step
     ///   pushes this type for the steps below it and pops it before returning, so the path is
     ///   left as it was given.
@@ -1254,34 +1308,36 @@ impl TypeNode {
     fn resolve_type_aliases_internal(
         self: &Arc<TypeNode>,
         env: &TypeEnv,
-        type_name_path: &mut Vec<(String, Arc<TypeNode>)>,
+        walk_path: &mut Vec<(Arc<TypeNode>, Arc<TypeNode>)>,
         entry_type_src: &Option<Span>,
     ) -> Result<Arc<TypeNode>, Errors> {
         // Check circular aliasing.
-        let type_name = self.to_string_normalize();
-        if let Some((_, first_met)) = type_name_path.iter().find(|(name, _)| *name == type_name) {
+        let normal_form = self.normalize();
+        if let Some((_, first_met)) = walk_path
+            .iter()
+            .find(|(met_normal_form, _)| *met_normal_form == normal_form)
+        {
             return Err(Errors::from_msg_srcs(
                 format!(
                     "Circular type aliasing is found in `{}`.",
-                    first_met.to_string_as_written()
+                    first_met.to_string()
                 ),
                 &[entry_type_src],
             ));
         }
-        type_name_path.push((type_name, self.clone()));
-        let resolved =
-            self.resolve_type_aliases_after_cycle_check(env, type_name_path, entry_type_src);
-        type_name_path.pop();
+        walk_path.push((normal_form, self.clone()));
+        let resolved = self.resolve_type_aliases_after_cycle_check(env, walk_path, entry_type_src);
+        walk_path.pop();
         resolved
     }
 
     /// Expands the type alias at the head of this type, or, when the head is not an alias,
     /// resolves the aliases in the types this one is built from. The caller has checked this type
-    /// for a cycle and pushed it onto `type_name_path`.
+    /// for a cycle and pushed it onto `walk_path`.
     fn resolve_type_aliases_after_cycle_check(
         self: &Arc<TypeNode>,
         env: &TypeEnv,
-        type_name_path: &mut Vec<(String, Arc<TypeNode>)>,
+        walk_path: &mut Vec<(Arc<TypeNode>, Arc<TypeNode>)>,
         entry_type_src: &Option<Span>,
     ) -> Result<Arc<TypeNode>, Errors> {
         // First, treat the case where top-level type constructor is a type alias.
@@ -1296,7 +1352,7 @@ impl TypeNode {
                         format!(
                             "Cannot resolve type alias `{}` in `{}` because it is not fully applied.",
                             tc.to_string(),
-                            self.to_string_as_written()
+                            self.to_string()
                         ),
                         &[toplevel_ty.get_source()],
                     ));
@@ -1321,7 +1377,7 @@ impl TypeNode {
                     let src = Span::unite_both(resolved.get_source(), arg.get_source());
                     resolved = type_tyapp(resolved, arg).set_source(src);
                 }
-                return resolved.resolve_type_aliases_internal(env, type_name_path, entry_type_src);
+                return resolved.resolve_type_aliases_internal(env, walk_path, entry_type_src);
             }
         }
         // Treat other cases.
@@ -1331,18 +1387,19 @@ impl TypeNode {
             Type::TyApp(fun_ty, arg_ty) => Ok(self
                 .set_tyapp_fun(fun_ty.resolve_type_aliases_internal(
                     env,
-                    type_name_path,
+                    walk_path,
                     entry_type_src,
                 )?)
                 .set_tyapp_arg(arg_ty.resolve_type_aliases_internal(
                     env,
-                    type_name_path,
+                    walk_path,
                     entry_type_src,
                 )?)),
             Type::AssocTy(_, args) => {
-                let args = collect_results(args.iter().map(|arg| {
-                    arg.resolve_type_aliases_internal(env, type_name_path, entry_type_src)
-                }))?;
+                let args =
+                    collect_results(args.iter().map(|arg| {
+                        arg.resolve_type_aliases_internal(env, walk_path, entry_type_src)
+                    }))?;
                 Ok(self.set_assocty_args(args))
             }
         }
@@ -1466,10 +1523,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_struct(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Struct => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Struct)
     }
 
     /// Whether the top-level type constructor of this type is a union, so that a value of it
@@ -1477,10 +1531,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_union(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Union => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Union)
     }
 
     /// Whether this type is `#DynamicObject`, the boxed object a closure keeps its captured values
@@ -1591,10 +1642,10 @@ impl TypeNode {
             Errors::from_msg_srcs(
                 format!(
                     "Kind mismatch in `{}`. Type `{}` of kind `{}` cannot be applied to type `{}` of kind `{}`.",
-                    application.to_string_as_written(),
-                    fun.to_string_as_written(),
+                    application.to_string(),
+                    fun.to_string(),
                     fun_kind.to_string(),
-                    arg.to_string_as_written(),
+                    arg.to_string(),
                     arg_kind.to_string()
                 ),
                 &[application.get_source()],
@@ -1627,7 +1678,7 @@ impl TypeNode {
                         return Err(Errors::from_msg_srcs(
                             format!(
                                 "Kind mismatch in `{}`. Expected `{}`, found `{}`.",
-                                self.to_string_as_written(),
+                                self.to_string(),
                                 expected.to_string(),
                                 found.to_string()
                             ),
@@ -1738,7 +1789,7 @@ impl TypeNode {
         // may write a namespace-qualified type (e.g., `Main::MyType`) which would not
         // match the unresolved local name in `impl_type` at this stage.  The equivalent
         // check is performed after name resolution in `validate_trait_impl`.
-        if !is_impl && app_seq[1].to_string() != impl_type.to_string() {
+        if !is_impl && app_seq[1] != *impl_type {
             return Err(general_err(is_impl, impl_type, src_for_err));
         }
         let impl_type_as_written = app_seq[1].clone();
@@ -1853,7 +1904,7 @@ pub enum Type {
 /// Whether two nodes hold the same type expression. Two occurrences of one node are the same type
 /// without looking inside, which is what keeps comparing a type that shares a subterm cheap.
 fn type_node_eq(lhs: &Arc<TypeNode>, rhs: &Arc<TypeNode>) -> bool {
-    Arc::ptr_eq(lhs, rhs) || lhs.ty == rhs.ty
+    Arc::ptr_eq(lhs, rhs) || lhs.eq_key() == rhs.eq_key()
 }
 
 impl PartialEq for Type {
@@ -1875,62 +1926,45 @@ impl PartialEq for Type {
                         .zip(rhs_args.iter())
                         .all(|(lhs, rhs)| type_node_eq(lhs, rhs))
             }
-            _ => false,
+            // The arm names every variant, so that a variant added to `Type` stops the build here.
+            (Type::TyVar(_) | Type::TyCon(_) | Type::TyApp(..) | Type::AssocTy(..), _) => false,
         }
     }
 }
 
 impl TypeNode {
-    /// This type written in source syntax, with its type variables renamed `a`, `b`, ... in order
-    /// of appearance, so that two types differing only in the names of their variables are written
-    /// alike.
-    pub fn to_string_normalize(self: &Arc<TypeNode>) -> String {
-        let mut next_tyvar_no = 0;
-        self.to_string_with_tyvars_renamed(|_| {
-            let new_name = number_to_varname(next_tyvar_no);
-            next_tyvar_no += 1;
-            Some(new_name)
-        })
-    }
-
-    /// This type as a diagnostic quotes it: written in source syntax under the names its own type
-    /// variables carry, with each `_` type wildcard written `_`.
-    ///
-    /// Every wildcard prints as `_`, so two distinct types can give one string. Where a string has
-    /// to tell types apart, use `to_string`.
+    /// This type with its free type variables renamed `a`, `b`, ... in order of first appearance.
+    /// Two types have normal forms equal by `==` exactly when they differ only in the names and the
+    /// kinds of their type variables.
     ///
     /// # Examples
-    /// The annotation `Array _ _` is quoted `Std::Array _ _`.
-    pub fn to_string_as_written(self: &Arc<TypeNode>) -> String {
-        self.to_string_with_tyvars_renamed(|tv| {
-            is_type_wildcard_tyvar(&tv.name).then(|| "_".to_string())
-        })
+    /// `x -> Array y -> x` becomes `a -> Array b -> a`.
+    pub fn normalize(self: &Arc<TypeNode>) -> Arc<TypeNode> {
+        normalizing_substitution(&self.free_vars_vec()).substitute_type(self)
     }
 
-    /// This type written by `to_string`, with each free type variable renamed to the name
-    /// `new_name` gives it, or kept where `new_name` gives none. `new_name` sees each variable
-    /// once, in order of first appearance.
-    fn to_string_with_tyvars_renamed(
-        self: &Arc<TypeNode>,
-        mut new_name: impl FnMut(&TyVar) -> Option<Name>,
-    ) -> String {
-        let mut renaming = Substitution::default();
-        for tv in self.free_vars_vec() {
-            if let Some(name) = new_name(&tv) {
-                let merge_ok =
-                    renaming.merge(&Substitution::single(&tv.name, type_tyvar(&name, &tv.kind)));
-                assert!(merge_ok, "`{}` is renamed twice", tv.name);
-            }
-        }
-        renaming.substitute_type(self).to_string()
+    /// This type written in source syntax, with its free type variables renamed `a`, `b`, ... in
+    /// order of first appearance.
+    ///
+    /// Two types give one string exactly when they differ only in the names and the kinds of their
+    /// type variables. A type wildcard is renamed like any other type variable, so this string
+    /// holds no `_` written for a wildcard. The property also relies on a program never giving a
+    /// type and an associated type the same name, since `T a` is written the same for both. Symbol
+    /// names are built from this string and rely on the property.
+    pub fn to_string_normalize(self: &Arc<TypeNode>) -> String {
+        self.normalize().to_string()
     }
 
-    /// This type written in source syntax, under the names its own type variables carry. Two
-    /// distinct types give two distinct strings.
+    /// This type written in source syntax, under the names its own type variables carry, with each
+    /// `_` type wildcard written `_`.
+    ///
+    /// Two distinct types can give one string: every wildcard is written `_`, and kinds are left
+    /// out. To tell types apart, compare them with `==`.
     ///
     /// # Examples
     /// A saturated tuple is written `(a, b)`, a saturated arrow `a -> b`, and an argument that is
-    /// itself an application stands in parentheses, as in `Array (Option a)`.
+    /// itself an application stands in parentheses, as in `Array (Option a)`. The annotation
+    /// `Array _ _` is written `Std::Array _ _`.
     pub fn to_string(self: &Arc<TypeNode>) -> String {
         /// Whether `arg`, standing as the argument of an application, is written in parentheses.
         fn should_braced_as_arg(arg: &Arc<TypeNode>) -> bool {
@@ -1951,6 +1985,7 @@ impl TypeNode {
         }
 
         match &self.ty {
+            Type::TyVar(v) if is_type_wildcard_tyvar(&v.name) => "_".to_string(),
             Type::TyVar(v) => v.name.clone(),
             Type::TyApp(fun, arg) => {
                 let tycon = self.toplevel_tycon();
@@ -2042,17 +2077,17 @@ impl TypeNode {
             "{}{}_{}",
             work_name,
             state.name_suffix(),
-            self.hash_with_capture(capture)
+            self.digest_with_capture(capture)
         )
     }
 
     /// A digest of this type together with `capture`, short enough to embed in a symbol name. Two
-    /// types with the same normalized form and the same captures hash alike.
+    /// types with the same normal form (`normalize`) and the same captures have the same digest.
     ///
     /// # Arguments
     /// * `capture` — the captured types of a dynamic object, which distinguish two dynamic objects
     ///   of the same type. Empty for every other type.
-    pub fn hash_with_capture(self: &Arc<TypeNode>, capture: &Vec<Arc<TypeNode>>) -> String {
+    pub fn digest_with_capture(self: &Arc<TypeNode>, capture: &Vec<Arc<TypeNode>>) -> String {
         // If the type is not dynamic, then the capturing types should be empty.
         assert!(self.is_dynamic() || capture.len() == 0);
         let mut key = "".to_string();
@@ -2067,14 +2102,14 @@ impl TypeNode {
         if capture.len() > 0 {
             key += "]";
         }
-        format!("{:x}", md5::compute(key))
+        md5_hex(&key)
     }
 
     /// A digest of this type, short enough to embed in a symbol name. Two types with the same
-    /// normalized form hash alike.
-    pub fn hash(self: &Arc<TypeNode>) -> String {
+    /// normal form (`normalize`) have the same digest.
+    pub fn digest(self: &Arc<TypeNode>) -> String {
         let type_string = self.to_string_normalize();
-        format!("{:x}", md5::compute(type_string))
+        md5_hex(&type_string)
     }
 
     /// The trait constraints this type has to meet to be well-formed: each associated type
@@ -2099,6 +2134,7 @@ impl TypeNode {
                         ty: args[0].clone(),
                         src: ty.get_source().clone(),
                         trait_src: None,
+                        required_by: None,
                     };
                     buf.push(pred);
                     for arg in args {
@@ -2289,7 +2325,7 @@ impl TypeNode {
     pub fn free_vars_to_vec(self: &Arc<TypeNode>, buf: &mut Vec<Arc<TyVar>>) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|tv0| tv0.name == tv.name) {
+                if buf.contains(tv) {
                     return;
                 }
                 buf.push(tv.clone())
@@ -2315,7 +2351,7 @@ impl TypeNode {
     ) {
         match &self.ty {
             Type::TyVar(tv) => {
-                if buf.iter().any(|(tv0, _)| tv0.name == tv.name) {
+                if buf.iter().any(|(tv0, _)| tv0 == tv) {
                     return;
                 }
                 buf.push((tv.clone(), self.get_source().clone()))
@@ -2434,6 +2470,10 @@ impl TypeNode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
+    ///
+    /// In the scheme of a global value, they are the variables `Scheme::generalize` takes from the
+    /// constraints and the type. This holds until `desugar_opaque` removes the constraints on
+    /// opaque type variables.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2511,30 +2551,15 @@ impl Scheme {
                     }
                 }
             }
-            // For each associated type usage, e.g., `Elem c = I64`, we check that `c : Collects` is in the constraint.
-            let mut ok = false;
-            for pred in &preds {
-                if pred.trait_id != eq.assoc_type.trait_id() {
-                    continue;
-                }
-                if pred.ty.to_string() != eq.args[0].to_string() {
-                    continue;
-                }
-                ok = true;
-                break;
-            }
-            if !ok {
-                let pred = Predicate {
-                    trait_id: eq.assoc_type.trait_id(),
-                    ty: eq.args[0].clone(),
-                    src: None,
-                    trait_src: None,
-                };
+            // An equality on an associated type, e.g., `Elem c = I64`, needs the constraint that
+            // its first argument implements the trait, e.g., `c : Collects`.
+            let required = Predicate::make(eq.assoc_type.trait_id(), eq.args[0].clone());
+            if !preds.contains(&required) {
                 return Err(Errors::from_msg_srcs(
                     format!(
                         "The equality constraint `{}` is invalid here because `{}` is not assumed.",
                         eq.to_string(),
-                        pred.to_string()
+                        required.to_string()
                     ),
                     &[&eq.src],
                 ));
@@ -2632,7 +2657,7 @@ impl Scheme {
         // This restriction is necessary to ensure that type reduction by equalities is deterministic.
         for i in 0..self.equalities.len() {
             for j in i + 1..self.equalities.len() {
-                if self.equalities[i].lhs().to_string() == self.equalities[j].lhs().to_string() {
+                if self.equalities[i].lhs() == self.equalities[j].lhs() {
                     return Err(Errors::from_msg_srcs(
                         "Multiple equality constraints with the same left side are not allowed."
                             .to_string(),
@@ -2642,14 +2667,12 @@ impl Scheme {
             }
         }
 
-        // Each generalized type variable that appears in the scheme body must
-        // be "fixed" in the sense of `Fixv` from the section "Well-formed
-        // programs" of "Associated Type Synonyms". A variable is fixed iff it
-        // appears outside of any associated type application, either in the
-        // main type or on the right-hand side of an equality constraint. A
-        // variable that only appears under an associated type application (or
-        // only in a class predicate) would not be determined by unification at
-        // a use site, which would make the scheme ambiguous.
+        // Each generalized type variable must be "fixed" in the sense of `Fixv` from the section
+        // "Well-formed programs" of "Associated Type Synonyms". A variable is fixed iff it appears
+        // outside of any associated type application, either in the main type or on the
+        // right-hand side of an equality constraint. A variable that only appears under an
+        // associated type application (or only in a class predicate) would not be determined by
+        // unification at a use site, which would make the scheme ambiguous.
         let fixed_vars = self.fixed_vars();
         // First occurrence wins, which gives a useful span pointing at the
         // offending position.
@@ -2658,15 +2681,7 @@ impl Scheme {
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
-            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv.name == gen_var.name) else {
-                // A generalized variable can be absent from the body:
-                // `gen_vars` is determined when the scheme is generalized, and
-                // expanding a type alias that drops a parameter (`type Ignore
-                // a = I64;` used as `f : Ignore a -> I64;`) afterwards removes
-                // the variable from the body. Such a variable constrains
-                // nothing at a use site, so there is no ambiguity to report.
-                continue;
-            };
+            let (_, span) = occurrences.iter().find(|(tv, _)| tv == gen_var).unwrap();
             return Err(unfixed_type_variable_error(
                 &gen_var.name,
                 "outside of any associated type application",
@@ -2677,63 +2692,29 @@ impl Scheme {
         Ok(())
     }
 
-    /// The scheme written out with `s` applied to its constraints and its type, the constraints
-    /// standing in brackets in front of the type.
-    fn to_string_substituted(&self, s: &Substitution) -> String {
-        // Substitute type variables in predicates, equalities and the type to chosen names.
-        let preds = self
-            .predicates
-            .iter()
-            .map(|p| {
-                let mut p = p.clone();
-                s.substitute_predicate(&mut p);
-                p
-            })
-            .collect::<Vec<_>>();
-        let eqs = self
-            .equalities
-            .iter()
-            .map(|eq| {
-                let mut eq = eq.clone();
-                s.substitute_equality(&mut eq);
-                eq
-            })
-            .collect::<Vec<_>>();
-        let ty = s.substitute_type(&self.ty);
-
-        // Stringify.
-        let mut pred_strs = preds.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        pred_strs.sort();
-        pred_strs.dedup();
-        let mut eq_strs = eqs.iter().map(|eq| eq.to_string()).collect::<Vec<_>>();
-        eq_strs.sort();
-        eq_strs.dedup();
-        pred_strs.extend(eq_strs);
-        bracket_constraints(pred_strs) + &ty.to_string()
-    }
-
     /// The scheme written out with its generalized variables renamed `a`, `b`, ... in the order
     /// `gen_vars` lists them, so that the names the source happened to use stay out of the text.
+    ///
+    /// The scheme of a declared value holds no type wildcard, so this string holds no `_` written
+    /// for a wildcard. Two such schemes give one string only when they differ at most in the names
+    /// and kinds of their type variables and in the order and repetition of their constraints.
     pub fn to_string_normalize(&self) -> String {
-        // Change names of generalized type variables to a, b, ...
-        let mut s = Substitution::default();
-        let mut tyvar_num = -1;
-        for tyvar in &self.gen_vars {
-            tyvar_num += 1;
-            let new_name = number_to_varname(tyvar_num as usize);
-            let merge_ok = s.merge(&Substitution::single(
-                &tyvar.name,
-                type_tyvar(&new_name, &tyvar.kind.clone()),
-            ));
-            assert!(merge_ok, "`{}` is generalized twice.", tyvar.name);
-        }
-        self.to_string_substituted(&s)
+        scheme_parts_to_string(
+            &self.predicates,
+            &self.equalities,
+            &self.ty,
+            &normalizing_substitution(&self.gen_vars),
+        )
     }
 
     /// The scheme written out under the names its own variables carry.
     pub fn to_string(&self) -> String {
-        let s = Substitution::default();
-        self.to_string_substituted(&s)
+        scheme_parts_to_string(
+            &self.predicates,
+            &self.equalities,
+            &self.ty,
+            &Substitution::default(),
+        )
     }
 
     /// Appends to `buf` the type variables standing in the constraints and in the type that the
@@ -2744,6 +2725,11 @@ impl Scheme {
                 buf.push(tv);
             }
         }
+    }
+
+    /// Whether this scheme carries a trait constraint or an equality constraint.
+    pub fn has_constraints(&self) -> bool {
+        !self.predicates.is_empty() || !self.equalities.is_empty()
     }
 
     /// Whether this scheme generalizes the type variable `name`.
@@ -2858,35 +2844,42 @@ impl Scheme {
         })
     }
 
-    /// The scheme generalized over the type variables standing in the constraints and in the type.
+    /// The scheme of `qual_ty`, generalized over the type variables standing in the constraints and
+    /// in the type.
     ///
     /// An opaque type variable stays free, and so does a variable serving as a formal parameter of
     /// an equality on one: the definition determines those, and a use site chooses nothing for
     /// them.
-    pub fn generalize(
-        kind_signs: &[KindSignature],
-        preds: Vec<Predicate>,
-        eqs: Vec<Equality>,
-        ty: Arc<TypeNode>,
-    ) -> Arc<Scheme> {
-        let mut vars = collect_free_vars(&preds, &eqs, &ty);
-        // Exclude opaque type variables and equality formal parameters from gen_vars.
-        // Collect names of type variables that appear as formal parameters (args[1..]) of
-        // opaque-related equality constraints.
-        let mut opaque_eq_params = Set::<Name>::default();
-        for eq in &eqs {
-            // Check if this equality involves an opaque type variable.
-            if eq.on_opaque_tyvar() {
-                // Collect free type variables from args[1..].
-                for arg in &eq.args[1..] {
-                    for tv in arg.free_vars_vec() {
-                        opaque_eq_params.insert(tv.name.clone());
-                    }
-                }
-            }
-        }
-        vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
-        Scheme::new_arc(vars, kind_signs.to_vec(), preds, eqs, ty)
+    ///
+    /// The type aliases of `qual_ty` have to be expanded, because expanding one can change which
+    /// variables are to be generalized. With `type Ignore a = I64;`, `type Id x = x;` and
+    /// `type Konst a b = a;`:
+    /// - `Ignore a -> I64` expands to `I64 -> I64`, so `a` is left out.
+    /// - `Rebuild (Id ?c) b = Array b` expands to `Rebuild ?c b = Array b`, so `b` stays free as a
+    ///   formal parameter.
+    /// - `Rebuild ?c (Konst b x) = Array x` expands to `Rebuild ?c b = Array x`, so `x` is
+    ///   generalized while `b` stays free.
+    pub fn generalize(qual_ty: QualType) -> Arc<Scheme> {
+        let vars = vars_to_generalize(&qual_ty.preds, &qual_ty.eqs, &qual_ty.ty);
+        Scheme::new_arc(
+            vars,
+            qual_ty.kind_signs,
+            qual_ty.preds,
+            qual_ty.eqs,
+            qual_ty.ty,
+        )
+    }
+
+    /// Whether a type alias of `type_env` stands in the constraints or in the type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        self.predicates
+            .iter()
+            .any(|p| p.ty.names_type_alias(type_env))
+            || self.equalities.iter().any(|eq| {
+                eq.args.iter().any(|arg| arg.names_type_alias(type_env))
+                    || eq.value.names_type_alias(type_env)
+            })
+            || self.ty.names_type_alias(type_env)
     }
 
     /// The scheme of `ty` alone, carrying no constraint and generalized over nothing.
@@ -2894,70 +2887,14 @@ impl Scheme {
         Scheme::new_arc(vec![], vec![], vec![], vec![], ty)
     }
 
-    /// The scheme with every trait, type and associated type named in its constraints and in its
-    /// type given its full name, read in the context the signature is written in.
-    pub fn resolve_namespace(
-        &self,
-        ctx: &mut NameResolutionContext,
-    ) -> Result<Arc<Scheme>, Errors> {
-        let mut res = self.clone();
-        for p in &mut res.predicates {
-            p.resolve_namespace(ctx)?;
-        }
-        for eq in &mut res.equalities {
-            eq.resolve_namespace(ctx)?;
-        }
-        res.ty = res.ty.resolve_namespace(ctx)?;
-        Ok(Arc::new(res))
-    }
-
-    /// The scheme with every type alias standing in its constraints and in its type expanded.
-    pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
-        let mut res = self.clone();
-        for p in &mut res.predicates {
-            p.resolve_type_aliases(type_env)?;
-        }
-        for eq in &mut res.equalities {
-            eq.resolve_type_aliases(type_env)?;
-        }
-        res.ty = res.ty.resolve_type_aliases(type_env)?;
-        Ok(Arc::new(res))
-    }
-
-    /// Find the minimum node which includes the specified source code position.
-    pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
-        for p in &self.predicates {
-            let node = p.find_node_at(pos);
-            if node.is_some() {
-                return node;
-            }
-        }
-        for eq in &self.equalities {
-            let node = eq.find_node_at(pos);
-            if node.is_some() {
-                return node;
-            }
-        }
-        self.ty.find_node_at(pos)
-    }
-
-    /// The scheme with every global name in it written as an absolute path.
-    pub fn global_to_absolute(&self) -> Arc<Scheme> {
-        Arc::new(Scheme {
-            gen_vars: self.gen_vars.clone(),
+    /// The constraints, the kind annotations and the type of this scheme.
+    pub fn to_qual_type(&self) -> QualType {
+        QualType {
+            preds: self.predicates.clone(),
+            eqs: self.equalities.clone(),
             kind_signs: self.kind_signs.clone(),
-            predicates: self
-                .predicates
-                .iter()
-                .map(|p| p.global_to_absolute())
-                .collect(),
-            equalities: self
-                .equalities
-                .iter()
-                .map(|eq| eq.global_to_absolute())
-                .collect(),
-            ty: self.ty.global_to_absolute(),
-        })
+            ty: self.ty.clone(),
+        }
     }
 }
 
@@ -3073,6 +3010,46 @@ pub fn collect_free_vars(
     vars
 }
 
+/// The type variables a scheme of these constraints and this type is generalized over: the ones
+/// standing in them, except the opaque type variables and the formal parameters of the equalities
+/// on opaque type variables.
+///
+/// # Examples
+/// `[?c : Rebuildable, Elem ?c = a, Rebuild ?c b = Array b] Array a -> ?c` yields `[a]`.
+pub fn vars_to_generalize(
+    preds: &[Predicate],
+    eqs: &[Equality],
+    ty: &Arc<TypeNode>,
+) -> Vec<Arc<TyVar>> {
+    let mut vars = collect_free_vars(preds, eqs, ty);
+    // The formal parameters (args[1..]) of the equalities on opaque type variables.
+    let mut opaque_eq_params = Set::<Name>::default();
+    for eq in eqs {
+        if eq.on_opaque_tyvar() {
+            for arg in &eq.args[1..] {
+                for tv in arg.free_vars_vec() {
+                    opaque_eq_params.insert(tv.name.clone());
+                }
+            }
+        }
+    }
+    vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
+    vars
+}
+
+/// The substitution renaming the type variables `vars` to `a`, `b`, ... in that order.
+pub fn normalizing_substitution(vars: &[Arc<TyVar>]) -> Substitution {
+    let mut s = Substitution::default();
+    for (i, tyvar) in vars.iter().enumerate() {
+        let merge_ok = s.merge(&Substitution::single(
+            &tyvar.name,
+            type_tyvar(&number_to_varname(i), &tyvar.kind),
+        ));
+        assert!(merge_ok, "`{}` is renamed twice.", tyvar.name);
+    }
+    s
+}
+
 /// Mapping from an opaque TyCon application to the concrete type inferred by type-checking.
 ///
 /// Example: for `repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it`,
@@ -3098,9 +3075,13 @@ pub struct OpaqueTyConResolution {
 
 #[cfg(test)]
 mod tests {
-    use super::{kind_arrow, kind_star, make_tyvar, type_tyapp, type_tyvar_star, TypeNode};
+    use super::{
+        kind_arrow, kind_star, make_tyvar, type_func, type_tyapp, type_tyvar_star, AssocType,
+        TypeNode,
+    };
+    use crate::ast::name::FullName;
     use crate::constants::TYPE_WILDCARD_VAR_PREFIX;
-    use crate::fixstd::builtin::{make_array_ty, make_i64_ty, make_tuple_ty};
+    use crate::fixstd::builtin::{make_array_ty, make_bool_ty, make_i64_ty, make_tuple_ty};
     use crate::misc::Set;
     use crate::parse::sourcefile::{SourceFile, Span};
     use std::path::PathBuf;
@@ -3173,20 +3154,99 @@ mod tests {
         assert_eq!(set.len(), 2);
     }
 
-    /// Two distinct types holding type wildcards are written as two distinct strings by
-    /// `to_string`, and both are quoted alike by `to_string_as_written`.
+    /// Each type wildcard is written `_`, whichever wildcard it is: `(#typewildcard0,
+    /// #typewildcard1)` and `(#typewildcard0, #typewildcard0)` are both written `(_, _)`.
     #[test]
-    fn test_to_string_tells_apart_types_that_differ_in_their_wildcards() {
+    fn test_to_string_writes_each_type_wildcard_as_an_underscore() {
+        let wildcard = |n: u32| type_tyvar_star(&format!("{}{}", TYPE_WILDCARD_VAR_PREFIX, n));
+        let two_wildcards = make_tuple_ty(vec![wildcard(0), wildcard(1)]);
+        let one_wildcard_twice = make_tuple_ty(vec![wildcard(0), wildcard(0)]);
+
+        assert_eq!(two_wildcards.to_string(), "(_, _)");
+        assert_eq!(one_wildcard_twice.to_string(), "(_, _)");
+    }
+
+    /// `normalize` renames the free type variables `a`, `b`, ... in order of first appearance, so
+    /// two types differing only in the names of their variables have one normal form, and two
+    /// types differing in which positions share a variable have two.
+    #[test]
+    fn test_normalize_identifies_types_differing_only_in_the_names_of_their_variables() {
+        let tv = type_tyvar_star;
+        let x_array_y_x = type_func(vec![tv("x"), type_tyapp(make_array_ty(), tv("y"))], tv("x"));
+        let a_array_b_a = type_func(vec![tv("a"), type_tyapp(make_array_ty(), tv("b"))], tv("a"));
+        let p_array_q_q = type_func(vec![tv("p"), type_tyapp(make_array_ty(), tv("q"))], tv("q"));
+
+        assert!(
+            x_array_y_x.normalize() == a_array_b_a,
+            "`x -> Array y -> x` normalized to `{}`",
+            x_array_y_x.normalize().to_string()
+        );
+        assert!(
+            x_array_y_x.normalize() != p_array_q_q.normalize(),
+            "`x -> Array y -> x` and `p -> Array q -> q` have one normal form"
+        );
+    }
+
+    /// `to_string_normalize` renames a type wildcard like any other type variable, so
+    /// `(#typewildcard0, #typewildcard1)` and `(#typewildcard0, #typewildcard0)` give two strings.
+    #[test]
+    fn test_to_string_normalize_tells_apart_types_that_differ_in_their_wildcards() {
         let wildcard = |n: u32| type_tyvar_star(&format!("{}{}", TYPE_WILDCARD_VAR_PREFIX, n));
         let two_wildcards = make_tuple_ty(vec![wildcard(0), wildcard(1)]);
         let one_wildcard_twice = make_tuple_ty(vec![wildcard(0), wildcard(0)]);
 
         assert_ne!(
-            two_wildcards.to_string(),
-            one_wildcard_twice.to_string(),
-            "`(#typewildcard0, #typewildcard1)` and `(#typewildcard0, #typewildcard0)` were written alike"
+            two_wildcards.to_string_normalize(),
+            one_wildcard_twice.to_string_normalize()
         );
-        assert_eq!(two_wildcards.to_string_as_written(), "(_, _)");
-        assert_eq!(one_wildcard_twice.to_string_as_written(), "(_, _)");
+    }
+
+    /// Where a type was written stays out of which type it is: `Array I64` with its element
+    /// written at two places is one type, and a set of types holds it once.
+    #[test]
+    fn test_a_type_written_at_two_places_is_one_type() {
+        let here = array_of_i64_written_at(0);
+        let further_down = array_of_i64_written_at(7);
+        let array_of_bool = type_tyapp(make_array_ty(), make_bool_ty());
+
+        assert!(
+            here == further_down,
+            "`Array I64` written twice is one type"
+        );
+        assert!(
+            here != array_of_bool,
+            "`Array I64` and `Array Bool` are two types"
+        );
+        let set: Set<_> = [here, further_down, array_of_bool].into_iter().collect();
+        assert_eq!(set.len(), 2);
+    }
+
+    /// Where an associated type's name was written stays out of which associated type it is.
+    #[test]
+    fn test_an_associated_type_written_at_two_places_is_one() {
+        let item = FullName::from_strs(&["Std", "Iterator"], "Item");
+        let here = AssocType {
+            name: item.clone(),
+            src: span_at(0),
+        };
+        let further_down = AssocType {
+            name: item,
+            src: span_at(7),
+        };
+        let other = AssocType {
+            name: FullName::from_strs(&["Std", "Functor"], "Item"),
+            src: span_at(0),
+        };
+
+        assert!(
+            here == further_down,
+            "`Item` written twice is one associated type"
+        );
+        assert!(
+            here != other,
+            "`Item` of two traits are two associated types"
+        );
+        let set: Set<_> = [here, further_down, other].into_iter().collect();
+        assert_eq!(set.len(), 2);
     }
 }

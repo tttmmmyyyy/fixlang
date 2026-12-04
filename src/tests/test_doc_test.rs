@@ -1,16 +1,15 @@
 //! Tests of the Fix examples written in comments: the examples of `Std` itself, and what
 //! `fix test` does with the examples of a project.
 
-use crate::commands::test::{test_examples, ExampleOutcome};
+use crate::commands::test::{default_test_threads, run_tests, TestCase, TestOutcome};
 use crate::configuration::Configuration;
 use crate::doc_test::{collect_examples, examples_in_text, TextLine};
 use crate::error::panic_if_err;
 use crate::parse::parser::parse_file_path;
 use crate::parse::sourcefile::{SourceFile, Span};
-use crate::tests::test_util::fix_command;
+use crate::tests::test_util::{fix_command, fix_test, project_dir, run_fix, streams};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use tempfile::TempDir;
 
 /// The Fix examples of `Std` pass: those of the comments in `std.fix`, and those of the
@@ -37,16 +36,27 @@ fn test_std_doc_examples() {
         )));
     }
 
+    let tests = examples
+        .iter()
+        .map(TestCase::of_example)
+        .collect::<Vec<_>>();
+    let threads = default_test_threads();
     let mut failures = vec![];
     let mut tested = 0;
-    let result = test_examples(&config, &examples, |example, outcome| match outcome {
-        ExampleOutcome::Ignored => {}
-        ExampleOutcome::Passed => tested += 1,
-        ExampleOutcome::Failed(failure) => {
-            tested += 1;
-            failures.push(format!("{}:\n{}", example.location(), failure));
-        }
-    });
+    let result = run_tests(
+        &config,
+        &tests,
+        &[],
+        threads,
+        |index, outcome| match outcome {
+            TestOutcome::Ignored => {}
+            TestOutcome::Passed => tested += 1,
+            TestOutcome::Failed(failure) => {
+                tested += 1;
+                failures.push(format!("{}:\n{}", examples[index].location(), failure));
+            }
+        },
+    );
     panic_if_err(result);
     assert!(
         tested > 0,
@@ -75,9 +85,13 @@ fn test_example_of_std_narrows_std_by_its_import_statements() {
         &markdown_file_lines(&document),
         &"Std".to_string(),
     ));
+    let tests = examples
+        .iter()
+        .map(TestCase::of_example)
+        .collect::<Vec<_>>();
     let mut outcomes = vec![];
-    panic_if_err(test_examples(&config, &examples, |_, outcome| {
-        outcomes.push(matches!(outcome, ExampleOutcome::Failed(_)))
+    panic_if_err(run_tests(&config, &tests, &[], 1, |_, outcome| {
+        outcomes.push(matches!(outcome, TestOutcome::Failed(_)))
     }));
     assert_eq!(
         outcomes,
@@ -106,51 +120,6 @@ fn markdown_file_lines(path: &Path) -> Vec<TextLine> {
         line_start += line.len() + 1;
     }
     lines
-}
-
-/// A temporary directory holding a project whose `build` section lists `build_files` and whose
-/// `build.test` section lists `test_files`, each given as its path and its content.
-fn project_dir(build_files: &[(&str, &str)], test_files: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().expect("Failed to create temp directory");
-    let list = |files: &[(&str, &str)]| {
-        files
-            .iter()
-            .map(|(path, _)| format!("\"{}\"", path))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut project_file = format!(
-        "[general]\nname = \"doc-test-case\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [{}]\n",
-        list(build_files)
-    );
-    if !test_files.is_empty() {
-        project_file += &format!("\n[build.test]\nfiles = [{}]\n", list(test_files));
-    }
-    fs::write(dir.path().join("fixproj.toml"), project_file)
-        .expect("Failed to write the project file");
-    for (path, content) in build_files.iter().chain(test_files) {
-        fs::write(dir.path().join(path), content).expect("Failed to write a source file");
-    }
-    dir
-}
-
-/// Runs `fix test` with `args` in `dir`.
-fn fix_test(dir: &TempDir, args: &[&str]) -> Output {
-    fix_command()
-        .arg("test")
-        .args(args)
-        .current_dir(dir.path())
-        .output()
-        .expect("Failed to execute fix test")
-}
-
-/// The standard error of `output`, followed by its standard output, for a failure message.
-fn streams(output: &Output) -> String {
-    format!(
-        "stderr:\n{}\nstdout:\n{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
-    )
 }
 
 /// A module `Lib` whose comments hold a Fix example of each kind: one in the expression form,
@@ -199,11 +168,11 @@ test = (
 );
 "#;
 
-/// `fix test` runs `Test::test` and then each Fix example of the comments: an example in the
-/// expression form and one in the source form run and pass, one marked `no_run` is compiled alone,
-/// and one marked `ignore` is left out.
+/// `fix test` runs `Test::test` and each Fix example of the comments: an example in the expression
+/// form and one in the source form run and pass, one marked `no_run` is compiled alone, and one
+/// marked `ignore` is left out. What a passing test writes is not shown.
 #[test]
-fn test_fix_test_runs_the_test_function_and_then_the_examples() {
+fn test_fix_test_runs_the_test_function_and_the_examples() {
     let dir = project_dir(
         &[("lib.fix", LIB_WITH_PASSING_EXAMPLES)],
         &[("test.fix", TEST_ANNOUNCING_ITSELF)],
@@ -216,8 +185,8 @@ fn test_fix_test_runs_the_test_function_and_then_the_examples() {
         streams(&output)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("Test::test ran"),
-        "`Test::test` runs\n{}",
+        stderr.contains("test Test::test ... ok") && !streams(&output).contains("Test::test ran"),
+        "`Test::test` runs and passes, and what it writes is not shown\n{}",
         streams(&output)
     );
     for line in [4, 11, 21] {
@@ -255,7 +224,7 @@ fn test_fix_test_selects_the_tests_by_the_doc_options() {
         streams(&output)
     );
     assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("Test::test ran"),
+        !String::from_utf8_lossy(&output.stderr).contains("Test::test"),
         "`--doc` leaves `Test::test` out\n{}",
         streams(&output)
     );
@@ -272,7 +241,7 @@ fn test_fix_test_selects_the_tests_by_the_doc_options() {
         streams(&output)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("Test::test ran"),
+        String::from_utf8_lossy(&output.stderr).contains("test Test::test ... ok"),
         "`--no-doc` runs `Test::test`\n{}",
         streams(&output)
     );
@@ -284,7 +253,7 @@ fn test_fix_test_selects_the_tests_by_the_doc_options() {
 }
 
 /// A project without `Test::test` has its Fix examples run alone, and a project with neither is
-/// reported as missing `Test::test`.
+/// reported as having no test to run.
 #[test]
 fn test_fix_test_without_the_test_function() {
     let dir = project_dir(&[("lib.fix", LIB_WITH_PASSING_EXAMPLES)], &[]);
@@ -307,8 +276,8 @@ fn test_fix_test_without_the_test_function() {
     let output = fix_test(&dir, &[]);
     assert!(
         !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("`Test::test` is not found"),
-        "a project with neither `Test::test` nor an example reports the missing `Test::test`\n{}",
+            && String::from_utf8_lossy(&output.stderr).contains("There are no tests to run."),
+        "a project with neither `Test::test` nor an example reports that it has no test\n{}",
         streams(&output)
     );
 }
@@ -385,7 +354,8 @@ fn test_error_on_the_wrapper_is_reported_at_the_fence() {
 
 /// The info string of a Fix example carries `ignore`, `no_run` or neither, separated from `fix` by
 /// spaces, an example in the expression form has an expression after its import statements, and a
-/// comment closes each example it opens. `fix test` rejects any other before it runs a test.
+/// comment closes each example it opens. `fix test` rejects any other before it runs a test, and
+/// `fix test --no-doc`, which leaves the examples out, runs `Test::test`.
 #[test]
 fn test_malformed_examples_are_rejected() {
     let lib = r#"module Lib;
@@ -412,8 +382,8 @@ fn test_malformed_examples_are_rejected() {
 // ```
 //
 // ```fix
-value : I64;
-value = 1;
+double : I64 -> I64;
+double = |x| 2 * x;
 "#;
     let dir = project_dir(&[("lib.fix", lib)], &[("test.fix", TEST_ANNOUNCING_ITSELF)]);
     let output = fix_test(&dir, &[]);
@@ -456,110 +426,128 @@ value = 1;
         "no test runs\n{}",
         streams(&output)
     );
+
+    let output = fix_test(&dir, &["--no-doc"]);
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("test Test::test ... ok"),
+        "`fix test --no-doc` runs `Test::test`\n{}",
+        streams(&output)
+    );
 }
 
-/// `fix test` rejects a module named `DocTest` or with a name beginning with `DocTest.`, the names
-/// the Fix examples are compiled under, at its declaration. A module whose name ends in `DocTest`
-/// and a namespace, a type or a trait named `DocTest` are accepted, and so is the module `DocTest`
-/// where no example is compiled: under `--no-doc`, and in a project without an example.
+/// `fix test` reserves the names of the modules it adds to the program: it rejects a module named
+/// `DocTest` or with a name beginning with `DocTest.` at its declaration, whichever tests it runs,
+/// and also when the project has no test. A module whose name ends in `DocTest`, and a namespace, a
+/// type or a trait named `DocTest`, are accepted.
 #[test]
 fn test_the_module_name_doc_test_is_reserved() {
     let module = "module DocTest;\nvalue : I64;\nvalue = 1;\n";
-    for reserved in ["DocTest", "DocTest.Examples"] {
-        let dir = project_dir(
-            &[
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                (
-                    "doc_test.fix",
-                    &module.replace("module DocTest;", &format!("module {};", reserved)),
-                ),
-            ],
-            &[],
-        );
-        let output = fix_test(&dir, &[]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success()
-                && stderr.contains(&format!("The module name `{}` is reserved", reserved))
-                && stderr.contains(&format!("1 | module {};", reserved))
-                && !stderr.contains("doc test"),
-            "the module `{}` is rejected at its declaration before any example runs\n{}",
-            reserved,
-            streams(&output)
-        );
+    let lib_without_examples = r#"module Lib;
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let lib_without_tests = "module Lib;\nvalue : I64;\nvalue = 1;\n";
+    let test_function_files = [("test.fix", TEST_ANNOUNCING_ITSELF)];
+    for reserved in ["DocTest", "DocTest.Dispatcher"] {
+        let reserved_module = module.replace("module DocTest;", &format!("module {};", reserved));
+        for (lib, test_files, args) in [
+            (LIB_WITH_PASSING_EXAMPLES, &test_function_files[..], vec![]),
+            (
+                LIB_WITH_PASSING_EXAMPLES,
+                &test_function_files[..],
+                vec!["--no-doc"],
+            ),
+            (lib_without_examples, &test_function_files[..], vec![]),
+            (lib_without_tests, &[][..], vec![]),
+        ] {
+            let dir = project_dir(
+                &[("lib.fix", lib), ("doc_test.fix", &reserved_module)],
+                test_files,
+            );
+            let output = fix_test(&dir, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success()
+                    && stderr.contains(&format!("The module name `{}` is reserved", reserved))
+                    && stderr.contains(&format!("1 | module {};", reserved))
+                    && !stderr.contains(" ... "),
+                "`fix test {}` rejects the module `{}` at its declaration before any test runs\n{}",
+                args.join(" "),
+                reserved,
+                streams(&output)
+            );
+        }
     }
 
-    let lib_without_examples = "module Lib;\ndouble : I64 -> I64;\ndouble = |x| 2 * x;\n";
-    for (build_files, args) in [
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                (
-                    "other.fix",
-                    "module Other.DocTest;\nvalue : I64;\nvalue = 1;\n",
-                ),
-            ],
-            vec![],
-        ),
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                ("other.fix", "module DocTests;\nvalue : I64;\nvalue = 1;\n"),
-            ],
-            vec![],
-        ),
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                (
-                    "other.fix",
-                    "module Other;\nnamespace DocTest {\n    value : I64;\n    value = 1;\n}\n",
-                ),
-            ],
-            vec![],
-        ),
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                (
-                    "other.fix",
-                    "module Other;\ntype DocTest = struct { x : I64 };\n",
-                ),
-            ],
-            vec![],
-        ),
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                (
-                    "other.fix",
-                    "module Other;\ntrait a : DocTest {\n    describe : a -> String;\n}\n",
-                ),
-            ],
-            vec![],
-        ),
-        (
-            vec![
-                ("lib.fix", LIB_WITH_PASSING_EXAMPLES),
-                ("doc_test.fix", module),
-            ],
-            vec!["--no-doc"],
-        ),
-        (
-            vec![("lib.fix", lib_without_examples), ("doc_test.fix", module)],
-            vec![],
-        ),
+    for other in [
+        "module Other.DocTest;\nvalue : I64;\nvalue = 1;\n",
+        "module DocTests;\nvalue : I64;\nvalue = 1;\n",
+        "module Other;\nnamespace DocTest {\n    value : I64;\n    value = 1;\n}\n",
+        "module Other;\ntype DocTest = struct { x : I64 };\n",
+        "module Other;\ntrait a : DocTest {\n    describe : a -> String;\n}\n",
     ] {
-        let dir = project_dir(&build_files, &[("test.fix", TEST_ANNOUNCING_ITSELF)]);
-        let output = fix_test(&dir, &args);
+        let dir = project_dir(
+            &[("lib.fix", LIB_WITH_PASSING_EXAMPLES), ("other.fix", other)],
+            &[("test.fix", TEST_ANNOUNCING_ITSELF)],
+        );
+        let output = fix_test(&dir, &[]);
         assert!(
             output.status.success(),
-            "`fix test {}` accepts\n{:?}\n{}",
-            args.join(" "),
-            build_files,
+            "`fix test` accepts\n{}\n{}",
+            other,
             streams(&output)
         );
     }
+}
+
+/// `fix test` rejects a module named `DocTest` that a dependency declares, at its declaration, as
+/// it rejects one of the project itself.
+#[test]
+fn test_the_module_name_doc_test_is_reserved_in_a_dependency() {
+    let root = TempDir::new().expect("Failed to create temp directory");
+    let dep_dir = root.path().join("dep");
+    let main_dir = root.path().join("main");
+    fs::create_dir_all(&dep_dir).unwrap();
+    fs::create_dir_all(&main_dir).unwrap();
+    fs::write(
+        dep_dir.join("fixproj.toml"),
+        "[general]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"dep.fix\", \"doc_test.fix\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dep_dir.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        dep_dir.join("doc_test.fix"),
+        "module DocTest;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        main_dir.join("fixproj.toml"),
+        "[general]\nname = \"main\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n\n\
+         [[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    )
+    .unwrap();
+    fs::write(
+        main_dir.join("main.fix"),
+        "module Main;\nimport Dep;\n\npasses : IO ();\npasses = pure();\nTEST[passes];\n",
+    )
+    .unwrap();
+    let output = run_fix(&main_dir, &["test"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("The module name `DocTest` is reserved")
+            && stderr.contains("1 | module DocTest;")
+            && !stderr.contains(" ... "),
+        "`fix test` rejects the module `DocTest` of the dependency before any test runs\n{}",
+        streams(&output)
+    );
 }
 
 /// The Fix examples of the files the `build.test` section alone lists are tested as well: a helper
@@ -1438,39 +1426,6 @@ double = |x| 2 * x;
             && stderr.contains("should have type `Std::IO ()`")
             && stderr.contains("doc tests: 1 passed, 1 failed, 0 ignored."),
         "the example whose `main` is of a more general type fails, and the other passes\n{}",
-        streams(&output)
-    );
-}
-
-/// A library that calls the C function `getenv` at a signature of its own has its Fix examples
-/// tested: the program the examples are built into reads which example to run without declaring
-/// `getenv` itself.
-#[test]
-fn test_examples_of_a_library_declaring_getenv_its_own_way() {
-    let lib = r#"module Lib;
-
-// Whether the environment variable `PATH` is set.
-//
-// ```fix
-// assert_eq(|_|"", *path_is_set, true)
-// ```
-path_is_set : IO Bool = (
-    let value = *"PATH".borrow_c_str_io(|name| FFI_CALL_IO[U64 getenv(Ptr), name]);
-    pure(value != 0_U64)
-);
-
-// ```fix
-// assert_eq(|_|"", 1 + 1, 2)
-// ```
-two : I64 = 2;
-"#;
-    let dir = project_dir(&[("lib.fix", lib)], &[]);
-    let output = fix_test(&dir, &["--doc"]);
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stderr)
-                .contains("doc tests: 2 passed, 0 failed, 0 ignored."),
-        "both examples pass\n{}",
         streams(&output)
     );
 }

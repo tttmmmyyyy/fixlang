@@ -16,10 +16,12 @@ use crate::ast::{
     import::{ImportStatement, ImportTreeNode},
     name::{FullName, Name, NameSpace},
     pattern::PatternNode,
+    pragma_target::PragmaTarget,
     predicate::Predicate,
     program::{GlobalValueDecl, GlobalValueDefn, ModuleInfo, Program},
     qual_pred::QualPred,
     qual_type::QualType,
+    test_statement::TestStatement,
     traits::{
         AssocTypeDefn, AssocTypeImpl, KindSignature, TraitAlias, TraitDefn, TraitId, TraitImpl,
         TraitMember,
@@ -27,14 +29,15 @@ use crate::ast::{
     typedecl::{Field, Struct, TypeAlias, TypeDeclValue, TypeDefn, Union},
     types::{
         kind_arrow, kind_star, make_tyvar, tycon, type_arrow_with_arrow_src, type_from_tyvar,
-        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, Scheme, TyCon, TyVar, TypeNode,
+        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, TyCon, TyVar, TypeNode,
     },
 };
 use crate::configuration::{Configuration, DiagnosticsConfig, SubCommand};
 use crate::constants::{
     BIND_RESULT_VAR_PREFIX, COMPOSE_FUNCTION_NAME, F64_NAME, I64_NAME, INDEXABLE_TRAIT_ACT_NAME,
     INDEXABLE_TRAIT_NAME, IO_DATA_NAME, MODULE_SEPARATOR, MONAD_BIND_NAME, MONAD_NAME, PARAM_NAME,
-    PATTERN_WILDCARD_VAR_PREFIX, STD_NAME, STRUCT_ACT_SYMBOL, TYPE_WILDCARD_VAR_PREFIX,
+    PATTERN_WILDCARD_VAR_PREFIX, STD_NAME, STRUCT_ACT_SYMBOL, TEST_IGNORE_MARK,
+    TYPE_WILDCARD_VAR_PREFIX,
 };
 use crate::error::{Error, Errors};
 use crate::ffi::unsupported_128_bit_integer_msg;
@@ -150,6 +153,19 @@ impl ParseContext {
         }
     }
 
+    /// The context of parsing `source`, an input of `fix repl`, into `module`.
+    fn of_repl_module(source: &SourceFile, module: &ReplModule, config: &Configuration) -> Self {
+        let mut ctx = Self::from_source(source.clone(), config, None);
+        ctx.enter_module(&module.name);
+        ctx
+    }
+
+    /// Parses what follows as the content of the module `name`.
+    fn enter_module(&mut self, name: &Name) {
+        self.module_name = name.clone();
+        self.namespace = NameSpace::new(vec![name.clone()]);
+    }
+
     /// The name the module that the source writes as `written` is compiled as.
     fn compiled_module_name(&self, written: &str) -> Name {
         match &self.renaming {
@@ -261,8 +277,7 @@ impl DoContext {
                 result_var: var,
             } = self.monads.pop().unwrap();
             expr = expr_abs(vec![var], expr, src.clone());
-            let mut bind_function = FullName::from_strs(&[STD_NAME, MONAD_NAME], MONAD_BIND_NAME);
-            bind_function.global_to_absolute();
+            let bind_function = FullName::absolute_std(MONAD_NAME, MONAD_BIND_NAME);
             let bind_function = expr_var(bind_function, Some(operator_src));
             expr = expr_app(bind_function, vec![expr], src.clone());
             expr = expr_app(expr, vec![monad], src.clone())
@@ -593,13 +608,23 @@ pub fn parse_renamed_source_file(
     renaming: Option<ModuleRenaming>,
     config: &Configuration,
 ) -> Result<Program, Errors> {
-    let source_cloned = source.clone();
     let source_code = source.string()?;
-    let file = match FixParser::parse(Rule::file, &source_code) {
+    let file = parse_as_rule(Rule::file, &source, &source_code)?;
+    parse_file(file, source, renaming, config)
+}
+
+/// The pairs `rule` parses the whole of `source_code`, the content of `source`, into. An error is
+/// the parse error, or one for each name the grammar reads and the language rejects.
+fn parse_as_rule<'a>(
+    rule: Rule,
+    source: &SourceFile,
+    source_code: &'a str,
+) -> Result<Pairs<'a, Rule>, Errors> {
+    let pairs = match FixParser::parse(rule, source_code) {
         Ok(res) => res,
         Err(e) => {
-            let if_starts = ifs_that_may_be_missing_else(&e, &source_code);
-            let mut err = message_parse_error(e, &source, &source_code);
+            let if_starts = ifs_that_may_be_missing_else(rule, &e, source_code);
+            let mut err = message_parse_error(e, source, source_code);
             for start in if_starts {
                 err.add_src(
                     "This `if` may be missing its `else`.".to_string(),
@@ -613,12 +638,89 @@ pub fn parse_renamed_source_file(
             return Err(Errors::from_err(err));
         }
     };
-    reject_underscore_capital_value_names(file.clone(), &source)?;
-    parse_file(file, source_cloned, renaming, config)
+    reject_underscore_capital_value_names(pairs.clone(), source)?;
+    Ok(pairs)
+}
+
+/// The module of an input of `fix repl` that its text does not declare: its name, and the import
+/// statements typed before the input.
+pub struct ReplModule {
+    /// The name the module is compiled under.
+    pub name: Name,
+    /// The import statements it holds, each with the module as its importer.
+    pub imports: Vec<ImportStatement>,
+}
+
+/// Parses the whole of `source` as one expression, and answers with the expression and with the
+/// program of `module` that it is compiled in, which defines nothing yet. Each `*` in the expression
+/// is bound within it.
+pub fn parse_repl_expression(
+    source: SourceFile,
+    module: ReplModule,
+    config: &Configuration,
+) -> Result<(Program, Arc<ExprNode>), Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_expression, &source, &source_code)?;
+    let input = pairs.next().unwrap();
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    let expr = parse_expr(input.into_inner().next().unwrap(), &mut ctx)?;
+    let expr = ctx.do_context.expand_binds(expr);
+    let program = parse_repl_items(None, module, &mut ctx)?;
+    Ok((program, expr))
+}
+
+/// Parses the whole of `source` as definitions, and answers with the program of `module` holding
+/// them.
+pub fn parse_repl_definition(
+    source: SourceFile,
+    module: ReplModule,
+    config: &Configuration,
+) -> Result<Program, Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_definition, &source, &source_code)?;
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    parse_repl_items(pairs.next(), module, &mut ctx)
+}
+
+/// Parses the whole of `source` as one import statement, and answers with the program of `module`
+/// holding it beside the import statements `module` names, and with the statement.
+pub fn parse_repl_import(
+    source: SourceFile,
+    mut module: ReplModule,
+    config: &Configuration,
+) -> Result<(Program, ImportStatement), Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_import, &source, &source_code)?;
+    let input = pairs.next().unwrap();
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    let statement = parse_import_statement(input.into_inner().next().unwrap(), &mut ctx);
+    module.imports.push(statement.clone());
+    let program = parse_repl_items(None, module, &mut ctx)?;
+    Ok((program, statement))
+}
+
+/// The program of `module`, holding the definitions of `input`, the pair an input of `fix repl` was
+/// parsed into, if one is given. The module is declared at the beginning of the source.
+fn parse_repl_items(
+    input: Option<Pair<Rule>>,
+    module: ReplModule,
+    ctx: &mut ParseContext,
+) -> Result<Program, Errors> {
+    let declared_at = Span::beginning_of(&ctx.source);
+    let items = input
+        .into_iter()
+        .flat_map(|input| input.into_inner())
+        .filter(|pair| pair.as_rule() != Rule::EOI);
+    parse_module_items(
+        items,
+        ModuleInfo::new(module.name, declared_at),
+        module.imports,
+        ctx,
+    )
 }
 
 /// The byte offsets in `source_code` of the `if`s that may be missing their `else` and so have caused
-/// the parse error `e`, in ascending order.
+/// the parse error `e` of parsing it as `rule`, in ascending order.
 ///
 /// Such an `if` is in the bound expression of a `let`, or in the expression of an `eval`, in the form
 /// `if c { a }; b`:
@@ -645,7 +747,7 @@ pub fn parse_renamed_source_file(
 /// expression the `;` ends, the first that reads a `;`. An `if` whose else branch follows `else`
 /// reads none. When that first expression is a `let` or an `eval`, either of the two `;` could be the
 /// one meant for the outer `let` or `eval`, and the outer one has no `if` to report.
-fn ifs_that_may_be_missing_else(e: &PestError<Rule>, source_code: &str) -> Vec<usize> {
+fn ifs_that_may_be_missing_else(rule: Rule, e: &PestError<Rule>, source_code: &str) -> Vec<usize> {
     // The text put in. The spaces keep its `;` from joining a `;` beside it into a `;;`.
     const INSERTED: &str = " ; ";
     let Some(error_at) = semicolon_expected_before_a_closing_token(e, source_code) else {
@@ -688,7 +790,7 @@ fn ifs_that_may_be_missing_else(e: &PestError<Rule>, source_code: &str) -> Vec<u
         }
         patched.insert_str(at, INSERTED);
         insertion_count += 1;
-        match FixParser::parse(Rule::file, &patched) {
+        match FixParser::parse(rule, &patched) {
             Ok(file) => break file,
             Err(e) => error = e,
         }
@@ -939,56 +1041,46 @@ fn parse_module(
     config: &Configuration,
 ) -> Result<Program, Errors> {
     assert_eq!(pair.as_rule(), Rule::module);
-    let mut errors = Errors::empty();
-
-    let mut ctx = ParseContext::from_source(src.clone(), config, renaming);
+    let mut ctx = ParseContext::from_source(src, config, renaming);
 
     let mut pairs = pair.into_inner();
     let mod_info = parse_module_defn(pairs.next().unwrap(), &mut ctx);
+    ctx.enter_module(&mod_info.name);
+    parse_module_items(pairs, mod_info, vec![], &mut ctx)
+}
 
-    ctx.module_name = mod_info.name.clone();
-    ctx.namespace = NameSpace::new(vec![mod_info.name.clone()]);
+/// The program of the module `mod_info`, holding `import_statements`, the import statements and the
+/// definitions `pairs` hold, and what `ctx` gathered from parsing the module.
+fn parse_module_items<'a>(
+    pairs: impl Iterator<Item = Pair<'a, Rule>>,
+    mod_info: ModuleInfo,
+    mut import_statements: Vec<ImportStatement>,
+    ctx: &mut ParseContext,
+) -> Result<Program, Errors> {
+    let mut errors = Errors::empty();
 
     let mut fix_mod = Program::single_module(mod_info);
 
-    let mut type_defns: Vec<TypeDefn> = Vec::new();
-    let mut global_value_decls: Vec<GlobalValueDecl> = vec![];
-    let mut global_value_defns: Vec<GlobalValueDefn> = vec![];
-    let mut trait_infos: Vec<TraitDefn> = vec![];
-    let mut trait_aliases: Vec<TraitAlias> = vec![];
-    let mut trait_impls: Vec<TraitImpl> = vec![];
-    let mut import_statements: Vec<ImportStatement> = vec![];
-    let mut export_statements: Vec<ExportStatement> = vec![];
-    let mut deprecation_statements: Vec<DeprecationStatement> = vec![];
+    let mut items = ModuleItems::default();
 
     for pair in pairs {
         match pair.as_rule() {
-            Rule::global_defns => errors.eat_err(parse_global_defns(
-                pair,
-                &mut ctx,
-                &mut global_value_decls,
-                &mut global_value_defns,
-                &mut type_defns,
-                &mut trait_infos,
-                &mut trait_aliases,
-                &mut trait_impls,
-                &mut export_statements,
-                &mut deprecation_statements,
-            )),
+            Rule::global_defns => errors.eat_err(parse_global_defns(pair, ctx, &mut items)),
             Rule::import_statement => {
-                import_statements.push(parse_import_statement(pair, &mut ctx));
+                import_statements.push(parse_import_statement(pair, ctx));
             }
             _ => unreachable!(),
         }
     }
 
-    errors.eat_err(fix_mod.add_global_values(global_value_defns, global_value_decls));
-    fix_mod.add_type_defns(type_defns);
-    errors.eat_err(fix_mod.add_traits(trait_infos, trait_impls, trait_aliases));
+    errors.eat_err(fix_mod.add_global_values(items.global_value_defns, items.global_value_decls));
+    fix_mod.add_type_defns(items.type_defns);
+    errors.eat_err(fix_mod.add_traits(items.trait_defns, items.trait_impls, items.trait_aliases));
     errors.eat_err(fix_mod.add_import_statements(import_statements));
     fix_mod.used_tuple_sizes.append(&mut ctx.tuple_sizes);
-    fix_mod.export_statements = replace(&mut export_statements, vec![]);
-    fix_mod.deprecation_statements = replace(&mut deprecation_statements, vec![]);
+    fix_mod.export_statements = items.export_statements;
+    fix_mod.deprecation_statements = items.deprecation_statements;
+    fix_mod.test_statements = items.test_statements;
 
     fix_mod.inject_abs_path_implicit_imports(&ctx.module_name, take(&mut ctx.abs_path_uses));
 
@@ -1004,20 +1096,36 @@ fn parse_module(
     errors.to_result().map(|_| fix_mod)
 }
 
-/// Parse one `global_defns` node and append the recognised top-level items
-/// (declarations, definitions, type defns, traits, impls, exports,
-/// deprecations) into the matching output vectors.
+/// The items the top level of a module and the namespaces in it hold, in the order the parser
+/// reads them.
+#[derive(Default)]
+struct ModuleItems {
+    /// The type signatures of global values, as in `x : I64;`.
+    global_value_decls: Vec<GlobalValueDecl>,
+    /// The definitions of global values, as in `x = 1;`, including those written with their type
+    /// signatures, as in `x : I64 = 1;`.
+    global_value_defns: Vec<GlobalValueDefn>,
+    /// The definitions of structs, unions and type aliases.
+    type_defns: Vec<TypeDefn>,
+    /// The trait definitions, as in `trait a : ToFoo { ... }`.
+    trait_defns: Vec<TraitDefn>,
+    /// The trait aliases, as in `trait Foo = Bar + Baz;`.
+    trait_aliases: Vec<TraitAlias>,
+    /// The trait implementations, as in `impl I64 : ToFoo { ... }`.
+    trait_impls: Vec<TraitImpl>,
+    /// The `FFI_EXPORT[...]` pragmas.
+    export_statements: Vec<ExportStatement>,
+    /// The `DEPRECATED[...]` pragmas, including those written in trait bodies.
+    deprecation_statements: Vec<DeprecationStatement>,
+    /// The `TEST[...]` pragmas.
+    test_statements: Vec<TestStatement>,
+}
+
+/// Parse one `global_defns` node and add the items it holds to `items`.
 fn parse_global_defns(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
-    global_value_decls: &mut Vec<GlobalValueDecl>,
-    global_value_defns: &mut Vec<GlobalValueDefn>,
-    type_defns: &mut Vec<TypeDefn>,
-    trait_infos: &mut Vec<TraitDefn>,
-    trait_aliases: &mut Vec<TraitAlias>,
-    trait_impls: &mut Vec<TraitImpl>,
-    export_statements: &mut Vec<ExportStatement>,
-    deprecation_statements: &mut Vec<DeprecationStatement>,
+    items: &mut ModuleItems,
 ) -> Result<(), Errors> {
     assert_eq!(pair.as_rule(), Rule::global_defns);
     let mut errors = Errors::empty();
@@ -1026,52 +1134,51 @@ fn parse_global_defns(
     for pair in pairs {
         match pair.as_rule() {
             Rule::global_defns_in_namespace => {
-                errors.eat_err(parse_global_defns_in_namespace(
-                    pair,
-                    ctx,
-                    global_value_decls,
-                    global_value_defns,
-                    type_defns,
-                    trait_infos,
-                    trait_aliases,
-                    trait_impls,
-                    export_statements,
-                    deprecation_statements,
-                ));
+                errors.eat_err(parse_global_defns_in_namespace(pair, ctx, items));
             }
             Rule::type_defn => {
-                errors.eat_err_or(parse_type_defn(pair, ctx), |td| type_defns.push(td));
+                errors.eat_err_or(parse_type_defn(pair, ctx), |td| items.type_defns.push(td));
             }
             Rule::global_name_type_sign => {
                 errors.eat_err_or(parse_global_value_decl(pair, ctx), |(gvt, gvd)| {
-                    global_value_decls.push(gvt);
+                    items.global_value_decls.push(gvt);
                     if let Some(gvd) = gvd {
-                        global_value_defns.push(gvd)
+                        items.global_value_defns.push(gvd)
                     }
                 });
             }
             Rule::global_name_defn => {
                 errors.eat_err_or(parse_global_name_defn(pair, ctx), |gvd| {
-                    global_value_defns.push(gvd)
+                    items.global_value_defns.push(gvd)
                 });
             }
             Rule::trait_defn => {
-                errors.eat_err_or(parse_trait_defn(pair, ctx, deprecation_statements), |ti| {
-                    trait_infos.push(ti)
-                });
+                errors.eat_err_or(
+                    parse_trait_defn(pair, ctx, &mut items.deprecation_statements),
+                    |trait_defn| items.trait_defns.push(trait_defn),
+                );
             }
             Rule::trait_alias_defn => {
-                trait_aliases.push(parse_trait_alias(pair, ctx));
+                items.trait_aliases.push(parse_trait_alias(pair, ctx));
             }
             Rule::trait_impl => {
-                errors.eat_err_or(parse_trait_impl(pair, ctx), |ti| trait_impls.push(ti));
+                errors.eat_err_or(parse_trait_impl(pair, ctx), |trait_impl| {
+                    items.trait_impls.push(trait_impl)
+                });
             }
             Rule::export_statement => {
-                export_statements.push(parse_export_statement(pair, ctx));
+                items
+                    .export_statements
+                    .push(parse_export_statement(pair, ctx));
             }
             Rule::deprecated_statement => {
                 errors.eat_err_or(parse_deprecated_statement(pair, ctx), |stmt| {
-                    deprecation_statements.push(stmt);
+                    items.deprecation_statements.push(stmt);
+                });
+            }
+            Rule::test_statement => {
+                errors.eat_err_or(parse_test_statement(pair, ctx), |stmt| {
+                    items.test_statements.push(stmt);
                 });
             }
             _ => unreachable!(),
@@ -1085,14 +1192,7 @@ fn parse_global_defns(
 fn parse_global_defns_in_namespace(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
-    global_value_decls: &mut Vec<GlobalValueDecl>,
-    global_value_defns: &mut Vec<GlobalValueDefn>,
-    type_defns: &mut Vec<TypeDefn>,
-    trait_infos: &mut Vec<TraitDefn>,
-    trait_aliases: &mut Vec<TraitAlias>,
-    trait_impls: &mut Vec<TraitImpl>,
-    export_statements: &mut Vec<ExportStatement>,
-    deprecation_statements: &mut Vec<DeprecationStatement>,
+    items: &mut ModuleItems,
 ) -> Result<(), Errors> {
     assert_eq!(pair.as_rule(), Rule::global_defns_in_namespace);
     let src = Span::from_pair(&ctx.source, &pair);
@@ -1107,23 +1207,12 @@ fn parse_global_defns_in_namespace(
             &[&Some(src)],
         ));
     }
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx.namespace.append(namespace);
     for pair in pairs {
-        parse_global_defns(
-            pair,
-            ctx,
-            global_value_decls,
-            global_value_defns,
-            type_defns,
-            trait_infos,
-            trait_aliases,
-            trait_impls,
-            export_statements,
-            deprecation_statements,
-        )?;
+        parse_global_defns(pair, ctx, items)?;
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     Ok(())
 }
 
@@ -1188,7 +1277,7 @@ fn parse_trait_defn(
     // Push the trait name onto `ctx.namespace` for the duration of the body
     // so that pragmas like `DEPRECATED[member, ...]` resolve their relative
     // path against `<ctx.namespace>::<trait>`.
-    let bak_namespace = ctx.namespace.clone();
+    let outer_namespace = ctx.namespace.clone();
     ctx.namespace = ctx
         .namespace
         .append(NameSpace::new(vec![trait_name.clone()]));
@@ -1224,7 +1313,7 @@ fn parse_trait_defn(
             Err(errs) => body_errors.append(errs),
         }
     }
-    ctx.namespace = bak_namespace;
+    ctx.namespace = outer_namespace;
     body_errors.to_result()?;
     Ok(TraitDefn {
         trait_: TraitId::from_fullname(FullName::new(&ctx.namespace, &trait_name)),
@@ -1520,23 +1609,30 @@ fn parse_trait_member_type_impl(
     })
 }
 
+/// Parse `pair`, the `Rule::fullname` a pragma writes, into the target it names relative to
+/// `ctx.namespace`.
+fn parse_pragma_target(pair: Pair<Rule>, ctx: &mut ParseContext) -> PragmaTarget {
+    let (relative_path, name_span) = parse_fullname(pair, ctx);
+    PragmaTarget {
+        name: relative_path.join_under(&ctx.namespace),
+        name_src: Some(name_span),
+        origin_namespace: ctx.namespace.clone(),
+    }
+}
+
+/// Parse an `FFI_EXPORT[<path>, <c_name>];` pragma into an `ExportStatement`.
 fn parse_export_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ExportStatement {
     assert_eq!(pair.as_rule(), Rule::export_statement);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     pairs.next().unwrap(); // Skip `FFI_EXPORT`.
-    let fullname_pair = pairs.next().unwrap();
-    let (relative_path, name_span) = parse_fullname(fullname_pair, ctx);
-    let fix_value_name = relative_path.join_under(&ctx.namespace);
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
     let c_function_name = pairs.next().unwrap().as_str().to_string();
-    let mut stmt = ExportStatement::new(fix_value_name, c_function_name, Some(span));
-    stmt.value_name_src = Some(name_span);
-    stmt
+    ExportStatement::new(target, c_function_name, Some(span))
 }
 
 /// Parse a `DEPRECATED[<path>, "<message>"];` pragma into a
-/// `DeprecationStatement` recording the (relative) target path, the message,
-/// and the spans needed for later diagnostics and LSP support.
+/// `DeprecationStatement`.
 fn parse_deprecated_statement(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
@@ -1545,17 +1641,43 @@ fn parse_deprecated_statement(
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     pairs.next().unwrap(); // Skip `DEPRECATED`.
-    let fullname_pair = pairs.next().unwrap();
-    let (relative_path, name_span) = parse_fullname(fullname_pair, ctx);
-    let target_path = relative_path.join_under(&ctx.namespace);
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
     // The message's escape sequences are resolved here, and an invalid one
     // (e.g. `\uXXXX` naming no character) is reported.
     let (message, _) = parse_string_lit_content(pairs.next().unwrap(), ctx)?;
     Ok(DeprecationStatement {
-        target_path,
-        target_name_src: Some(name_span),
-        origin_namespace: ctx.namespace.clone(),
+        target,
         message,
+        src: Some(span),
+    })
+}
+
+/// Parse a `TEST[<path>];` or `TEST[<path>, ignore];` pragma into a `TestStatement`. A mark other
+/// than `ignore` is reported.
+fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<TestStatement, Errors> {
+    assert_eq!(pair.as_rule(), Rule::test_statement);
+    let span = Span::from_pair(&ctx.source, &pair);
+    let mut pairs = pair.into_inner();
+    pairs.next().unwrap(); // Skip `TEST`.
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
+    let marked = pairs.peek().unwrap().as_rule() == Rule::test_mark;
+    if marked {
+        let mark = pairs.next().unwrap();
+        if mark.as_str() != TEST_IGNORE_MARK {
+            return Err(Errors::from_msg_srcs(
+                format!(
+                    "`{}` is not a valid mark for `TEST`.\n\
+                     HINT: To skip the test, write `{}`.",
+                    mark.as_str(),
+                    TEST_IGNORE_MARK
+                ),
+                &[&Some(Span::from_pair(&ctx.source, &mark))],
+            ));
+        }
+    }
+    Ok(TestStatement {
+        target,
+        ignore: marked,
         src: Some(span),
     })
 }
@@ -1595,11 +1717,6 @@ fn parse_global_value_decl(
 
     // Parse type.
     let qual_type = parse_type_qualified(pairs.next().unwrap(), ctx)?;
-    let kind_signs = qual_type.kind_signs.clone();
-    let preds = qual_type.preds.clone();
-    let eqs = qual_type.eqs.clone();
-    let ty = qual_type.ty.clone();
-    let ty = Scheme::generalize(&kind_signs, preds, eqs, ty);
 
     // Parse expression (if exists).
     let mut gvd = None;
@@ -1616,8 +1733,8 @@ fn parse_global_value_decl(
 
     Ok((
         GlobalValueDecl {
-            name: name,
-            ty,
+            name,
+            qual_ty: qual_type,
             src: Some(name_src),
         },
         gvd,
@@ -2019,8 +2136,7 @@ fn parse_expr_and_then_sequence(
     while exprs.len() > 0 {
         let (next_expr, next_expr_span) = exprs.pop().unwrap();
         let op_span = op_spans.pop().unwrap();
-        let mut bind_function = FullName::from_strs(&[STD_NAME, MONAD_NAME], MONAD_BIND_NAME);
-        bind_function.global_to_absolute();
+        let bind_function = FullName::absolute_std(MONAD_NAME, MONAD_BIND_NAME);
         let bind_function = expr_var(bind_function, Some(op_span.clone()));
         let bind_next_expr_span = op_span.unite(&next_expr_span);
         let lazy_next_expr = expr_abs(vec![var_local(PARAM_NAME)], next_expr, Some(next_expr_span));
@@ -2046,14 +2162,6 @@ fn parse_combinator_sequence(
     pair.into_inner()
         .map(|pair| parse_with_src(pair, ctx, inner_parser))
         .collect()
-}
-
-/// The absolute name of the method `method_name` of the trait `trait_name` of `Std`, such as
-/// `::Std::Add::add`.
-fn std_trait_method_fullname(trait_name: &str, method_name: &str) -> FullName {
-    let mut fullname = FullName::from_strs(&[STD_NAME, trait_name], method_name);
-    fullname.global_to_absolute();
-    fullname
 }
 
 /// What a binary operator compiles to: the method of a `Std` trait, and the shape of the
@@ -2085,7 +2193,7 @@ impl BinaryOpInfo {
 
     /// The absolute name of the trait method the operator applies, such as `::Std::Add::add`.
     fn method_fullname(&self) -> FullName {
-        std_trait_method_fullname(&self.trait_name, &self.method_name)
+        FullName::absolute_std(&self.trait_name, &self.method_name)
     }
 
     /// The same operator, with `unary_op` applied to the result of the method.
@@ -2309,7 +2417,7 @@ impl UnaryOpInfo {
 
     /// The absolute name of the trait method the operator applies, such as `::Std::Neg::neg`.
     fn method_fullname(&self) -> FullName {
-        std_trait_method_fullname(&self.trait_name, &self.method_name)
+        FullName::absolute_std(&self.trait_name, &self.method_name)
     }
 }
 

@@ -912,11 +912,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
                 // In case the variable is global, show the documentation of the global value.
                 let mut scm_string = String::new();
                 if let Some(gv) = program.global_values.get(full_name) {
-                    scm_string = gv
-                        .syn_scm
-                        .clone()
-                        .unwrap_or(gv.scm.clone())
-                        .to_string_normalize();
+                    scm_string = gv.syn_qual_ty.to_scheme_string_normalize();
                     docs += &format!("```\n{} : {}\n```", full_name.to_string(), scm_string);
                 } else {
                     docs += &format!("```\n{}\n```", full_name.to_string());
@@ -1001,11 +997,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
         EndNode::ValueDecl(name) => {
             // Show the type signature and documentation of the declared global value.
             if let Some(gv) = program.global_values.get(name) {
-                let scm_string = gv
-                    .syn_scm
-                    .clone()
-                    .unwrap_or(gv.scm.clone())
-                    .to_string_normalize();
+                let scm_string = gv.syn_qual_ty.to_scheme_string_normalize();
                 docs += &format!("```\n{} : {}\n```", name.to_string(), scm_string);
                 if let Some(document) = gv.get_document() {
                     docs += &format!("\n\n{}", document);

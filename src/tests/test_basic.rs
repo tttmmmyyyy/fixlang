@@ -9495,6 +9495,141 @@ pub fn test_type_alias_higher_kinded_argument() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// A signature may name a type variable that stands only in an argument the alias drops:
+/// `f : Ignore a -> I64` stands for `I64 -> I64`, and the program compiles.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_leaves_the_signature_valid() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> I64;
+    f = |x| x + 1;
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), 2);
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Expanding `Ignore a` removes `a` from the type of `f`, so the body of `f` cannot name it.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_is_unknown_in_the_body() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> I64;
+    f = |x| (
+        let y : Array a = [];
+        x + y.@size
+    );
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), 1);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Unknown type variable `a`.",
+    );
+}
+
+/// A type variable that an alias drops and that stands elsewhere in the signature as well is still
+/// one of the signature: the body of `f : Ignore a -> a -> Array a` names `a`, and each use of `f`
+/// chooses a type for it.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_and_the_signature_also_writes_elsewhere() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : Ignore a -> a -> Array a;
+    f = |n, x| (
+        let y : Array a = [x];
+        y.resize(n, x)
+    );
+
+    main : IO ();
+    main = (
+        assert_eq(|_|"", f(2, 7), [7, 7]);;
+        assert_eq(|_|"", f(2, "s"), ["s", "s"])
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A type variable that an alias drops from the type and that a trait constraint still names,
+/// `[a : ToString] Ignore a -> String`, is reported as leaving the signature ambiguous.
+#[test]
+pub fn test_a_type_variable_an_alias_drops_and_a_constraint_names_is_ambiguous() {
+    let source = r##"
+    module Main;
+
+    type Ignore a = I64;
+
+    f : [a : ToString] Ignore a -> String;
+    f = |n| n.to_string;
+
+    main : IO ();
+    main = assert_eq(|_|"", f(1), "1");
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Type variable `a` is not fixed by this type signature",
+    );
+}
+
+/// A type alias may stand wherever a signature writes a type: in the constraint and the equality of
+/// a global value and of a trait member, in the head, the context and the associated type of an
+/// implementation, in the signature the implementation writes for a member, and in a field of a type.
+#[test]
+pub fn test_type_alias_in_every_part_of_a_signature() {
+    let source = r##"
+    module Main;
+
+    type Id x = x;
+    type Num = I64;
+    type Pair a b = (a, b);
+
+    trait c : Holder {
+        type Held c;
+        held : Id c -> Id (Held c);
+        label : [Id it : Iterator, Item (Id it) = Id Num] Id it -> Id c -> Id String;
+    }
+
+    impl [Id a : ToString, Id b : Iterator, Item (Id b) = Id Num] Pair a b : Holder {
+        type Held (Pair a b) = Pair a Num;
+        held : Pair (Id a) b -> Pair a Num;
+        held = |(x, it)| (x, it.fold(0, |e, s| s + e));
+        label = |nums, (x, _)| x.to_string + nums.fold(0, |e, s| s + e).to_string;
+    }
+
+    type Cell a = box struct { cell : Id (Array (Id a)) };
+    type Choice = union { num : Id Num, text : Id String };
+
+    sum_text : [Id it : Iterator, Item (Id it) = Id Num] Id it -> Id String;
+    sum_text = |it| it.fold(0, |e, s| s + e).to_string;
+
+    main : Id (IO ());
+    main = (
+        let pair = ("a", [1, 2].to_iter);
+        let (name, sum) = pair.held;
+        assert_eq(|_|"", (name, sum), ("a", 3));;
+        assert_eq(|_|"", pair.label([3, 4].to_iter), "a7");;
+        assert_eq(|_|"", sum_text([1, 2].to_iter), "3");;
+        let cell = Cell { cell : [1] }.mod_cell(push_back(2));
+        assert_eq(|_|"", cell.@cell, [1, 2]);;
+        assert_eq(|_|"", num(1).as_num, 1)
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A type alias used as its own argument, `MyArray (MyArray I64)`, expands to `Array (Array
 /// I64)` and compiles.
 #[test]
@@ -9541,7 +9676,7 @@ pub fn test_unsaturated_type_alias() {
 
 /// Two type aliases each defined as the other are reported as circular.
 #[test]
-pub fn test_detect_circular_type_aliasing_0() {
+pub fn test_two_type_aliases_standing_for_each_other_are_circular() {
     let source = r##"
     module Main;
 
@@ -9564,7 +9699,7 @@ pub fn test_detect_circular_type_aliasing_0() {
 /// A type alias whose definition contains the alias itself, `type Hoge = Array Hoge`, is
 /// reported as circular.
 #[test]
-pub fn test_detect_circular_type_aliasing_1() {
+pub fn test_a_type_alias_holding_itself_in_its_value_is_circular() {
     let source = r##"
     module Main;
 
@@ -9586,7 +9721,7 @@ pub fn test_detect_circular_type_aliasing_1() {
 /// A type alias with a parameter whose definition applies the alias again, `type Hoge a = Hoge
 /// I64`, is reported as circular, and the report names the applied alias.
 #[test]
-pub fn test_detect_circular_type_aliasing_2() {
+pub fn test_a_type_alias_standing_for_itself_at_another_argument_is_circular() {
     let source = r##"
     module Main;
 
@@ -16049,4 +16184,21 @@ pub fn test_a_global_builtin_function_named_through_an_alias_as_an_operand() {
             );
         "#;
     test_source(&source, Configuration::develop_mode());
+}
+
+/// `main` has type `IO ()`. A `main` declared at another type, or at a type more general than
+/// `IO ()`, is rejected.
+#[test]
+pub fn test_main_of_a_type_other_than_io_unit_fails() {
+    for main_decl in [
+        "main : I64;\nmain = 0;",
+        "main : [m : Monad] m ();\nmain = pure();",
+    ] {
+        let source = format!("module Main;\n\n{}\n", main_decl);
+        test_source_fail(
+            &source,
+            Configuration::develop_mode(),
+            "The value `Main::main` should have type `Std::IO ()`.",
+        );
+    }
 }

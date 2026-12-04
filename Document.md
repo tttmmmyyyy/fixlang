@@ -100,6 +100,7 @@
     - [Registry file](#registry-file)
     - [Deprecation](#deprecation)
     - [Tests](#tests)
+        - [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)
         - [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)
     - [Generating documentation](#generating-documentation)
     - [REPL (Experimental)](#repl-experimental)
@@ -2475,7 +2476,7 @@ There are also some things to note in the implementation on the Fix side.
     - To achieve this, the Fix function that is called from the foreign language and receives a pointer should be an `IO` action (like `get_fix_array_element` above). By executing the `IO` action returned by `boxed_from_retained_ptr` in it, it is guaranteed that the received pointer is converted to a Fix value only once.
     - If you don't follow the above, the optimization by the Fix compiler may cause the number of times the pointer is received from the foreign language and the number of calls to `boxed_from_retained_ptr` to not match.
 - Fix's reference counting is not thread-safe by default. Therefore, if you distribute a pointer received from Fix to multiple threads on the foreign language side, data races may occur regarding the increment and decrement of the reference counter.
-    - To avoid this, call `Std::mark_threaded : a -> a` on the boxed type value immediately before calling `boxed_to_retained_ptr`, with nothing in between, to set the reference counting to thread-safe mode. See [Multithreading](#multithreading) for why the two calls belong together.
+    - To avoid this, get the pointer with `Std::FFI::pack_for_thread` in place of `boxed_to_retained_ptr`. `Std::FFI::pack_for_thread` sets the reference counting to thread-safe mode. See [Multithreading](#multithreading).
 
 ### Accessing fields of Fix's struct value from C
 
@@ -2540,25 +2541,27 @@ Fix has no function that starts a thread or creates a lock. A multi-threaded pro
 
 Enable multi-threading with the `--threaded` compiler option or the `threaded` field of the project file. It adds a check of each object's mode to every reference counting operation, which lowers the run-time performance of the program. Leave it off for a single-threaded program.
 
-The project being built decides the setting, so a library that needs multi-threading is used by turning it on there. Building a program that calls `Std::mark_threaded` with multi-threading off fails, and the error quotes the call, which is what names the library that needs it.
+The setting belongs to the project being built. When a library needs multi-threading, turn it on in the project of the program that uses the library. Building a program that calls `Std::FFI::pack_for_thread` with multi-threading off fails.
 
-A Fix value reaches another thread as a pointer to a boxed value, so wrap a value of an unboxed type in `Std::Box`. Handing a value over then goes as follows.
+A Fix value reaches another thread as a pointer. Handing a value over goes as follows.
 
-- `Std::mark_threaded` puts the reference counters of all values reachable from a value into multi-threaded mode, in which they are updated atomically.
-- Call `Std::FFI::boxed_to_retained_ptr` on the value `Std::mark_threaded` returned to get a pointer to it, and pass the pointer to the threading library with `FFI_CALL_IO`. **Hand that value straight to `Std::FFI::boxed_to_retained_ptr`, and do nothing else with it in between**: multi-threaded mode is a state stored in the object, and an operation on the value — reading it included — can return the object to single-threaded mode. `Std::mark_threaded`'s own documentation states the rule and why.
-- From the entry point of the thread, call a Fix function exported by `FFI_EXPORT` and give it the pointer. An exported function receives a boxed parameter as such a pointer, and `Std::FFI::boxed_from_retained_ptr` turns a `Ptr` back into a boxed value.
-- Sending a value on to a further thread goes through `Std::mark_threaded` again, whatever the value's history: a value that arrived from another thread is in multi-threaded mode when it arrives, and an operation this thread performs on it can return it to single-threaded mode.
+- `Std::FFI::pack_for_thread : a -> IO Ptr` puts the reference counters of all values reachable from a value into multi-threaded mode, in which they are updated atomically, and returns a retained pointer to the value. Pass the pointer to the threading library with `FFI_CALL_IO`.
+- From the entry point of the thread, call a Fix function exported by `FFI_EXPORT` and give it the pointer. `Std::FFI::unpack_from_thread : Ptr -> IO a` takes the value from the pointer.
+- To release or retain the pointer, the foreign language calls the function pointers that `Std::FFI::get_funptr_release_for_thread` and `Std::FFI::get_funptr_retain_for_thread` return.
+- To send a value on to another thread, pass it through `Std::FFI::pack_for_thread` again, even if the value came from another thread. Such a value is in multi-threaded mode when it arrives, but an operation in the receiving thread can return it to single-threaded mode.
 
 The pointer carries the responsibility for the reference count described in [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language).
 
 While another thread holds a reference to a value, the value is shared, so a function such as `Std::Array::set` copies it instead of updating it in place.
 
+A call of a Fix function must run on one thread from its start to its end. A foreign function called during it, such as one of a coroutine library that switches stacks, must not resume the call on another thread. Doing so is undefined behavior.
+
 ### Checking for data races
 
 `--sanitize thread`, or the `sanitize` field of the project file, builds the program with
 [ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html), which reports a data race when one occurs while
-the program runs, so that you can check that every value another thread reaches has been passed
-through `Std::mark_threaded`.
+the program runs, so that you can check that every value another thread reaches has been handed over
+through `Std::FFI::pack_for_thread`.
 
 `fix run` runs the program the way ThreadSanitizer needs. Run a program built by `fix build` as
 follows on Linux, where ThreadSanitizer requires address space layout randomization to be off:
@@ -3269,11 +3272,64 @@ In the LSP, deprecation warnings are published with `DiagnosticSeverity.WARNING`
 
 ## Tests
 
-When you run `fix test`, it executes `Test::test : IO ()`, and then each Fix example (i.e., each code block marked `fix`) written in the comments (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)).
-Also, at this time, the source files listed in the `build.test` section of the project file are compiled in addition to the source files listed in the `build` section.
+`fix test` runs the tests of a project, each in its own process, and reports the results. The following are run as tests if they are in a file listed in the `build` or `build.test` section of the project file:
 
-- `fix test --doc` runs the Fix examples alone, and `fix test --no-doc` runs `Test::test` alone.
-- `fix test` exits with a non-zero status if `Test::test` or an example fails.
+- `Test::test : IO ()`
+- Global values of type `IO ()` specified by `TEST[...]` pragmas (see [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental))
+- Fix examples, i.e., code blocks marked `fix` in comments (see [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental))
+
+The files listed in the `build.test` section are compiled in addition to those listed in the `build` section.
+
+A test passes if its program exits with status 0. A failed `assert_eq`, `undefined`, or an out-of-range index makes the test fail. The output of a test (standard output and standard error) is shown only if the test fails.
+
+The report of `fix test` looks like this:
+
+```
+test Test::test ... ok
+test Lib::parse_empty ... FAILED
+doc test lib.fix:5 ... ok
+doc test lib.fix:23 ... ignored
+
+---- Lib::parse_empty (lib.fix:40) ----
+The program ended with signal: 6 (SIGABRT) (core dumped).
+Assertion failed!: parse("")
+
+failures:
+    Lib::parse_empty
+
+test result:   2 passed, 1 failed, 1 ignored.
+    tests:     1 passed, 1 failed, 0 ignored.
+    doc tests: 1 passed, 0 failed, 1 ignored.
+```
+
+The name of a test is the full name of its value (`Test::test`, `Lib::parse_empty`). The name of a Fix example is the file and the line where it starts (`lib.fix:5`).
+
+The following options control which tests run and how:
+
+- `--doc` runs only the Fix examples, and `--no-doc` runs only the other tests.
+- `--filter <text>` runs only the tests whose names contain `<text>`, for example `fix test --filter Lib::parse_`. If it is given more than once, the tests that match any of the texts are run.
+- `--exact` makes `--filter` match the full name of a test.
+- `--test-threads <n>` runs up to `<n>` tests in parallel. The default is the number of CPUs. If your tests write to the same file, use a different file for each test, or run them with `--test-threads 1`.
+- Arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
+- `-o <path>` runs a single test and saves its executable to `<path>`. Select the test by name, for example `fix test --filter Lib::parse_empty --exact -o a.out`.
+
+`fix test` exits with a non-zero status if any test fails or no tests are selected.
+
+### Declaring tests with `TEST` (Experimental)
+
+This feature is experimental, and its specification may change in a later version.
+
+The `TEST[{value_path}];` pragma declares a global value of type `IO ()` as a test:
+
+```
+parse_empty : IO ();
+parse_empty = assert_eq(|_|"", parse(""), []);
+TEST[parse_empty];
+```
+
+`TEST[...]` can be written at the top level of a file or inside `namespace { ... }`. As with `DEPRECATED[...]`, `value_path` is relative to where the pragma is written (see [Deprecation](#deprecation)).
+
+`TEST[{value_path}, ignore];` makes `fix test` skip the test. Use it for tests that access the network or are too slow to run every time.
 
 ### Fix examples in comments (Experimental)
 
@@ -3337,8 +3393,6 @@ Write an example in the source form to define types or functions:
 // ```
 ```
 
-The module name `DocTest`, and the module names beginning with `DocTest.`, are reserved for the examples: when `fix test` compiles an example, it reports an error if the project or a dependency has a module of such a name.
-
 A line of an example whose text begins with `# ` after its indentation is hidden: it is compiled with the `# ` removed, and it is not shown in the documentation `fix docs` generates or in the hover of the language server. A line of `#` alone is a hidden empty line. Hidden lines usually hold the module declaration, the imports and the head of `main`, so that the documentation shows the definitions and how to use them. The following example is shown without its lines starting with `#`:
 
 ```
@@ -3365,7 +3419,7 @@ Marks after `fix`, separated by spaces, change what `fix test` does with an exam
 | `fix no_run` | Compiles the example (including type checking) without running it. Use it for an example that reads the standard input, touches files or the network, or does not terminate. |
 | `fix ignore` | Does nothing. Use it for a fragment that does not compile on its own. |
 
-`fix test` runs the Fix examples of every comment in the files listed in the `build` and `build.test` sections of the project file. The examples in dependencies are not run. The examples are built with the same settings as `Test::test`, so they can use the test dependencies.
+`fix test` runs the Fix examples of every comment in the files listed in the `build` and `build.test` sections of the project file. The examples are built with the same settings as the other tests, so they can use the test dependencies.
 
 ## Generating documentation
 
@@ -3408,23 +3462,23 @@ fix> 1 + 2 * 3
 fix> let x = 10;
 ...> x * x
 100
-fix> sq : I64 -> I64 = |n| n * n
+fix> sq : I64 -> I64 = |n| n * n;
 fix> sq(12)
 144
 fix> println("hello")
 hello
 ```
 
-Each input is one of the following, written as in a source file. A `;` at its end may be left out.
+Each input is one of the following, written as in a source file.
 
 - An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
-- A global value definition `name : type = expression`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
-- An import statement `import Module`.
+- A global value definition `name : type = expression;`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
+- An import statement `import Module;`.
 
 Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
 
 ```
-fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform
+fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform;
 fix> text.get_size
 1024
 ```
@@ -3437,9 +3491,7 @@ The REPL loads one project, whose modules can be imported:
 - Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). A relative path there is read from the home directory. Add the libraries you use in the REPL to that project with `fix deps add`.
 - With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
 
-When the project of the current directory fails to compile, the REPL says so and loads the project that `repl_project` names, or no project when that one fails as well or none is named. A project named by `--project` that fails to compile stops the REPL with its errors.
-
-The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reload` to read it again. If the project read again fails to compile, the REPL keeps the version it read before. An import statement or a definition that no longer compiles against the project read again is removed, together with the definitions that use it.
+The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in.
 
 The programs are built at the optimization level `max`, which `-O <level>` changes.
 
@@ -3449,9 +3501,8 @@ The REPL understands these commands:
 | --- | --- |
 | `:type <expr>` | Prints the type of the expression, with its type variables generalized, as in `[a : Std::ToString] a -> Std::String`. |
 | `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
-| `:show` | Prints the import statements and the definitions the next input sees. |
-| `:reset` | Forgets every import statement and definition. |
-| `:reload` | Reads the project again. |
+| `:show` | Prints the import statements the next input sees, and the name and the type of each definition it sees, as in `sq : I64 -> I64`. |
+| `:reset` | Returns to the state the REPL started in: forgets every import statement and definition, undoes `:opt`, and reads the project again. |
 | `:help` | Prints the help. |
 | `:quit`, `:q` | Quits. |
 

@@ -1,7 +1,7 @@
 // Export syntax: `FFI_EXPORT[fix_value_name, c_function_name];`
 
 use crate::ast::expr::ExprNode;
-use crate::ast::name::FullName;
+use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::Scheme;
 use crate::ast::types::{Type, TypeNode};
@@ -19,46 +19,50 @@ use crate::object::ObjectFieldType;
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
-// The export statement.
+/// The export statement.
 #[derive(Clone)]
 pub struct ExportStatement {
-    // The name of the Fix value to be exported.
-    // This is the name of the Fix value in the source code, and not the name of the symbol.
-    // To get the name of the instantiated Fix value, use `self.instantiated_value_expr`.
-    pub value_name: FullName,
-    /// Span of the value-name token inside `FFI_EXPORT[<here>, c_name];`.
-    /// Used for LSP rename / find-references; `None` for export statements
-    /// synthesized internally without a corresponding source token.
-    pub value_name_src: Option<Span>,
-    // The expression (symbol) to be exported.
-    // `None` at first, and set after the fix value is instantiated to a symbol.
+    /// The Fix value to be exported. `value_expr` refers to the symbol it is instantiated to.
+    pub target: PragmaTarget,
+    /// The expression (symbol) to be exported.
+    /// `None` at first, and set after the fix value is instantiated to a symbol.
     pub value_expr: Option<Arc<ExprNode>>,
-    // The name of the exported function.
+    /// The name of the exported function.
     pub function_name: String,
-    // The type of the exported function.
-    // `None` at first, and set by `ExportedFunctionType::validate`.
+    /// The type of the exported function.
+    /// `None` at first, and set by `ExportedFunctionType::validate`.
     pub function_type: Option<ExportedFunctionType>,
-    // The source of the export statement.
+    /// The source of the export statement.
     pub src: Option<Span>,
 }
 
 impl ExportStatement {
-    // Create an export statement carrying what the source gives.
-    // `ExportedFunctionType::validate` fills in `function_type` later, and instantiation of the
-    // exported value fills in `value_expr`.
+    /// Creates an export statement carrying what the source gives.
+    /// `ExportedFunctionType::validate` fills in `function_type` later, and instantiation of the
+    /// exported value fills in `value_expr`.
     pub fn new(
-        fix_value_name: FullName,
+        target: PragmaTarget,
         c_function_name: String,
         src: Option<Span>,
     ) -> ExportStatement {
         ExportStatement {
-            value_name: fix_value_name,
-            value_name_src: None,
+            target,
             function_name: c_function_name,
             src,
             function_type: None,
             value_expr: None,
         }
+    }
+
+    /// The symbol the exported value is instantiated to. Panics where it has not been instantiated
+    /// yet.
+    pub fn instantiated_value(&self) -> &Arc<ExprNode> {
+        self.value_expr.as_ref().unwrap_or_else(|| {
+            panic!(
+                "the exported value `{}` is read before it is instantiated",
+                self.target.name.to_string()
+            )
+        })
     }
 
     /// Check that the C function name this statement gives is one C can spell and one the compiler
@@ -148,8 +152,7 @@ impl ExportStatement {
         // Get the Fix value to be exported. `value_expr` is a reference to the instantiated symbol
         // (see `instantiate_exported_value`), which the RC-IR back end has already implemented;
         // materialize that symbol's object here.
-        let fix_expr = self.value_expr.clone().unwrap();
-        let fix_name = fix_expr.get_var().name.clone();
+        let fix_name = self.instantiated_value().get_var().name.clone();
         let mut fix_value = gc.get_scoped_obj(&fix_name);
 
         // Pass the arguments to the Fix value.
@@ -237,16 +240,19 @@ pub enum IOType {
 }
 
 impl ExportedFunctionType {
-    // Check if a type is valid for a value which is exported.
-    // - src: Used for error messages.
+    /// The C function type an exported value of the scheme `scm` takes, or an error saying why a
+    /// value of that scheme cannot be exported.
+    ///
+    /// # Arguments
+    /// * `err_msg_prefix` — the start of each error message, naming the exported value.
+    /// * `src` — where the export is written, which an error points at.
     pub fn validate(
         scm: Arc<Scheme>,
         type_env: &TypeEnv,
         err_msg_prefix: String,
         src: &Option<Span>,
     ) -> Result<ExportedFunctionType, Errors> {
-        // The scheme should have no constraints.
-        if scm.to_string_normalize() != scm.ty.to_string() {
+        if scm.has_constraints() {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix + "the type of an exported value should not have any constraints.",
                 &[src],
@@ -256,7 +262,7 @@ impl ExportedFunctionType {
         let ty = scm.ty.clone();
 
         // The type cannot contain any type variables.
-        if ty.free_vars_vec().len() > 0 {
+        if !ty.is_ground() {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix
                     + "the type of an exported value should not contain any type variables.",

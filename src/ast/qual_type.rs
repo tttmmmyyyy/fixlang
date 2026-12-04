@@ -4,8 +4,12 @@ use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::traits::KindSignature;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::{add_kind_signed_vars, apply_kind_signs, TyVar, TypeNode};
+use crate::ast::types::{
+    add_kind_signed_vars, apply_kind_signs, normalizing_substitution, vars_to_generalize, TyVar,
+    TypeNode,
+};
 use crate::elaboration::name_resolution::NameResolutionContext;
+use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
 use crate::misc::Set;
 use crate::parse::sourcefile::{SourcePos, Span};
@@ -29,6 +33,22 @@ pub struct QualType {
 }
 
 impl QualType {
+    /// The type `ty` with the trait constraints `preds` in front of it, carrying no equality
+    /// constraint and no kind annotation.
+    pub fn new(preds: Vec<Predicate>, ty: Arc<TypeNode>) -> QualType {
+        QualType {
+            preds,
+            eqs: vec![],
+            kind_signs: vec![],
+            ty,
+        }
+    }
+
+    /// The type `ty` alone, carrying no constraint and no kind annotation.
+    pub fn from_type(ty: Arc<TypeNode>) -> QualType {
+        QualType::new(vec![], ty)
+    }
+
     /// Find the minimum node which includes the specified source code position.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         let node = self.ty.find_node_at(pos);
@@ -54,6 +74,37 @@ impl QualType {
     /// equality constraints in brackets, then the type.
     pub fn to_string(&self) -> String {
         constraints_to_string(&self.kind_signs, &self.preds, &self.eqs) + &self.ty.to_string()
+    }
+
+    /// The signature written out with its trait constraints and its equality constraints in brackets,
+    /// each kind sorted and without repetition, then the type. Kind annotations are left out.
+    pub fn to_scheme_string(&self) -> String {
+        scheme_parts_to_string(&self.preds, &self.eqs, &self.ty, &Substitution::default())
+    }
+
+    /// The signature written out as `to_scheme_string` does, with the type variables it generalizes
+    /// over renamed `a`, `b`, ... in the order of their first appearance.
+    ///
+    /// # Examples
+    /// `[y : ToString] (y -> z) -> z` gives `[a : ToString] (a -> b) -> b`.
+    pub fn to_scheme_string_normalize(&self) -> String {
+        let vars = vars_to_generalize(&self.preds, &self.eqs, &self.ty);
+        scheme_parts_to_string(
+            &self.preds,
+            &self.eqs,
+            &self.ty,
+            &normalizing_substitution(&vars),
+        )
+    }
+
+    /// The signature with every global name in it written as an absolute path.
+    pub fn global_to_absolute(&self) -> QualType {
+        QualType {
+            preds: self.preds.iter().map(|p| p.global_to_absolute()).collect(),
+            eqs: self.eqs.iter().map(|eq| eq.global_to_absolute()).collect(),
+            kind_signs: self.kind_signs.clone(),
+            ty: self.ty.global_to_absolute(),
+        }
     }
 
     /// Give every trait, type and associated type named in the constraints and in the type its full
@@ -86,7 +137,7 @@ impl QualType {
     ///
     /// Every variable in `buf` afterwards carries the kind this signature's kind annotations give
     /// its name.
-    pub fn free_vars_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
+    pub fn free_vars_to_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
         for pred in &self.preds {
             pred.ty.free_vars_to_vec(buf);
         }
@@ -101,7 +152,7 @@ impl QualType {
     /// and in the type, and those it names in a kind signature alone.
     pub fn named_vars(&self) -> Vec<Arc<TyVar>> {
         let mut vars = vec![];
-        self.free_vars_vec(&mut vars);
+        self.free_vars_to_vec(&mut vars);
         add_kind_signed_vars(&mut vars, &self.kind_signs);
         vars
     }
@@ -169,6 +220,42 @@ pub fn constraints_to_string(
             .chain(eqs.iter().map(|c| c.to_string()))
             .collect(),
     )
+}
+
+/// The constraints and the type written out with `s` applied to them. The constraints stand in
+/// brackets in front of the type: the trait constraints, then the equality constraints, each kind
+/// sorted and without repetition.
+pub fn scheme_parts_to_string(
+    preds: &[Predicate],
+    eqs: &[Equality],
+    ty: &Arc<TypeNode>,
+    s: &Substitution,
+) -> String {
+    let sort_dedup = |mut strs: Vec<String>| {
+        strs.sort();
+        strs.dedup();
+        strs
+    };
+    let mut constraints = sort_dedup(
+        preds
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                s.substitute_predicate(&mut p);
+                p.to_string()
+            })
+            .collect(),
+    );
+    constraints.extend(sort_dedup(
+        eqs.iter()
+            .map(|eq| {
+                let mut eq = eq.clone();
+                s.substitute_equality(&mut eq);
+                eq.to_string()
+            })
+            .collect(),
+    ));
+    bracket_constraints(constraints) + &s.substitute_type(ty).to_string()
 }
 
 /// The constraints `constraints`, each already written out, joined in brackets and followed by a

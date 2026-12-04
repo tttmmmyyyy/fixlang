@@ -9,37 +9,53 @@ use std::iter;
 /// What the user typed at the prompt, once it is complete.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
-    /// A command for the REPL itself, such as `:type 1 + 2`: the name after the `:` and the text
-    /// after the name, both trimmed.
-    Command { name: String, argument: String },
-    /// An import statement, without the `;` that ends it.
+    /// A command for the REPL itself, such as `:type 1 + 2`: a `:` with a name right after it, and
+    /// an argument. A text beginning with `::`, such as
+    /// `::Std::I64::abs(-3)`, is an expression.
+    Command {
+        /// The name, such as `type`.
+        name: String,
+        /// The text after the name, trimmed, such as `1 + 2`.
+        argument: String,
+    },
+    /// An import statement.
     Import(String),
-    /// A global value definition of the form `name : type = implementation`, without the `;` that
-    /// ends it, and the name it defines.
-    Definition { name: Name, text: String },
+    /// A global value definition of the form `name : type = implementation`.
+    Definition {
+        /// The name the definition defines.
+        name: Name,
+        /// The type, as typed, with each run of white space made a single space.
+        ty: String,
+        /// The whole input.
+        text: String,
+    },
     /// An expression.
     Expression(String),
 }
 
-/// Reads `text`, what the user typed at the prompt, as an input, with the white space and the one
-/// `;` that may end it taken off. Answers `None` while the input is cut off before its end. Text of
-/// white space alone is read as the empty expression.
+/// Reads `text`, what the user typed at the prompt, as an input, with the white space that ends it
+/// taken off. Answers `None` while the input is cut off before its end. Text of white space alone
+/// is read as the empty expression.
 ///
 /// An input is cut off when the parser reaches its end before the input is over: an expression
-/// whose last `let` has no body after it, a bracket left open, a definition with nothing after its
-/// `=`. An input the parser stops in the middle of is complete, and its error is reported when it
-/// is compiled.
+/// whose last `let` has no body after it, a bracket or a block comment left open, a definition or
+/// an import statement without its `;`. An input the parser stops in the middle of is complete,
+/// and its error is reported when it is compiled.
 ///
 /// # Examples
 ///
 /// ```text
 /// "1 + 2"                    -> Some(Expression("1 + 2"))
 /// "let x = 10;"              -> None
-/// "sq : I64 -> I64 = |n| n * n;" -> Some(Definition { name: "sq", text: "sq : I64 -> I64 = |n| n * n" })
+/// "sq : I64 -> I64 = |n| n * n;" -> Some(Definition { name: "sq", ty: "I64 -> I64", text: "sq : I64 -> I64 = |n| n * n;" })
 /// ```
 pub fn parse_input(text: &str) -> Option<Input> {
-    let text = without_end(text);
-    if let Some(command) = text.trim_start().strip_prefix(':') {
+    let text = text.trim_end();
+    if let Some(command) = text
+        .trim_start()
+        .strip_prefix(':')
+        .filter(|command| command.starts_with(|c: char| c.is_ascii_alphabetic()))
+    {
         let (name, argument) = command
             .split_once(char::is_whitespace)
             .unwrap_or((command, ""));
@@ -48,34 +64,22 @@ pub fn parse_input(text: &str) -> Option<Input> {
             argument: argument.trim().to_string(),
         });
     }
-    if starts_with_keyword(text, "import") {
-        let statement = format!("{}\n;", text);
-        return (!is_cut_off(Rule::repl_import, &statement, text.len()))
-            .then(|| Input::Import(text.to_string()));
+    if starts_with_keyword(after_leading_comments(text), "import") {
+        return (!is_cut_off(Rule::repl_import, text)).then(|| Input::Import(text.to_string()));
     }
-    if let Some(name) = defined_name(text) {
-        let statement = format!("{}\n;", text);
-        return (!is_cut_off(Rule::global_name_type_sign, &statement, text.len())).then(|| {
-            Input::Definition {
-                name,
-                text: text.to_string(),
-            }
+    if let Some((name, ty)) = definition_head(text) {
+        return (!is_cut_off(Rule::repl_first_definition, text)).then(|| Input::Definition {
+            name,
+            ty,
+            text: text.to_string(),
         });
     }
-    (!is_cut_off(Rule::repl_expression, text, text.len()))
-        .then(|| Input::Expression(text.to_string()))
+    (!is_cut_off(Rule::repl_expression, text)).then(|| Input::Expression(text.to_string()))
 }
 
 /// Whether the prompt stops reading at `text`: it is white space alone, or a complete input.
 pub fn is_complete_input(text: &str) -> bool {
     text.trim().is_empty() || parse_input(text).is_some()
-}
-
-/// `text` with the white space that ends it taken off, and then one `;` and the white space before
-/// it.
-fn without_end(text: &str) -> &str {
-    let text = text.trim_end();
-    text.strip_suffix(';').unwrap_or(text).trim_end()
 }
 
 /// Whether `text` begins with the keyword `keyword`, which white space follows.
@@ -85,29 +89,47 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// The name `text` defines, where it begins as a global value definition `name : type = ...`
-/// does. A text of the form `name : type` alone is an expression with a type annotation, so a
-/// definition is told apart by its `=`.
-fn defined_name(text: &str) -> Option<Name> {
-    let mut pairs = FixParser::parse(Rule::repl_definition_head, text).ok()?;
-    let name = pairs
-        .next()
-        .and_then(|head| head.into_inner().next())
-        .expect("a parsed definition head holds the name it defines");
-    Some(name.as_str().to_string())
+/// The rest of `text` after the comments at its start and the white space around them.
+fn after_leading_comments(text: &str) -> &str {
+    let mut rest_from = 0;
+    for token in lex_tokens(text) {
+        if token.kind != LexTokenKind::Comment || !text[rest_from..token.start].trim().is_empty() {
+            break;
+        }
+        rest_from = token.end;
+    }
+    &text[rest_from..]
 }
 
-/// Whether `source`, whose first `end` bytes are what the user typed, is cut off before its end
-/// as an input of the form `rule`: the text leaves a bracket open, or the parser reaches the end of
-/// the text before the input is over. The parser reads an expression missing at the end of the
-/// text as a hole there, as it does `let x = 10;` with nothing after it.
-fn is_cut_off(rule: Rule, source: &str, end: usize) -> bool {
-    leaves_bracket_open(&source[..end])
-        || match FixParser::parse(rule, source) {
+/// The name `text` defines and its type, the white space in the type made single spaces, where
+/// `text` begins as a global value definition `name : type = ...` does. A text of the form
+/// `name : type` alone is an expression with a type annotation, so a definition is told apart by
+/// its `=`.
+fn definition_head(text: &str) -> Option<(Name, String)> {
+    let mut pairs = FixParser::parse(Rule::repl_definition_head, text).ok()?;
+    let mut head = pairs
+        .next()
+        .expect("a parsed definition head is one pair")
+        .into_inner();
+    let (Some(name), Some(ty)) = (head.next(), head.next()) else {
+        panic!("a parsed definition head holds the name it defines and its type");
+    };
+    let ty = ty.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+    Some((name.as_str().to_string(), ty))
+}
+
+/// Whether `text`, what the user typed, is cut off before its end as an input of the form `rule`:
+/// it leaves a bracket or a block comment open, or the parser reaches its end before the input is
+/// over. The parser reads an expression missing at the end of the text as a hole there, as it does
+/// `let x = 10;` with nothing after it.
+fn is_cut_off(rule: Rule, text: &str) -> bool {
+    leaves_bracket_open(text)
+        || leaves_block_comment_open(text)
+        || match FixParser::parse(rule, text) {
             Ok(pairs) => pairs
                 .flatten()
-                .any(|pair| pair.as_rule() == Rule::hole && pair.as_span().start() >= end),
-            Err(e) => error_offset(&e) >= end,
+                .any(|pair| pair.as_rule() == Rule::hole && pair.as_span().start() == text.len()),
+            Err(e) => error_offset(&e) == text.len(),
         }
 }
 
@@ -133,6 +155,17 @@ fn leaves_bracket_open(text: &str) -> bool {
         outside_from = end;
     }
     depth > 0
+}
+
+/// Whether `text` ends inside a block comment, one whose `/*` has no `*/` after it.
+fn leaves_block_comment_open(text: &str) -> bool {
+    lex_tokens(text).last().is_some_and(|token| {
+        let token_text = &text[token.start..token.end];
+        token.kind == LexTokenKind::Comment
+            && token_text.starts_with("/*")
+            // `/*/` opens a comment and leaves it open, though it ends with `*/`.
+            && !(token_text.len() >= 4 && token_text.ends_with("*/"))
+    })
 }
 
 #[cfg(test)]
@@ -164,9 +197,21 @@ mod tests {
         );
     }
 
+    /// Verifies that an expression is complete at a `;` after it, so that the `;` is reported, and
+    /// that a `;;` waits for the action after it.
+    #[test]
+    fn a_semicolon_after_an_expression_is_complete() {
+        assert_eq!(parse_input("1 + 2;"), expression("1 + 2;"));
+        assert_eq!(
+            parse_input("1 + 2; // three"),
+            expression("1 + 2; // three")
+        );
+        assert_eq!(parse_input("let x = 1; x;"), expression("let x = 1; x;"));
+        assert_eq!(parse_input("println(\"a\");;"), None);
+    }
+
     /// Verifies that a bracket left open cuts the input off, even where the parser stops before
-    /// the end, and that the brackets in a string literal
-    /// are left out of the count.
+    /// the end, and that the brackets in a string literal are left out of the count.
     #[test]
     fn an_open_bracket_waits_for_more() {
         assert_eq!(parse_input("(1 + 2"), None);
@@ -183,17 +228,45 @@ mod tests {
         assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
-    /// Verifies that a definition is read with the name it defines, and that one with nothing or a
-    /// cut-off expression after its `=` waits for more.
+    /// Verifies that a definition is read with the name it defines and its type, and that one whose
+    /// `;` is missing, after a whole expression or not, waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
             parse_input("sq : I64 -> I64 = |n| n * n;"),
             Some(Input::Definition {
                 name: "sq".to_string(),
-                text: "sq : I64 -> I64 = |n| n * n".to_string()
+                ty: "I64 -> I64".to_string(),
+                text: "sq : I64 -> I64 = |n| n * n;".to_string()
             })
         );
+        assert_eq!(
+            parse_input("x : I64 = 1; // a memo"),
+            Some(Input::Definition {
+                name: "x".to_string(),
+                ty: "I64".to_string(),
+                text: "x : I64 = 1; // a memo".to_string()
+            })
+        );
+        assert_eq!(
+            parse_input("x : I64 = 1; y"),
+            Some(Input::Definition {
+                name: "x".to_string(),
+                ty: "I64".to_string(),
+                text: "x : I64 = 1; y".to_string()
+            })
+        );
+        assert_eq!(
+            parse_input("f : I64\n    -> I64 = |n| n;"),
+            Some(Input::Definition {
+                name: "f".to_string(),
+                ty: "I64 -> I64".to_string(),
+                text: "f : I64\n    -> I64 = |n| n;".to_string()
+            })
+        );
+        assert_eq!(parse_input("x : I64 = 1"), None);
+        assert_eq!(parse_input("x : I64 = 1 // a memo"), None);
+        assert_eq!(parse_input("x : I64 = let y = 1;"), None);
         assert_eq!(parse_input("sq : I64 -> I64 ="), None);
         assert_eq!(parse_input("sq : I64 -> I64 = |n|"), None);
     }
@@ -207,6 +280,7 @@ mod tests {
             parse_input("sq : I64 -> I64 = |n| n * * n"),
             Some(Input::Definition {
                 name: "sq".to_string(),
+                ty: "I64 -> I64".to_string(),
                 text: "sq : I64 -> I64 = |n| n * * n".to_string()
             })
         );
@@ -216,27 +290,48 @@ mod tests {
         );
     }
 
-    /// Verifies that an import statement is read without its `;`, keeps a line comment that ends
-    /// it, waits for more while a brace is open, and that a name beginning with `import` is an
-    /// expression.
+    /// Verifies that an import statement is read up to its `;` with the comment after it, waits for
+    /// more without its `;`, and that a name beginning with `import` is an expression.
     #[test]
-    fn an_import_is_read_without_its_semicolon() {
-        assert_eq!(
-            parse_input("import Std::{Array};"),
-            Some(Input::Import("import Std::{Array}".to_string()))
-        );
+    fn an_import_is_read_up_to_its_semicolon() {
+        for text in ["import Std::{Array};", "import Std::{Array}; // the arrays"] {
+            assert_eq!(parse_input(text), Some(Input::Import(text.to_string())));
+        }
         assert_eq!(parse_input("import Std::{Array"), None);
-        assert_eq!(
-            parse_input("import Std::{Array} // the arrays"),
-            Some(Input::Import(
-                "import Std::{Array} // the arrays".to_string()
-            ))
-        );
+        assert_eq!(parse_input("import Std::{Array}"), None);
+        assert_eq!(parse_input("import Std::{Array} // the arrays"), None);
         assert_eq!(parse_input("imports"), expression("imports"));
     }
 
+    /// Verifies that an import statement after comments is read as an import.
+    #[test]
+    fn an_import_after_comments_is_read_as_an_import() {
+        for text in [
+            "// the arrays\nimport Std::{Array};",
+            "/* the arrays */ import Std::{Array};",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::Import(text.to_string())));
+        }
+        assert_eq!(parse_input("// the arrays\nimport Std::{Array}"), None);
+    }
+
+    /// Verifies that a block comment left open waits for more, and that the input is read once the
+    /// comment is closed.
+    #[test]
+    fn an_open_block_comment_waits_for_more() {
+        assert_eq!(parse_input("/* a memo"), None);
+        assert_eq!(parse_input("/*/"), None);
+        assert_eq!(parse_input("1 + 2 /* a memo"), None);
+        assert_eq!(
+            parse_input("/* a\n memo */ 1 + 2"),
+            expression("/* a\n memo */ 1 + 2")
+        );
+        assert_eq!(parse_input("\"/*\""), expression("\"/*\""));
+        assert_eq!(parse_input("1 // a /* memo"), expression("1 // a /* memo"));
+    }
+
     /// Verifies that a command is split into its name and its trimmed argument, which is empty
-    /// where none is given.
+    /// where none is given, and that a text beginning with `::` is an expression.
     #[test]
     fn a_command_carries_its_argument() {
         assert_eq!(
@@ -245,6 +340,10 @@ mod tests {
                 name: "type".to_string(),
                 argument: "1 + 2".to_string()
             })
+        );
+        assert_eq!(
+            parse_input("::Std::I64::abs(-3)"),
+            expression("::Std::I64::abs(-3)")
         );
         assert_eq!(
             parse_input(":quit"),

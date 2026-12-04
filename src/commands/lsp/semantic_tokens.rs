@@ -30,8 +30,9 @@ use crate::ast::name::FullName;
 use crate::ast::pattern::{Pattern, PatternNode};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::Program;
+use crate::ast::qual_type::QualType;
 use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::types::{Scheme, TyCon, TyConVariant, Type, TypeNode};
+use crate::ast::types::{TyCon, TyConVariant, Type, TypeNode};
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::lexer::{is_accessor_name, lex_tokens, LexTokenKind};
 use crate::parse::parser::{is_token_of, TokenCategory};
@@ -309,8 +310,7 @@ impl<'a> Overlay<'a> {
             if let Some(decl) = gv.decl_src.clone() {
                 if self.is_in_file(&decl) {
                     self.push_value(&decl, T_FUNCTION);
-                    let scm = gv.syn_scm.as_ref().unwrap_or(&gv.scm);
-                    self.collect_scheme(scm);
+                    self.collect_qual_type(&gv.syn_qual_ty);
                 }
             }
             if let Some(defn) = gv.defn_src.clone() {
@@ -400,7 +400,12 @@ impl<'a> Overlay<'a> {
             Some(info) => match info.variant {
                 TyConVariant::Struct => T_STRUCT,
                 TyConVariant::Union => T_ENUM,
-                _ => T_TYPE,
+                TyConVariant::Primitive
+                | TyConVariant::Arrow
+                | TyConVariant::Array
+                | TyConVariant::DynamicObject
+                | TyConVariant::ArrayStorage
+                | TyConVariant::Opaque => T_TYPE,
             },
             None => T_TYPE,
         }
@@ -416,10 +421,10 @@ impl<'a> Overlay<'a> {
         }
     }
 
-    /// Collect tokens for a type scheme: its type and its predicates.
-    fn collect_scheme(&mut self, scm: &Scheme) {
-        self.collect_type(&scm.ty);
-        for p in &scm.predicates {
+    /// Collect tokens for a type signature: its type and its predicates.
+    fn collect_qual_type(&mut self, qual_ty: &QualType) {
+        self.collect_type(&qual_ty.ty);
+        for p in &qual_ty.preds {
             self.collect_pred(p);
         }
     }

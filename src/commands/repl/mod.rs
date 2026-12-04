@@ -14,7 +14,7 @@ use reedline::{
     Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
 };
 pub use session::ReplBuild;
-use session::{Removed, Session};
+use session::Session;
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -43,7 +43,7 @@ alone:
   ...> x * x
   100
 
-Type `name : type = expression` to define a global value, and `import Module` to import a module.
+Type `name : type = expression;` to define a global value, and `import Module;` to import a module.
 Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
 definitions typed before keep using the earlier one. In its expression, the name stands for the
 definition itself, so a function may call itself.
@@ -52,21 +52,21 @@ Each input builds and runs the program anew, so a global value is evaluated agai
 To process the content of a file in several inputs, define it as a global value with
 `unsafe_perform`:
 
-  fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform
+  fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform;
 
 Do this only with an `IO` action that gives the same result each time it runs, such as reading a
 file. The program runs with an empty standard input.
 
 The project is read when the REPL starts. After editing its sources or its project file, type
-`:reload` to read it again. An import or a definition that no longer compiles against the project
-read again is removed, together with the definitions using it.
+`:reset` to read it again, which returns the REPL to the state it started in.
 
 Commands:
   :type <expr>     Print the type of the expression, its type variables generalized.
   :opt <level>     Build at the optimization level: none, basic, max or experimental.
-  :show            Print the imports and the definitions the next input sees.
-  :reset           Forget every import and definition.
-  :reload          Read the project again.
+  :show            Print the imports, and the names and types of the definitions the next input
+                   sees.
+  :reset           Return to the state the REPL started in: forget every import and definition,
+                   undo `:opt`, and read the project again.
   :help            Print this help.
   :quit, :q        Quit. Ctrl-D quits as well.";
 
@@ -74,7 +74,6 @@ Commands:
 ///
 /// # Arguments
 /// * `opt_level` - The optimization level the programs are built at; `max` where none is given.
-/// * `project` - Which project the session loads.
 /// * `fix_config` - The configuration file, which names the project to load outside a project.
 pub fn repl_command(
     opt_level: Option<FixOptimizationLevel>,
@@ -127,15 +126,15 @@ pub fn repl_command(
 
 /// Starts a session on the first of these projects that loads: the project in `run_dir`, the
 /// directory the REPL was started in, and the project `repl_project` of `fix_config` names. Where
-/// neither loads, the session loads no project. A project that fails to load is reported, and
-/// the next one is tried.
+/// neither loads, the session loads no project. A directory that has no project, or whose project
+/// fails to load, is reported, and the next one is tried.
 fn start_default_session(
     opt_level: FixOptimizationLevel,
     run_dir: &Path,
     fix_config: &ConfigFile,
 ) -> Session {
     let mut project_dirs = vec![];
-    if run_dir.join(PROJECT_FILE_PATH).exists() {
+    if has_project(run_dir) {
         project_dirs.push(run_dir.to_path_buf());
     }
     project_dirs.extend(
@@ -146,6 +145,13 @@ fn start_default_session(
             .cloned(),
     );
     for dir in &project_dirs {
+        if !has_project(dir) {
+            eprintln!(
+                "There is no project in \"{}\", so the REPL goes on without it.",
+                dir.to_string_lossy()
+            );
+            continue;
+        }
         match start_session(Some(dir), opt_level, run_dir) {
             Ok(session) => return session,
             Err(_) => eprintln!(
@@ -167,14 +173,18 @@ fn start_default_session(
 
 /// Starts a session loading the project in `project_dir`, or no project where it is `None`, which
 /// builds at `opt_level` and runs the programs it builds in `run_dir`. The session works in the
-/// directory of its project, or in `no_project_work_dir`.
+/// directory of its project, or, with no project, in a directory under the user's cache directory
+/// that every session with no project shares.
 fn start_session(
-    project_dir: Option<&PathBuf>,
+    project_dir: Option<&Path>,
     opt_level: FixOptimizationLevel,
     run_dir: &Path,
 ) -> Result<Session, Errors> {
     let work_dir = match project_dir {
-        Some(dir) => dir.clone(),
+        Some(dir) => {
+            check_has_project(dir)?;
+            dir.to_path_buf()
+        }
         None => no_project_work_dir()?,
     };
     env::set_current_dir(&work_dir).map_err(|e| {
@@ -192,6 +202,23 @@ fn start_session(
     Ok(session)
 }
 
+/// Whether the directory `dir` has a project, which is a project file in it.
+fn has_project(dir: &Path) -> bool {
+    dir.join(PROJECT_FILE_PATH).exists()
+}
+
+/// Fails with an error naming the missing project file where `dir` has no project.
+fn check_has_project(dir: &Path) -> Result<(), Errors> {
+    if has_project(dir) {
+        return Ok(());
+    }
+    Err(Errors::from_msg(format!(
+        "There is no project in \"{}\": \"{}\" does not exist.",
+        dir.to_string_lossy(),
+        dir.join(PROJECT_FILE_PATH).to_string_lossy()
+    )))
+}
+
 /// Whether the session goes on after an input.
 enum Continue {
     /// The session reads the next input.
@@ -204,15 +231,15 @@ enum Continue {
 fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
     match input {
         Input::Expression(text) => session.evaluate(&text)?,
-        Input::Definition { name, text } => session.define(&name, &text)?,
+        Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
-        Input::Command { name, argument } => return run_command(session, &name, &argument),
+        Input::Command { name, argument } => return run_repl_command(session, &name, &argument),
     }
     Ok(Continue::Yes)
 }
 
 /// Runs the command `:name argument`.
-fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
+fn run_repl_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
     match name {
         "type" if argument.is_empty() => {
             return Err(Errors::from_msg(
@@ -220,6 +247,12 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             ))
         }
         "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
+        "show" | "reset" | "help" | "quit" | "q" if !argument.is_empty() => {
+            return Err(Errors::from_msg(format!(
+                "`:{}` takes no argument.",
+                name
+            )))
+        }
         "opt" => match FixOptimizationLevel::from_str(argument) {
             Some(level) => session.set_opt_level(level),
             None => {
@@ -230,18 +263,12 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             }
         },
         "show" => {
-            let source = session.visible_source();
-            if !source.is_empty() {
-                println!("{}", source);
+            let listing = session.scope_listing();
+            if !listing.is_empty() {
+                println!("{}", listing);
             }
         }
-        "reset" => session.reset(),
-        "reload" if !session.loads_project() => {
-            return Err(Errors::from_msg(
-                "No project is loaded, so there is nothing to reload.".to_string(),
-            ))
-        }
-        "reload" => reload(session),
+        "reset" => reset(session),
         "help" => println!("{}", HELP),
         "quit" | "q" => return Ok(Continue::No),
         _ => {
@@ -254,30 +281,19 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
     Ok(Continue::Yes)
 }
 
-/// Reads the project of `session` again, and reports what the reload removed, or the errors that
-/// kept it from reloading.
-fn reload(session: &mut Session) {
-    let removed = match session.reload() {
-        Ok(removed) => removed,
+/// Returns `session` to the state it started in, and reports whether the project it loads was read
+/// again.
+fn reset(session: &mut Session) {
+    match session.reset() {
+        Ok(()) if session.loads_project() => eprintln!("Reloaded the project."),
+        Ok(()) => {}
         Err(errors) => {
             eprint!("{}", errors.to_string());
-            eprintln!("The project was not reloaded. The session keeps the version read before.");
-            return;
-        }
-    };
-    for removed in removed {
-        match removed {
-            Removed::Import { text, errors } => {
-                eprintln!("`{}` is removed.", text);
-                eprint!("{}", errors.to_string());
-            }
-            Removed::Definition { name, errors } => {
-                eprintln!("The definition of `{}` is removed.", name);
-                eprint!("{}", errors.to_string());
-            }
+            eprintln!(
+                "The project fails to load, so the REPL goes on with the version read before."
+            );
         }
     }
-    eprintln!("Reloaded the project.");
 }
 
 /// The directory a session loading no project works in, where it keeps its build caches. It is

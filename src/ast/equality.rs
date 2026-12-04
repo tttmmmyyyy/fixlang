@@ -46,6 +46,8 @@ impl Equality {
         None
     }
 
+    /// Appends to `buf` the type variables standing in the arguments and in the right-hand side, each
+    /// one that is not there yet.
     pub fn free_vars_to_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
         for arg in &self.args {
             arg.free_vars_to_vec(buf);
@@ -61,7 +63,8 @@ impl Equality {
         self.value.fixed_vars_to_set(out);
     }
 
-    // Is this an equality on the associated type on an opaque type variable (name starts with '?')?
+    /// Whether the first argument of the associated type is an opaque type variable, as in
+    /// `Item ?it = I64`.
     pub fn on_opaque_tyvar(&self) -> bool {
         if let Type::TyVar(tv) = &self.args[0].ty {
             is_opaque_tyvar(&tv.name)

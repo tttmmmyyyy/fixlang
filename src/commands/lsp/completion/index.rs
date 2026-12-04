@@ -34,7 +34,7 @@ impl CompletionIndex {
         let mut wildcard: Set<FullName> = Set::default();
 
         for (name, gv) in &program.global_values {
-            let Some(receiver_pos) = receiver_source_type(&gv.scm.ty) else {
+            let Some(receiver_pos) = receiver_source_type(&gv.scm().ty) else {
                 continue;
             };
             match receiver_pos.toplevel_tycon() {

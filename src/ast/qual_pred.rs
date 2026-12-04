@@ -50,7 +50,7 @@ impl QualPred {
     /// Appends to `buf` the type variables free in the constraints and in the head. Every variable
     /// in `buf` that a kind constraint names — those appended here and those `buf` already held —
     /// takes the kind that constraint gives it.
-    pub fn free_vars_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
+    pub fn free_vars_to_vec(&self, buf: &mut Vec<Arc<TyVar>>) {
         for pred in &self.pred_constraints {
             pred.ty.free_vars_to_vec(buf);
         }
@@ -65,7 +65,7 @@ impl QualPred {
     /// constraints and in the head, and those it names in a kind constraint alone.
     pub fn named_vars(&self) -> Vec<Arc<TyVar>> {
         let mut vars = vec![];
-        self.free_vars_vec(&mut vars);
+        self.free_vars_to_vec(&mut vars);
         add_kind_signed_vars(&mut vars, &self.kind_constraints);
         vars
     }
