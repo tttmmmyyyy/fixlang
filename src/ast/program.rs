@@ -99,8 +99,9 @@ pub struct InstantiationRequest {
     ///
     /// It keeps the types the declared type variables are given, which the resolution can lose.
     /// For `h : [a : Inner, ?x : Iterator, Item ?x = a] I64 -> ?x` whose body returns a trait
-    /// member's opaque type at `a`, the reference has the type `I64 -> Main::h::?x Leaf`, while
-    /// `symbol.ty` is `I64 -> ` the concrete iterator, which `a` stands nowhere in.
+    /// member's opaque type at `a`, a reference has the type `I64 -> Main::h::?x Leaf`, which
+    /// gives `a` the type `Leaf`. In `symbol.ty`, the iterator type that `Inner`'s implementation
+    /// for `Leaf` returns stands in place of `Main::h::?x Leaf`, and `a` is given no type there.
     pub ty_before_resolution: Arc<TypeNode>,
 }
 
