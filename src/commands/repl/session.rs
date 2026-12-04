@@ -623,19 +623,14 @@ fn assemble_running(
     let entry = FullName::from_strs(&[&module], &entry);
     let src = body.source.clone();
     let ty = make_io_unit_ty().global_to_absolute();
-    // The names the session writes are reached whatever the user imports of `Std`.
+    // The names the session writes, each by absolute path, are reached whatever the user imports
+    // of `Std`.
     let mut written_types = Set::default();
     ty.collect_tycons(&mut written_types);
     let written = written_types
         .into_iter()
         .map(|tycon| tycon.name)
-        .chain([
-            println_name(),
-            to_string_name(),
-            bind_name(),
-            pure_name(),
-            forget_name(),
-        ])
+        .chain(body.free_vars().into_iter().filter(FullName::is_absolute))
         .map(|name| (name, vec![]))
         .collect();
     program.inject_abs_path_implicit_imports(&module, written);
