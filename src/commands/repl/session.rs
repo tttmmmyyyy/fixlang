@@ -134,8 +134,8 @@ impl Evaluation {
         let src = expr.source.clone();
         let apply = |function: FullName, args: Vec<Arc<ExprNode>>| {
             args.into_iter()
-                .fold(expr_var(function, src.clone()), |function, arg| {
-                    expr_app(function, vec![arg], src.clone())
+                .fold(expr_var(function, src.clone()), |applied, arg| {
+                    expr_app(applied, vec![arg], src.clone())
                 })
         };
         let print = |value| apply(println_name(), vec![apply(to_string_name(), vec![value])]);
