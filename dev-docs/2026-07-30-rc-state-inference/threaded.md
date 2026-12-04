@@ -76,13 +76,9 @@ release a;                   -- a を Local と注釈すると、非 atomic な 
 名前が使われる関数、エントリポイントのような root である。そのパラメータに外からたどり着いたら、
 `published_leaves` は `None` を返す。このとき locality 推論はプログラム全体で行わない。
 
-どの操作がどれに当たるかは、`BuiltinOp::crossing` が `Crossing` で宣言する。
-
-| 操作 | `crossing` |
-| --- | --- |
-| `pack_for_thread`、`mark_threaded` | `MarksThreaded(i)`: オペランド `i` を `THREADED` にする |
-| `boxed_to_retained_ptr` | `HandsToForeign(i)`: オペランド `i` を外部へ渡す |
-| それ以外 | `None` |
+どの操作がたどり始めの点になるかは、`BuiltinOp::published_operand` が宣言する。
+`pack_for_thread`、`mark_threaded`、`boxed_to_retained_ptr` はオペランド 0 を返し、それ以外の
+操作は `None` を返す。
 
 ### locality 推論の側（`src/rc_ir/locality.rs`）
 
@@ -106,7 +102,8 @@ develop mode では `build_assert_refcnt_state_local` が、注釈したすべ�
 - (a) `RcRhs` と `RcExpr` の `match` は網羅的である。コンパイラが確かめる。
 - (b) 各組み込み操作の `result_locality` は、結果が持ちうるオブジェクトのオペランドをすべて
   名前に出す。宣言の約束であり、確かめる仕組みはない。
-- (c) オブジェクトを `THREADED` にする操作と、外部へ渡す操作は、`crossing` を上書きする。`crossing` の既定値は `None` なので、上書きを忘れた新しい操作は黙って不健全になる。
+- (c) オブジェクトを `THREADED` にする操作と、外部へ渡す操作は、`published_operand` を上書き
+  する。既定値は `None` なので、上書きを忘れた新しい操作は黙って不健全になる。
   確かめる仕組みはない。
 - (d) 一意な `THREADED` のオブジェクトは、一意性の分岐（`build_branch_by_is_unique`）で `LOCAL`
   に戻る。実行時の振る舞いである。

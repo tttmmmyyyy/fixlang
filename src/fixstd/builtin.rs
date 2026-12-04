@@ -52,7 +52,6 @@ use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
-use crate::rc_ir::publication::Crossing;
 use crate::tbaa::MemoryRegion;
 use inkwell::module::Linkage;
 use inkwell::types::IntType;
@@ -9076,11 +9075,9 @@ impl BuiltinOp for ToRetainedPtrIOSOp {
         ExtShape::fresh_holding(result_ty, arg_tys, type_env)
     }
 
-    fn crossing(&self) -> Crossing {
-        match self.kind {
-            RetainedPtrKind::Boxed => Crossing::HandsToForeign(0),
-            RetainedPtrKind::PackedForThread => Crossing::MarksThreaded(0),
-        }
+    fn published_operand(&self) -> Option<usize> {
+        // `Boxed` hands the value to foreign code, and `PackedForThread` marks it threaded.
+        Some(0)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -10180,8 +10177,8 @@ impl BuiltinOp for MarkThreadedOp {
         ExtShape::always(result_ty, type_env)
     }
 
-    fn crossing(&self) -> Crossing {
-        Crossing::MarksThreaded(0)
+    fn published_operand(&self) -> Option<usize> {
+        Some(0)
     }
 
     fn as_any(&self) -> &dyn Any {

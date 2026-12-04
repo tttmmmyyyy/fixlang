@@ -7,7 +7,6 @@ use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
-use crate::rc_ir::publication::Crossing;
 use dyn_clone::DynClone;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -270,13 +269,16 @@ pub trait BuiltinOp: DynClone + Send + Sync {
         type_env: &TypeEnv,
     ) -> ExtShape;
 
-    /// How this op lets a value reach beyond the thread running it. Default: it does not.
+    /// The index of the operand whose objects this op lets reach beyond the thread running it:
+    /// it puts them into the threaded state (`pack_for_thread`, `mark_threaded`), or hands the
+    /// operand to foreign code (`boxed_to_retained_ptr`), which may pass it on to another Fix image
+    /// that puts it into the threaded state. Default: no operand.
     ///
-    /// An op that puts an object into the threaded state, or hands a value to foreign code, must
-    /// override this. Left at the default, publication analysis never walks from its operand, and
-    /// locality inference claims objects local that another thread or foreign code can reach.
-    fn crossing(&self) -> Crossing {
-        Crossing::None
+    /// An op that does either must override this. Left at the default, publication analysis never
+    /// walks from its operand, and locality inference claims objects local that another thread can
+    /// reach.
+    fn published_operand(&self) -> Option<usize> {
+        None
     }
 
     /// Downcast hook, for the few passes that special-case a concrete op.

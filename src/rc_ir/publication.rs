@@ -44,19 +44,6 @@ use crate::rc_ir::ast::{
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtCond;
 
-/// How an operation lets a value reach beyond the thread running it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Crossing {
-    /// It does not.
-    None,
-    /// The operation puts every object the operand at this index reaches into the threaded state,
-    /// whatever other bindings still reach them (`pack_for_thread`, `mark_threaded`).
-    MarksThreaded(usize),
-    /// The operation hands the operand at this index to foreign code as a retained pointer, from
-    /// which foreign code can rebuild the value (`boxed_to_retained_ptr`).
-    HandsToForeign(usize),
-}
-
 /// A body of the program: a function's, or a global initializer's.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Body {
@@ -117,10 +104,8 @@ struct BodyGraph {
     calls: Vec<(FuncRef, Vec<RcVar>)>,
     /// Each closure made: the function and the captured values.
     closures: Vec<(FuncRef, Vec<RcVar>)>,
-    /// The operands an operation marks threaded.
-    marked: Vec<RcVar>,
-    /// The operands an operation hands to foreign code.
-    handed: Vec<RcVar>,
+    /// The operands an operation publishes (see `BuiltinOp::published_operand`).
+    published: Vec<RcVar>,
 }
 
 impl BodyGraph {
@@ -260,10 +245,8 @@ impl<'a> GraphBuilder<'a> {
                         }
                     }
                 }
-                match op.crossing() {
-                    Crossing::None => {}
-                    Crossing::MarksThreaded(i) => self.graph.marked.push(args[i].clone()),
-                    Crossing::HandsToForeign(i) => self.graph.handed.push(args[i].clone()),
+                if let Some(i) = op.published_operand() {
+                    self.graph.published.push(args[i].clone());
                 }
             }
             RcRhs::Closure(f, caps) => {
@@ -493,7 +476,7 @@ fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> S
     unseen
 }
 
-/// One step of the walk back from the marked operands.
+/// One step of the walk back from the published operands.
 enum Visit {
     /// The leaf at the path of a binding of the body, and how far the walk goes on from it.
     Leaf(Body, FullName, FieldPath, Reach),
@@ -534,7 +517,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     };
     let mut stack: Vec<Visit> = vec![];
     for (body, graph) in &graphs {
-        for v in graph.marked.iter().chain(&graph.handed) {
+        for v in &graph.published {
             stack.extend(leaves_of(body, v));
         }
     }
