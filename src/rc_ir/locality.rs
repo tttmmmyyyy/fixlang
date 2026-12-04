@@ -12,9 +12,9 @@
 //! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
 //! `publication::published_leaves` finds those bindings, and the walk proves nothing of them from
 //! where they are bound. A forward may-analysis over the value flow therefore decides the question,
-//! provided it distinguishes two facts about a value, because reference counting is *shallow*: a retain touches only the root object, a release
-//! recurses into children only at zero and through a dispatching traverser, and `is_unique` reads
-//! only the root.
+//! provided it distinguishes two facts about a value, because reference counting is *shallow*: a
+//! retain touches only the root object, a release recurses into children only at zero and through a
+//! dispatching traverser, and `is_unique` reads only the root.
 //! So `DeepLocal ⊑ RootLocal ⊑ MayExt`: the root fact is what an annotation needs, and the deep
 //! fact is what reading out of a container needs.
 //!
