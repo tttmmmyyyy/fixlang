@@ -1079,4 +1079,94 @@ mod integration_tests {
             stderr_of(&output)
         );
     }
+
+    /// Verifies that a program a signal ends has the signal reported, and that the session goes on.
+    #[test]
+    fn test_repl_reports_the_signal_that_ends_a_program() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "println(undefined(\"reached\"))\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("The program ended with signal: 6 (SIGABRT)"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+    }
+
+    /// Verifies that an `IOFail` value is reported as a value that cannot be evaluated, and is not
+    /// run.
+    #[test]
+    fn test_repl_does_not_run_an_iofail_value() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "lift(println(\"ran\")) : IOFail ()\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("A value of type `Std::IO::IOFail ()` cannot be evaluated"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL started outside a project, with no `repl_project`, starts with no
+    /// project and shows how to write `repl_project`.
+    #[test]
+    fn test_repl_shows_how_to_name_a_project_where_none_is_configured() {
+        let env = setup_test_env();
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let output = run_repl(&elsewhere, env.path(), &[], "1 + 2\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("HINT:") && line.contains("repl_project")),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL keeps its build files out of the directory it was started in, with a
+    /// project loaded from another directory and with no project.
+    #[test]
+    fn test_repl_creates_nothing_in_the_directory_it_was_started_in() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        for args in [vec!["--project", library.to_str().unwrap()], vec!["--no-project"]] {
+            let output = run_repl(&elsewhere, env.path(), &args, "1 + 2\n");
+            assert_eq!(stdout_of(&output), "3\n", "{}", stderr_of(&output));
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{:?}", args);
+        }
+    }
+
+    /// Verifies that `:type` prints the equalities a type variable of the type has to satisfy.
+    #[test]
+    fn test_repl_prints_the_equalities_of_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type |it| it.advance.map(|(_, x)| x + 1)\n",
+        );
+        assert!(
+            stdout_of(&output).contains("Std::Iterator::Item a = Std::I64"),
+            "{}",
+            stderr_of(&output)
+        );
+    }
 }
