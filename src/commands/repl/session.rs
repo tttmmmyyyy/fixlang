@@ -11,6 +11,7 @@ use crate::ast::expr::{expr_abs, expr_app, expr_var, var_local, ExprNode};
 use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
 use crate::ast::program::{BodyLocation, ModuleInfo, Program};
+use crate::ast::qual_type::QualType;
 use crate::ast::types::Scheme;
 use crate::commands::repl::check_has_project;
 use crate::commands::run::{program_end_report, TemporaryExecutable};
@@ -681,7 +682,7 @@ fn assemble_running(
     program.inject_abs_path_implicit_imports(&module, written);
     program.add_global_value(
         entry.clone(),
-        (body, Scheme::from_type(ty)),
+        (body, QualType::from_type(ty)),
         src.clone(),
         src,
         None,

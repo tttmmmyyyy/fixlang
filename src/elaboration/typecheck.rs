@@ -2352,7 +2352,15 @@ impl TypeCheckContext {
             let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
             return Err(Errors::from_err(self.undeducible_error(e, &src)));
         }
-        Ok((expr, Scheme::generalize(&[], predicates, equalities, ty)))
+        Ok((
+            expr,
+            Scheme::generalize(QualType {
+                preds: predicates,
+                eqs: equalities,
+                kind_signs: vec![],
+                ty,
+            }),
+        ))
     }
 
     /// The error reported when a constraint the inference requires cannot be deduced from the
