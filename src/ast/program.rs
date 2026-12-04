@@ -1653,23 +1653,10 @@ impl Program {
         let mut args = Substitution::default();
         for tv in scm.ty.free_vars_vec() {
             let arg = tc.substitute_type(&type_from_tyvar(tv.clone()));
-            let arg = self
-                .resolve_opaque_types_and_reduce(&arg, &mut tc)
-                .expect("an associated type of a type-checked program reduces");
+            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types);
             assert!(args.merge(&Substitution::single(&tv.name, arg)));
         }
         args.substitute_type(&scm.ty)
-    }
-
-    /// Resolves the opaque types in `ty`, and reduces by `tc` the associated types that the
-    /// resolution exposes.
-    fn resolve_opaque_types_and_reduce(
-        &self,
-        ty: &Arc<TypeNode>,
-        tc: &mut TypeCheckContext,
-    ) -> Result<Arc<TypeNode>, Errors> {
-        let ty = resolve_opaque_type_in_type(ty, &self.opaque_types);
-        tc.substitute_and_reduce_type(&ty)
     }
 
     /// Instantiates every symbol queued in `deferred_instantiation`, moving each
@@ -1933,7 +1920,8 @@ impl Program {
         ty_before_resolution: &Arc<TypeNode>,
         tc: &mut TypeCheckContext,
     ) -> Result<FullName, Errors> {
-        let ty = self.resolve_opaque_types_and_reduce(ty_before_resolution, tc)?;
+        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types);
+        let ty = tc.substitute_and_reduce_type(&ty)?;
         let inst_name = self.determine_symbol_name(name, &ty)?;
         if !self.symbols.contains_key(&inst_name)
             && self
