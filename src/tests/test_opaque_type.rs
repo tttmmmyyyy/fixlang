@@ -1922,9 +1922,11 @@ pub fn test_opaque_one_impl_returns_what_itself_returns() {
 /// An implementation for a type of one parameter that returns what the member returns for that
 /// parameter is reported.
 ///
-/// Each step of such a resolution reaches a smaller type and the chain ends, but instantiation
-/// resolves the member's type as the implementation writes it, where the parameter is a type
-/// variable and no implementation matches, so the concrete type is one the compiler cannot use.
+/// Each step of such a resolution reaches a smaller type and the chain ends, but
+/// `validate_opaque_types_are_acyclic` links a resolution to every resolution that could replace
+/// an opaque type of its concrete type. The concrete type for `Wrap a` holds the member's opaque
+/// type at `a`, which the resolution for `Wrap a` itself could replace, so the check reports a
+/// cycle without telling a chain that ends from one that does not.
 #[test]
 pub fn test_opaque_impl_returns_what_the_member_returns_for_its_parameter() {
     let source = r##"
