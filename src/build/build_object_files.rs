@@ -158,8 +158,8 @@ fn optimize_rc_program(
     validate(&prog, "after specialize");
     prune(&mut prog, "after dce following specialize");
     // In a threaded build, `Std::FFI::pack_for_thread` and `Std::mark_threaded` mark an object
-    // threaded while other bindings still reach it, and locality inference proves nothing of those
-    // bindings. Where such an object may have come from a caller the analysis does not see, every
+    // threaded while other bindings still reach it, and so may another Fix image given the object
+    // by `Std::FFI::boxed_to_retained_ptr`. Locality inference proves nothing of those bindings. Where such an object may have come from a caller the analysis does not see, every
     // operation keeps the runtime dispatch.
     let published = if config.threaded {
         published_leaves(&prog, type_env)
