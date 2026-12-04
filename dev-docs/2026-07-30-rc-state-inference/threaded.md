@@ -1,6 +1,6 @@
 # threaded ビルドの locality 推論
 
-この文書は commit 5ff3b9b2a の時点のコードについて書いた。`design.md` は `config.threaded` が偽の
+この文書は commit 802806e88 の時点のコードについて書いた。`design.md` は `config.threaded` が偽の
 ビルドを対象にしている。この文書はそれを threaded ビルドへ広げる仕組みと、その正しさの論証を
 述べる。`design.md` の束、転送の規則、手続き間の扱いはそのまま前提とする。
 
@@ -154,16 +154,18 @@ walk が呼び出される関数の本体に結果から入るようにして直
 すべてたどり始めの点にして直した。`src/tests/test_locality/cases/published_foreign/main.fix` が
 この 2 つの形を固定している。
 
-4 つ目は、何も公開しないプログラムが外部へ渡した値である。以前の walk は、何かが公開される
-プログラムでだけ外部へ渡した値をたどった。外部のコードが値を Fix で建てた別の共有ライブラリへ
-渡し、そちらが `pack_for_thread` すると、渡した側のプログラムはその値を local と証明したままに
-なる。条件を外して直した。`src/tests/test_locality/cases/published_handed_dump/main.fix` が、
-何も公開しないプログラムで外部へ渡した値が証明されないことを固定している。
-
 3 回目の探索では、約束の外のプログラムで 2 つの反例が出た。`borrow_boxed` と `borrow_elements` で
 外部のコードに見せた容器の中から、boxed なフィールドや要素のポインタを読み出し、
 `boxed_from_retained_ptr` で作り直して公開する形である。前提 (f) が除いている形なので、直して
 いない。
+
+4 回目の探索の報告から、4 つ目の反例が分かった。何も公開しないプログラムが外部へ渡した値で
+ある。以前の walk は、何かが公開される
+プログラムでだけ外部へ渡した値をたどった。外部のコードが値を Fix で建てた別の共有ライブラリへ
+渡し、そちらが `pack_for_thread` すると、渡した側のプログラムはその値を local と証明したままに
+なる。条件を外して直した。`src/tests/test_locality/cases/handed_to_another_image` が、共有
+ライブラリを実際に建ててこの形を実行し、`published_handed_dump` が、何も公開しないプログラムで
+外部へ渡した値が証明されないことを固定している。
 
 ## 粗く扱っているもの
 
