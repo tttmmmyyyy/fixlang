@@ -193,8 +193,8 @@ pub struct Session {
     /// The definitions typed so far, in the order they were typed, the ones a later definition of
     /// the same name hides included.
     definitions: Vec<Definition>,
-    /// The number the module of the next input is named after.
-    next_input_number: usize,
+    /// The number the next module the session makes is named after.
+    next_module_number: usize,
 }
 
 impl Session {
@@ -206,19 +206,31 @@ impl Session {
         opt_level: FixOptimizationLevel,
         run_dir: PathBuf,
     ) -> Result<Session, Errors> {
-        let mut base_config = read_base_config(loads_project)?;
+        let base_config = read_base_config(loads_project)?;
+        let mut session = Session::started(loads_project, opt_level, base_config, run_dir);
+        session.check_project()?;
+        Ok(session)
+    }
+
+    /// A session holding nothing yet, which builds at `opt_level` from `base_config`, read from the
+    /// project in the current directory where `loads_project` holds, and runs the programs it
+    /// builds in `run_dir`.
+    fn started(
+        loads_project: bool,
+        opt_level: FixOptimizationLevel,
+        mut base_config: Configuration,
+        run_dir: PathBuf,
+    ) -> Session {
         base_config.set_fix_opt_level(opt_level);
-        let mut session = Session {
+        Session {
             loads_project,
             start_opt_level: opt_level,
             base_config,
             run_dir,
             imports: vec![],
             definitions: vec![],
-            next_input_number: 1,
-        };
-        session.check_project()?;
-        Ok(session)
+            next_module_number: 1,
+        }
     }
 
     /// Whether the session loads a project.
@@ -236,23 +248,38 @@ impl Session {
     /// its project file and its sources. Where the project is gone or fails to compile, the session
     /// keeps the project it read before, and answers with the errors.
     pub fn reset(&mut self) -> Result<(), Errors> {
-        self.imports.clear();
-        self.definitions.clear();
-        self.set_opt_level(self.start_opt_level);
-        if self.loads_project {
-            check_has_project(&self.base_config.compilation_directory)?;
+        let project_check = if self.loads_project {
+            check_has_project(&self.base_config.compilation_directory)
+        } else {
+            Ok(())
+        };
+        let restarted = project_check.and_then(|()| {
+            Session::new(
+                self.loads_project,
+                self.start_opt_level,
+                self.run_dir.clone(),
+            )
+        });
+        match restarted {
+            Ok(session) => {
+                *self = session;
+                Ok(())
+            }
+            Err(errors) => {
+                *self = Session::started(
+                    self.loads_project,
+                    self.start_opt_level,
+                    self.base_config.clone(),
+                    self.run_dir.clone(),
+                );
+                Err(errors)
+            }
         }
-        *self = Session::new(
-            self.loads_project,
-            self.start_opt_level,
-            self.run_dir.clone(),
-        )?;
-        Ok(())
     }
 
     /// The import statements a new input sees, as typed, and the names and the types of the
     /// definitions it sees, as `name : type`, one per line.
-    pub fn visible_names(&self) -> String {
+    pub fn scope_listing(&self) -> String {
         let scope = self.scope(None);
         self.imports
             .iter()
@@ -262,7 +289,7 @@ impl Session {
                     .iter()
                     .filter(|definition| {
                         scope.definitions.get(&definition.name)
-                            == Some(&definition.assembled.module)
+                            == Some(definition.assembled.module())
                     })
                     .map(|definition| format!("{} : {}", definition.name, definition.ty)),
             )
@@ -344,7 +371,7 @@ impl Session {
         let program =
             parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?;
         check_defines_one_value(&program)?;
-        let assembled = assemble(module, program, source);
+        let assembled = assemble_without_entry(program, source);
         self.check_reporting_warnings(&assembled)?;
         self.definitions.push(Definition {
             name: name.clone(),
@@ -361,7 +388,7 @@ impl Session {
         let source = save_input(text, &module, &scope, "import")?;
         let (program, statement) =
             parse_repl_import(source.clone(), scope.module(&module), &self.base_config)?;
-        let assembled = assemble_idle(module, program, source)?;
+        let assembled = assemble_idle(program, source)?;
         self.check_reporting_warnings(&assembled)?;
         self.imports.push(Import {
             text: text.to_string(),
@@ -385,7 +412,7 @@ impl Session {
         let source = save_input("", &module, &scope, "project")?;
         let program =
             Program::single_module(ModuleInfo::new(module.clone(), Span::beginning_of(&source)));
-        let assembled = assemble_idle(module, program, source)?;
+        let assembled = assemble_idle(program, source)?;
         self.elaborate(&assembled, self.base_config.root_source_files.clone())?;
         Ok(())
     }
@@ -397,7 +424,10 @@ impl Session {
         let mut definitions = Map::default();
         for definition in &self.definitions {
             if Some(&definition.name) != hidden {
-                definitions.insert(definition.name.clone(), definition.assembled.module.clone());
+                definitions.insert(
+                    definition.name.clone(),
+                    definition.assembled.module().clone(),
+                );
             }
         }
         Scope {
@@ -418,21 +448,15 @@ impl Session {
         let source = save_input(typed, &module, &scope, evaluation.label())?;
         let (program, expr) =
             parse_repl_expression(source.clone(), scope.module(&module), &self.base_config)?;
-        assemble_running(
-            module,
-            program,
-            source,
-            entry_name(typed),
-            evaluation.wrap(expr),
-        )
+        assemble_running(program, source, entry_name(typed), evaluation.wrap(expr))
     }
 
     /// The name of the module of a new input, one no module of the session and no module of the
     /// sources it loads has.
     fn new_module_name(&mut self) -> Name {
         loop {
-            let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_input_number);
-            self.next_input_number += 1;
+            let module = format!("{}{}", REPL_MODULE_PREFIX, self.next_module_number);
+            self.next_module_number += 1;
             let loaded = self
                 .base_config
                 .parsed_source_files
@@ -534,6 +558,15 @@ impl Scope<'_> {
         definitions
     }
 
+    /// Adds to `made_from` what `Scope::module` reads of the scope.
+    fn push_to(&self, made_from: &mut HashSource) {
+        made_from.push_list(self.imports.iter().map(|import| &import.text));
+        for (name, module) in self.sorted_definitions() {
+            made_from.push_text(name);
+            made_from.push_text(module);
+        }
+    }
+
     /// The module `module`, which sees the scope.
     fn module(&self, module: &Name) -> ReplModule {
         let definitions = self
@@ -556,14 +589,30 @@ impl Scope<'_> {
 
 /// A module a session assembled around what the user typed.
 struct Assembled {
-    /// The name of the module.
-    module: Name,
     /// The entry the module defines, if it defines one.
     entry: Option<FullName>,
     /// The source the typed text is parsed from.
     source: SourceFile,
-    /// The program of the module.
+    /// The program of the module, which holds that one module.
     program: Program,
+}
+
+impl Assembled {
+    /// The name of the module.
+    fn module(&self) -> &Name {
+        only_module(&self.program)
+    }
+}
+
+/// The name of the one module `program`, a program the session parsed from what the user typed,
+/// holds.
+fn only_module(program: &Program) -> &Name {
+    assert_eq!(
+        program.modules.len(),
+        1,
+        "a program parsed from what the user typed holds one module"
+    );
+    &program.modules[0].name
 }
 
 /// Saves `typed`, what the user typed, as the source of the module `module`, which sees `scope`
@@ -593,33 +642,28 @@ fn save_input(typed: &str, module: &Name, scope: &Scope, kind: &str) -> Result<S
     let mut made_from = HashSource::default();
     made_from.push_text(module);
     made_from.push_text(kind);
-    made_from.push_list(scope.imports.iter().map(|import| &import.text));
-    for (name, module) in scope.sorted_definitions() {
-        made_from.push_text(name);
-        made_from.push_text(module);
-    }
+    scope.push_to(&mut made_from);
     save_assembled_source(typed, &format!("repl.{}", made_from.finish()), origin)
 }
 
-/// The module `module` of the program `program`, parsed from `source`, which defines no entry.
-fn assemble(module: Name, program: Program, source: SourceFile) -> Arc<Assembled> {
+/// The module of the program `program`, parsed from `source`, which defines no entry.
+fn assemble_without_entry(program: Program, source: SourceFile) -> Arc<Assembled> {
     Arc::new(Assembled {
-        module,
         entry: None,
         source,
         program,
     })
 }
 
-/// The module `module` of the program `program`, parsed from `source`, which defines the entry
-/// `entry` running `body`, an `IO ()`.
+/// The module of the program `program`, parsed from `source`, which defines the entry `entry`
+/// running `body`, an `IO ()`.
 fn assemble_running(
-    module: Name,
     mut program: Program,
     source: SourceFile,
     entry: Name,
     body: Arc<ExprNode>,
 ) -> Result<Arc<Assembled>, Errors> {
+    let module = only_module(&program).clone();
     let entry = FullName::from_strs(&[&module], &entry);
     let src = body.source.clone();
     let ty = make_io_unit_ty().global_to_absolute();
@@ -642,26 +686,20 @@ fn assemble_running(
         None,
     )?;
     Ok(Arc::new(Assembled {
-        module,
         entry: Some(entry),
         source,
         program,
     }))
 }
 
-/// The module `module` of the program `program`, parsed from `source`, beside an entry that does
-/// nothing.
-fn assemble_idle(
-    module: Name,
-    program: Program,
-    source: SourceFile,
-) -> Result<Arc<Assembled>, Errors> {
+/// The module of the program `program`, parsed from `source`, beside an entry that does nothing.
+fn assemble_idle(program: Program, source: SourceFile) -> Result<Arc<Assembled>, Errors> {
     // A module imports its own namespace, which has to hold an entity, so a module defining nothing
     // else defines an entry.
     let src = Some(Span::beginning_of(&source));
     let pure = expr_var(pure_name(), src.clone());
     let body = expr_app(pure, vec![expr_unit().set_source(src.clone())], src);
-    assemble_running(module, program, source, ENTRY_NAME.to_string(), body)
+    assemble_running(program, source, ENTRY_NAME.to_string(), body)
 }
 
 /// Checks that `program`, the module of a definition, defines one global value and nothing else, so

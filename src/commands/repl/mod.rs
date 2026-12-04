@@ -233,13 +233,13 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
-        Input::Command { name, argument } => return run_command(session, &name, &argument),
+        Input::Command { name, argument } => return run_repl_command(session, &name, &argument),
     }
     Ok(Continue::Yes)
 }
 
 /// Runs the command `:name argument`.
-fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
+fn run_repl_command(session: &mut Session, name: &str, argument: &str) -> Result<Continue, Errors> {
     match name {
         "type" if argument.is_empty() => {
             return Err(Errors::from_msg(
@@ -263,9 +263,9 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             }
         },
         "show" => {
-            let names = session.visible_names();
-            if !names.is_empty() {
-                println!("{}", names);
+            let listing = session.scope_listing();
+            if !listing.is_empty() {
+                println!("{}", listing);
             }
         }
         "reset" => reset(session),
