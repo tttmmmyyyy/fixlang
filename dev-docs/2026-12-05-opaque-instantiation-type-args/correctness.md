@@ -60,7 +60,9 @@ opaque type の解決は、opaque type の構築子の適用を、その具体�
 
 ## 慣習で守っている前提
 
-`optimize_act` の 2 か所 (`run_on_array_act`、`run_on_struct_field_act`) と `instantiate_exported_value` は、opaque type を解決したあとの型を `ty_before_resolution` として渡す。これで正しいのは、`act_*` の関数と、export できる値の型が、opaque type を書かないからである。このとき `scm.ty` との unify は、解決する前の型との unify と同じ型を型変数に与える。この前提は `require_instantiation` の doc comment に書いてあり、検査はしていない。opaque type を書く値をこの経路で要求すると、手順 1 の unify が失敗して panic する。
+`optimize_act` の 2 か所 (`run_on_array_act`、`run_on_struct_field_act`) は、opaque type を解決したあとの symbol の型を `ty_before_resolution` として渡す。これで正しいのは、そこで要求する `act_*` の関数の型が opaque type を書かないからである。このとき `scm.ty` との unify は、解決する前の型との unify と同じ型を型変数に与える。この前提は `require_instantiation` の doc comment に書いてあり、検査はしていない。opaque type を書く値をこの経路で要求すると、手順 1 の unify が失敗して panic する。
+
+`instantiate_exported_value` が渡すのは、宣言の型か、エントリポイントに求める型 `IO ()` で、どちらも解決する前の型である。
 
 ## 反駁の試み
 
