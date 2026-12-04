@@ -374,17 +374,15 @@ fn assemble_example(
     close: usize,
     module: &Name,
 ) -> Result<SourceFile, Errors> {
-    let open_origin = fence_origin(&lines[open]);
-    let close_origin = fence_origin(&lines[close]);
+    let (first_line, open_origin) = fence_origin(&lines[open]);
+    let (_, close_origin) = fence_origin(&lines[close]);
     let mut code = vec![];
-    // The line of the comment each line of the code stands on, and the characters taken off the
-    // front of it.
-    let mut taken = vec![];
+    let mut shifts = vec![];
     for line in &lines[open + 1..close] {
-        let (line_number, column) = line.span.start_line_col();
+        let (_, column) = line.span.start_line_col();
         let example_line = ExampleLine::classify(&line.text);
         code.push(example_line.compiled());
-        taken.push((line_number, column - 1 + example_line.taken_off()));
+        shifts.push(column - 1 + example_line.taken_off());
     }
 
     // Saves the source whose first line is `header`, whose last line is `footer`, and whose other
@@ -395,19 +393,16 @@ fn assemble_example(
                 footer: &str|
      -> Result<SourceFile, Errors> {
         let mut body = code.clone();
-        let mut body_origins = taken
+        let mut body_origins = shifts
             .iter()
-            .map(|&(line, shift)| LineOrigin::Taken {
-                line,
+            .map(|&shift| LineOrigin::Taken {
                 shift,
                 inserted: None,
             })
             .collect::<Vec<_>>();
         if let Some((line, offset, text)) = insertion {
-            let (line_number, shift) = taken[line];
             body_origins[line] = LineOrigin::Taken {
-                line: line_number,
-                shift,
+                shift: shifts[line],
                 inserted: Some(Insertion {
                     column: body[line][..offset].chars().count() + 1,
                     width: text.chars().count(),
@@ -418,6 +413,7 @@ fn assemble_example(
         let origin = SourceOrigin {
             file_path: lines[open].span.input.file_path.clone(),
             names_file: true,
+            first_line,
             lines: [
                 vec![open_origin.clone()],
                 body_origins,
@@ -486,16 +482,16 @@ fn assemble_example(
     )
 }
 
-/// How the line written in place of the fence `line` relates to the fence: a position on it is
-/// reported at the fence.
-fn fence_origin(line: &TextLine) -> LineOrigin {
+/// The line number of the fence `line` stands on, and how the line written on it in place of the
+/// fence relates to the fence: a position on it is reported at the fence.
+fn fence_origin(line: &TextLine) -> (usize, LineOrigin) {
     let (line_number, column) = line.span.start_line_col();
     let (indent, _) = split_indent(&line.text);
-    LineOrigin::Written {
-        line: line_number,
+    let origin = LineOrigin::Written {
         column: column + indent.chars().count(),
         width: line.text.trim().chars().count(),
-    }
+    };
+    (line_number, origin)
 }
 
 /// A fenced code block of a Markdown text, by the indices of its lines.

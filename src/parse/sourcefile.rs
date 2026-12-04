@@ -273,12 +273,11 @@ impl SourceFile {
 
 /// Where the lines of a source assembled from parts of another file were taken from.
 ///
-/// The Fix example of a comment is compiled from such a source: each line of it is a line of the
-/// file the comment is written in, with what precedes the comment's text taken off the front, and
-/// the text the example is wrapped in is written on the lines of its fences, or into the line its
-/// expression begins on. An input of `fix repl` is compiled from one too: the lines the user typed
-/// are taken whole, and the lines the session writes around them stand for the place in the input
-/// they were written for.
+/// The Fix example of a comment is compiled from such a source: line `k` of it is line
+/// `first_line + k - 1` of the file the comment is written in, with what precedes the comment's text
+/// taken off the front, and the text the example is wrapped in is written on the lines of its
+/// fences, or into the line its expression begins on. An input of `fix repl` is compiled from one
+/// too, whose lines are the lines the user typed, taken whole.
 ///
 /// # Examples
 /// The source `"main : IO () = (\npure()\n);\n"` assembled from lines 7 to 9 of
@@ -287,9 +286,9 @@ impl SourceFile {
 /// // pure()
 /// // ```
 /// ~~~
-/// has the origin `{ names_file: true, lines: [Written { line: 7, column: 4, width: 6 },
-/// Taken { line: 8, shift: 3, inserted: None }, Written { line: 9, column: 4, width: 3 }] }`, and
-/// the `p` of `pure` is reported at line 8, column 4.
+/// has the origin `{ names_file: true, first_line: 7, lines: [Written { column: 4, width: 6 },
+/// Taken { shift: 3, inserted: None }, Written { column: 4, width: 3 }] }`, and the `p` of `pure`
+/// is reported at line 8, column 4.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Debug)]
 pub struct SourceOrigin {
     /// The file the lines were taken from.
@@ -298,41 +297,27 @@ pub struct SourceOrigin {
     /// the prompt of `fix repl` is saved in a file the user has never seen, so it is quoted without
     /// a name.
     pub names_file: bool,
-    /// How each line of the assembled source relates to the line of `file_path` it stands for, in
-    /// order. It is never empty. The end of the source, past the line break that ends its last
+    /// The line of `file_path` the first line of the assembled source was taken from, counted from 1.
+    pub first_line: usize,
+    /// How each line of the assembled source relates to its line of `file_path`, in order. It is never empty. The end of the source, past the line break that ends its last
     /// line, stands where the last line does.
     pub lines: Vec<LineOrigin>,
 }
 
-/// How a line of an assembled source relates to the line of the origin's file it stands for, the
-/// line `line`, counted from 1.
+/// How a line of an assembled source relates to the line of the origin's file it stands for.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Debug)]
 pub enum LineOrigin {
     /// The line holds text of the origin's line with `shift` characters taken off the front of it,
     /// and the text the assembler wrote into it at `inserted`, if any. A character taken stands at
     /// its column on the line plus `shift`, less the width of the text inserted before it.
     Taken {
-        line: usize,
         shift: usize,
         inserted: Option<Insertion>,
     },
     /// The line holds text the assembler wrote, which the origin's line does not have. A position
     /// on it is reported at the `width` characters beginning at `column` of the origin's line,
     /// which are what the text was written for.
-    Written {
-        line: usize,
-        column: usize,
-        width: usize,
-    },
-}
-
-impl LineOrigin {
-    /// The line of the origin's file this line stands for, counted from 1.
-    fn line(&self) -> usize {
-        match self {
-            LineOrigin::Taken { line, .. } | LineOrigin::Written { line, .. } => *line,
-        }
-    }
+    Written { column: usize, width: usize },
 }
 
 /// Text the assembler wrote into a line of taken text. A position in it is reported at the
@@ -349,12 +334,9 @@ impl SourceOrigin {
     /// The line and the column of the origin's file that the position at `line` and `column` of
     /// the assembled source stands at. All of them count from 1.
     pub fn position(&self, (line, column): (usize, usize)) -> (usize, usize) {
-        let line_origin = self.origin_of_line(line);
-        let origin_line = line_origin.line();
+        let (origin_line, line_origin) = self.origin_of_line(line);
         match line_origin {
-            LineOrigin::Taken {
-                shift, inserted, ..
-            } => {
+            LineOrigin::Taken { shift, inserted } => {
                 let taken_column = match inserted {
                     Some(insertion) if column >= insertion.column => {
                         column.max(insertion.column + insertion.width) - insertion.width
@@ -367,9 +349,9 @@ impl SourceOrigin {
         }
     }
 
-    /// How line `line` of the assembled source, counted from 1, relates to the line of the origin's
-    /// file it stands for.
-    fn origin_of_line(&self, line: usize) -> &LineOrigin {
+    /// The line of the origin's file that line `line` of the assembled source stands for, counted
+    /// from 1, and how the two relate.
+    fn origin_of_line(&self, line: usize) -> (usize, &LineOrigin) {
         assert!(
             !self.lines.is_empty(),
             "an assembled source taken from \"{}\" has a line",
@@ -382,7 +364,8 @@ impl SourceOrigin {
             self.lines.len(),
             self.file_path.to_string_lossy()
         );
-        &self.lines[(line - 1).min(self.lines.len() - 1)]
+        let index = (line - 1).min(self.lines.len() - 1);
+        (self.first_line + index, &self.lines[index])
     }
 
     /// `quoted`, a line of the assembled source quoted under a diagnostic, as the line of the
@@ -391,7 +374,7 @@ impl SourceOrigin {
     /// cannot be read, in which case the text quoted is the assembled one.
     fn quote(&self, quoted: QuotedLine, origin_lines: Option<&Vec<&str>>) -> QuotedLine {
         let (line, column) = self.position((quoted.line, quoted.column));
-        let width = match self.origin_of_line(quoted.line) {
+        let width = match self.origin_of_line(quoted.line).1 {
             LineOrigin::Written { width, .. } => *width,
             LineOrigin::Taken { inserted: None, .. } => quoted.width,
             // The underline loses the inserted characters it covers.

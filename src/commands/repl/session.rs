@@ -579,26 +579,19 @@ struct Assembled {
 /// and the column of the typed text, and one past its end is reported at the end of it.
 fn save_input(typed: &str, module: &Name, scope: &Scope, kind: &str) -> Result<SourceFile, Errors> {
     let typed_source = save_temporary_source(typed, "repl_input")?;
-    let typed_lines = typed.lines().collect::<Vec<_>>();
-    // What lies past the typed text is reported at the end of it, which is the first column of the
-    // first line when the text is empty.
-    let end_line = typed_lines.len().max(1);
-    let end_column = typed_lines.last().map_or(0, |line| line.chars().count()) + 1;
+    // An origin has a line, which the empty text has as well.
+    let line_count = typed.lines().count().max(1);
     let origin = SourceOrigin {
         file_path: typed_source.file_path.clone(),
         names_file: false,
-        lines: (1..=typed_lines.len())
-            .map(|line| LineOrigin::Taken {
-                line,
+        first_line: 1,
+        lines: vec![
+            LineOrigin::Taken {
                 shift: 0,
                 inserted: None,
-            })
-            .chain(iter::once(LineOrigin::Written {
-                line: end_line,
-                column: end_column,
-                width: 1,
-            }))
-            .collect(),
+            };
+            line_count
+        ],
     };
     let mut made_from = HashSource::default();
     made_from.push_text(module);
