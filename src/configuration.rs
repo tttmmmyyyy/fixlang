@@ -1336,7 +1336,7 @@ impl Configuration {
         // measure whichever one compiled first.
         object_generation.push_list(&self.llvm_passes());
 
-        // Which value the entry point of the program runs, which a build of `fix test` decides.
+        // Which value the entry point of the program runs, which the generated sources decide.
         object_generation.push_text(&self.entry_io_value_name().to_string());
 
         // Each macro turns on a part of the runtime, and they are passed to the C compiler as they
