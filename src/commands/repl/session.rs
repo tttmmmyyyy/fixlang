@@ -19,7 +19,7 @@ use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
 use crate::constants::{
-    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME, STD_NAME,
+    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME,
 };
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
@@ -31,7 +31,6 @@ use crate::parse::parser::{
 };
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin, Span};
 use std::iter;
-use std::mem;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -154,36 +153,29 @@ impl Evaluation {
     }
 }
 
-/// The absolute name of the value `name` of `Std`, in its namespace `namespace`.
-fn std_value(namespace: &str, name: &str) -> FullName {
-    let mut name = FullName::from_strs(&[STD_NAME, namespace], name);
-    name.global_to_absolute();
-    name
-}
-
 /// The name of `Std::IO::println`.
 fn println_name() -> FullName {
-    std_value(IO_NAME, "println")
+    FullName::absolute_std(IO_NAME, "println")
 }
 
 /// The name of `Std::ToString::to_string`.
 fn to_string_name() -> FullName {
-    std_value("ToString", "to_string")
+    FullName::absolute_std("ToString", "to_string")
 }
 
 /// The name of `Std::Monad::bind`.
 fn bind_name() -> FullName {
-    std_value(MONAD_NAME, MONAD_BIND_NAME)
+    FullName::absolute_std(MONAD_NAME, MONAD_BIND_NAME)
 }
 
 /// The name of `Std::Monad::pure`.
 fn pure_name() -> FullName {
-    std_value(MONAD_NAME, "pure")
+    FullName::absolute_std(MONAD_NAME, "pure")
 }
 
 /// The name of `Std::Functor::forget`.
 fn forget_name() -> FullName {
-    std_value(FUNCTOR_NAME, "forget")
+    FullName::absolute_std(FUNCTOR_NAME, "forget")
 }
 
 /// What a session holds between the inputs.
@@ -393,7 +385,7 @@ impl Session {
         let module = self.new_module_name();
         let scope = self.scope(None);
         let source = save_input("", &module, &scope, "project")?;
-        let program = Program::single_module(ModuleInfo::new(module.clone(), head_of(&source)));
+        let program = Program::single_module(ModuleInfo::new(module.clone(), Span::beginning_of(&source)));
         let assembled = assemble_idle(module, program, source)?;
         self.elaborate(&assembled, self.base_config.root_source_files.clone())?;
         Ok(())
@@ -402,7 +394,7 @@ impl Session {
     /// What a new input sees: the import statements the session holds, and for each name a
     /// definition of the session defines, other than `hidden`, the module of the newest definition
     /// of it.
-    fn scope(&self, hidden: Option<&Name>) -> Scope {
+    fn scope(&self, hidden: Option<&Name>) -> Scope<'_> {
         let mut definitions = Map::default();
         for definition in &self.definitions {
             if Some(&definition.name) != hidden {
@@ -410,16 +402,7 @@ impl Session {
             }
         }
         Scope {
-            imports: self
-                .imports
-                .iter()
-                .map(|import| import.statement.clone())
-                .collect(),
-            import_texts: self
-                .imports
-                .iter()
-                .map(|import| import.text.clone())
-                .collect(),
+            imports: &self.imports,
             definitions,
         }
     }
@@ -492,9 +475,7 @@ impl Session {
         };
         let config = self.config_of(assembled, SubCommand::Diagnostics(diagnostics));
         let mut program = elaborate_via_config(&config)?;
-        if program.deferred_errors.has_error() {
-            return Err(mem::replace(&mut program.deferred_errors, Errors::empty()));
-        }
+        program.deferred_errors.to_result()?;
         Ok(program)
     }
 
@@ -542,16 +523,14 @@ impl Session {
 }
 
 /// What a module the session assembles sees beside what it defines.
-struct Scope {
+struct Scope<'a> {
     /// The import statements it holds, in the order they were typed.
-    imports: Vec<ImportStatement>,
-    /// The texts `imports` were typed as.
-    import_texts: Vec<String>,
+    imports: &'a [Import],
     /// For each name of a definition it sees, the module of that definition.
     definitions: Map<Name, Name>,
 }
 
-impl Scope {
+impl Scope<'_> {
     /// The definitions, each as its name and its module, in the order of their names.
     fn sorted_definitions(&self) -> Vec<(&Name, &Name)> {
         let mut definitions = self.definitions.iter().collect::<Vec<_>>();
@@ -570,7 +549,7 @@ impl Scope {
             });
         let imports = self.imports.iter().map(|import| ImportStatement {
             importer: module.clone(),
-            ..import.clone()
+            ..import.statement.clone()
         });
         ReplModule {
             name: module.clone(),
@@ -625,21 +604,12 @@ fn save_input(typed: &str, module: &Name, scope: &Scope, kind: &str) -> Result<S
     let mut made_from = HashSource::default();
     made_from.push_text(module);
     made_from.push_text(kind);
-    made_from.push_list(&scope.import_texts);
+    made_from.push_list(scope.imports.iter().map(|import| &import.text));
     for (name, module) in scope.sorted_definitions() {
         made_from.push_text(name);
         made_from.push_text(module);
     }
     save_assembled_source(typed, &format!("repl.{}", made_from.finish()), origin)
-}
-
-/// The beginning of `source`, where a module it does not declare is declared.
-fn head_of(source: &SourceFile) -> Span {
-    Span {
-        input: source.clone(),
-        start: 0,
-        end: 0,
-    }
 }
 
 /// The module `module` of the program `program`, parsed from `source`, which defines no entry.
@@ -704,7 +674,7 @@ fn assemble_idle(
 ) -> Result<Arc<Assembled>, Errors> {
     // A module imports its own namespace, which has to hold an entity, so a module defining nothing
     // else defines an entry.
-    let src = Some(head_of(&source));
+    let src = Some(Span::beginning_of(&source));
     let pure = expr_var(pure_name(), src.clone());
     let body = expr_app(pure, vec![expr_unit().set_source(src.clone())], src);
     assemble_running(module, program, source, ENTRY_NAME.to_string(), body)

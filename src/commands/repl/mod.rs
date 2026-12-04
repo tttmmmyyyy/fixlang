@@ -176,14 +176,14 @@ fn start_default_session(
 /// builds at `opt_level` and runs the programs it builds in `run_dir`. The session works in the
 /// directory of its project, or in `no_project_work_dir`.
 fn start_session(
-    project_dir: Option<&PathBuf>,
+    project_dir: Option<&Path>,
     opt_level: FixOptimizationLevel,
     run_dir: &Path,
 ) -> Result<Session, Errors> {
     let work_dir = match project_dir {
         Some(dir) => {
             check_has_project(dir)?;
-            dir.clone()
+            dir.to_path_buf()
         }
         None => no_project_work_dir()?,
     };

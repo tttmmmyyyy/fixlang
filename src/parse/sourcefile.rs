@@ -473,6 +473,15 @@ impl Span {
         }
     }
 
+    /// The empty span at the beginning of `src`.
+    pub fn beginning_of(src: &SourceFile) -> Self {
+        Self {
+            input: src.clone(),
+            start: 0,
+            end: 0,
+        }
+    }
+
     /// The range of `src` that the parsed `pair` was matched over.
     pub fn from_pair(src: &SourceFile, pair: &Pair<Rule>) -> Self {
         let span = pair.as_span();

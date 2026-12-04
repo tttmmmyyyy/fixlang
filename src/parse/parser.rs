@@ -707,11 +707,7 @@ fn parse_repl_items(
     module: ReplModule,
     ctx: &mut ParseContext,
 ) -> Result<Program, Errors> {
-    let declared_at = Span {
-        input: ctx.source.clone(),
-        start: 0,
-        end: 0,
-    };
+    let declared_at = Span::beginning_of(&ctx.source);
     let items = input
         .into_iter()
         .flat_map(|input| input.into_inner())
