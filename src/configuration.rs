@@ -1218,9 +1218,10 @@ impl Configuration {
             // `llvm_passes` is the pipeline `llvm_passes_override` gives where it gives one and the
             // optimization level implies otherwise, `llvm_options` is what LLVM is told, of which
             // `llvm_args` is the part the user names, `entry_io_value_name` is what
-            // `generated_sources` decides about the code, and `target_cpu_name` and `target_cpu_features` are the CPU
-            // the code is generated for, which the host, the patterns and valgrind decide. The
-            // sources `generated_sources` adds are hashed as the other sources are.
+            // `generated_sources` decides about the code, and `target_cpu_name` and
+            // `target_cpu_features` are the CPU the code is generated for, which the host, the
+            // patterns and valgrind decide. The sources `generated_sources` adds are hashed as the
+            // other sources are.
             llvm_passes_override: _,
             llvm_args: _,
             generated_sources: _,

@@ -763,7 +763,8 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         }
 
         // Set `opt_level`.
-        // This line should be after calling `set_debug_info`; otherwise, user cannot specify the optimization level while generating debug information.
+        // This comes after `set_debug_info`, so that the user can set the optimization level while
+        // generating debug information.
         if let Some(opt_level) = read_opt_level_option(args) {
             config.set_fix_opt_level(opt_level);
         }

@@ -100,7 +100,7 @@ struct Definition {
 struct Import {
     /// What the user typed.
     text: String,
-    /// The statement.
+    /// The statement parsed from `text`.
     statement: ImportStatement,
 }
 
@@ -235,8 +235,8 @@ impl Session {
 
     /// Returns the session to the state it started in: forgets every import statement and
     /// definition, returns to the optimization level it started at, and reads the project again,
-    /// its project file and its sources. Where the project is gone or fails to compile,
-    /// the session keeps the project it read before, and answers with the errors.
+    /// its project file and its sources. Where the project is gone or fails to compile, the session
+    /// keeps the project it read before, and answers with the errors.
     pub fn reset(&mut self) -> Result<(), Errors> {
         self.imports.clear();
         self.definitions.clear();
@@ -334,8 +334,8 @@ impl Session {
         )
     }
 
-    /// Checks the definition `text` of `name` of type `ty` and adds it to the session, where it hides any
-    /// definition of `name` typed before it.
+    /// Checks the definition `text` of `name` of type `ty` and adds it to the session, where it
+    /// hides any definition of `name` typed before it.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
@@ -570,8 +570,8 @@ struct Assembled {
     program: Program,
 }
 
-/// Saves `typed`, what the user typed, as the source of the module `module`,
-/// which sees `scope` and which `kind` tells from the other modules made from one text.
+/// Saves `typed`, what the user typed, as the source of the module `module`, which sees `scope`
+/// and which `kind` tells from the other modules made from one text.
 ///
 /// The caches name a module by the path and the content of its source, so the path is named after
 /// everything else the module is made from.
@@ -581,8 +581,8 @@ struct Assembled {
 fn save_input(typed: &str, module: &Name, scope: &Scope, kind: &str) -> Result<SourceFile, Errors> {
     let typed_source = save_temporary_source(typed, "repl_input")?;
     let typed_lines = typed.lines().collect::<Vec<_>>();
-    // What lies past the typed text is reported at the end of it, which is the first column of the first line
-    // when the text is empty.
+    // What lies past the typed text is reported at the end of it, which is the first column of the
+    // first line when the text is empty.
     let end_line = typed_lines.len().max(1);
     let end_column = typed_lines.last().map_or(0, |line| line.chars().count()) + 1;
     let origin = SourceOrigin {

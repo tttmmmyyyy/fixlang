@@ -1005,8 +1005,8 @@ mod integration_tests {
         );
     }
 
-    /// Verifies that a `*` is bound within the expression typed, so that an expression has when it
-    /// is evaluated the type `:type` gives it.
+    /// Verifies that a `*` is bound within the expression typed, so that an expression is evaluated
+    /// at the type `:type` gives it.
     #[test]
     fn test_repl_binds_within_the_expression_typed() {
         let env = setup_test_env();

@@ -3491,9 +3491,7 @@ The REPL loads one project, whose modules can be imported:
 - Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). A relative path there is read from the home directory. Add the libraries you use in the REPL to that project with `fix deps add`.
 - With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
 
-When the project of the current directory fails to compile, the REPL says so and loads the project that `repl_project` names, or no project when that one fails as well or none is named. A project named by `--project` that fails to compile stops the REPL with its errors.
-
-The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in. If the project read again fails to compile, the REPL keeps the version it read before.
+The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in.
 
 The programs are built at the optimization level `max`, which `-O <level>` changes.
 

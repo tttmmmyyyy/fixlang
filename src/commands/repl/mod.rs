@@ -74,7 +74,6 @@ Commands:
 ///
 /// # Arguments
 /// * `opt_level` - The optimization level the programs are built at; `max` where none is given.
-/// * `project` - Which project the session loads.
 /// * `fix_config` - The configuration file, which names the project to load outside a project.
 pub fn repl_command(
     opt_level: Option<FixOptimizationLevel>,
@@ -174,7 +173,8 @@ fn start_default_session(
 
 /// Starts a session loading the project in `project_dir`, or no project where it is `None`, which
 /// builds at `opt_level` and runs the programs it builds in `run_dir`. The session works in the
-/// directory of its project, or in `no_project_work_dir`.
+/// directory of its project, or, with no project, in a directory under the user's cache directory
+/// that every session with no project shares.
 fn start_session(
     project_dir: Option<&Path>,
     opt_level: FixOptimizationLevel,
@@ -207,7 +207,7 @@ fn has_project(dir: &Path) -> bool {
     dir.join(PROJECT_FILE_PATH).exists()
 }
 
-/// Reports a directory `dir` that has no project.
+/// Fails with an error naming the missing project file where `dir` has no project.
 fn check_has_project(dir: &Path) -> Result<(), Errors> {
     if has_project(dir) {
         return Ok(());

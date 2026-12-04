@@ -10,16 +10,23 @@ use std::iter;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
     /// A command for the REPL itself, such as `:type 1 + 2`: a `:` with a name right after it, and
-    /// the text after the name, trimmed. A text beginning with `::`, such as
+    /// an argument. A text beginning with `::`, such as
     /// `::Std::I64::abs(-3)`, is an expression.
-    Command { name: String, argument: String },
+    Command {
+        /// The name, such as `type`.
+        name: String,
+        /// The text after the name, trimmed, such as `1 + 2`.
+        argument: String,
+    },
     /// An import statement.
     Import(String),
-    /// A global value definition of the form `name : type = implementation`, with the name it
-    /// defines and its type as typed, the white space in the type made single spaces.
+    /// A global value definition of the form `name : type = implementation`.
     Definition {
+        /// The name the definition defines.
         name: Name,
+        /// The type, as typed, with each run of white space made a single space.
         ty: String,
+        /// The whole input.
         text: String,
     },
     /// An expression.
@@ -31,9 +38,9 @@ pub enum Input {
 /// is read as the empty expression.
 ///
 /// An input is cut off when the parser reaches its end before the input is over: an expression
-/// whose last `let` has no body after it, a bracket or a block comment left open, a definition or an
-/// import statement without its `;`. An input the parser stops in the middle of is complete, and its error is
-/// reported when it is compiled.
+/// whose last `let` has no body after it, a bracket or a block comment left open, a definition or
+/// an import statement without its `;`. An input the parser stops in the middle of is complete,
+/// and its error is reported when it is compiled.
 ///
 /// # Examples
 ///
@@ -113,9 +120,8 @@ fn definition_head(text: &str) -> Option<(Name, String)> {
 
 /// Whether `text`, what the user typed, is cut off before its end as an input of the form `rule`:
 /// it leaves a bracket or a block comment open, or the parser reaches its end before the input is
-/// over. The parser
-/// reads an expression missing at the end of the text as a hole there, as it does `let x = 10;` with
-/// nothing after it.
+/// over. The parser reads an expression missing at the end of the text as a hole there, as it does
+/// `let x = 10;` with nothing after it.
 fn is_cut_off(rule: Rule, text: &str) -> bool {
     leaves_bracket_open(text)
         || leaves_block_comment_open(text)
@@ -205,8 +211,7 @@ mod tests {
     }
 
     /// Verifies that a bracket left open cuts the input off, even where the parser stops before
-    /// the end, and that the brackets in a string literal
-    /// are left out of the count.
+    /// the end, and that the brackets in a string literal are left out of the count.
     #[test]
     fn an_open_bracket_waits_for_more() {
         assert_eq!(parse_input("(1 + 2"), None);
@@ -223,8 +228,8 @@ mod tests {
         assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
-    /// Verifies that a definition is read with the name it defines and its type, and that one whose `;` is
-    /// missing, after a whole expression or not, waits for more.
+    /// Verifies that a definition is read with the name it defines and its type, and that one whose
+    /// `;` is missing, after a whole expression or not, waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
