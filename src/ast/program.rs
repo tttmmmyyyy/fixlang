@@ -13,8 +13,8 @@ use crate::ast::traits::{TraitAlias, TraitDefn, TraitEnv, TraitId, TraitImpl};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::{describe_field_names, Field, TypeDeclValue, TypeDefn};
 use crate::ast::types::{
-    is_opaque_tyvar, type_from_tyvar, AssocType, OpaqueTyConResolution, Scheme, TyAliasInfo, TyCon, TyConVariant,
-    TypeNode,
+    is_opaque_tyvar, type_from_tyvar, AssocType, OpaqueTyConResolution, Scheme, TyAliasInfo, TyCon,
+    TyConVariant, TypeNode,
 };
 use crate::configuration::{
     Configuration, DeprecationMode, OutputFileType, ProjectSources, SubCommand, UserSourceFiles,
@@ -1563,11 +1563,8 @@ impl Program {
         let mut sym = request.symbol;
         assert!(sym.expr.is_none());
         let gv = self.global_values.get(&sym.generic_name).unwrap();
-        let instance_ty = self.instance_type_with_resolved_args(
-            gv.scm(),
-            &request.ty_before_resolution,
-            tc,
-        );
+        let instance_ty =
+            self.instance_type_with_resolved_args(gv.scm(), &request.ty_before_resolution, tc);
 
         // Select the body to specialize.
         let impl_idx = match &gv.expr {
