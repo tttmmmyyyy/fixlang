@@ -490,8 +490,11 @@ mod integration_tests {
 /// claim the program itself has to satisfy.
 #[cfg(test)]
 mod runtime_tests {
-    use crate::configuration::Configuration;
-    use crate::tests::test_util::{run_source_capture, test_source};
+    use crate::configuration::{Configuration, OutputFileType};
+    use crate::tests::test_util::{
+        assert_succeeded, fix_command_at_opt_level, run_source_capture, setup_case_projects,
+        test_source,
+    };
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -596,6 +599,30 @@ mod runtime_tests {
         let source = include_str!("test_locality/cases/published_foreign/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;
+        test_source(source, config);
+    }
+
+    /// Verifies that the annotations of a threaded build hold at run time where the program puts
+    /// nothing into the threaded state itself and hands a value to another Fix image that does.
+    #[test]
+    fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
+        let (_temp_dir, case_dir) =
+            setup_case_projects("src/tests/test_locality/cases", "handed_to_another_image");
+        let marker_dir = case_dir.join("marker");
+        let output = fix_command_at_opt_level("build", "max")
+            .current_dir(&marker_dir)
+            .output()
+            .expect("Failed to execute `fix build`");
+        assert_succeeded(&output, "`fix build` should build the library `marker`.");
+        let library = marker_dir.join(OutputFileType::DynamicLibrary.default_file_name());
+
+        let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        config.ld_flags = vec![
+            library.to_str().unwrap().to_string(),
+            format!("-Wl,-rpath,{}", marker_dir.to_str().unwrap()),
+        ];
         test_source(source, config);
     }
 
