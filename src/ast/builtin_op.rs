@@ -271,6 +271,10 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     ) -> ExtShape;
 
     /// How this op lets a value reach beyond the thread running it. Default: it does not.
+    ///
+    /// An op that puts an object into the threaded state, or hands a value to foreign code, must
+    /// override this. Left at the default, publication analysis never walks from its operand, and
+    /// locality inference claims objects local that another thread or foreign code can reach.
     fn crossing(&self) -> Crossing {
         Crossing::None
     }
