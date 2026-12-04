@@ -79,8 +79,9 @@ pub struct Symbol {
     /// The type this symbol stands at. It holds no type variable: a value whose type is still open
     /// after instantiation is an error.
     pub ty: Arc<TypeNode>,
-    /// The expression computing the value, specialized to `ty`. `None` between the moment the
-    /// instantiation is required and the moment `instantiate_symbol` fills it in.
+    /// The expression computing the value, specialized to `ty`. `None` where instantiating it
+    /// failed, which `instantiate_symbols` reports as an error, so that no such symbol reaches code
+    /// generation.
     pub expr: Option<Arc<ExprNode>>,
     /// Whether the back end is asked to inline every call of this global. Everything that builds a
     /// symbol leaves it `false`, so no request reaches the back end; the field and the path that
@@ -88,19 +89,24 @@ pub struct Symbol {
     pub inline_into_callers: bool,
 }
 
-/// A global value required at a type, whose symbol `instantiate_symbol` has yet to build.
+/// A global value required at a type, whose symbol `instantiate_symbols` has yet to build.
 struct InstantiationRequest {
-    /// The symbol to build, with no expression yet.
-    symbol: Symbol,
+    /// The name the symbol is known by (`Symbol::name`).
+    name: FullName,
+    /// The global value the symbol is an instantiation of (`Symbol::generic_name`).
+    generic_name: FullName,
+    /// The type the symbol stands at (`Symbol::ty`): `ty_before_resolution` with its opaque types
+    /// resolved and the associated types that the resolution exposes reduced.
+    ty: Arc<TypeNode>,
     /// The type of the reference that required the value, before its opaque types are resolved:
     /// the value's declared type with each of its type variables given the type the referring
-    /// code decided. `symbol.ty` is this type with its opaque types resolved.
+    /// code decided.
     ///
     /// It keeps the types the declared type variables are given, which the resolution can lose.
     /// For `h : [a : Inner, ?x : Iterator, Item ?x = a] I64 -> ?x` whose body returns a trait
     /// member's opaque type at `a`, a reference has the type `I64 -> Main::h::?x Leaf`, which
-    /// gives `a` the type `Leaf`. In `symbol.ty`, the iterator type that `Inner`'s implementation
-    /// for `Leaf` returns stands in place of `Main::h::?x Leaf`, and `a` is given no type there.
+    /// gives `a` the type `Leaf`. In `ty`, the iterator type that `Inner`'s implementation for
+    /// `Leaf` returns stands in place of `Main::h::?x Leaf`, and `a` is given no type there.
     ty_before_resolution: Arc<TypeNode>,
 }
 
@@ -1549,20 +1555,18 @@ impl Program {
         errors.to_result()
     }
 
-    /// Builds the symbol `request` asks for: the typed expression of its generic value specialized
-    /// to the types the request gives the value's type variables, picking the matching
-    /// implementation when the value is a trait member.
+    /// The expression of the symbol `request` asks for: the typed expression of its generic value
+    /// specialized to the types the request gives the value's type variables, picking the
+    /// matching implementation when the value is a trait member.
     ///
     /// Assumes that the bodies of all global values have been checked, by
     /// `check_bodies_through_typed_modules` or `check_bodies_through_memory_cache`.
     fn instantiate_symbol(
         &mut self,
-        request: InstantiationRequest,
+        request: &InstantiationRequest,
         tc: &TypeCheckContext,
-    ) -> Result<Symbol, Errors> {
-        let mut sym = request.symbol;
-        assert!(sym.expr.is_none());
-        let gv = self.global_values.get(&sym.generic_name).unwrap();
+    ) -> Result<Arc<ExprNode>, Errors> {
+        let gv = self.global_values.get(&request.generic_name).unwrap();
         let instance_ty =
             self.instance_type_with_resolved_args(gv.scm(), &request.ty_before_resolution, tc);
 
@@ -1580,7 +1584,7 @@ impl Program {
                 Some(matching.unwrap_or_else(|| {
                     panic!(
                         "no implementation of `{}` has the type `{}`",
-                        sym.generic_name.to_string(),
+                        request.generic_name.to_string(),
                         instance_ty.to_string()
                     )
                 }))
@@ -1588,7 +1592,7 @@ impl Program {
         };
         let te = self.typed_body(
             &BodyLocation {
-                val_name: sym.generic_name.clone(),
+                val_name: request.generic_name.clone(),
                 impl_idx,
             },
             tc,
@@ -1619,14 +1623,13 @@ impl Program {
         // `Item RangeIterator`, reducible to `I64` via the trait instance).
         let expr = tc.fix_types(expr)?;
         assert!(
-            expr.type_.as_ref().unwrap() == &sym.ty,
+            expr.type_.as_ref().unwrap() == &request.ty,
             "the body of `{}` has the type `{}`, where its reference has `{}`",
-            sym.generic_name.to_string(),
+            request.generic_name.to_string(),
             expr.type_.as_ref().unwrap().to_string(),
-            sym.ty.to_string()
+            request.ty.to_string()
         );
-        sym.expr = Some(expr);
-        Ok(sym)
+        Ok(expr)
     }
 
     /// Returns the type of `scm` with each type variable replaced by the type `instance` gives it,
@@ -1659,14 +1662,26 @@ impl Program {
         args.substitute_type(&scm.ty)
     }
 
-    /// Instantiates every symbol queued in `deferred_instantiation`, moving each
-    /// into `symbols`. Instantiation queues further symbols, so this runs until
-    /// the queue drains.
+    /// Builds the symbol of every request queued in `deferred_instantiation`, and adds it to
+    /// `symbols`. Building a symbol queues the requests its body makes, so this runs until the
+    /// queue drains.
     pub fn instantiate_symbols(&mut self, tc: &TypeCheckContext) -> Result<(), Errors> {
         let mut errors = Errors::empty();
         while let Some(request) = self.deferred_instantiation.pop() {
-            let mut sym = request.symbol.clone();
-            errors.eat_err_or(self.instantiate_symbol(request, tc), |built| sym = built);
+            let expr = match self.instantiate_symbol(&request, tc) {
+                Ok(expr) => Some(expr),
+                Err(errs) => {
+                    errors.append(errs);
+                    None
+                }
+            };
+            let sym = Symbol {
+                name: request.name,
+                generic_name: request.generic_name,
+                ty: request.ty,
+                expr,
+                inline_into_callers: false,
+            };
             self.symbols.insert(sym.name.clone(), sym);
         }
         errors.to_result()
@@ -1806,7 +1821,8 @@ impl Program {
     ///
     /// # Arguments
     /// * `expr` — an expression whose opaque types are not resolved yet.
-    /// * `tc` — the context `expr` was specialized in, which resolves the type of a reference.
+    /// * `tc` — the context `expr` was specialized in, which reduces the associated types that
+    ///   resolving the type of a reference exposes.
     fn instantiate_expr(
         &mut self,
         expr: &Arc<ExprNode>,
@@ -1907,13 +1923,15 @@ impl Program {
 
     /// Ask that the generic value `name` be instantiated at the type a reference to it has, and
     /// return the name that instantiation is known by. Asking twice for the same name and type
-    /// yields that one name and queues one symbol, whose expression is filled in when the queue is
-    /// drained.
+    /// yields that one name and queues one request, whose symbol `instantiate_symbols` builds.
     ///
     /// # Arguments
     /// * `ty_before_resolution` — the type of the reference before its opaque types are resolved
-    ///   (`InstantiationRequest::ty_before_resolution`).
-    /// * `tc` — a context that reduces the associated types the resolution exposes.
+    ///   (`InstantiationRequest::ty_before_resolution`). A type whose opaque types are already
+    ///   resolved serves as well where the declared type of `name` writes no opaque type: unifying
+    ///   the declared type with it gives each type variable the type that resolving would.
+    /// * `tc` — a context that reduces the associated types the resolution exposes. The reduction
+    ///   may add to what the context has inferred.
     pub fn require_instantiation(
         &mut self,
         name: &FullName,
@@ -1927,16 +1945,12 @@ impl Program {
             && self
                 .deferred_instantiation
                 .iter()
-                .all(|request| request.symbol.name != inst_name)
+                .all(|request| request.name != inst_name)
         {
             self.deferred_instantiation.push(InstantiationRequest {
-                symbol: Symbol {
-                    name: inst_name.clone(),
-                    generic_name: name.clone(),
-                    ty,
-                    expr: None,
-                    inline_into_callers: false,
-                },
+                name: inst_name.clone(),
+                generic_name: name.clone(),
+                ty,
                 ty_before_resolution: ty_before_resolution.clone(),
             });
         }
