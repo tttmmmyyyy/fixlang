@@ -1632,15 +1632,15 @@ impl Program {
         Ok(sym)
     }
 
-    /// The type of `scm` with each of its type variables given the type `instance` gives it, that
-    /// type's opaque types resolved.
+    /// Returns the type of `scm` with each type variable replaced by the type `instance` gives it,
+    /// with the opaque types in that type resolved.
     ///
-    /// The type variables of `scm` are what decide which body an instance of it runs, so each is
-    /// given a type whose opaque types are resolved, as the implementation a trait member's
-    /// instance runs is selected by: in `?r Leaf -> Outer::outer_iter::?z (?r Leaf)`, where `?r Leaf`
-    /// resolves to `Wrap Leaf`, the trait's type variable is given `Wrap Leaf`, which the
-    /// implementation for `Wrap a` matches. The opaque types `scm` itself writes stay, applied to
-    /// these types, since the body's type writes the same ones.
+    /// The types given to the type variables of `scm` decide which body runs, so their opaque
+    /// types are resolved: the implementation of a trait member is selected by the type given to
+    /// the trait's type variable. In `?r Leaf -> Outer::outer_iter::?z (?r Leaf)`, where `?r Leaf`
+    /// resolves to `Wrap Leaf`, the trait's type variable is given `Wrap Leaf`, which matches the
+    /// implementation for `Wrap a`. The opaque types that `scm` itself writes stay as they are,
+    /// applied to these types, because the type of the body writes the same ones.
     ///
     /// # Arguments
     /// * `instance` — an instance of the type of `scm` that holds no type variable.
@@ -1664,8 +1664,8 @@ impl Program {
         args.substitute_type(&scm.ty)
     }
 
-    /// `ty` with its opaque types resolved, and the associated types that the resolution exposes
-    /// reduced by `tc`.
+    /// Resolves the opaque types in `ty`, and reduces by `tc` the associated types that the
+    /// resolution exposes.
     fn resolve_opaque_types_and_reduce(
         &self,
         ty: &Arc<TypeNode>,

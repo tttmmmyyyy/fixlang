@@ -1364,7 +1364,8 @@ pub fn test_opaque_member_called_on_opaque_receiver() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A generic function returns what another one, of the shape of the tests above, returns.
+/// A generic function returns an iterator built from the opaque iterator of another generic
+/// function, which returns the opaque iterator of a trait member called on its type parameter.
 #[test]
 pub fn test_opaque_member_opaque_at_type_parameter_through_two_functions() {
     let source = format!(
@@ -1389,8 +1390,8 @@ pub fn test_opaque_member_opaque_at_type_parameter_through_two_functions() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// The type variable a trait member's opaque type is applied to stands in the generic value's
-/// signature only as the element type of the opaque type it returns, so only the use decides it.
+/// The type variable at which a trait member's opaque type is taken appears in the generic value's
+/// signature only as the item type of the opaque type it returns, so the use alone decides it.
 #[test]
 pub fn test_opaque_member_opaque_at_type_variable_fixed_by_item_alone() {
     let source = r#"
