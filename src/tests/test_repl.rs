@@ -116,7 +116,7 @@ mod integration_tests {
         );
         assert_eq!(
             stdout_of(&output),
-            "10\n27\nf : I64 -> I64 = |n| sq(n) + 1;\nsq : I64 -> I64 = |n| n * n * n;\n",
+            "10\n27\nf : I64 -> I64\nsq : I64 -> I64\n",
             "{}",
             stderr_of(&output)
         );
@@ -138,12 +138,7 @@ mod integration_tests {
              :show\n",
         );
         let stderr = stderr_of(&output);
-        assert_eq!(
-            stdout_of(&output),
-            "9\nsq : I64 -> I64 = |n| n * n;\n",
-            "{}",
-            stderr
-        );
+        assert_eq!(stdout_of(&output), "9\nsq : I64 -> I64\n", "{}", stderr);
         assert_eq!(stderr.matches("error:").count(), 2, "{}", stderr);
     }
 
@@ -986,7 +981,8 @@ mod integration_tests {
     }
 
     /// Verifies that a definition and an import statement are read up to their `;`, over several
-    /// lines and before a comment, and that what `:show` writes can be typed back.
+    /// lines and before a comment, and that `:show` writes the import statement as typed and the
+    /// name and the type of each definition.
     #[test]
     fn test_repl_reads_a_statement_up_to_its_semicolon() {
         let env = setup_test_env();
@@ -1003,7 +999,7 @@ mod integration_tests {
         let stderr = stderr_of(&output);
         assert_eq!(
             stdout_of(&output),
-            format!("{}3\n", statements),
+            "import Std::{I64, Add, IO, ToString}; // used\nx : I64\ny : I64\n3\n",
             "{}",
             stderr
         );

@@ -90,8 +90,8 @@ impl ReplBuild {
 struct Definition {
     /// The name it defines.
     name: Name,
-    /// What the user typed.
-    text: String,
+    /// Its type as the user typed it.
+    ty: String,
     /// The module it is compiled in.
     assembled: Arc<Assembled>,
 }
@@ -259,12 +259,13 @@ impl Session {
         Ok(())
     }
 
-    /// The import statements and the definitions a new input sees, as source text, one per line.
-    pub fn visible_source(&self) -> String {
+    /// The import statements a new input sees, as typed, and the names and the types of the
+    /// definitions it sees, as `name : type`, one per line.
+    pub fn visible_names(&self) -> String {
         let scope = self.scope(None);
         self.imports
             .iter()
-            .map(|import| &import.text)
+            .map(|import| import.text.clone())
             .chain(
                 self.definitions
                     .iter()
@@ -272,9 +273,8 @@ impl Session {
                         scope.definitions.get(&definition.name)
                             == Some(&definition.assembled.module)
                     })
-                    .map(|definition| &definition.text),
+                    .map(|definition| format!("{} : {}", definition.name, definition.ty)),
             )
-            .cloned()
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -341,12 +341,12 @@ impl Session {
         )
     }
 
-    /// Checks the definition `text` of `name` and adds it to the session, where it hides any
+    /// Checks the definition `text` of `name` of type `ty` and adds it to the session, where it hides any
     /// definition of `name` typed before it.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
-    pub fn define(&mut self, name: &Name, text: &str) -> Result<(), Errors> {
+    pub fn define(&mut self, name: &Name, ty: &str, text: &str) -> Result<(), Errors> {
         let module = self.new_module_name();
         let scope = self.scope(Some(name));
         let source = save_input(text, &module, &scope, "definition")?;
@@ -357,7 +357,7 @@ impl Session {
         self.check_reporting_warnings(&assembled)?;
         self.definitions.push(Definition {
             name: name.clone(),
-            text: text.to_string(),
+            ty: ty.to_string(),
             assembled,
         });
         Ok(())

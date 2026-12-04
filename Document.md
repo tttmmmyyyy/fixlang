@@ -3501,7 +3501,7 @@ The REPL understands these commands:
 | --- | --- |
 | `:type <expr>` | Prints the type of the expression, with its type variables generalized, as in `[a : Std::ToString] a -> Std::String`. |
 | `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
-| `:show` | Prints the import statements and the definitions the next input sees. |
+| `:show` | Prints the import statements the next input sees, and the name and the type of each definition it sees, as in `sq : I64 -> I64`. |
 | `:reset` | Returns to the state the REPL started in: forgets every import statement and definition, undoes `:opt`, and reads the project again. |
 | `:help` | Prints the help. |
 | `:quit`, `:q` | Quits. |

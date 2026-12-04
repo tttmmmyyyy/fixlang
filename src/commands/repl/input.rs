@@ -15,9 +15,13 @@ pub enum Input {
     Command { name: String, argument: String },
     /// An import statement.
     Import(String),
-    /// A global value definition of the form `name : type = implementation`, and the name
-    /// it defines.
-    Definition { name: Name, text: String },
+    /// A global value definition of the form `name : type = implementation`, with the name it
+    /// defines and its type as typed, the white space in the type made single spaces.
+    Definition {
+        name: Name,
+        ty: String,
+        text: String,
+    },
     /// An expression.
     Expression(String),
 }
@@ -36,7 +40,7 @@ pub enum Input {
 /// ```text
 /// "1 + 2"                    -> Some(Expression("1 + 2"))
 /// "let x = 10;"              -> None
-/// "sq : I64 -> I64 = |n| n * n;" -> Some(Definition { name: "sq", text: "sq : I64 -> I64 = |n| n * n;" })
+/// "sq : I64 -> I64 = |n| n * n;" -> Some(Definition { name: "sq", ty: "I64 -> I64", text: "sq : I64 -> I64 = |n| n * n;" })
 /// ```
 pub fn parse_input(text: &str) -> Option<Input> {
     let text = text.trim_end();
@@ -56,9 +60,10 @@ pub fn parse_input(text: &str) -> Option<Input> {
     if starts_with_keyword(after_leading_comments(text), "import") {
         return (!is_cut_off(Rule::repl_import, text)).then(|| Input::Import(text.to_string()));
     }
-    if let Some(name) = defined_name(text) {
+    if let Some((name, ty)) = definition_head(text) {
         return (!is_cut_off(Rule::repl_first_definition, text)).then(|| Input::Definition {
             name,
+            ty,
             text: text.to_string(),
         });
     }
@@ -89,16 +94,21 @@ fn after_leading_comments(text: &str) -> &str {
     &text[rest_from..]
 }
 
-/// The name `text` defines, where it begins as a global value definition `name : type = ...`
-/// does. A text of the form `name : type` alone is an expression with a type annotation, so a
-/// definition is told apart by its `=`.
-fn defined_name(text: &str) -> Option<Name> {
+/// The name `text` defines and its type, the white space in the type made single spaces, where
+/// `text` begins as a global value definition `name : type = ...` does. A text of the form
+/// `name : type` alone is an expression with a type annotation, so a definition is told apart by
+/// its `=`.
+fn definition_head(text: &str) -> Option<(Name, String)> {
     let mut pairs = FixParser::parse(Rule::repl_definition_head, text).ok()?;
-    let name = pairs
+    let mut head = pairs
         .next()
-        .and_then(|head| head.into_inner().next())
-        .expect("a parsed definition head holds the name it defines");
-    Some(name.as_str().to_string())
+        .expect("a parsed definition head is one pair")
+        .into_inner();
+    let (Some(name), Some(ty)) = (head.next(), head.next()) else {
+        panic!("a parsed definition head holds the name it defines and its type");
+    };
+    let ty = ty.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+    Some((name.as_str().to_string(), ty))
 }
 
 /// Whether `text`, what the user typed, is cut off before its end as an input of the form `rule`:
@@ -213,7 +223,7 @@ mod tests {
         assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
-    /// Verifies that a definition is read with the name it defines, and that one whose `;` is
+    /// Verifies that a definition is read with the name it defines and its type, and that one whose `;` is
     /// missing, after a whole expression or not, waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
@@ -221,6 +231,7 @@ mod tests {
             parse_input("sq : I64 -> I64 = |n| n * n;"),
             Some(Input::Definition {
                 name: "sq".to_string(),
+                ty: "I64 -> I64".to_string(),
                 text: "sq : I64 -> I64 = |n| n * n;".to_string()
             })
         );
@@ -228,6 +239,7 @@ mod tests {
             parse_input("x : I64 = 1; // a memo"),
             Some(Input::Definition {
                 name: "x".to_string(),
+                ty: "I64".to_string(),
                 text: "x : I64 = 1; // a memo".to_string()
             })
         );
@@ -235,7 +247,16 @@ mod tests {
             parse_input("x : I64 = 1; y"),
             Some(Input::Definition {
                 name: "x".to_string(),
+                ty: "I64".to_string(),
                 text: "x : I64 = 1; y".to_string()
+            })
+        );
+        assert_eq!(
+            parse_input("f : I64\n    -> I64 = |n| n;"),
+            Some(Input::Definition {
+                name: "f".to_string(),
+                ty: "I64 -> I64".to_string(),
+                text: "f : I64\n    -> I64 = |n| n;".to_string()
             })
         );
         assert_eq!(parse_input("x : I64 = 1"), None);
@@ -254,6 +275,7 @@ mod tests {
             parse_input("sq : I64 -> I64 = |n| n * * n"),
             Some(Input::Definition {
                 name: "sq".to_string(),
+                ty: "I64 -> I64".to_string(),
                 text: "sq : I64 -> I64 = |n| n * * n".to_string()
             })
         );

@@ -63,7 +63,8 @@ The project is read when the REPL starts. After editing its sources or its proje
 Commands:
   :type <expr>     Print the type of the expression, its type variables generalized.
   :opt <level>     Build at the optimization level: none, basic, max or experimental.
-  :show            Print the imports and the definitions the next input sees.
+  :show            Print the imports, and the names and types of the definitions the next input
+                   sees.
   :reset           Return to the state the REPL started in: forget every import and definition,
                    undo `:opt`, and read the project again.
   :help            Print this help.
@@ -230,7 +231,7 @@ enum Continue {
 fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
     match input {
         Input::Expression(text) => session.evaluate(&text)?,
-        Input::Definition { name, text } => session.define(&name, &text)?,
+        Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
         Input::Command { name, argument } => return run_command(session, &name, &argument),
     }
@@ -262,9 +263,9 @@ fn run_command(session: &mut Session, name: &str, argument: &str) -> Result<Cont
             }
         },
         "show" => {
-            let source = session.visible_source();
-            if !source.is_empty() {
-                println!("{}", source);
+            let names = session.visible_names();
+            if !names.is_empty() {
+                println!("{}", names);
             }
         }
         "reset" => reset(session),
