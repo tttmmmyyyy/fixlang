@@ -14,13 +14,15 @@
 // names. The dump tests pin what the analysis concluded; these pin that the conclusion holds at run
 // time, which is what a wrong hand-written `result_locality` declaration would break.
 
+/// The directory holding the case projects of this file's tests.
+#[cfg(test)]
+const CASES: &str = "src/tests/test_locality/cases";
+
 #[cfg(test)]
 mod integration_tests {
+    use super::CASES;
     use crate::tests::test_util::{build_project_and_read_rc_ir, setup_case_projects};
     use std::path::Path;
-
-    /// The directory holding this module's case projects.
-    const CASES: &str = "src/tests/test_locality/cases";
 
     /// Build the case project with `--emit-rc-ir Main` and return the dumped RC IR of the `Main`
     /// module. The build works at the `max` optimization level, the only one the locality pass runs
@@ -490,10 +492,10 @@ mod integration_tests {
 /// claim the program itself has to satisfy.
 #[cfg(test)]
 mod runtime_tests {
-    use crate::configuration::{Configuration, OutputFileType};
+    use super::CASES;
+    use crate::configuration::Configuration;
     use crate::tests::test_util::{
-        assert_succeeded, fix_command_at_opt_level, run_source_capture, setup_case_projects,
-        test_source,
+        build_library, run_source_capture, setup_case_projects, test_source,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -606,15 +608,9 @@ mod runtime_tests {
     /// nothing into the threaded state itself and hands a value to another Fix image that does.
     #[test]
     fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
-        let (_temp_dir, case_dir) =
-            setup_case_projects("src/tests/test_locality/cases", "handed_to_another_image");
+        let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
         let marker_dir = case_dir.join("marker");
-        let output = fix_command_at_opt_level("build", "max")
-            .current_dir(&marker_dir)
-            .output()
-            .expect("Failed to execute `fix build`");
-        assert_succeeded(&output, "`fix build` should build the library `marker`.");
-        let library = marker_dir.join(OutputFileType::DynamicLibrary.default_file_name());
+        let library = build_library(&marker_dir, "max");
 
         let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
         let mut config = Configuration::develop_mode();

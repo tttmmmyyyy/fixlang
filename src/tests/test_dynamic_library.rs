@@ -8,10 +8,9 @@
 //! A C program reaches the library either by opening it at run time or by naming it on its own link
 //! line, and the case projects here cover one each.
 
-use crate::configuration::{Configuration, FixOptimizationLevel, OutputFileType};
+use crate::configuration::{Configuration, FixOptimizationLevel};
 use crate::tests::test_util::{
-    assert_succeeded, dlopen_link_arguments, fix_command_at_opt_level, setup_case_projects,
-    test_source,
+    assert_succeeded, build_library, dlopen_link_arguments, setup_case_projects, test_source,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,19 +24,6 @@ const EXPORTED_GETTER_ARGUMENT: i64 = 10;
 /// What the exported function of `exported_getter` answers to `EXPORTED_GETTER_ARGUMENT`: the two
 /// fields of the point it builds are the argument and its successor.
 const EXPORTED_GETTER_OUTPUT: &str = "21";
-
-/// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
-fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
-    let output = fix_command_at_opt_level("build", opt_level)
-        .current_dir(project_dir)
-        .output()
-        .expect("Failed to execute `fix build`");
-    assert_succeeded(
-        &output,
-        &format!("`fix build -O {}` should build the library.", opt_level),
-    );
-    project_dir.join(OutputFileType::DynamicLibrary.default_file_name())
-}
 
 /// Builds the driver of `project_dir` with `link_arguments` on its link line, and returns the path
 /// of the program.

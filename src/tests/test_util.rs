@@ -1,7 +1,7 @@
 use crate::{
     ast::type_env::TypeEnv,
     commands::run::run,
-    configuration::{Configuration, DeprecationMode},
+    configuration::{Configuration, DeprecationMode, OutputFileType},
     constants::COMPILER_TEST_WORKING_PATH,
     env_vars::MAX_OPT_LEVEL_VAR,
     error::{panic_if_err, panic_with_msg, Errors},
@@ -1401,6 +1401,19 @@ pub fn dlopen_link_arguments() -> &'static [&'static str] {
 /// * `what` — what the run was expected to do, so a failure says which expectation broke.
 pub fn assert_succeeded(output: &Output, what: &str) {
     assert!(output.status.success(), "{}\n{}", what, streams(output));
+}
+
+/// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
+pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
+    let output = fix_command_at_opt_level("build", opt_level)
+        .current_dir(project_dir)
+        .output()
+        .expect("Failed to execute `fix build`");
+    assert_succeeded(
+        &output,
+        &format!("`fix build -O {}` should build the library.", opt_level),
+    );
+    project_dir.join(OutputFileType::DynamicLibrary.default_file_name())
 }
 
 /// A temporary directory holding `source` as the whole of a project named `name`, ready to be
