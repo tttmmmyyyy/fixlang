@@ -2944,17 +2944,7 @@ impl TypeCheckContext {
         let tvs = ty.free_vars_vec();
         let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
         let names = ReportTyVarNames::new(&tvs);
-        // Must stay in sync with the same message in program.rs (instantiate_expr).
-        let mut err = Error::from_msg_srcs(
-            format!(
-                "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
-                src_type,
-                names.ty(ty),
-                names.name(&fv.name),
-            ),
-            &[src],
-        );
-        err.code = Some(ERR_CANNOT_INFER_TYPE);
+        let mut err = cannot_infer_type_error(src_type, src, ty, &fv.name, &names);
         err.add_srcs(
             self.tyvar_sources
                 .create_location_messages(&[fv.clone()], &names, None),
@@ -4099,4 +4089,27 @@ mod tests {
             "every node and pattern of the substitute should carry a type"
         );
     }
+}
+
+/// The error reported where the source at `src`, a `what` such as "expression" or "pattern", has
+/// the type `ty`, in which the type variable `unresolved` is left unresolved. `names` names the type
+/// variables of `ty` as the message shows them.
+pub fn cannot_infer_type_error(
+    what: &str,
+    src: &Option<Span>,
+    ty: &Arc<TypeNode>,
+    unresolved: &Name,
+    names: &ReportTyVarNames,
+) -> Error {
+    let mut err = Error::from_msg_srcs(
+        format!(
+            "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
+            what,
+            names.ty(ty),
+            names.name(unresolved),
+        ),
+        &[src],
+    );
+    err.code = Some(ERR_CANNOT_INFER_TYPE);
+    err
 }
