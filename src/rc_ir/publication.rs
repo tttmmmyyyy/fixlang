@@ -31,9 +31,9 @@
 //! Foreign code is the remaining way an object travels. `Std::FFI::boxed_to_retained_ptr` hands it
 //! over, and it may come back anywhere foreign code reaches: rebuilt by
 //! `Std::FFI::boxed_from_retained_ptr` in any body, the result of a closure value that rebuilds it,
-//! or written through a pointer into a container, and foreign code may pass it on to another Fix
-//! image that marks it threaded. So every value handed over is reported, with whatever its objects
-//! came from.
+//! or written through a pointer into a container. Foreign code may also pass it on to another Fix
+//! image, which may mark it threaded. So every value handed over is reported, with whatever its
+//! objects came from.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -512,8 +512,8 @@ enum Reach {
 }
 
 /// The leaves of every binding that may hold an object some operation marks threaded, or hands to
-/// foreign code, while the binding still reaches it. `None` where such an object may have come from a caller the analysis
-/// does not see, which leaves every binding unbounded.
+/// foreign code, while the binding still reaches it. `None` where such an object may have come from
+/// a caller the analysis does not see, which leaves every binding unbounded.
 pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<PublishedLeaves> {
     let mut graphs: Map<Body, BodyGraph> = Map::default();
     for (fref, func) in &prog.funcs {
