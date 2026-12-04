@@ -6,6 +6,8 @@ use crate::ast::import::{is_accessible, ImportItem, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
 use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
 use crate::ast::pattern::PatternNode;
+use crate::ast::pragma_target::PragmaTarget;
+use crate::ast::qual_type::QualType;
 use crate::ast::test_statement::TestStatement;
 use crate::ast::traits::{TraitAlias, TraitDefn, TraitEnv, TraitId, TraitImpl};
 use crate::ast::type_env::TypeEnv;
@@ -91,8 +93,8 @@ pub struct Symbol {
 pub struct GlobalValueDecl {
     /// The declared name.
     pub name: FullName,
-    /// The declared type scheme.
-    pub ty: Arc<Scheme>,
+    /// The declared type.
+    pub qual_ty: QualType,
     /// The left hand side of the declaration of this value,
     /// e.g., `main` in `main : IO ()`.
     pub src: Option<Span>,
@@ -113,11 +115,15 @@ pub struct GlobalValueDefn {
 /// The global value, which is either a value or trait method.
 #[derive(Clone)]
 pub struct GlobalValue {
-    /// Type of this symbol.
-    /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is `[a : Show] a -> String`.
-    pub scm: Arc<Scheme>,
-    /// Type of this symbol, with aliases retained.
-    pub syn_scm: Option<Arc<Scheme>>,
+    /// The type of this value, with its type aliases expanded. For a declared value it is `None`
+    /// until `GlobalValue::make_scheme_from_declaration` makes it.
+    ///
+    /// For example, in case `trait a : Show { show : a -> String; }`, the type of method `show` is
+    /// `[a : Show] a -> String`.
+    scm: Option<Arc<Scheme>>,
+    /// The type of this value as it was written, with its type aliases retained. A value that stands
+    /// in no source holds here the type `scm` was made from, or the constraints and the type of `scm`.
+    pub syn_qual_ty: QualType,
     /// The expression or implementation of this value.
     pub expr: SymbolExpr,
     /// Source code where this value is declared.
@@ -148,35 +154,77 @@ pub struct GlobalValue {
 }
 
 impl GlobalValue {
-    /// Resolves the namespaces written in this value's declared type scheme, so that every name in
-    /// it becomes a full name.
+    /// Resolves the namespaces written in this value's declared type, so that every name in it
+    /// becomes a full name.
     ///
-    /// The value has to be a simple one: the schemes of a trait member are resolved on the trait
+    /// The value has to be a simple one: the types of a trait member are resolved on the trait
     /// environment, and the global value of a member is built from that environment afterwards.
     pub fn resolve_namespace_in_declaration(
         &mut self,
         ctx: &mut NameResolutionContext,
     ) -> Result<(), Errors> {
         assert!(matches!(self.expr, SymbolExpr::Simple(_)));
-        self.scm = self.scm.resolve_namespace(ctx)?;
-        Ok(())
+        self.syn_qual_ty.resolve_namespace(ctx)
     }
 
-    /// Replaces every type alias written in this value's scheme, and in the schemes of its
-    /// definition, by the type it stands for. The scheme as the user wrote it is kept in `syn_scm`,
-    /// so that a report can name the alias.
-    pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
-        self.syn_scm = Some(self.scm.clone());
-        self.scm = self.scm.resolve_type_aliases(type_env)?;
-        self.expr.resolve_type_aliases(type_env)?;
+    /// The type of this value, with its type aliases expanded. Panics before
+    /// `make_scheme_from_declaration` has made it.
+    pub fn scm(&self) -> &Arc<Scheme> {
+        self.scm
+            .as_ref()
+            .expect("a declared value has no scheme until its type aliases are expanded")
+    }
+
+    /// Replaces the type of this value by `scm`.
+    pub fn set_scm(&mut self, scm: Arc<Scheme>) {
+        self.scm = Some(scm);
+    }
+
+    /// The global value of the type `scm` and the body `expr` that the compiler adds to the program
+    /// for its own use.
+    pub fn internal(scm: Arc<Scheme>, expr: Arc<ExprNode>) -> GlobalValue {
+        GlobalValue {
+            scm: Some(scm.clone()),
+            ..GlobalValue::simple(scm.to_qual_type(), expr)
+        }
+    }
+
+    /// The global value declared with the type `qual_ty` and bound to `expr`, which has no scheme and
+    /// no place in a source yet.
+    fn simple(qual_ty: QualType, expr: Arc<ExprNode>) -> GlobalValue {
+        GlobalValue {
+            scm: None,
+            syn_qual_ty: qual_ty,
+            expr: SymbolExpr::Simple(TypedExpr::from_expr(expr)),
+            decl_src: None,
+            defn_src: None,
+            document: None,
+            compiler_defined_method: false,
+            deprecation: None,
+        }
+    }
+
+    /// Makes the scheme of this value from its declaration, by expanding the type aliases written
+    /// there and generalizing the result. The declaration itself keeps its aliases, so that a report
+    /// can name them.
+    ///
+    /// The value has to be a simple one: the aliases in the types of a trait member are expanded on
+    /// the trait environment, and the global value of a member is built from that environment
+    /// afterwards.
+    pub fn make_scheme_from_declaration(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
+        assert!(matches!(self.expr, SymbolExpr::Simple(_)));
+        let mut qual_ty = self.syn_qual_ty.clone();
+        qual_ty.resolve_type_aliases(type_env)?;
+        self.set_scm(Scheme::generalize(qual_ty));
         Ok(())
     }
 
     /// Gives each type variable of this value's schemes the kind `kind_env` implies for it, and
     /// checks that the schemes are well-kinded.
     pub fn set_kinds(&mut self, kind_env: &KindEnv) -> Result<(), Errors> {
-        self.scm = self.scm.set_kinds(kind_env)?;
-        self.scm.check_kinds(kind_env)?;
+        let scm = self.scm().set_kinds(kind_env)?;
+        scm.check_kinds(kind_env)?;
+        self.set_scm(scm);
         match &mut self.expr {
             SymbolExpr::Simple(_) => {}
             SymbolExpr::Method(ms) => {
@@ -204,7 +252,7 @@ impl GlobalValue {
     }
 
     /// The smallest node of this value covering `pos`: a node of the defining expression, a node of
-    /// the type scheme as it was written, or the name on the left-hand side of the declaration or
+    /// the type as it was written, or the name on the left-hand side of the declaration or
     /// of the definition.
     ///
     /// # Arguments
@@ -215,10 +263,9 @@ impl GlobalValue {
         if node.is_some() {
             return node;
         }
-        // `syn_scm` holds the scheme as the source writes it, so a type alias written there is
+        // `syn_qual_ty` holds the type as the source writes it, so a type alias written there is
         // found under the name of the alias. `scm` holds the type the alias stands for.
-        let scm_for_lookup = self.syn_scm.as_ref().unwrap_or(&self.scm);
-        let node = scm_for_lookup.find_node_at(pos);
+        let node = self.syn_qual_ty.find_node_at(pos);
         if node.is_some() {
             return node;
         }
@@ -246,22 +293,6 @@ pub enum SymbolExpr {
 }
 
 impl SymbolExpr {
-    /// Replaces every type alias written in the type schemes of the trait member implementations
-    /// here by the type it stands for. The scheme of a simple value is held by the `GlobalValue`
-    /// this definition belongs to.
-    pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
-        match self {
-            SymbolExpr::Simple(_) => Ok(()),
-            SymbolExpr::Method(impls) => {
-                let mut errors = Errors::empty();
-                for method_impl in impls {
-                    errors.eat_err(method_impl.resolve_type_aliases(type_env));
-                }
-                errors.to_result()
-            }
-        }
-    }
-
     /// Where the defining expression is written: for a trait member, where the expression of the
     /// first of its implementations is written.
     #[allow(dead_code)]
@@ -437,14 +468,6 @@ pub struct TraitMemberImpl {
 }
 
 impl TraitMemberImpl {
-    /// Replaces every type alias written in this implementation's type schemes by the type it
-    /// stands for.
-    pub fn resolve_type_aliases(&mut self, type_env: &TypeEnv) -> Result<(), Errors> {
-        self.scm = self.scm.resolve_type_aliases(type_env)?;
-        self.scm_via_defn = self.scm_via_defn.resolve_type_aliases(type_env)?;
-        Ok(())
-    }
-
     /// Where this implementation first writes the member's name: in the type signature it writes,
     /// and otherwise in the definition.
     pub fn first_lhs_src(&self) -> Option<Span> {
@@ -629,14 +652,11 @@ impl Program {
     pub fn root_value_exprs(&self) -> Vec<&Arc<ExprNode>> {
         self.entry_io_value
             .iter()
-            .chain(self.export_statements.iter().map(|stmt| {
-                stmt.value_expr.as_ref().unwrap_or_else(|| {
-                    panic!(
-                        "the exported value `{}` is read before it is instantiated",
-                        stmt.value_name.to_string()
-                    )
-                })
-            }))
+            .chain(
+                self.export_statements
+                    .iter()
+                    .map(|stmt| stmt.instantiated_value()),
+            )
             .collect()
     }
 
@@ -1033,7 +1053,7 @@ impl Program {
         self.trait_env.traits_with_aliases()
     }
 
-    /// Registers a global value a source defines, whose body is `expr` and whose type is `scm`.
+    /// Registers a global value a source defines, whose body is `expr` and whose type is `qual_ty`.
     ///
     /// # Arguments
     /// * `decl_src` — where the value's type signature is written.
@@ -1043,12 +1063,20 @@ impl Program {
     pub fn add_global_value(
         &mut self,
         name: FullName,
-        (expr, scm): (Arc<ExprNode>, Arc<Scheme>),
+        (expr, qual_ty): (Arc<ExprNode>, QualType),
         decl_src: Option<Span>,
         defn_src: Option<Span>,
         document: Option<String>,
     ) -> Result<(), Errors> {
-        self.add_global_value_common(name, (expr, scm), decl_src, defn_src, document, false)
+        self.add_global_value_gv(
+            name,
+            GlobalValue {
+                decl_src,
+                defn_src,
+                document,
+                ..GlobalValue::simple(qual_ty, expr)
+            },
+        )
     }
 
     /// Programmatically register a `DEPRECATED[...]` pragma for a global
@@ -1056,17 +1084,21 @@ impl Program {
     /// is processed during elaboration just like a source-level pragma.
     pub fn add_deprecation(&mut self, target: FullName, message: String) {
         self.deprecation_statements.push(DeprecationStatement {
-            target_path: target,
-            target_name_src: None,
-            origin_namespace: NameSpace::local(),
+            target: PragmaTarget {
+                name: target,
+                name_src: None,
+                origin_namespace: NameSpace::local(),
+            },
             message,
             src: None,
         });
     }
 
     /// Registers a method the compiler defines for a type, such as `@{field}` or `set_{field}`,
-    /// whose body is `expr` and whose type is `scm`. Such a method is left out of the documentation
+    /// whose body is `expr` and whose type is `qual_ty`. Such a method is left out of the documentation
     /// `fix docs` writes.
+    ///
+    /// The type aliases of `qual_ty` have to be expanded.
     ///
     /// # Arguments
     /// * `document` — the documentation shown for the method, which has no declaration in a source
@@ -1074,46 +1106,23 @@ impl Program {
     pub fn add_compiler_defined_method(
         &mut self,
         name: FullName,
-        (expr, scm): (Arc<ExprNode>, Arc<Scheme>),
+        (expr, qual_ty): (Arc<ExprNode>, QualType),
         document: Option<String>,
     ) -> Result<(), Errors> {
         // When the compiler automatically adds functions to user-defined modules,
         // the symbol names and type names used in those functions should not require the user to import them.
         // Therefore, convert all global names to absolute names before registering.
         let expr = expr.global_to_absolute();
-        let scm = scm.global_to_absolute();
-        self.add_global_value_common(name, (expr, scm), None, None, document, true)
-    }
-
-    /// Registers a global value whose body is `expr` and whose type is `scm`.
-    ///
-    /// # Arguments
-    /// * `decl_src` — where the value's type signature is written.
-    /// * `defn_src` — where the left hand side of the value's definition is written.
-    /// * `document` — the documentation of the value, for a value whose `decl_src` is
-    ///   unavailable; otherwise the documentation is read from the source code.
-    /// * `compiler_defined_method` — marks a method the compiler generates for a type, such as
-    ///   `@{field}` or `set_{field}`, which `fix docs` leaves out.
-    fn add_global_value_common(
-        &mut self,
-        name: FullName,
-        (expr, scm): (Arc<ExprNode>, Arc<Scheme>),
-        decl_src: Option<Span>,
-        defn_src: Option<Span>,
-        document: Option<String>,
-        compiler_defined_method: bool,
-    ) -> Result<(), Errors> {
-        let gv = GlobalValue {
-            scm: scm.clone(),
-            syn_scm: None,
-            expr: SymbolExpr::Simple(TypedExpr::from_expr(expr)),
-            decl_src,
-            defn_src,
-            document,
-            compiler_defined_method,
-            deprecation: None,
-        };
-        self.add_global_value_gv(name, gv)
+        let qual_ty = qual_ty.global_to_absolute();
+        self.add_global_value_gv(
+            name,
+            GlobalValue {
+                scm: Some(Scheme::generalize(qual_ty.clone())),
+                document,
+                compiler_defined_method: true,
+                ..GlobalValue::simple(qual_ty, expr)
+            },
+        )
     }
 
     /// Registers an already-built global value under `name`, reporting an error that points at
@@ -1246,7 +1255,7 @@ impl Program {
                 let defn_src = gv.defn.as_ref().unwrap().src.clone();
                 errors.eat_err(self.add_global_value(
                     name,
-                    (gv.defn.unwrap().expr, gv.decl.unwrap().ty),
+                    (gv.defn.unwrap().expr, gv.decl.unwrap().qual_ty),
                     decl_src,
                     defn_src,
                     None,
@@ -1262,7 +1271,7 @@ impl Program {
     pub fn body_at(&self, loc: &BodyLocation) -> (&TypedExpr, &Arc<Scheme>, Name) {
         let gv = &self.global_values[&loc.val_name];
         match (&gv.expr, loc.impl_idx) {
-            (SymbolExpr::Simple(te), None) => (te, &gv.scm, loc.val_name.module()),
+            (SymbolExpr::Simple(te), None) => (te, gv.scm(), loc.val_name.module()),
             (SymbolExpr::Method(impls), Some(i)) => {
                 let impl_ = &impls[i];
                 (&impl_.expr, &impl_.scm, impl_.define_module.clone())
@@ -1679,7 +1688,7 @@ impl Program {
         let mut export_stmts = replace(&mut self.export_statements, vec![]);
         for stmt in &mut export_stmts {
             errors.eat_err_or(
-                self.instantiate_exported_value(&stmt.value_name, None, &stmt.src, tc),
+                self.instantiate_exported_value(&stmt.target.name, None, &stmt.src, tc),
                 |(instantiated_expr, exported_ty)| {
                     stmt.function_type = Some(exported_ty);
                     stmt.value_expr = Some(instantiated_expr);
@@ -1722,12 +1731,12 @@ impl Program {
             );
             let gv = self.find_global_value(value_name, required_src)?;
             let exported_ty = ExportedFunctionType::validate(
-                gv.scm.clone(),
+                gv.scm().clone(),
                 &tc.type_env,
                 err_msg_prefix,
                 required_src,
             )?;
-            (gv.scm.ty.clone(), exported_ty)
+            (gv.scm().ty.clone(), exported_ty)
         };
         let symbol_name = self.require_instantiation(&value_name, &required_ty)?;
         self.instantiate_symbols(tc)?;
@@ -1770,7 +1779,7 @@ impl Program {
             required_ty.to_string()
         );
         let gv = self.find_global_value(value_name, required_src)?;
-        if gv.scm.has_constraints() || gv.scm.ty != *required_ty {
+        if gv.scm().has_constraints() || gv.scm().ty != *required_ty {
             return Err(Errors::from_msg_srcs(
                 format!(
                     "The value `{}` {}should have type `{}`.",
@@ -1778,7 +1787,7 @@ impl Program {
                     reason.map_or(String::new(), |reason| format!("{}, so it ", reason)),
                     required_ty.to_string()
                 ),
-                &[gv.scm.ty.get_source(), required_src],
+                &[gv.scm().ty.get_source(), required_src],
             ));
         }
         Ok(())
@@ -1946,8 +1955,9 @@ impl Program {
         let mut member_symbols: Vec<(FullName, GlobalValue)> = vec![];
         for (trait_id, trait_) in &self.trait_env.traits {
             for member in &trait_.members {
-                let member_scm = trait_.member_scheme(&member.name, false);
-                let syntactic_member_scm = trait_.member_scheme(&member.name, true);
+                let member_scm =
+                    Scheme::generalize(trait_.qualify_member_type(member.qual_ty.clone()));
+                let syn_qual_ty = trait_.qualify_member_type(member.syn_qual_ty.clone().unwrap());
                 let mut member_impls: Vec<TraitMemberImpl> = vec![];
                 if let Some(instances) = self.trait_env.impls.get(trait_id) {
                     for trait_impl in instances {
@@ -1974,8 +1984,8 @@ impl Program {
                 member_symbols.push((
                     member_name,
                     GlobalValue {
-                        scm: member_scm,
-                        syn_scm: Some(syntactic_member_scm),
+                        scm: Some(member_scm),
+                        syn_qual_ty,
                         expr: SymbolExpr::Method(member_impls),
                         decl_src: member.decl_src.clone(),
                         defn_src: member.decl_src.clone(),
@@ -1992,9 +2002,21 @@ impl Program {
     /// Report every constraint written in a global value's type signature, and in the signature of
     /// each implementation of a trait method, that `Scheme::validate_constraints` rejects.
     pub fn validate_global_value_type_constraints(&self) -> Result<(), Errors> {
+        // A scheme is generalized over the variables of the type its signature stands for, so it has
+        // to be made from a type with its aliases expanded.
+        let type_env = self.type_env();
+        let validate = |scm: &Arc<Scheme>| {
+            assert!(
+                !scm.names_type_alias(&type_env),
+                "the scheme `{}` was made before its type aliases were expanded",
+                scm.to_string()
+            );
+            scm.validate_constraints(&self.trait_env)
+        };
+
         let mut errors = Errors::empty();
         for (_name, gv) in &self.global_values {
-            if let Err(e) = gv.scm.validate_constraints(&self.trait_env) {
+            if let Err(e) = validate(gv.scm()) {
                 errors.append(e);
                 continue;
             };
@@ -2002,8 +2024,8 @@ impl Program {
                 SymbolExpr::Simple(ref _e) => {}
                 SymbolExpr::Method(ref impls) => {
                     for impl_ in impls {
-                        errors.eat_err(impl_.scm.validate_constraints(&self.trait_env));
-                        errors.eat_err(impl_.scm_via_defn.validate_constraints(&self.trait_env));
+                        errors.eat_err(validate(&impl_.scm));
+                        errors.eat_err(validate(&impl_.scm_via_defn));
                     }
                 }
             }
@@ -2084,12 +2106,11 @@ impl Program {
         // Reject absolute-path forms (`FFI_EXPORT[::Foo::bar, c];`) and
         // run per-statement name validation.
         for stmt in &self.export_statements {
-            if stmt.value_name.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`FFI_EXPORT` cannot take an absolute path. Use a path relative to the surrounding namespace.".to_string(),
-                    &[&stmt.src],
-                ));
-            }
+            errors.eat_err(stmt.target.check_path_is_relative(
+                "FFI_EXPORT",
+                "the surrounding namespace",
+                &stmt.src,
+            ));
             errors.eat_err(stmt.validate_names(&stmt.src, output));
         }
 
@@ -2635,20 +2656,21 @@ impl Program {
 
         for stmt in stmts {
             // Reject absolute-path forms with a friendly error.
-            if stmt.target_path.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`DEPRECATED` cannot take an absolute path. Use a path relative to where the pragma is written.".to_string(),
-                    &[&stmt.src],
-                ));
+            if let Err(es) = stmt.target.check_path_is_relative(
+                "DEPRECATED",
+                "where the pragma is written",
+                &stmt.src,
+            ) {
+                errors.append(es);
                 continue;
             }
 
             // Reject duplicate pragmas pointing at the same target.
-            if let Some(prev_src) = already_deprecated.get(&stmt.target_path) {
+            if let Some(prev_src) = already_deprecated.get(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "Multiple `DEPRECATED` pragmas for the same target `{}`.",
-                        stmt.target_path.to_string()
+                        stmt.target.name.to_string()
                     ),
                     &[&stmt.src, prev_src],
                 ));
@@ -2660,14 +2682,14 @@ impl Program {
             };
 
             // Try direct global value lookup.
-            if let Some(gv) = self.global_values.get_mut(&stmt.target_path) {
+            if let Some(gv) = self.global_values.get_mut(&stmt.target.name) {
                 gv.deprecation = Some(info);
-                already_deprecated.insert(stmt.target_path.clone(), stmt.src.clone());
+                already_deprecated.insert(stmt.target.name.clone(), stmt.src.clone());
                 continue;
             }
 
             // Try trait member lookup: split target into (trait, member).
-            if let Some((trait_id, member_name)) = TraitId::split_member_fullname(&stmt.target_path)
+            if let Some((trait_id, member_name)) = TraitId::split_member_fullname(&stmt.target.name)
             {
                 if let Some(trait_defn) = self.trait_env.traits.get_mut(&trait_id) {
                     if let Some(member) = trait_defn
@@ -2676,22 +2698,22 @@ impl Program {
                         .find(|m| m.name == member_name)
                     {
                         member.deprecation = Some(info);
-                        already_deprecated.insert(stmt.target_path.clone(), stmt.src.clone());
+                        already_deprecated.insert(stmt.target.name.clone(), stmt.src.clone());
                         continue;
                     }
                 }
             }
 
             // Not found.
-            let container = if stmt.origin_namespace.names.is_empty() {
+            let container = if stmt.target.origin_namespace.names.is_empty() {
                 "the project root".to_string()
             } else {
-                format!("`{}`", stmt.origin_namespace.to_string())
+                format!("`{}`", stmt.target.origin_namespace.to_string())
             };
             errors.append(Errors::from_msg_srcs(
                 format!(
                     "`DEPRECATED` target `{}` was not found under {}. Targets must be a global value or a trait member declared as a child of where the pragma is written.",
-                    stmt.target_path.to_string(),
+                    stmt.target.name.to_string(),
                     container,
                 ),
                 &[&stmt.src],
@@ -2705,19 +2727,13 @@ impl Program {
     /// the span of the last name of the path the pragma writes. A `DEPRECATED[...]` pragma naming a
     /// trait member is listed with the name of the member.
     pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &Span)> {
-        let exports = self
-            .export_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
-        let deprecations = self
-            .deprecation_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.target_path, stmt.target_name_src.as_ref()?)));
-        let tests = self
-            .test_statements
-            .iter()
-            .filter_map(|stmt| Some((&stmt.value_name, stmt.value_name_src.as_ref()?)));
-        exports.chain(deprecations).chain(tests)
+        let exports = self.export_statements.iter().map(|stmt| &stmt.target);
+        let deprecations = self.deprecation_statements.iter().map(|stmt| &stmt.target);
+        let tests = self.test_statements.iter().map(|stmt| &stmt.target);
+        exports
+            .chain(deprecations)
+            .chain(tests)
+            .filter_map(|target| Some((&target.name, target.name_src.as_ref()?)))
     }
 
     /// Checks the names the `TEST[...]` pragmas write: each names, by a path relative to where it is
@@ -2727,32 +2743,30 @@ impl Program {
         // The span of the pragma that first names each value.
         let mut first_pragma_srcs: Map<FullName, Option<Span>> = Map::default();
         for stmt in &self.test_statements {
-            if stmt.value_name.namespace.is_absolute {
-                errors.append(Errors::from_msg_srcs(
-                    "`TEST` cannot take an absolute path. Use a path relative to where the pragma \
-                     is written."
-                        .to_string(),
-                    &[&stmt.src],
-                ));
+            if let Err(es) =
+                stmt.target
+                    .check_path_is_relative("TEST", "where the pragma is written", &stmt.src)
+            {
+                errors.append(es);
                 continue;
             }
-            if let Some(first_src) = first_pragma_srcs.get(&stmt.value_name) {
+            if let Some(first_src) = first_pragma_srcs.get(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "The value `{}` is specified by multiple `TEST` pragmas.",
-                        stmt.value_name.to_string()
+                        stmt.target.name.to_string()
                     ),
                     &[&stmt.src, first_src],
                 ));
                 continue;
             }
-            first_pragma_srcs.insert(stmt.value_name.clone(), stmt.src.clone());
-            if !self.global_values.contains_key(&stmt.value_name) {
+            first_pragma_srcs.insert(stmt.target.name.clone(), stmt.src.clone());
+            if !self.global_values.contains_key(&stmt.target.name) {
                 errors.append(Errors::from_msg_srcs(
                     format!(
                         "The value `{}` specified by `TEST` was not found in `{}`.",
-                        stmt.value_name.to_string(),
-                        stmt.origin_namespace.to_string()
+                        stmt.target.name.to_string(),
+                        stmt.target.origin_namespace.to_string()
                     ),
                     &[&stmt.src],
                 ));
@@ -2767,7 +2781,7 @@ impl Program {
         let mut errors = Errors::empty();
         for stmt in &self.test_statements {
             errors.eat_err(self.check_value_has_type(
-                &stmt.value_name,
+                &stmt.target.name,
                 &make_io_unit_ty(),
                 Some("is specified as a test by `TEST`"),
                 &stmt.src,
@@ -2851,7 +2865,7 @@ impl Program {
 
         // Resolve aliases in type signatures of global values.
         for (_, gv) in &mut self.global_values {
-            errors.eat_err(gv.resolve_type_aliases(&type_env));
+            errors.eat_err(gv.make_scheme_from_declaration(&type_env));
         }
 
         errors.to_result()
@@ -3552,7 +3566,7 @@ impl Program {
         let globals = self
             .global_values
             .iter()
-            .map(|(name, gv)| (name.clone(), gv.scm.clone()))
+            .map(|(name, gv)| (name.clone(), gv.scm().clone()))
             .collect::<Vec<_>>();
         typechecker.scope.set_globals(globals);
 
@@ -3565,8 +3579,8 @@ impl Program {
 #[derive(Serialize, Deserialize)]
 pub enum EndNode {
     /// A name used in an expression, with the type the name was inferred to have. The type is
-    /// `None` where the name stands outside an expression: the value an `FFI_EXPORT` or a
-    /// `DEPRECATED` pragma names, and a value written as an item of an import statement.
+    /// `None` where the name stands outside an expression: the value an `FFI_EXPORT`,
+    /// `DEPRECATED` or `TEST` pragma names, and a value written as an item of an import statement.
     Expr(Var, Option<Arc<TypeNode>>),
     /// A name a pattern binds, with the type the name was inferred to have.
     Pattern(Var, Option<Arc<TypeNode>>),

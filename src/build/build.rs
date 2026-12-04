@@ -33,7 +33,7 @@ fn c_compiler_command(config: &Configuration) -> Result<Command, Errors> {
 /// distributed with clang. Taking the clang that sits beside the LLVM this compiler was built
 /// against is what pairs the two: the instrumentation and the runtime answering it come from one
 /// release.
-fn clang_path() -> Result<PathBuf, Errors> {
+pub(crate) fn clang_path() -> Result<PathBuf, Errors> {
     // `llvm-sys` names this after the LLVM release it links, which `Cargo.toml` pins through
     // inkwell's `llvm22-1` feature. Raising one without the other leaves this looking for a prefix
     // nothing sets, which is reported as an error.

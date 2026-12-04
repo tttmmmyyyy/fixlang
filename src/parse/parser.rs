@@ -16,6 +16,7 @@ use crate::ast::{
     import::{ImportStatement, ImportTreeNode},
     name::{FullName, Name, NameSpace},
     pattern::PatternNode,
+    pragma_target::PragmaTarget,
     predicate::Predicate,
     program::{GlobalValueDecl, GlobalValueDefn, ModuleInfo, Program},
     qual_pred::QualPred,
@@ -28,7 +29,7 @@ use crate::ast::{
     typedecl::{Field, Struct, TypeAlias, TypeDeclValue, TypeDefn, Union},
     types::{
         kind_arrow, kind_star, make_tyvar, tycon, type_arrow_with_arrow_src, type_from_tyvar,
-        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, Scheme, TyCon, TyVar, TypeNode,
+        type_tyapp, type_tycon, type_tyvar_star, AssocType, Kind, TyCon, TyVar, TypeNode,
     },
 };
 use crate::configuration::{Configuration, DiagnosticsConfig, SubCommand};
@@ -1613,23 +1614,30 @@ fn parse_trait_member_type_impl(
     })
 }
 
+/// Parse `pair`, the `Rule::fullname` a pragma writes, into the target it names relative to
+/// `ctx.namespace`.
+fn parse_pragma_target(pair: Pair<Rule>, ctx: &mut ParseContext) -> PragmaTarget {
+    let (relative_path, name_span) = parse_fullname(pair, ctx);
+    PragmaTarget {
+        name: relative_path.join_under(&ctx.namespace),
+        name_src: Some(name_span),
+        origin_namespace: ctx.namespace.clone(),
+    }
+}
+
+/// Parse an `FFI_EXPORT[<path>, <c_name>];` pragma into an `ExportStatement`.
 fn parse_export_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ExportStatement {
     assert_eq!(pair.as_rule(), Rule::export_statement);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     pairs.next().unwrap(); // Skip `FFI_EXPORT`.
-    let fullname_pair = pairs.next().unwrap();
-    let (relative_path, name_span) = parse_fullname(fullname_pair, ctx);
-    let fix_value_name = relative_path.join_under(&ctx.namespace);
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
     let c_function_name = pairs.next().unwrap().as_str().to_string();
-    let mut stmt = ExportStatement::new(fix_value_name, c_function_name, Some(span));
-    stmt.value_name_src = Some(name_span);
-    stmt
+    ExportStatement::new(target, c_function_name, Some(span))
 }
 
 /// Parse a `DEPRECATED[<path>, "<message>"];` pragma into a
-/// `DeprecationStatement` recording the (relative) target path, the message,
-/// and the spans needed for later diagnostics and LSP support.
+/// `DeprecationStatement`.
 fn parse_deprecated_statement(
     pair: Pair<Rule>,
     ctx: &mut ParseContext,
@@ -1638,16 +1646,12 @@ fn parse_deprecated_statement(
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     pairs.next().unwrap(); // Skip `DEPRECATED`.
-    let fullname_pair = pairs.next().unwrap();
-    let (relative_path, name_span) = parse_fullname(fullname_pair, ctx);
-    let target_path = relative_path.join_under(&ctx.namespace);
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
     // The message's escape sequences are resolved here, and an invalid one
     // (e.g. `\uXXXX` naming no character) is reported.
     let (message, _) = parse_string_lit_content(pairs.next().unwrap(), ctx)?;
     Ok(DeprecationStatement {
-        target_path,
-        target_name_src: Some(name_span),
-        origin_namespace: ctx.namespace.clone(),
+        target,
         message,
         src: Some(span),
     })
@@ -1660,7 +1664,7 @@ fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Test
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     pairs.next().unwrap(); // Skip `TEST`.
-    let (relative_path, name_span) = parse_fullname(pairs.next().unwrap(), ctx);
+    let target = parse_pragma_target(pairs.next().unwrap(), ctx);
     let marked = pairs.peek().unwrap().as_rule() == Rule::test_mark;
     if marked {
         let mark = pairs.next().unwrap();
@@ -1677,9 +1681,7 @@ fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Test
         }
     }
     Ok(TestStatement {
-        value_name: relative_path.join_under(&ctx.namespace),
-        value_name_src: Some(name_span),
-        origin_namespace: ctx.namespace.clone(),
+        target,
         ignore: marked,
         src: Some(span),
     })
@@ -1720,11 +1722,6 @@ fn parse_global_value_decl(
 
     // Parse type.
     let qual_type = parse_type_qualified(pairs.next().unwrap(), ctx)?;
-    let kind_signs = qual_type.kind_signs.clone();
-    let preds = qual_type.preds.clone();
-    let eqs = qual_type.eqs.clone();
-    let ty = qual_type.ty.clone();
-    let ty = Scheme::generalize(&kind_signs, preds, eqs, ty);
 
     // Parse expression (if exists).
     let mut gvd = None;
@@ -1741,8 +1738,8 @@ fn parse_global_value_decl(
 
     Ok((
         GlobalValueDecl {
-            name: name,
-            ty,
+            name,
+            qual_ty: qual_type,
             src: Some(name_src),
         },
         gvd,

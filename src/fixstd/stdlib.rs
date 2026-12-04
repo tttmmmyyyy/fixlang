@@ -5,8 +5,9 @@ use crate::{
         predicate::Predicate,
         program::Program,
         qual_pred::QualPred,
+        qual_type::QualType,
         traits::{TraitId, TraitImpl},
-        types::{type_arrow, type_tycon, Scheme, TyCon, TypeNode},
+        types::{type_arrow, type_tycon, TyCon, TypeNode},
     },
     configuration::Configuration,
     constants::{
@@ -75,30 +76,30 @@ pub fn is_std_fix(name: &FullName) -> bool {
 /// definitions the compiler supplies.
 const STD_SOURCE: &str = include_str!("std.fix");
 
-/// Body and scheme for a deprecated `Std::<From>::to_<To>` global that delegates
+/// Body and type for a deprecated `Std::<From>::to_<To>` global that delegates
 /// to its canonical replacement, the trait method `Std::To<To>::<method>`.
 ///
-/// The trait's own method already has type `[a : To<To>] a -> <To>`, so the scheme is
+/// The trait's own method already has type `[a : To<To>] a -> <To>`, so the type is
 /// `from -> return_ty` with no constraints; the constraint is satisfied by an instance
 /// registered in `make_numeric_cast_traits_mod`.
 ///
 /// # Arguments
 ///
-/// * `return_ty` - The value type as it should appear in the global's scheme: the Fix type itself
+/// * `return_ty` - The value type as it should appear in the global's signature: the Fix type itself
 ///   for Fix-target casts, or the C alias (e.g. `CInt`) for FFI-target casts.
 fn cast_delegation(
     from: &Arc<TypeNode>,
     to_name: &str,
     return_ty: Arc<TypeNode>,
-) -> (Arc<ExprNode>, Arc<Scheme>) {
+) -> (Arc<ExprNode>, QualType) {
     let mut trait_method = FullName::from_strs(
         &[STD_NAME, &format!("To{}", to_name)],
         &upper_camel_to_lower_snake(to_name),
     );
     trait_method.set_absolute();
     let body = expr_var(trait_method, None);
-    let scm = Scheme::generalize(&[], vec![], vec![], type_arrow(from.clone(), return_ty));
-    (body, scm)
+    let qual_ty = QualType::from_type(type_arrow(from.clone(), return_ty));
+    (body, qual_ty)
 }
 
 /// Registers a deprecated `Std::<From>::to_<To>` cast: it gets a body that

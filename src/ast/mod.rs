@@ -8,6 +8,7 @@ pub mod import;
 pub mod kind_scope;
 pub mod name;
 pub mod pattern;
+pub mod pragma_target;
 pub mod predicate;
 pub mod program;
 pub mod qual_pred;

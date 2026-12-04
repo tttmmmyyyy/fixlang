@@ -851,10 +851,7 @@ fn value_entries(
             doc.add_paragraph(info.to_markdown());
         }
 
-        doc.add_paragraph(format!(
-            "Type: `{}`",
-            gv.syn_scm.as_ref().unwrap_or(&gv.scm).to_string()
-        ));
+        doc.add_paragraph(format!("Type: `{}`", gv.syn_qual_ty.to_scheme_string()));
 
         // If `gv` is a trait member, also write which trait it belongs to.
         if matches!(&gv.expr, Method(_)) {

@@ -3,7 +3,7 @@ use crate::ast::kind_scope::{KindEnv, KindScope};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
-use crate::ast::qual_type::bracket_constraints;
+use crate::ast::qual_type::{scheme_parts_to_string, QualType};
 use crate::ast::traits::{KindSignature, TraitEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
@@ -29,7 +29,6 @@ use crate::misc::{collect_results, number_to_varname, Map, Set};
 use crate::object::{ty_to_object_ty, ObjectType};
 use crate::parse::sourcefile::{SourcePos, Span};
 use crate::rc_ir::ast::RcState;
-use core::panic;
 use inkwell::types::{BasicTypeEnum, StructType};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -737,6 +736,18 @@ impl TypeNode {
         }
     }
 
+    /// Whether a type alias of `type_env` stands in this type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        match &self.ty {
+            Type::TyVar(_) => false,
+            Type::TyCon(tycon) => type_env.aliases.contains_key(tycon),
+            Type::TyApp(head, arg) => {
+                head.names_type_alias(type_env) || arg.names_type_alias(type_env)
+            }
+            Type::AssocTy(_, args) => args.iter().any(|arg| arg.names_type_alias(type_env)),
+        }
+    }
+
     /// Whether the head of this type is a type constructor, as `Array` heads `Array a`.
     fn is_head_tycon(&self) -> bool {
         match &self.ty {
@@ -776,18 +787,12 @@ impl TypeNode {
 
     /// Whether this type is a type variable standing on its own.
     pub fn is_tyvar(&self) -> bool {
-        match &self.ty {
-            Type::TyVar(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyVar(_))
     }
 
     /// Whether this type is a type constructor standing on its own, with no argument applied.
     pub fn is_tycon(&self) -> bool {
-        match &self.ty {
-            Type::TyCon(_) => true,
-            _ => false,
-        }
+        matches!(&self.ty, Type::TyCon(_))
     }
 
     /// The type constructor this type is. Panics for a type that is not a type constructor
@@ -1518,10 +1523,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_struct(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Struct => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Struct)
     }
 
     /// Whether the top-level type constructor of this type is a union, so that a value of it
@@ -1529,10 +1531,7 @@ impl TypeNode {
     /// Panics for an arrow type, a type variable, or a type constructor absent from `type_env`.
     pub fn is_union(&self, type_env: &TypeEnv) -> bool {
         let ti = self.toplevel_tycon_info(type_env);
-        match ti.variant {
-            TyConVariant::Union => true,
-            _ => false,
-        }
+        matches!(ti.variant, TyConVariant::Union)
     }
 
     /// Whether this type is `#DynamicObject`, the boxed object a closure keeps its captured values
@@ -1941,15 +1940,7 @@ impl TypeNode {
     /// # Examples
     /// `x -> Array y -> x` becomes `a -> Array b -> a`.
     pub fn normalize(self: &Arc<TypeNode>) -> Arc<TypeNode> {
-        let mut renaming = Substitution::default();
-        for (no, tv) in self.free_vars_vec().iter().enumerate() {
-            let merge_ok = renaming.merge(&Substitution::single(
-                &tv.name,
-                type_tyvar(&number_to_varname(no), &tv.kind),
-            ));
-            assert!(merge_ok, "`{}` is renamed twice", tv.name);
-        }
-        renaming.substitute_type(self)
+        normalizing_substitution(&self.free_vars_vec()).substitute_type(self)
     }
 
     /// This type written in source syntax, with its free type variables renamed `a`, `b`, ... in
@@ -2479,6 +2470,10 @@ impl TypeNode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Scheme {
     /// The type variables the scheme is generalized over; a use site chooses a type for each.
+    ///
+    /// In the scheme of a global value, they are the variables `Scheme::generalize` takes from the
+    /// constraints and the type. This holds until `desugar_opaque` removes the constraints on
+    /// opaque type variables.
     pub gen_vars: Vec<Arc<TyVar>>,
     /// Kind annotations on type variables, as the signature writes them, e.g. `f : *->*`.
     #[serde(default)]
@@ -2672,14 +2667,12 @@ impl Scheme {
             }
         }
 
-        // Each generalized type variable that appears in the scheme body must
-        // be "fixed" in the sense of `Fixv` from the section "Well-formed
-        // programs" of "Associated Type Synonyms". A variable is fixed iff it
-        // appears outside of any associated type application, either in the
-        // main type or on the right-hand side of an equality constraint. A
-        // variable that only appears under an associated type application (or
-        // only in a class predicate) would not be determined by unification at
-        // a use site, which would make the scheme ambiguous.
+        // Each generalized type variable must be "fixed" in the sense of `Fixv` from the section
+        // "Well-formed programs" of "Associated Type Synonyms". A variable is fixed iff it appears
+        // outside of any associated type application, either in the main type or on the
+        // right-hand side of an equality constraint. A variable that only appears under an
+        // associated type application (or only in a class predicate) would not be determined by
+        // unification at a use site, which would make the scheme ambiguous.
         let fixed_vars = self.fixed_vars();
         // First occurrence wins, which gives a useful span pointing at the
         // offending position.
@@ -2688,15 +2681,7 @@ impl Scheme {
             if fixed_vars.contains(&gen_var.name) {
                 continue;
             }
-            let Some((_, span)) = occurrences.iter().find(|(tv, _)| tv == gen_var) else {
-                // A generalized variable can be absent from the body:
-                // `gen_vars` is determined when the scheme is generalized, and
-                // expanding a type alias that drops a parameter (`type Ignore
-                // a = I64;` used as `f : Ignore a -> I64;`) afterwards removes
-                // the variable from the body. Such a variable constrains
-                // nothing at a use site, so there is no ambiguity to report.
-                continue;
-            };
+            let (_, span) = occurrences.iter().find(|(tv, _)| tv == gen_var).unwrap();
             return Err(unfixed_type_variable_error(
                 &gen_var.name,
                 "outside of any associated type application",
@@ -2707,41 +2692,6 @@ impl Scheme {
         Ok(())
     }
 
-    /// The scheme written out with `s` applied to its constraints and its type, the constraints
-    /// standing in brackets in front of the type.
-    fn to_string_substituted(&self, s: &Substitution) -> String {
-        // Substitute type variables in predicates, equalities and the type to chosen names.
-        let preds = self
-            .predicates
-            .iter()
-            .map(|p| {
-                let mut p = p.clone();
-                s.substitute_predicate(&mut p);
-                p
-            })
-            .collect::<Vec<_>>();
-        let eqs = self
-            .equalities
-            .iter()
-            .map(|eq| {
-                let mut eq = eq.clone();
-                s.substitute_equality(&mut eq);
-                eq
-            })
-            .collect::<Vec<_>>();
-        let ty = s.substitute_type(&self.ty);
-
-        // Stringify.
-        let mut pred_strs = preds.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        pred_strs.sort();
-        pred_strs.dedup();
-        let mut eq_strs = eqs.iter().map(|eq| eq.to_string()).collect::<Vec<_>>();
-        eq_strs.sort();
-        eq_strs.dedup();
-        pred_strs.extend(eq_strs);
-        bracket_constraints(pred_strs) + &ty.to_string()
-    }
-
     /// The scheme written out with its generalized variables renamed `a`, `b`, ... in the order
     /// `gen_vars` lists them, so that the names the source happened to use stay out of the text.
     ///
@@ -2749,25 +2699,22 @@ impl Scheme {
     /// for a wildcard. Two such schemes give one string only when they differ at most in the names
     /// and kinds of their type variables and in the order and repetition of their constraints.
     pub fn to_string_normalize(&self) -> String {
-        // Change names of generalized type variables to a, b, ...
-        let mut s = Substitution::default();
-        let mut tyvar_num = -1;
-        for tyvar in &self.gen_vars {
-            tyvar_num += 1;
-            let new_name = number_to_varname(tyvar_num as usize);
-            let merge_ok = s.merge(&Substitution::single(
-                &tyvar.name,
-                type_tyvar(&new_name, &tyvar.kind.clone()),
-            ));
-            assert!(merge_ok, "`{}` is generalized twice.", tyvar.name);
-        }
-        self.to_string_substituted(&s)
+        scheme_parts_to_string(
+            &self.predicates,
+            &self.equalities,
+            &self.ty,
+            &normalizing_substitution(&self.gen_vars),
+        )
     }
 
     /// The scheme written out under the names its own variables carry.
     pub fn to_string(&self) -> String {
-        let s = Substitution::default();
-        self.to_string_substituted(&s)
+        scheme_parts_to_string(
+            &self.predicates,
+            &self.equalities,
+            &self.ty,
+            &Substitution::default(),
+        )
     }
 
     /// Appends to `buf` the type variables standing in the constraints and in the type that the
@@ -2897,35 +2844,42 @@ impl Scheme {
         })
     }
 
-    /// The scheme generalized over the type variables standing in the constraints and in the type.
+    /// The scheme of `qual_ty`, generalized over the type variables standing in the constraints and
+    /// in the type.
     ///
     /// An opaque type variable stays free, and so does a variable serving as a formal parameter of
     /// an equality on one: the definition determines those, and a use site chooses nothing for
     /// them.
-    pub fn generalize(
-        kind_signs: &[KindSignature],
-        preds: Vec<Predicate>,
-        eqs: Vec<Equality>,
-        ty: Arc<TypeNode>,
-    ) -> Arc<Scheme> {
-        let mut vars = collect_free_vars(&preds, &eqs, &ty);
-        // Exclude opaque type variables and equality formal parameters from gen_vars.
-        // Collect names of type variables that appear as formal parameters (args[1..]) of
-        // opaque-related equality constraints.
-        let mut opaque_eq_params = Set::<Name>::default();
-        for eq in &eqs {
-            // Check if this equality involves an opaque type variable.
-            if eq.on_opaque_tyvar() {
-                // Collect free type variables from args[1..].
-                for arg in &eq.args[1..] {
-                    for tv in arg.free_vars_vec() {
-                        opaque_eq_params.insert(tv.name.clone());
-                    }
-                }
-            }
-        }
-        vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
-        Scheme::new_arc(vars, kind_signs.to_vec(), preds, eqs, ty)
+    ///
+    /// The type aliases of `qual_ty` have to be expanded, because expanding one can change which
+    /// variables are to be generalized. With `type Ignore a = I64;`, `type Id x = x;` and
+    /// `type Konst a b = a;`:
+    /// - `Ignore a -> I64` expands to `I64 -> I64`, so `a` is left out.
+    /// - `Rebuild (Id ?c) b = Array b` expands to `Rebuild ?c b = Array b`, so `b` stays free as a
+    ///   formal parameter.
+    /// - `Rebuild ?c (Konst b x) = Array x` expands to `Rebuild ?c b = Array x`, so `x` is
+    ///   generalized while `b` stays free.
+    pub fn generalize(qual_ty: QualType) -> Arc<Scheme> {
+        let vars = vars_to_generalize(&qual_ty.preds, &qual_ty.eqs, &qual_ty.ty);
+        Scheme::new_arc(
+            vars,
+            qual_ty.kind_signs,
+            qual_ty.preds,
+            qual_ty.eqs,
+            qual_ty.ty,
+        )
+    }
+
+    /// Whether a type alias of `type_env` stands in the constraints or in the type.
+    pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
+        self.predicates
+            .iter()
+            .any(|p| p.ty.names_type_alias(type_env))
+            || self.equalities.iter().any(|eq| {
+                eq.args.iter().any(|arg| arg.names_type_alias(type_env))
+                    || eq.value.names_type_alias(type_env)
+            })
+            || self.ty.names_type_alias(type_env)
     }
 
     /// The scheme of `ty` alone, carrying no constraint and generalized over nothing.
@@ -2933,70 +2887,14 @@ impl Scheme {
         Scheme::new_arc(vec![], vec![], vec![], vec![], ty)
     }
 
-    /// The scheme with every trait, type and associated type named in its constraints and in its
-    /// type given its full name, read in the context the signature is written in.
-    pub fn resolve_namespace(
-        &self,
-        ctx: &mut NameResolutionContext,
-    ) -> Result<Arc<Scheme>, Errors> {
-        let mut res = self.clone();
-        for p in &mut res.predicates {
-            p.resolve_namespace(ctx)?;
-        }
-        for eq in &mut res.equalities {
-            eq.resolve_namespace(ctx)?;
-        }
-        res.ty = res.ty.resolve_namespace(ctx)?;
-        Ok(Arc::new(res))
-    }
-
-    /// The scheme with every type alias standing in its constraints and in its type expanded.
-    pub fn resolve_type_aliases(&self, type_env: &TypeEnv) -> Result<Arc<Scheme>, Errors> {
-        let mut res = self.clone();
-        for p in &mut res.predicates {
-            p.resolve_type_aliases(type_env)?;
-        }
-        for eq in &mut res.equalities {
-            eq.resolve_type_aliases(type_env)?;
-        }
-        res.ty = res.ty.resolve_type_aliases(type_env)?;
-        Ok(Arc::new(res))
-    }
-
-    /// Find the minimum node which includes the specified source code position.
-    pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
-        for p in &self.predicates {
-            let node = p.find_node_at(pos);
-            if node.is_some() {
-                return node;
-            }
-        }
-        for eq in &self.equalities {
-            let node = eq.find_node_at(pos);
-            if node.is_some() {
-                return node;
-            }
-        }
-        self.ty.find_node_at(pos)
-    }
-
-    /// The scheme with every global name in it written as an absolute path.
-    pub fn global_to_absolute(&self) -> Arc<Scheme> {
-        Arc::new(Scheme {
-            gen_vars: self.gen_vars.clone(),
+    /// The constraints, the kind annotations and the type of this scheme.
+    pub fn to_qual_type(&self) -> QualType {
+        QualType {
+            preds: self.predicates.clone(),
+            eqs: self.equalities.clone(),
             kind_signs: self.kind_signs.clone(),
-            predicates: self
-                .predicates
-                .iter()
-                .map(|p| p.global_to_absolute())
-                .collect(),
-            equalities: self
-                .equalities
-                .iter()
-                .map(|eq| eq.global_to_absolute())
-                .collect(),
-            ty: self.ty.global_to_absolute(),
-        })
+            ty: self.ty.clone(),
+        }
     }
 }
 
@@ -3110,6 +3008,46 @@ pub fn collect_free_vars(
     }
     ty.free_vars_to_vec(&mut vars);
     vars
+}
+
+/// The type variables a scheme of these constraints and this type is generalized over: the ones
+/// standing in them, except the opaque type variables and the formal parameters of the equalities
+/// on opaque type variables.
+///
+/// # Examples
+/// `[?c : Rebuildable, Elem ?c = a, Rebuild ?c b = Array b] Array a -> ?c` yields `[a]`.
+pub fn vars_to_generalize(
+    preds: &[Predicate],
+    eqs: &[Equality],
+    ty: &Arc<TypeNode>,
+) -> Vec<Arc<TyVar>> {
+    let mut vars = collect_free_vars(preds, eqs, ty);
+    // The formal parameters (args[1..]) of the equalities on opaque type variables.
+    let mut opaque_eq_params = Set::<Name>::default();
+    for eq in eqs {
+        if eq.on_opaque_tyvar() {
+            for arg in &eq.args[1..] {
+                for tv in arg.free_vars_vec() {
+                    opaque_eq_params.insert(tv.name.clone());
+                }
+            }
+        }
+    }
+    vars.retain(|tv| !is_opaque_tyvar(&tv.name) && !opaque_eq_params.contains(&tv.name));
+    vars
+}
+
+/// The substitution renaming the type variables `vars` to `a`, `b`, ... in that order.
+pub fn normalizing_substitution(vars: &[Arc<TyVar>]) -> Substitution {
+    let mut s = Substitution::default();
+    for (i, tyvar) in vars.iter().enumerate() {
+        let merge_ok = s.merge(&Substitution::single(
+            &tyvar.name,
+            type_tyvar(&number_to_varname(i), &tyvar.kind),
+        ));
+        assert!(merge_ok, "`{}` is renamed twice.", tyvar.name);
+    }
+    s
 }
 
 /// Mapping from an opaque TyCon application to the concrete type inferred by type-checking.

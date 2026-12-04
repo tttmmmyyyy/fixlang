@@ -504,18 +504,20 @@ pub const TUPLE_SIZE_BASE: u32 = 3;
 // Is tuple unboxed?
 pub const TUPLE_UNBOX: bool = true;
 
-/// The width in bits of a global value's initialization flag, which holds one of the
-/// `INIT_FLAG_*` values.
+/// The width in bits of a global value's initialization flags, which hold one of the `INIT_FLAG_*`
+/// values. A global value has a flag the threads share, and, in a `--threaded` build, flags each
+/// thread has for itself. A thread's flag says whether that thread has found the shared flag set.
 pub const INIT_FLAG_BITS: u32 = 8;
 
-/// The value of a global value's initialization flag before the value is stored. A global's
-/// accessor reads the flag before it reads the value.
+/// The value of an initialization flag before the value of the global is stored, and of a thread's
+/// flag until that thread has found it stored. A global's accessor reads a flag before it reads the
+/// value.
 pub const INIT_FLAG_UNINITIALIZED: u64 = 0;
-/// The value of a global value's initialization flag once the value is stored, which it keeps for
-/// the rest of the program.
+/// The value of an initialization flag once the value of the global is stored, and of a thread's
+/// flag once that thread has found it stored. The flag keeps it from then on.
 pub const INIT_FLAG_INITIALIZED: u64 = 1;
-/// The value of a global value's initialization flag while a thread of a `--threaded` build runs
-/// the function storing the value. `fixruntime_run_once` alone writes it.
+/// The value of the flag the threads share while a thread of a `--threaded` build runs the function
+/// storing the value of the global. `fixruntime_run_once` alone writes it.
 pub const INIT_FLAG_INITIALIZING: u64 = 2;
 
 pub const GLOBAL_VAR_NAME_ARGC: &str = "fixruntime_argc";

@@ -226,7 +226,7 @@ fn create_symbol_from_global_value(
         .unwrap_or_default();
     let selection_range = range.clone();
 
-    let detail = Some(global_value.scm.to_string_normalize());
+    let detail = Some(global_value.scm().to_string_normalize());
 
     DocumentSymbol {
         name,

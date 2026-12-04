@@ -208,8 +208,9 @@ impl fmt::Display for Sanitizer {
 }
 
 impl Sanitizer {
-    /// What instrumenting a module for this sanitizer takes: the function attribute the passes look
-    /// for, and the passes themselves.
+    /// What instrumenting a module for this sanitizer takes: the function attribute, which the
+    /// optimization pipeline and the instrumentation passes both read, and the instrumentation
+    /// passes, which run after that pipeline.
     ///
     /// The two travel together because a pass without its attribute rewrites nothing.
     pub fn instrumentation(&self) -> Option<(&'static str, &'static [&'static str])> {

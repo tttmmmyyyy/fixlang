@@ -247,8 +247,8 @@ fn build_sprintf_function<'c, 'm>(gc: &Generator<'c, 'm>, mode: BuildMode) {
     declare_external_runtime_function(gc, mode, RUNTIME_SPRINTF, fn_ty);
 }
 
-/// The integer type of a global value's initialization flag, which holds one of the
-/// `INIT_FLAG_*` values.
+/// The integer type of a global value's initialization flags, which hold one of the `INIT_FLAG_*`
+/// values.
 pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
     int_type_of_bits(context, INIT_FLAG_BITS)
 }
@@ -258,18 +258,23 @@ pub fn init_flag_type<'c>(context: &'c Context) -> IntType<'c> {
 /// the first thread to call it, and returns in every thread once `init` has returned in that one:
 ///
 /// ```text
-/// if compare-and-swap(flag: INIT_FLAG_UNINITIALIZED -> INIT_FLAG_INITIALIZING) succeeds:
-///     init()
-///     store INIT_FLAG_INITIALIZED into flag, with release ordering
-/// else:
-///     until flag, read with acquire ordering, is INIT_FLAG_INITIALIZED:
-///         sched_yield()
+/// until flag, read with acquire ordering, is INIT_FLAG_INITIALIZED:
+///     if compare-and-swap(flag: INIT_FLAG_UNINITIALIZED -> INIT_FLAG_INITIALIZING) succeeds:
+///         init()
+///         store INIT_FLAG_INITIALIZED into flag, with release ordering
+///         return
+///     sched_yield()
 /// ```
 ///
 /// The flag leaves `INIT_FLAG_UNINITIALIZED` at the compare-and-swap and never returns to it, so
-/// one thread alone runs `init`. A thread finding the flag set reads it with acquire ordering, as
-/// the accessor does, so it sees what `init` stored before the release store set it. The
-/// compare-and-swap is relaxed: the thread that wins it reads nothing another thread wrote.
+/// one thread alone runs `init`. A thread finding the flag set reads it with acquire ordering, so
+/// it sees what `init` stored before the release store set it. The compare-and-swap is relaxed: the
+/// thread that wins it reads nothing another thread wrote.
+///
+/// The flag is read before the compare-and-swap is tried, so a thread that first reads the value
+/// after another thread has computed it performs no write. An accessor tests a flag its thread has
+/// for itself, so a thread calls this function once for each global it reads in each compilation
+/// unit, and one call alone of all of those computes the value.
 ///
 /// A thread that arrives while another runs `init` spins, calling `sched_yield` on each turn of the
 /// loop. Two threads meet here only when both read a global value for the first time at once.
@@ -285,7 +290,7 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
     let Some(func) = declare_or_lookup_runtime_function(gc, mode, RUNTIME_RUN_ONCE, fn_ty) else {
         return;
     };
-    // A global's accessor calls this only until the global is initialized.
+    // A global's accessor calls this only until the flag it tests is set.
     gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
     gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
     let flag_ptr = func.get_nth_param(0).unwrap().into_pointer_value();
@@ -295,45 +300,16 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
 
     let _builder_guard = gc.push_builder();
     let entry_bb = gc.context.append_basic_block(func, "entry");
+    let check_bb = gc.context.append_basic_block(func, "check");
+    let exchange_bb = gc.context.append_basic_block(func, "exchange");
     let init_bb = gc.context.append_basic_block(func, "initialize");
-    let wait_bb = gc.context.append_basic_block(func, "wait");
     let yield_bb = gc.context.append_basic_block(func, "yield");
     let done_bb = gc.context.append_basic_block(func, "done");
 
     gc.builder().position_at_end(entry_bb);
-    let exchange = gc
-        .builder()
-        .build_cmpxchg(
-            flag_ptr,
-            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false),
-            flag_ty.const_int(INIT_FLAG_INITIALIZING, false),
-            AtomicOrdering::Monotonic,
-            AtomicOrdering::Monotonic,
-        )
-        .unwrap();
-    let won = gc
-        .builder()
-        .build_extract_value(exchange, 1, "won")
-        .unwrap()
-        .into_int_value();
-    gc.builder()
-        .build_conditional_branch(won, init_bb, wait_bb)
-        .unwrap();
+    gc.builder().build_unconditional_branch(check_bb).unwrap();
 
-    gc.builder().position_at_end(init_bb);
-    gc.builder()
-        .build_indirect_call(init_ty, init, &[], "")
-        .unwrap();
-    gc.build_store(
-        MemoryRegion::Data,
-        flag_ptr,
-        flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
-    )
-    .set_atomic_ordering(AtomicOrdering::Release)
-    .expect("a store takes release ordering");
-    gc.builder().build_return(None).unwrap();
-
-    gc.builder().position_at_end(wait_bb);
+    gc.builder().position_at_end(check_bb);
     let flag = gc
         .build_load_ordered(
             MemoryRegion::Data,
@@ -353,12 +329,45 @@ fn build_run_once_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
         )
         .unwrap();
     gc.builder()
-        .build_conditional_branch(initialized, done_bb, yield_bb)
+        .build_conditional_branch(initialized, done_bb, exchange_bb)
         .unwrap();
+
+    gc.builder().position_at_end(exchange_bb);
+    let exchange = gc
+        .builder()
+        .build_cmpxchg(
+            flag_ptr,
+            flag_ty.const_int(INIT_FLAG_UNINITIALIZED, false),
+            flag_ty.const_int(INIT_FLAG_INITIALIZING, false),
+            AtomicOrdering::Monotonic,
+            AtomicOrdering::Monotonic,
+        )
+        .unwrap();
+    let won = gc
+        .builder()
+        .build_extract_value(exchange, 1, "won")
+        .unwrap()
+        .into_int_value();
+    gc.builder()
+        .build_conditional_branch(won, init_bb, yield_bb)
+        .unwrap();
+
+    gc.builder().position_at_end(init_bb);
+    gc.builder()
+        .build_indirect_call(init_ty, init, &[], "")
+        .unwrap();
+    gc.build_store(
+        MemoryRegion::Data,
+        flag_ptr,
+        flag_ty.const_int(INIT_FLAG_INITIALIZED, false),
+    )
+    .set_atomic_ordering(AtomicOrdering::Release)
+    .expect("a store takes release ordering");
+    gc.builder().build_return(None).unwrap();
 
     gc.builder().position_at_end(yield_bb);
     gc.call_runtime(RUNTIME_SCHED_YIELD, &[]);
-    gc.builder().build_unconditional_branch(wait_bb).unwrap();
+    gc.builder().build_unconditional_branch(check_bb).unwrap();
 
     gc.builder().position_at_end(done_bb);
     gc.builder().build_return(None).unwrap();
