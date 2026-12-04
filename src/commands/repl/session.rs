@@ -498,11 +498,8 @@ impl Session {
     /// was started in, with an empty standard input and the terminal's outputs.
     fn build_and_run(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         let config = self.config_of(assembled, SubCommand::Run);
-        let executable = TemporaryExecutable::build(config)?;
-        let config = executable.config();
-        let exec_path = config.compilation_directory.join(executable.path());
-        let status = config
-            .program_run_command(&exec_path)?
+        let status = TemporaryExecutable::build(config)?
+            .command()?
             .current_dir(&self.run_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())

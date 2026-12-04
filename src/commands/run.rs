@@ -7,7 +7,7 @@ use rand::{thread_rng, Rng};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{self, ExitStatus, Output, Stdio};
+use std::process::{self, Command, ExitStatus, Output, Stdio};
 
 /// Builds the program as an executable under `RUN_PATH` and runs it, passing it the arguments
 /// `config.run_program_args` carries. The executable is then moved to the path
@@ -30,7 +30,7 @@ pub fn run(
     let user_specified_out_path = config.out_file_path.take();
     let executable = TemporaryExecutable::build(config)?;
     let config = executable.config();
-    let mut com = config.program_run_command(executable.path())?;
+    let mut com = executable.command()?;
     for arg in &config.run_program_args {
         com.arg(arg);
     }
@@ -94,9 +94,11 @@ impl TemporaryExecutable {
         &self.config
     }
 
-    /// The path of the executable.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The command that runs the executable with the run settings it was built with, from any
+    /// directory.
+    pub fn command(&self) -> Result<Command, Errors> {
+        self.config
+            .program_run_command(&self.config.compilation_directory.join(&self.path))
     }
 
     /// Moves the executable to `out_path`, where it stays.
