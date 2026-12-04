@@ -18,9 +18,7 @@ use crate::commands::run::{program_end_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
-use crate::constants::{
-    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME,
-};
+use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
@@ -385,7 +383,8 @@ impl Session {
         let module = self.new_module_name();
         let scope = self.scope(None);
         let source = save_input("", &module, &scope, "project")?;
-        let program = Program::single_module(ModuleInfo::new(module.clone(), Span::beginning_of(&source)));
+        let program =
+            Program::single_module(ModuleInfo::new(module.clone(), Span::beginning_of(&source)));
         let assembled = assemble_idle(module, program, source)?;
         self.elaborate(&assembled, self.base_config.root_source_files.clone())?;
         Ok(())

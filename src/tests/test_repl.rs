@@ -1146,7 +1146,10 @@ mod integration_tests {
         let library = env.path().join("library");
         let elsewhere = env.path().join("elsewhere");
         fs::create_dir(&elsewhere).unwrap();
-        for args in [vec!["--project", library.to_str().unwrap()], vec!["--no-project"]] {
+        for args in [
+            vec!["--project", library.to_str().unwrap()],
+            vec!["--no-project"],
+        ] {
             let output = run_repl(&elsewhere, env.path(), &args, "1 + 2\n");
             assert_eq!(stdout_of(&output), "3\n", "{}", stderr_of(&output));
             assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{:?}", args);
