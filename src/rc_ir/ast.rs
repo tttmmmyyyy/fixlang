@@ -79,6 +79,26 @@ impl RcProgram {
             retains_sunk: self.retains_sunk,
         }
     }
+
+    /// The functions a closure value can carry: each function some body of the program, a
+    /// function's or a global initializer's, builds a closure of. An indirect call reaches one of
+    /// them.
+    pub fn closure_targets(&self) -> Set<FuncRef> {
+        let mut targets = Set::default();
+        let bodies = self
+            .funcs
+            .values()
+            .map(|f| &f.body)
+            .chain(self.globals.iter().map(|g| &g.init));
+        for body in bodies {
+            for_each_node(body, &mut |node| {
+                if let RcExpr::Let(_, RcRhs::Closure(target, _), _) = node.expr.as_ref() {
+                    targets.insert(target.clone());
+                }
+            });
+        }
+        targets
+    }
 }
 
 /// A top-level function. One shape uniformly represents lifted lambda bodies, global functions, and

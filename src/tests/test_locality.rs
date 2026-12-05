@@ -609,7 +609,7 @@ mod runtime_tests {
     #[test]
     fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
         let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
-        let library = build_library(&case_dir.join("marker"), "max");
+        let library = build_library(&case_dir.join("marker"), "max", &[]);
 
         let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
         let mut config = Configuration::develop_mode();

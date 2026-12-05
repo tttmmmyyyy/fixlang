@@ -531,6 +531,25 @@ enum Mode<'a> {
 }
 
 impl<'a> Walk<'a> {
+    /// A walk in `mode` that has passed no binding yet.
+    fn new(
+        prog: &'a RcProgram,
+        type_env: &'a TypeEnv,
+        published: &'a PublishedLeaves,
+        summaries: &'a Map<FuncRef, ExtShape>,
+        mode: Mode<'a>,
+    ) -> Self {
+        Walk {
+            prog,
+            type_env,
+            summaries,
+            env: Map::default(),
+            published,
+            published_here: None,
+            mode,
+        }
+    }
+
     /// Walk a body, seeding the parameters (and the capture past them) as the identity summary of
     /// the input they are. Returns the shape of the body's value and the body, rewritten in clone
     /// mode and unchanged in survey mode.
@@ -977,18 +996,11 @@ fn survey<'a>(
     published: &'a PublishedLeaves,
     summaries: &'a Map<FuncRef, ExtShape>,
 ) -> Walk<'a> {
-    Walk {
-        prog,
-        type_env,
-        summaries,
-        env: Map::default(),
-        published,
-        published_here: None,
-        mode: Mode::Survey {
-            has_dependent_site: false,
-            dependent_calls: vec![],
-        },
-    }
+    let mode = Mode::Survey {
+        has_dependent_site: false,
+        dependent_calls: vec![],
+    };
+    Walk::new(prog, type_env, published, summaries, mode)
 }
 
 /// What a survey of `func`'s body reports to the clone gate: whether some site's answer depends on
@@ -1059,19 +1071,12 @@ fn annotate<'a>(
     inputs: &'a [LocalityKey],
     clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
 ) -> Walk<'a> {
-    Walk {
-        prog,
-        type_env,
-        summaries,
-        env: Map::default(),
-        published,
-        published_here: None,
-        mode: Mode::Clone {
-            inputs,
-            gate,
-            clones,
-        },
-    }
+    let mode = Mode::Clone {
+        inputs,
+        gate,
+        clones,
+    };
+    Walk::new(prog, type_env, published, summaries, mode)
 }
 
 // --- phase 2: cloning by input locality ---------------------------------------------------------

@@ -48,7 +48,7 @@ fn run_driver_on_library(
     driver_arguments: &[String],
 ) -> (PathBuf, Output) {
     let (_temp_dir, project_dir) = setup_case_projects(CASES, case);
-    let library = build_library(&project_dir, opt_level);
+    let library = build_library(&project_dir, opt_level, &[]);
     let driver = build_driver(&project_dir, dlopen_link_arguments());
 
     let output = Command::new(&driver)
@@ -139,7 +139,7 @@ fn test_a_library_exporting_a_value_is_read_at_max() {
 #[test]
 fn test_a_library_on_a_link_line_is_called() {
     let (_temp_dir, project_dir) = setup_case_projects(CASES, "linked_program");
-    let library = build_library(&project_dir, "max");
+    let library = build_library(&project_dir, "max", &[]);
     let driver = build_driver(&project_dir, &[library.to_str().unwrap()]);
 
     let output = Command::new(&driver)
