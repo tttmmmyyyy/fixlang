@@ -1080,6 +1080,23 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that the names the REPL writes into the program around an expression stay out of
+    /// the names the expression reaches: with an import statement that leaves `println` out of
+    /// `Std`, the expression `println(..)` is reported as naming nothing.
+    #[test]
+    fn test_repl_keeps_the_names_it_writes_out_of_the_expression() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{I64, String, IO};\nprintln(\"reached\")\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("Unknown name `println`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+    }
+
     /// Verifies that a program a signal ends has the signal reported, and that the session goes on.
     #[test]
     fn test_repl_reports_the_signal_that_ends_a_program() {
