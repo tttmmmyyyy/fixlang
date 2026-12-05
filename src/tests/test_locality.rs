@@ -493,10 +493,9 @@ mod integration_tests {
 #[cfg(test)]
 mod runtime_tests {
     use super::CASES;
-    use crate::configuration::{Configuration, OutputFileType};
+    use crate::configuration::Configuration;
     use crate::tests::test_util::{
-        assert_succeeded, fix_command_at_opt_level, run_source_capture, setup_case_projects,
-        test_source,
+        build_library, run_source_capture, setup_case_projects, test_source,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -607,23 +606,10 @@ mod runtime_tests {
 
     /// Verifies that the annotations of a threaded build hold at run time where the program puts
     /// nothing into the threaded state itself and hands a value to another Fix image that does.
-    ///
-    /// The library is written under an absolute path, which is what a program built against it
-    /// records: a Mach-O library is named by the path it is written under, and an ELF library
-    /// without a `SONAME` by the path on the link line. The program then finds the library from any
-    /// working directory.
     #[test]
     fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
         let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
-        let marker_dir = case_dir.join("marker");
-        let library = marker_dir.join(OutputFileType::DynamicLibrary.default_file_name());
-        let output = fix_command_at_opt_level("build", "max")
-            .arg("-o")
-            .arg(&library)
-            .current_dir(&marker_dir)
-            .output()
-            .expect("Failed to execute `fix build`");
-        assert_succeeded(&output, "`fix build` should build the library.");
+        let library = build_library(&case_dir.join("marker"), "max");
 
         let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
         let mut config = Configuration::develop_mode();

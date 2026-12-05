@@ -1404,8 +1404,21 @@ pub fn assert_succeeded(output: &Output, what: &str) {
 }
 
 /// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
+///
+/// The library is written under an absolute path, which is what a program linked against it
+/// records: a Mach-O library is named by the path it is written under, and an ELF library without
+/// a `SONAME` by the path on the link line. The program then finds the library from any working
+/// directory.
 pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
+    assert!(
+        project_dir.is_absolute(),
+        "the library of {} would be named by a relative path",
+        project_dir.display()
+    );
+    let library = project_dir.join(OutputFileType::DynamicLibrary.default_file_name());
     let output = fix_command_at_opt_level("build", opt_level)
+        .arg("-o")
+        .arg(&library)
         .current_dir(project_dir)
         .output()
         .expect("Failed to execute `fix build`");
@@ -1413,7 +1426,7 @@ pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
         &output,
         &format!("`fix build -O {}` should build the library.", opt_level),
     );
-    project_dir.join(OutputFileType::DynamicLibrary.default_file_name())
+    library
 }
 
 /// A temporary directory holding `source` as the whole of a project named `name`, ready to be
