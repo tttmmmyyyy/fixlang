@@ -78,7 +78,7 @@ std_pair = (1, 2);
 
 次の 2 つは、修飾なしの名前が、同じモジュールのどこかに書かれた絶対パスに頼っていた例である。性質のとおりに振る舞いが変わる。
 
-- **doc test の例。** `fix test` は、式の形の例を `main : ::Std::IO () = ( ... );` で包んで 1 つのモジュールにする。例が `import Std::{Debug::assert_eq, String};` のように `Std` を絞り、`IO` を import せずに `IO ()` と書いていると、以前は包んだ側の `::Std::IO` のおかげで通った。いまは `Unknown type or associated type name 'IO'.` になる。標準レジストリの 37 プロジェクトの doc test の例 107 個と、`Std` の doc test の例には、`Std` を絞るものがない。
+- **doc test の例。** `fix test` は、式の形の例を `main : ::Std::IO () = ( ... );` で包んで 1 つのモジュールにする。例が `import Std::{Debug::assert_eq, String};` のように `Std` を絞り、`IO` を import せずに `IO ()` と書いていると、以前は包んだ側の `::Std::IO` のおかげで通った。いまは ``Unknown type or associated type name `IO`.`` になる。標準レジストリの 37 プロジェクトの doc test の例 107 個と、`Std` の doc test の例には、`Std` を絞るものがない。
 - **別のモジュールの構造体のフィールドを、インデックスの構文 `s[^f]` で書く例。** パーサは `[^f]` から修飾なしの名前 `act_f` を作る。以前は、同じモジュールのどこかに `::Lib::S::act_f` と書いてあれば、`Lib` を import しなくても届いた。いまは `Lib` の `S::act_f` を import する必要がある。
 
 ## LSP の補完が足す import
