@@ -286,13 +286,13 @@ impl ExportedFunctionType {
         let ty = ty.resolve_type_aliases(type_env)?;
 
         // The value is instantiated, and its C function built, at this type as written, where an
-        // opaque type stays unresolved; one at any depth, `Box ?a` included, would reach the
-        // layout of the type, which an opaque type does not have.
+        // opaque type stays unresolved and has no layout. An opaque type is rejected at any depth,
+        // including one the C function never lays out, such as the result of `Box (I64 -> ?a)`.
         if let Some(opaque) = first_opaque_tycon(&ty, type_env) {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix
                     + &format!(
-                        "the type of an exported value should not contain an opaque type such as `{}`.\nHINT: write the type the value has in place of `{}`.",
+                        "the type of an exported value should not contain an opaque type such as `{}`.\nHINT: replace `{}` with the type it stands for.",
                         opaque.name.name, opaque.name.name
                     ),
                 &[src],
