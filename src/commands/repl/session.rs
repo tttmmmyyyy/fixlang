@@ -677,7 +677,7 @@ fn assemble_running(
         .chain(body.free_vars().into_iter().filter(FullName::is_absolute))
         .map(|name| (name, vec![]))
         .collect();
-    program.inject_abs_path_implicit_imports(&module, written);
+    program.inject_abs_path_imports(&module, written);
     program.add_global_value(
         entry.clone(),
         (body, QualType::from_type(ty)),

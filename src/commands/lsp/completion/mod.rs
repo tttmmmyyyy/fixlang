@@ -594,17 +594,7 @@ fn recurse_for_hole(
 /// Checks whether the user's typing text ends in a dot followed by
 /// namespaces or a function name.
 fn is_dot_function(typing_text: &str) -> bool {
-    let mut chars = typing_text.chars().rev();
-    let identifier_chars = chars_allowed_in_identifiers();
-    while let Some(c) = chars.next() {
-        if c == '.' {
-            return true;
-        }
-        if !identifier_chars.contains(c) && c != ':' {
-            return false;
-        }
-    }
-    false
+    typing_text[..typing_text.len() - typed_name(typing_text).len()].ends_with('.')
 }
 
 /// The modules of `program` defined in `root_files`, the source files of the root project that
@@ -636,16 +626,7 @@ fn diagnosed_root_files(diag: &DiagnosticsResult) -> Vec<PathBuf> {
 /// letter, or with `_` and an uppercase letter, is a partially typed
 /// value name and is dropped.
 fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
-    // Get the suffix of `typing_text` that consists of characters allowed in identifiers and colons.
-    // Example: input "let x = Std::Array:" -> "Std::Array:"
-    let identifier_chars = chars_allowed_in_identifiers();
-    let suffix_byte_start = typing_text
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !(identifier_chars.contains(*c) || *c == ':'))
-        .map(|(i, c)| i + c.len_utf8())
-        .unwrap_or(0);
-    let namespace_part = &typing_text[suffix_byte_start..];
+    let namespace_part = typed_name(typing_text);
 
     // Remove the trailing colon
     // Example: "Std::Array:" -> "Std::Array"
@@ -667,11 +648,26 @@ fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
         .join("::");
 
     // Convert the namespace string to a `NameSpace`.
-    let namespace = NameSpace::parse(&namespace_str);
-    if namespace.is_none() {
-        return NameSpace::new(vec![]);
-    }
-    namespace.unwrap()
+    NameSpace::parse(&namespace_str).unwrap_or_else(|| NameSpace::new(vec![]))
+}
+
+/// The name being typed at the end of `typing_text`: the longest suffix made of characters allowed
+/// in identifiers and colons.
+///
+/// # Examples
+///
+/// - `"let x = Std::Array:"` -> `"Std::Array:"`
+/// - `"let _ = ::Lib::other_v"` -> `"::Lib::other_v"`
+/// - `"arr.get_"` -> `"get_"`
+fn typed_name(typing_text: &str) -> &str {
+    let identifier_chars = chars_allowed_in_identifiers();
+    let start = typing_text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(identifier_chars.contains(*c) || *c == ':'))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    &typing_text[start..]
 }
 
 /// Gets the text of the line being typed by the user up to the cursor
@@ -680,16 +676,15 @@ fn get_typing_text(
     text_document_position: &TextDocumentPositionParams,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> String {
-    let current_line = get_line_string_from_position(uri_to_content, text_document_position);
-    let typing_text = current_line
+    get_line_string_from_position(uri_to_content, text_document_position)
         .map(|(line, byte_pos)| line[..byte_pos].to_string())
-        .unwrap_or_default();
-    typing_text
+        .unwrap_or_default()
 }
 
 /// Handles the `completionItem/resolve` LSP request: attaches documentation
 /// to the completion item, appends an argument-snippet to the insert text of
-/// a global value, and adds text edits that import the completed name.
+/// a global value, and adds text edits that import the completed name unless
+/// the name is typed as an absolute path.
 pub(super) fn handle_completion_resolve_document(
     id: u32,
     params: &CompletionItem,
@@ -782,7 +777,10 @@ pub(super) fn handle_completion_resolve_document(
         _ => {}
     };
 
-    // Create TextEdits of import statements to import the completion item.
+    // Create TextEdits of import statements to import the completion item. A name typed as an
+    // absolute path needs no import. An import would also make the name without `::` refer to the
+    // same entity, which can make that name ambiguous elsewhere in the module.
+    let typed_as_absolute_path = typed_name(&typing_text).starts_with("::");
     let import_item_name = match node {
         EndNode::Expr(var, _) => Some(var.name.clone()),
         EndNode::Pattern(_, _) => None,
@@ -795,7 +793,7 @@ pub(super) fn handle_completion_resolve_document(
         EndNode::Field(_, _) | EndNode::Variant(_, _) => None,
         EndNode::InferredType(_) => None,
     };
-    if let Some(import_item_name) = import_item_name {
+    if let Some(import_item_name) = import_item_name.filter(|_| !typed_as_absolute_path) {
         if let Some(latest_content) =
             uri_to_content.get_mut(&text_document_position.text_document.uri)
         {

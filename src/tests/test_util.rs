@@ -1,7 +1,7 @@
 use crate::{
     ast::type_env::TypeEnv,
     commands::run::{program_end_report, run},
-    configuration::{Configuration, DeprecationMode},
+    configuration::{Configuration, DeprecationMode, OutputFileType},
     constants::COMPILER_TEST_WORKING_PATH,
     env_vars::MAX_OPT_LEVEL_VAR,
     error::{panic_if_err, panic_with_msg, Errors},
@@ -1397,6 +1397,33 @@ pub fn dlopen_link_arguments() -> &'static [&'static str] {
 /// * `what` — what the run was expected to do, so a failure says which expectation broke.
 pub fn assert_succeeded(output: &Output, what: &str) {
     assert!(output.status.success(), "{}\n{}", what, streams(output));
+}
+
+/// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
+///
+/// The library is written under an absolute path, and a program linked against it records that
+/// path: a Mach-O library is named by the path it is written under, and an ELF library without a
+/// `SONAME` by the path on the link line. So the program finds the library from any working
+/// directory. If the library named itself by `@rpath`, as #328 proposes, the program would find it
+/// only through its run path, and each caller would have to give one.
+pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
+    assert!(
+        project_dir.is_absolute(),
+        "the library of {} would be named by a relative path",
+        project_dir.display()
+    );
+    let library = project_dir.join(OutputFileType::DynamicLibrary.default_file_name());
+    let output = fix_command_at_opt_level("build", opt_level)
+        .arg("-o")
+        .arg(&library)
+        .current_dir(project_dir)
+        .output()
+        .expect("Failed to execute `fix build`");
+    assert_succeeded(
+        &output,
+        &format!("`fix build -O {}` should build the library.", opt_level),
+    );
+    library
 }
 
 /// A temporary directory holding `source` as the whole of a project named `name`, ready to be

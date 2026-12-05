@@ -109,7 +109,7 @@ fn run_on_array_act(
     };
 
     if let Some(opt_func_name) = opt_func_name {
-        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty)?;
+        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty, &mut tc.clone())?;
         prg.instantiate_symbols(tc)?;
         let optimized_val = expr_var_typed(inst_name, act_ty.clone());
         sym.expr = Some(optimized_val);
@@ -156,7 +156,7 @@ fn run_on_struct_field_act(
     };
 
     if let Some(opt_func_name) = opt_func_name {
-        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty)?;
+        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty, &mut tc.clone())?;
         prg.instantiate_symbols(tc)?;
         let optimized_val = expr_var_typed(inst_name, act_ty.clone());
         sym.expr = Some(optimized_val);

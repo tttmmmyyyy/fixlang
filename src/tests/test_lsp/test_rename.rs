@@ -267,8 +267,8 @@ mod tests {
 
     /// Verifies that renaming a global value referenced via an absolute
     /// path (`::Lib::helper`) from a file with no `import Lib;` rewrites
-    /// the call-site occurrence, while the parser-synthesised implicit
-    /// `import Lib::helper;` (whose tree nodes have no source span) stays
+    /// the call-site occurrence, while the import the compiler adds
+    /// for the path, `import Lib::helper;` (whose tree nodes have no source span) stays
     /// invisible to the import-rewriting pass.
     #[test]
     fn test_rename_global_from_absolute_path() {

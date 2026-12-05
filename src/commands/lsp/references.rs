@@ -7,7 +7,7 @@ use super::util::{
 };
 use crate::ast::equality::Equality;
 use crate::ast::expr::{Expr, ExprNode};
-use crate::ast::import::ImportTreeNode;
+use crate::ast::import::{ImportOrigin, ImportTreeNode};
 use crate::ast::name::{FullName, Name};
 use crate::ast::pattern::{Pattern, PatternNode};
 use crate::ast::program::{EndNode, Program, SymbolExpr};
@@ -986,10 +986,9 @@ fn collect_field_import_occs(
 
     for (_importer, stmts) in &program.mod_to_import_stmts {
         for stmt in stmts {
-            if stmt.implicit {
-                // Parser-synthesized implicit imports (`Std`,
-                // self-import, per-absolute-path) aren't user-written
-                // and must not appear in user-facing references.
+            if stmt.origin != ImportOrigin::Written {
+                // Only statements written in source appear in
+                // user-facing references.
                 continue;
             }
             if stmt.module_name != target_module {
@@ -1079,9 +1078,9 @@ fn collect_import_refs(program: &Program, target: &FullName, is_value: bool, ref
 
     for (_importer, stmts) in &program.mod_to_import_stmts {
         for stmt in stmts {
-            if stmt.implicit {
-                // Parser-synthesized implicit imports aren't user-written
-                // and must not appear in user-facing references.
+            if stmt.origin != ImportOrigin::Written {
+                // Only statements written in source appear in
+                // user-facing references.
                 continue;
             }
             if stmt.module_name != target_module {

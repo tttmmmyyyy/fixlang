@@ -119,7 +119,7 @@ mod integration_tests {
     /// An absolute path naming a module that isn't linked must produce
     /// a "Cannot find module" error pointing at the module token in
     /// the user's expression — not a span-less error from the
-    /// parser-synthesised implicit import, and not a fallthrough
+    /// import the compiler adds for the path, and not a fallthrough
     /// "Unknown name" that hides the real cause.
     #[test]
     fn missing_module_via_absolute_path_reports_at_module_token() {
@@ -148,7 +148,7 @@ mod integration_tests {
     /// An absolute path naming an existing module but a missing value
     /// (`::Lib::messag` — `message` typoed) must produce a span-bearing
     /// "Cannot find value named `Lib::messag`" error from
-    /// `validate_import_statements`. The synthesised implicit import
+    /// `validate_import_statements`. The import added for the path
     /// carries the source span of the leaf-name token, so the error
     /// points at the user's typo rather than nowhere.
     #[test]
