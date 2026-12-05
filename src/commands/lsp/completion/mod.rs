@@ -793,8 +793,8 @@ pub(super) fn handle_completion_resolve_document(
     };
 
     // Create TextEdits of import statements to import the completion item. A name typed as an
-    // absolute path reaches its entity without an import, and an import would also let the name
-    // written without `::` reach that entity, which can make it ambiguous elsewhere in the module.
+    // absolute path needs no import. An import would also make the name without `::` refer to the
+    // same entity, which can make that name ambiguous elsewhere in the module.
     let typed_as_absolute_path = typed_name(&typing_text).starts_with("::");
     let import_item_name = match node {
         EndNode::Expr(var, _) => Some(var.name.clone()),
