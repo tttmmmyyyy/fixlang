@@ -1,0 +1,15 @@
+module Main;
+
+// A threaded build that puts nothing into the threaded state itself. It hands a boxed array to the
+// library `marker`, another Fix image, which puts it into the threaded state, and then counts
+// references to the array through the binding it had before.
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@size;
+    let handed = Box::make([n, n + 1]);
+    let ptr = *FFI::boxed_to_retained_ptr(handed);
+    FFI_CALL_IO[() fix_mark_handed_threaded(Ptr), ptr];;
+    assert_eq(|_|"a value another image marked threaded", handed.@value.@(0) + handed.@value.@(1), 2 * n + 1);;
+    pure()
+);

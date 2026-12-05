@@ -1,0 +1,22 @@
+module Main;
+
+// A threaded build in which `pack_for_thread` puts one array into the threaded state. The array
+// packed keeps the runtime dispatch, and an array that nothing packs is counted directly.
+
+// An array holding `elements`, built at run time. An array literal of numbers is a constant the
+// whole program shares, so the value a case means to build here passes through this.
+built_here : Array I64 -> Array I64;
+built_here = |elements| elements.to_iter.to_array;
+
+// `test_locality.rs` reaches each value this case builds through the name its `let` gave it, so
+// each of those values is read twice here.
+main : IO ();
+main = (
+    let fresh = built_here([1, 2]);
+    let from_fresh = fresh.@(0) + fresh.@(1);
+    let packed = built_here([3, 4]);
+    let ptr = *FFI::pack_for_thread(packed);
+    let from_packed = packed.@(0) + packed.@(1);
+    let back : Array I64 = *FFI::unpack_from_thread(ptr);
+    println((from_fresh + from_packed + back.@(0)).to_string)
+);

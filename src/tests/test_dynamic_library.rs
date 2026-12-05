@@ -8,10 +8,9 @@
 //! A C program reaches the library either by opening it at run time or by naming it on its own link
 //! line, and the case projects here cover one each.
 
-use crate::configuration::{Configuration, FixOptimizationLevel, OutputFileType};
+use crate::configuration::{Configuration, FixOptimizationLevel};
 use crate::tests::test_util::{
-    assert_succeeded, dlopen_link_arguments, fix_command_at_opt_level, setup_case_projects,
-    test_source,
+    assert_succeeded, build_library, dlopen_link_arguments, setup_case_projects, test_source,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,19 +24,6 @@ const EXPORTED_GETTER_ARGUMENT: i64 = 10;
 /// What the exported function of `exported_getter` answers to `EXPORTED_GETTER_ARGUMENT`: the two
 /// fields of the point it builds are the argument and its successor.
 const EXPORTED_GETTER_OUTPUT: &str = "21";
-
-/// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
-fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
-    let output = fix_command_at_opt_level("build", opt_level)
-        .current_dir(project_dir)
-        .output()
-        .expect("Failed to execute `fix build`");
-    assert_succeeded(
-        &output,
-        &format!("`fix build -O {}` should build the library.", opt_level),
-    );
-    project_dir.join(OutputFileType::DynamicLibrary.default_file_name())
-}
 
 /// Builds the driver of `project_dir` with `link_arguments` on its link line, and returns the path
 /// of the program.
@@ -150,26 +136,13 @@ fn test_a_library_exporting_a_value_is_read_at_max() {
 /// A C program built against the library calls the function it exports and gets the answer the Fix
 /// source gives, which the program reports through its exit status. The library is on the driver's
 /// link line, so the exported name has to be in the library's symbol table at link time as well.
-///
-/// The driver runs in the directory holding the library, which is where a Mach-O program looks for
-/// it: the path a program built against a library records is the library's install name, and a
-/// build gives the library the name it writes it under (`lib.dylib`), which resolves against the
-/// working directory.
 #[test]
 fn test_a_library_on_a_link_line_is_called() {
     let (_temp_dir, project_dir) = setup_case_projects(CASES, "linked_program");
     let library = build_library(&project_dir, "max");
-    let library_directory = library.parent().unwrap().to_str().unwrap().to_string();
-    let driver = build_driver(
-        &project_dir,
-        &[
-            library.to_str().unwrap(),
-            &format!("-Wl,-rpath,{}", library_directory),
-        ],
-    );
+    let driver = build_driver(&project_dir, &[library.to_str().unwrap()]);
 
     let output = Command::new(&driver)
-        .current_dir(&library_directory)
         .output()
         .expect("Failed to execute the driver");
     assert_succeeded(

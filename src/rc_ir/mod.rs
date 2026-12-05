@@ -16,6 +16,7 @@ pub mod lower;
 pub mod ownership;
 pub mod print;
 pub mod provenance;
+pub mod publication;
 pub mod rc_insert;
 pub mod rename;
 pub mod simplify;

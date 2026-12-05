@@ -1,0 +1,13 @@
+module Main;
+
+// Takes back a boxed array another image handed over with `boxed_to_retained_ptr`, and puts it into
+// the threaded state.
+mark_handed_threaded : Ptr -> IO ();
+mark_handed_threaded = |ptr| (
+    let handed : Box (Array I64) = *FFI::boxed_from_retained_ptr(ptr);
+    let packed = *FFI::pack_for_thread(handed);
+    let unpacked : Box (Array I64) = *FFI::unpack_from_thread(packed);
+    pure()
+);
+
+FFI_EXPORT[mark_handed_threaded, fix_mark_handed_threaded];

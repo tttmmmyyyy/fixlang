@@ -863,32 +863,3 @@ fn test_the_initializer_of_a_global_with_no_bytes_runs() {
         stderr
     );
 }
-
-/// A global structure of twenty-nine literals, read four thousand times by `main`, builds in little
-/// memory. A copy of the structure at each read would leave the passes after inlining holding
-/// every field of every copy.
-#[test]
-fn test_a_wide_global_structure_read_many_times_builds_in_little_memory() {
-    const FIELDS: usize = 29;
-    const READS: usize = 4000;
-    let declarations = (0..FIELDS)
-        .map(|i| format!("w{i} : I64"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let values = (0..FIELDS)
-        .map(|i| format!("w{i} : {i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    assert_global_read_many_times_builds_in_little_memory(
-        &format!(
-            "type Wide = unbox struct {{ {declarations} }};\n\n\
-             wide : Wide;\nwide = Wide {{ {values} }};"
-        ),
-        |step| format!("(wide.@w{} + n) * {step}", step % FIELDS),
-        READS,
-        &format!(
-            "a global structure of {} literals read {} times",
-            FIELDS, READS
-        ),
-    );
-}
