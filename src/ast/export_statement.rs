@@ -7,9 +7,7 @@ use crate::ast::types::Scheme;
 use crate::ast::types::{Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
-use crate::ffi::{
-    assert_crosses_as_c_type, c_boundary_tycon, unsupported_128_bit_integer_msg, CSignature,
-};
+use crate::ffi::{assert_crosses_as_c_type, c_scalar_tycon, non_c_scalar_msg, CSignature};
 use crate::fixstd::builtin::{make_iostate_ty, run_io};
 use crate::fixstd::runtime::compiler_defined_c_function_reason;
 use crate::generator::Generator;
@@ -200,18 +198,12 @@ impl ExportStatement {
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
 ///   "the return value".
 fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str) -> String {
-    let head = format!(
+    let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",
         ty.to_string(),
         position
     );
-    if ty.is_boolean() {
-        return head + ". Use `U8` or `CInt`, and convert it on the Fix side.";
-    }
-    if ty.is_128_bit_integer() {
-        return unsupported_128_bit_integer_msg(&ty.to_string());
-    }
-    head + ". An exported function can exchange scalar values: integers (`I8` to `I64`, `U8` to `U64`), floating point numbers (`F32`, `F64`), and pointers (`Ptr`). The C types in `Std::FFI` such as `CInt` are aliases of these. To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements."
+    non_c_scalar_msg(ty, msg_head, "To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements.")
 }
 
 // The type of an exported Fix value, split into the parts the generated C function is built from.
@@ -290,14 +282,14 @@ impl ExportedFunctionType {
 
         // Each argument and the result should be a type C can carry.
         for dom in &doms {
-            if c_boundary_tycon(dom).is_none() {
+            if c_scalar_tycon(dom).is_none() {
                 return Err(Errors::from_msg_srcs(
                     err_msg_prefix + &unexportable_type_msg(dom, "an argument"),
                     &[src],
                 ));
             }
         }
-        if !codom.is_unit() && c_boundary_tycon(&codom).is_none() {
+        if !codom.is_unit() && c_scalar_tycon(&codom).is_none() {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix + &unexportable_type_msg(&codom, "the return value"),
                 &[src],

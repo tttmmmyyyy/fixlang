@@ -392,7 +392,7 @@ impl CSignature {
     /// position `ExportedFunctionType::validate` has admitted as one the C ABI can carry.
     pub fn of_ffi_export(exported_ty: &ExportedFunctionType) -> CSignature {
         let boundary_tycon = |ty: &Arc<TypeNode>| {
-            c_boundary_tycon(ty)
+            c_scalar_tycon(ty)
                 .unwrap_or_else(|| panic!("`{}` reached an exported signature", ty.to_string()))
         };
         CSignature {
@@ -485,8 +485,9 @@ impl CSignature {
     }
 }
 
-/// The C type a value of `ty` crosses the FFI boundary as, and `None` for a value the C ABI cannot
-/// carry the way Fix lays it down.
+/// The C scalar type a value of `ty` is, and `None` for a value the C ABI cannot carry the way Fix
+/// lays it down. An exported function and a variadic argument of an `FFI_CALL` exchange only such a
+/// value with C.
 ///
 /// A value with one scalar — an integer, a floating point number, or a pointer — is laid down
 /// identically by Fix and by C. An aggregate is laid down differently: the C ABI classifies a
@@ -494,11 +495,31 @@ impl CSignature {
 /// it is a homogeneous floating-point aggregate (AAPCS64), and the shapes on which that agrees with
 /// Fix's element-wise layout differ from target to target.
 ///
-/// A boxed value is refused, although it is one pointer: crossing as that pointer would hand over
-/// a reference count that the signature does not show. A program converts it with
-/// `Std::FFI::boxed_to_retained_ptr` and `boxed_from_retained_ptr`, which name the transfer.
-pub fn c_boundary_tycon(ty: &Arc<TypeNode>) -> Option<Arc<TyCon>> {
+/// A boxed value is refused, although it is one pointer. In an exported signature, crossing as that
+/// pointer would hand over a reference count that the signature does not show; a program converts
+/// it with `Std::FFI::boxed_to_retained_ptr` and `boxed_from_retained_ptr`, which name the
+/// transfer. Through the `...`, the call would hand C the first word of the heap block instead of
+/// the address of it.
+pub fn c_scalar_tycon(ty: &Arc<TypeNode>) -> Option<Arc<TyCon>> {
     ty.toplevel_tycon().filter(|head| head.is_c_scalar())
+}
+
+/// The message reporting that a value of `ty`, which `c_scalar_tycon` refuses, cannot be exchanged
+/// with C where `msg_head` says.
+///
+/// # Arguments
+/// * `msg_head` — the sentence naming the type and the place, without its closing period.
+/// * `advice` — the sentences saying how to exchange a boxed value or an aggregate at that place.
+pub fn non_c_scalar_msg(ty: &Arc<TypeNode>, msg_head: String, advice: &str) -> String {
+    if ty.is_boolean() {
+        return msg_head + ". Use `U8` or `CInt`, and convert it on the Fix side.";
+    }
+    if ty.is_128_bit_integer() {
+        return unsupported_128_bit_integer_msg(&ty.to_string());
+    }
+    msg_head
+        + ". FFI exchanges a value as an integer (`I8` to `I64`, `U8` to `U64`), a floating point number (`F32`, `F64`), or a pointer (`Ptr`). The C types in `Std::FFI` such as `CInt` are aliases of these. "
+        + advice
 }
 
 /// The message reporting that `ty_name`, `I128` or `U128`, is written where FFI exchanges a value.
@@ -517,30 +538,25 @@ pub fn unsupported_128_bit_integer_msg(ty_name: &str) -> String {
 /// promotions are stated over C types, so the argument has to be a value C carries as one scalar. A
 /// declared parameter is written as such a type; past the `...` the type comes from inference alone,
 /// which is why this checks the type the argument was inferred to.
-///
-/// A boxed value is refused, as the call would hand C the first word of the heap block instead of
-/// the address of it.
 pub fn unpassable_variadic_type_msg(ty: &Arc<TypeNode>) -> Option<String> {
-    if ty.toplevel_tycon().map_or(false, |head| head.is_c_scalar()) {
+    if c_scalar_tycon(ty).is_some() {
         return None;
     }
     let msg_head = format!(
         "`{}` cannot be passed through the `...` of an `FFI_CALL`",
         ty.to_string()
     );
-    if ty.is_boolean() {
-        return Some(msg_head + ". Use `U8` or `CInt`, and convert it on the Fix side.");
-    }
     if ty.is_string() {
         return Some(
             msg_head
                 + ". Use `Std::String::borrow_c_str` to get a `Ptr` to its bytes, and pass that.",
         );
     }
-    if ty.is_128_bit_integer() {
-        return Some(unsupported_128_bit_integer_msg(&ty.to_string()));
-    }
-    Some(msg_head + ". An argument passing through `...` is an integer (`I8` to `I64`, `U8` to `U64`), a floating point number (`F32`, `F64`), or a pointer (`Ptr`). The C types in `Std::FFI` such as `CInt` are aliases of these. To pass a boxed value, take a `Ptr` to it with `Std::FFI::boxed_to_retained_ptr` or `borrow_boxed`.")
+    Some(non_c_scalar_msg(
+        ty,
+        msg_head,
+        "To pass a boxed value, take a `Ptr` to it with `Std::FFI::boxed_to_retained_ptr` or `borrow_boxed`.",
+    ))
 }
 
 /// Widen `val`, the value of Fix type `ty` a call has marshalled, the way C widens an argument going
@@ -556,16 +572,13 @@ pub fn promote_through_ellipsis<'c, 'm>(
     ty: &Arc<TypeNode>,
     gc: &Generator<'c, 'm>,
 ) -> BasicValueEnum<'c> {
-    let head = ty
-        .toplevel_tycon()
-        .filter(|head| head.is_c_scalar())
-        .unwrap_or_else(|| {
-            panic!(
-                "`{}` reached a variadic argument, which `Program::validate_c_function_calls` \
+    let head = c_scalar_tycon(ty).unwrap_or_else(|| {
+        panic!(
+            "`{}` reached a variadic argument, which `Program::validate_c_function_calls` \
                  admits only as a C scalar",
-                ty.to_string()
-            )
-        });
+            ty.to_string()
+        )
+    });
     match head
         .c_type_shape()
         .expect("a C scalar is carried by a C type")
@@ -602,7 +615,7 @@ pub fn promote_through_ellipsis<'c, 'm>(
 ///
 /// Counting the parts alone would let an aggregate through, since a value too wide to split is
 /// carried as one part holding the whole of it, and C would then be handed a structure whose layout
-/// it classifies by its own rules. `c_boundary_tycon` admits nothing with either shape.
+/// it classifies by its own rules. `c_scalar_tycon` admits nothing with either shape.
 pub fn assert_crosses_as_c_type<'c, 'm>(
     c_ty: &Arc<TyCon>,
     ty: &Arc<TypeNode>,
