@@ -1081,8 +1081,9 @@ mod integration_tests {
     }
 
     /// Verifies that the names the REPL writes into the program around an expression stay out of
-    /// the names the expression reaches: with an import statement that leaves `println` out of
-    /// `Std`, the expression `println(..)` is reported as naming nothing.
+    /// the names the expression reaches: with an import statement that leaves `to_string` out of
+    /// `Std`, the expression `to_string(5)`, which the REPL prints through `to_string`, is reported
+    /// as naming nothing.
     #[test]
     fn test_repl_keeps_the_names_it_writes_out_of_the_expression() {
         let env = setup_test_env();
@@ -1090,10 +1091,10 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "import Std::{I64, String, IO};\nprintln(\"reached\")\n1 + 1\n",
+            "import Std::{I64, String, IO};\nto_string(5)\n1 + 1\n",
         );
         let stderr = stderr_of(&output);
-        assert!(stderr.contains("Unknown name `println`."), "{}", stderr);
+        assert!(stderr.contains("Unknown name `to_string`."), "{}", stderr);
         assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
     }
 
