@@ -210,11 +210,11 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv)
     };
     if let Some(head) = ty.toplevel_tycon() {
         if type_env.tycon_info(&head).variant == TyConVariant::Opaque {
-            return hidden("An opaque type", head.name.name.clone());
+            return hidden("an opaque type", head.name.name.clone());
         }
     }
     if let Type::AssocTy(..) = ty.ty {
-        return hidden("An associated type", ty.to_string());
+        return hidden("an associated type", ty.to_string());
     }
     let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",

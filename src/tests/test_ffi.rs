@@ -693,7 +693,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "An opaque type `Main::succ::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
+        "an opaque type `Main::succ::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
     );
     let source = r##"
         module Main;
@@ -708,7 +708,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "An opaque type `Main::succ_io::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
+        "an opaque type `Main::succ_io::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
     );
     let source = r##"
         module Main;
@@ -726,7 +726,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "An opaque type `Main::wrap::?m Std::I64` cannot be used as the return value of an exported function.\nHINT: replace `?m` with the type it stands for.",
+        "an opaque type `Main::wrap::?m Std::I64` cannot be used as the return value of an exported function.\nHINT: replace `?m` with the type it stands for.",
     );
 }
 
@@ -747,7 +747,7 @@ pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "An associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used as the return value of an exported function.\nHINT: replace `Std::Iterator::Item Std::Iterator::RangeIterator` with the type it stands for.",
+        "an associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used as the return value of an exported function.\nHINT: replace `Std::Iterator::Item Std::Iterator::RangeIterator` with the type it stands for.",
     );
 }
 
