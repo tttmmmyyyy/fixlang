@@ -285,8 +285,9 @@ impl ExportedFunctionType {
         // Resolve type aliases in `ty`.
         let ty = ty.resolve_type_aliases(type_env)?;
 
-        // The C function's signature is read from the type, and an opaque type hides the type it
-        // stands for.
+        // The value is instantiated, and its C function built, at this type as written, where an
+        // opaque type stays unresolved; one at any depth, `Box ?a` included, would reach the
+        // layout of the type, which an opaque type does not have.
         if let Some(opaque) = first_opaque_tycon(&ty, type_env) {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix
