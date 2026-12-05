@@ -676,7 +676,8 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
 
 /// A value whose type holds an opaque type is refused even when the opaque type stands for `I64`,
 /// which an exported function can return: at the result, and inside the result of an `IO` action.
-/// An opaque type applied to a type, as in `?m I64`, is refused as well.
+/// An opaque type applied to a type, as in `?m I64`, is refused as well. The message says to write
+/// the type the opaque type stands for.
 #[test]
 pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     let source = r##"
@@ -692,7 +693,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "`Main::succ::?n` cannot be used as the return value of an exported function.",
+        "An opaque type `Main::succ::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
     );
     let source = r##"
         module Main;
@@ -707,7 +708,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "`Main::succ_io::?n` cannot be used as the return value of an exported function.",
+        "An opaque type `Main::succ_io::?n` cannot be used as the return value of an exported function.\nHINT: replace `?n` with the type it stands for.",
     );
     let source = r##"
         module Main;
@@ -725,12 +726,12 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "`Main::wrap::?m Std::I64` cannot be used as the return value of an exported function.",
+        "An opaque type `Main::wrap::?m Std::I64` cannot be used as the return value of an exported function.\nHINT: replace `?m` with the type it stands for.",
     );
 }
 
 /// A value whose type holds an associated type is refused, though the type it reduces to (`I64`)
-/// is one an exported function can return.
+/// is one an exported function can return. The message says to write that type.
 #[test]
 pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     let source = r##"
@@ -746,7 +747,7 @@ pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "`Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used as the return value of an exported function.",
+        "An associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used as the return value of an exported function.\nHINT: replace `Std::Iterator::Item Std::Iterator::RangeIterator` with the type it stands for.",
     );
 }
 

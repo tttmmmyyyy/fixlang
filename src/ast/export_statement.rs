@@ -4,7 +4,7 @@ use crate::ast::expr::ExprNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::Scheme;
-use crate::ast::types::{Type, TypeNode};
+use crate::ast::types::{TyConVariant, Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
 use crate::ffi::{assert_crosses_as_c_type, c_scalar_tycon, non_c_scalar_msg, CSignature};
@@ -192,12 +192,30 @@ impl ExportStatement {
 }
 
 /// The error message for a type the C ABI cannot carry appearing in an exported function's
-/// signature.
+/// signature. An opaque type and an associated type stand for a type the signature does not write,
+/// so the message for them says to write that type.
 ///
 /// # Arguments
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
 ///   "the return value".
-fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str) -> String {
+fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv) -> String {
+    let hidden = |kind: &str, written: String| {
+        format!(
+            "{} `{}` cannot be used as {} of an exported function.\nHINT: replace `{}` with the type it stands for.",
+            kind,
+            ty.to_string(),
+            position,
+            written
+        )
+    };
+    if let Some(head) = ty.toplevel_tycon() {
+        if type_env.tycon_info(&head).variant == TyConVariant::Opaque {
+            return hidden("An opaque type", head.name.name.clone());
+        }
+    }
+    if let Type::AssocTy(..) = ty.ty {
+        return hidden("An associated type", ty.to_string());
+    }
     let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",
         ty.to_string(),
@@ -284,14 +302,14 @@ impl ExportedFunctionType {
         for dom in &doms {
             if c_scalar_tycon(dom).is_none() {
                 return Err(Errors::from_msg_srcs(
-                    err_msg_prefix + &unexportable_type_msg(dom, "an argument"),
+                    err_msg_prefix + &unexportable_type_msg(dom, "an argument", type_env),
                     &[src],
                 ));
             }
         }
         if !codom.is_unit() && c_scalar_tycon(&codom).is_none() {
             return Err(Errors::from_msg_srcs(
-                err_msg_prefix + &unexportable_type_msg(&codom, "the return value"),
+                err_msg_prefix + &unexportable_type_msg(&codom, "the return value", type_env),
                 &[src],
             ));
         }
