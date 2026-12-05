@@ -939,6 +939,26 @@ mod integration_tests {
         }
     }
 
+    /// Verifies that a name after `:` which names no command is reported with the way to the
+    /// commands, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_name_that_is_not_a_command() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\n:foo\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("`:foo` is not a command. Type `:help` for the commands."),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
     /// Verifies that an input is parsed alone: one that closes a bracket it did not open, as an
     /// expression and after `:type`, and an import statement with a definition after it, are
     /// reported at the position typed and left out of the session.
