@@ -550,7 +550,7 @@ pub fn test_absolute_path_to_a_hidden_type_keeps_it_hidden() {
 }
 
 /// Verifies that types written as absolute paths leave `import Std::{}` importing nothing, so that
-/// the module's own type of a name `Std` also has is reached by that name alone.
+/// `IO` names the module's own type `Main::IO` alone.
 #[test]
 pub fn test_absolute_path_leaves_an_empty_import_importing_nothing() {
     let source = r##"
@@ -568,8 +568,8 @@ pub fn test_absolute_path_leaves_an_empty_import_importing_nothing() {
     test_source(source, Configuration::develop_mode());
 }
 
-/// Verifies that a value written as an absolute path stays out of reach of the same name written
-/// without the leading `::`, where the imports leave it out.
+/// Verifies that a value written as an absolute path stays unusable without the leading `::` when
+/// the imports leave it out.
 #[test]
 pub fn test_absolute_path_to_a_value_leaves_its_name_unimported() {
     let source = r##"

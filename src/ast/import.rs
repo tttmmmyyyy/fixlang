@@ -21,8 +21,8 @@ pub fn is_accessible(stmts: &[ImportStatement], name: &FullName) -> bool {
 pub enum ImportOrigin {
     /// An `import` statement written in source.
     Written,
-    /// The import every module has of itself and of `Std`. An explicit import of `Std` takes the
-    /// place of the one of `Std`.
+    /// The import every module has of itself and of `Std`. A written import of `Std` replaces the
+    /// default one.
     Default,
     /// The import the compiler adds for a name written as an absolute path, such as
     /// `::Std::IO::println`. It makes the named module a dependency of the importer, and the name
