@@ -676,11 +676,9 @@ fn get_typing_text(
     text_document_position: &TextDocumentPositionParams,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> String {
-    let current_line = get_line_string_from_position(uri_to_content, text_document_position);
-    let typing_text = current_line
+    get_line_string_from_position(uri_to_content, text_document_position)
         .map(|(line, byte_pos)| line[..byte_pos].to_string())
-        .unwrap_or_default();
-    typing_text
+        .unwrap_or_default()
 }
 
 /// Handles the `completionItem/resolve` LSP request: attaches documentation
