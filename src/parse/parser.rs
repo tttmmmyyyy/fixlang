@@ -81,8 +81,8 @@ struct ParseContext {
     /// Every absolute-path `FullName` (value or type position) parsed
     /// from this source, paired with a `Vec<Span>` covering each token
     /// of the path in order: `[module_span, ns1_span, ..., leaf_span]`.
-    /// Drained when the module finishes parsing to synthesize implicit
-    /// imports for each absolute path, so module dependency tracking
+    /// Drained when the module finishes parsing to add an import of
+    /// `ImportOrigin::AbsolutePath` for each absolute path, so module dependency tracking
     /// picks up modules reached only via absolute paths. The spans
     /// flow onto the synthesized import as `module.1` (for the module
     /// token) and into the `Option<Span>` slot of each
@@ -971,7 +971,7 @@ fn parse_module(
     fix_mod.deprecation_statements = items.deprecation_statements;
     fix_mod.test_statements = items.test_statements;
 
-    fix_mod.inject_abs_path_implicit_imports(&ctx.module_name, take(&mut ctx.abs_path_uses));
+    fix_mod.inject_abs_path_imports(&ctx.module_name, take(&mut ctx.abs_path_uses));
 
     for span in take(&mut ctx.misplaced_type_wildcards) {
         errors.append(Errors::from_msg_srcs(
@@ -2718,7 +2718,7 @@ fn parse_fullname_or_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) 
     // For an absolute path `::A::B::...::name`, the source spans of
     // each path token in order: `[A_span, B_span, ..., name_span]`.
     // Collected only when the path is absolute; threaded onto the
-    // synthesized implicit import so each component (module name,
+    // import added for the path so each component (module name,
     // intermediate namespaces, leaf) ends up at the same `Span` slot
     // a user-written `import A::B::...::name;` would populate.
     let mut path_spans: Vec<Span> = Vec::new();

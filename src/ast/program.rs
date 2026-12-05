@@ -769,10 +769,10 @@ impl Program {
             optimization_step: 0,
             opaque_types: Map::default(),
         };
-        fix_mod.add_import_statement_no_verify(ImportStatement::implicit_self_import(
+        fix_mod.add_import_statement_no_verify(ImportStatement::default_self_import(
             mod_info.name.clone(),
         ));
-        fix_mod.add_import_statement_no_verify(ImportStatement::implicit_std_import(
+        fix_mod.add_import_statement_no_verify(ImportStatement::default_std_import(
             mod_info.name.clone(),
         ));
         fix_mod.modules.push(mod_info);
@@ -812,7 +812,7 @@ impl Program {
     }
 
     /// Records each statement of `imports` under the module importing it, rejecting a module that
-    /// imports itself and letting an explicit `Std` import take the place of the implicit one. Every
+    /// imports itself and letting an explicit `Std` import take the place of the default one. Every
     /// statement is looked at, so a rejected one leaves the rest recorded.
     pub fn add_import_statements(&mut self, imports: Vec<ImportStatement>) -> Result<(), Errors> {
         let mut errors = Errors::empty();
@@ -823,7 +823,7 @@ impl Program {
     }
 
     /// Records `import_statement` under the module importing it. A module importing itself is
-    /// rejected, and an explicit `Std` import takes the place of the implicit `Std` import that
+    /// rejected, and an explicit `Std` import takes the place of the default `Std` import that
     /// module was given.
     pub fn add_import_statement(
         &mut self,
@@ -840,7 +840,7 @@ impl Program {
             ));
         }
 
-        // When user imports `Std` explicitly, remove implicit `Std` import statement.
+        // When user imports `Std` explicitly, remove the default `Std` import statement.
         if import_statement.module_name == STD_NAME {
             let stmts = self
                 .mod_to_import_stmts
@@ -861,7 +861,7 @@ impl Program {
 
     /// Records `import_statement` under the module importing it, as it stands.
     /// `add_import_statement` is where a statement a source writes goes: it rejects a module
-    /// importing itself, and lets an explicit `Std` import replace the implicit one.
+    /// importing itself, and lets an explicit `Std` import replace the default one.
     pub fn add_import_statement_no_verify(&mut self, import_statement: ImportStatement) {
         let importer = &import_statement.importer;
         if let Some(stmts) = self.mod_to_import_stmts.get_mut(importer) {
@@ -879,7 +879,7 @@ impl Program {
     /// Each import takes the shape a written `import Mod::Ns::name;` gives, with the span of every
     /// token of the path. A path into `current_module`, and one a statement of the module already
     /// takes in, is left as it stands.
-    pub fn inject_abs_path_implicit_imports(
+    pub fn inject_abs_path_imports(
         &mut self,
         current_module: &Name,
         abs_path_uses: Vec<(FullName, Vec<Span>)>,
@@ -889,23 +889,21 @@ impl Program {
                 // Self-imports are already added unconditionally.
                 continue;
             }
-            // `Program::single_module` gives `current_module` its entry, holding the implicit
+            // `Program::single_module` gives `current_module` its entry, holding the default
             // imports of the module itself and of `Std`, so the entry is there to read.
             let existing = self.mod_to_import_stmts.get(current_module).unwrap();
             if existing.iter().any(|stmt| stmt.covers(&abs_path)) {
                 continue;
             }
-            let mut stmt = ImportStatement::import_to_use_with_spans(
+            self.add_import_statement_no_verify(ImportStatement::for_absolute_path(
                 current_module.clone(),
                 abs_path,
                 &path_spans,
-            );
-            stmt.origin = ImportOrigin::AbsolutePath;
-            self.add_import_statement_no_verify(stmt);
+            ));
         }
     }
 
-    /// Every import statement of the program, the implicit ones included, over all the modules
+    /// Every import statement of the program, the ones the compiler adds included, over all the modules
     /// linked into it.
     pub fn import_statements(&self) -> Vec<ImportStatement> {
         self.mod_to_import_stmts

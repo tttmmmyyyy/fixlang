@@ -448,9 +448,7 @@ fn collect_type_rename_edits(
     for stmts in program.mod_to_import_stmts.values() {
         for stmt in stmts {
             if stmt.origin != ImportOrigin::Written {
-                // Parser-synthesized implicit imports aren't in the
-                // user's source — skip so rename never tries to
-                // rewrite them.
+                // Only statements written in source are rewritten.
                 continue;
             }
             collect_import_edits_for_type(
