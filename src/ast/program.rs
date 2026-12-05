@@ -2,7 +2,7 @@ use crate::ast::deprecation::{DeprecationInfo, DeprecationStatement};
 use crate::ast::equality::Equality;
 use crate::ast::export_statement::{ExportStatement, ExportedFunctionType, IOType};
 use crate::ast::expr::{expr_var_typed, Expr, ExprNode, Var};
-use crate::ast::import::{is_accessible, ImportItem, ImportStatement};
+use crate::ast::import::{ImportItem, ImportOrigin, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
 use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
 use crate::ast::pattern::PatternNode;
@@ -848,7 +848,9 @@ impl Program {
                 .unwrap();
             *stmts = replace(stmts, vec![])
                 .into_iter()
-                .filter(|stmt| !(stmt.module_name == STD_NAME && stmt.implicit))
+                .filter(|stmt| {
+                    !(stmt.module_name == STD_NAME && stmt.origin == ImportOrigin::Default)
+                })
                 .collect();
         }
 
@@ -870,13 +872,13 @@ impl Program {
         }
     }
 
-    /// Records an implicit import for every absolute path — `::Mod::Ns::name`, in a value or in a
-    /// type position — that `abs_path_uses` carries, so that writing the path is what makes the
-    /// module it names reachable from `current_module`.
+    /// Records an import of `ImportOrigin::AbsolutePath` for every absolute path — `::Mod::Ns::name`,
+    /// in a value or in a type position — that `abs_path_uses` carries, so that writing the path is
+    /// what makes the module it names a dependency of `current_module`.
     ///
-    /// Each import takes the shape a written `import Mod::Ns::name;` gives, with `implicit` set and
-    /// the span of every token of the path. A path into `current_module`, and one the module's
-    /// existing imports already reach, is left as it stands.
+    /// Each import takes the shape a written `import Mod::Ns::name;` gives, with the span of every
+    /// token of the path. A path into `current_module`, and one a statement of the module already
+    /// takes in, is left as it stands.
     pub fn inject_abs_path_implicit_imports(
         &mut self,
         current_module: &Name,
@@ -890,7 +892,7 @@ impl Program {
             // `Program::single_module` gives `current_module` its entry, holding the implicit
             // imports of the module itself and of `Std`, so the entry is there to read.
             let existing = self.mod_to_import_stmts.get(current_module).unwrap();
-            if is_accessible(existing, &abs_path) {
+            if existing.iter().any(|stmt| stmt.covers(&abs_path)) {
                 continue;
             }
             let mut stmt = ImportStatement::import_to_use_with_spans(
@@ -898,7 +900,7 @@ impl Program {
                 abs_path,
                 &path_spans,
             );
-            stmt.implicit = true;
+            stmt.origin = ImportOrigin::AbsolutePath;
             self.add_import_statement_no_verify(stmt);
         }
     }

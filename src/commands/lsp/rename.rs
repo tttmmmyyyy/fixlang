@@ -16,7 +16,7 @@ use super::util::{
     find_local_occurrences, get_current_dir, path_to_uri, resolve_source_pos, span_to_range,
 };
 use crate::ast::expr::{Expr, ExprNode, FieldSrc};
-use crate::ast::import::{ImportStatement, ImportTreeNode};
+use crate::ast::import::{ImportOrigin, ImportStatement, ImportTreeNode};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::pattern::Pattern;
 use crate::ast::program::{EndNode, Program, SymbolExpr};
@@ -447,7 +447,7 @@ fn collect_type_rename_edits(
     let mut rebuild_edits: Vec<(Span, String)> = vec![];
     for stmts in program.mod_to_import_stmts.values() {
         for stmt in stmts {
-            if stmt.implicit {
+            if stmt.origin != ImportOrigin::Written {
                 // Parser-synthesized implicit imports aren't in the
                 // user's source — skip so rename never tries to
                 // rewrite them.

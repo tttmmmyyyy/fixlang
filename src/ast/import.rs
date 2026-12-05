@@ -7,9 +7,28 @@ use crate::parse::sourcefile::{SourcePos, Span};
 use crate::printer::Text;
 use std::cmp::Ordering;
 
-/// Whether any statement of `stmts` makes `name` accessible in the module they are written in.
+/// Whether `stmts` make `name` accessible in the module they are written in, so that a name written
+/// without its leading `::` can reach it. A statement of `ImportOrigin::AbsolutePath` makes nothing
+/// accessible.
 pub fn is_accessible(stmts: &[ImportStatement], name: &FullName) -> bool {
-    stmts.iter().any(|stmt| stmt.is_accessible(name))
+    stmts
+        .iter()
+        .any(|stmt| stmt.origin != ImportOrigin::AbsolutePath && stmt.covers(name))
+}
+
+/// What put an import statement into a module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImportOrigin {
+    /// An `import` statement written in source.
+    Written,
+    /// The import every module has of itself and of `Std`. An explicit import of `Std` takes the
+    /// place of the one of `Std`.
+    Default,
+    /// The import the compiler adds for a name written as an absolute path, such as
+    /// `::Std::IO::println`. It makes the named module a dependency of the importer, and the name
+    /// is reached through the absolute path alone: what a name written without the leading `::`
+    /// reaches is decided by the other statements.
+    AbsolutePath,
 }
 
 /// An `import` statement: the module it brings in, the items it takes from that module, and the
@@ -32,9 +51,8 @@ pub struct ImportStatement {
     /// carries none, since no statement stands for it in source; the span of the token that led to
     /// it is in `module_span`.
     pub source: Option<Span>,
-    /// Whether the compiler added the statement rather than the source: every module imports itself
-    /// and `Std` this way.
-    pub implicit: bool,
+    /// What put the statement into the module.
+    pub origin: ImportOrigin,
 }
 
 impl ImportStatement {
@@ -71,9 +89,9 @@ impl ImportStatement {
         return None;
     }
 
-    /// Whether this statement makes `name` accessible: `name` lies in the imported module, an item
-    /// of the statement covers it, and the `hiding` clause leaves it in.
-    pub fn is_accessible(&self, name: &FullName) -> bool {
+    /// Whether this statement takes `name` in: `name` lies in the imported module, an item of the
+    /// statement covers it, and the `hiding` clause leaves it in.
+    pub fn covers(&self, name: &FullName) -> bool {
         if name.module() != self.module_name {
             return false;
         }
@@ -98,7 +116,7 @@ impl ImportStatement {
             items: vec![ImportTreeNode::Any(None)],
             hiding: vec![],
             source: None,
-            implicit: true,
+            origin: ImportOrigin::Default,
         }
     }
 
@@ -111,7 +129,7 @@ impl ImportStatement {
             items: vec![ImportTreeNode::Any(None)],
             hiding: vec![],
             source: None,
-            implicit: true,
+            origin: ImportOrigin::Default,
         }
     }
 
@@ -148,7 +166,7 @@ impl ImportStatement {
             items: vec![ImportTreeNode::from_names_with_spans(&names, item_spans)],
             hiding: vec![],
             source: None,
-            implicit: false,
+            origin: ImportOrigin::Written,
         }
     }
 

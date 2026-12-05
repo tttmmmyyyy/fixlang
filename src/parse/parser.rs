@@ -13,7 +13,7 @@ use crate::ast::{
         expr_hole, expr_if, expr_let, expr_make_struct, expr_make_struct_with_srcs, expr_match,
         expr_tyanno, expr_var, var_local, var_var, AppSourceCodeOrderType, ExprNode, FieldSrc, Var,
     },
-    import::{ImportStatement, ImportTreeNode},
+    import::{ImportOrigin, ImportStatement, ImportTreeNode},
     name::{FullName, Name, NameSpace},
     pattern::PatternNode,
     pragma_target::PragmaTarget,
@@ -3624,7 +3624,7 @@ fn parse_import_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ImportSta
         items: vec![ImportTreeNode::Any(Some(module_span))],
         hiding: vec![],
         source: Some(span),
-        implicit: false,
+        origin: ImportOrigin::Written,
     };
     for pair in importee_pairs {
         match pair.as_rule() {
