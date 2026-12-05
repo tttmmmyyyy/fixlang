@@ -719,6 +719,63 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
     );
 }
 
+/// A value whose result is an opaque type is refused for the opaque type, though the type it stands
+/// for (`I64`) is one an exported function can return.
+#[test]
+pub fn test_export_of_a_value_returning_an_opaque_type_is_refused_for_the_opaque_type() {
+    let source = r##"
+        module Main;
+
+        succ : [?n : ToString] I64 -> ?n;
+        succ = |x| x + 1;
+        FFI_EXPORT[succ, fix_succ];
+
+        main : IO ();
+        main = println(succ(2).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "the type of an exported value should not contain an opaque type, as `?n` is.",
+    );
+}
+
+/// An opaque type is refused inside a boxed type as well, which an exported function can otherwise
+/// exchange as a pointer, and inside the result of an `IO` action.
+#[test]
+pub fn test_export_of_a_value_holding_an_opaque_type_inside_another_type_is_refused() {
+    let source = r##"
+        module Main;
+
+        boxed : [?n : ToString] I64 -> Box ?n;
+        boxed = |x| Box::make(x + 1);
+        FFI_EXPORT[boxed, fix_boxed];
+
+        main : IO ();
+        main = println(boxed(2).@value.to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "the type of an exported value should not contain an opaque type, as `?n` is.",
+    );
+    let source = r##"
+        module Main;
+
+        read : [?n : ToString] I64 -> IO ?n;
+        read = |x| pure(x + 1);
+        FFI_EXPORT[read, fix_read];
+
+        main : IO ();
+        main = read(2).bind(|n| println(n.to_string));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "the type of an exported value should not contain an opaque type, as `?n` is.",
+    );
+}
+
 /// A module holds one function under a name, so an export of a name the compiler writes a body under
 /// is a second definition of one symbol and one of the two loses the name. Both kinds: the entry
 /// point, and a name of the Fix runtime, whether the compiler writes its body into the module or
