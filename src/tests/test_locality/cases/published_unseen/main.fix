@@ -1,0 +1,18 @@
+module Main;
+
+// A destructor packs the value it is given. The runtime calls it, from no call the analysis sees, so
+// the analysis proves nothing anywhere and every operation keeps reading the state.
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@(0).@size;
+    let a = [n, n + 1];
+    let d = *Destructor::make(a, |x| (
+        let ptr = *FFI::pack_for_thread(x);
+        FFI::unpack_from_thread(ptr)
+    ));
+    // The last use of `d`, after which releasing it runs the destructor on `a`'s array.
+    let first = d.borrow(|x| x.@(0));
+    assert_eq(|_|"the value", a.@(0) + a.@(1) + first, 3 * n + 1);;
+    pure()
+);

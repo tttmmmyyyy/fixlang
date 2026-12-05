@@ -1,0 +1,8 @@
+[general]
+name = "handed-to-another-image-marker"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
+output_type = "dylib"
+threaded = true

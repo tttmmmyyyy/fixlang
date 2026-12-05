@@ -258,12 +258,28 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// defaulting fail silently. `fresh_holding` would pass an op that produces a boxed object its operands
     /// do not reach, which is the direction of error that corrupts memory; `always` would cost
     /// precision with no symptom to notice it by.
+    ///
+    /// The declaration also says which operands the result may hold objects of: a leaf whose
+    /// conditions name no atom of an operand holds none of that operand's objects, since otherwise
+    /// it would be claimed local while holding an object of a non-local operand.
     fn result_locality(
         &self,
         result_ty: &Arc<TypeNode>,
         arg_tys: &[Arc<TypeNode>],
         type_env: &TypeEnv,
     ) -> ExtShape;
+
+    /// The index of the operand whose objects this op lets reach beyond the thread running it:
+    /// it puts them into the threaded state (`pack_for_thread`, `mark_threaded`), or hands the
+    /// operand to foreign code (`boxed_to_retained_ptr`), which may pass it on to another Fix image
+    /// that puts it into the threaded state. Default: no operand.
+    ///
+    /// An op that does either must override this. Left at the default, publication analysis never
+    /// walks from its operand, and locality inference claims objects local that another thread can
+    /// reach.
+    fn published_operand(&self) -> Option<usize> {
+        None
+    }
 
     /// Downcast hook, for the few passes that special-case a concrete op.
     fn as_any(&self) -> &dyn Any;
