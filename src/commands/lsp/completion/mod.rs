@@ -648,11 +648,7 @@ fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
         .join("::");
 
     // Convert the namespace string to a `NameSpace`.
-    let namespace = NameSpace::parse(&namespace_str);
-    if namespace.is_none() {
-        return NameSpace::new(vec![]);
-    }
-    namespace.unwrap()
+    NameSpace::parse(&namespace_str).unwrap_or_else(|| NameSpace::new(vec![]))
 }
 
 /// The name being typed at the end of `typing_text`: the longest suffix made of characters allowed
@@ -680,11 +676,9 @@ fn get_typing_text(
     text_document_position: &TextDocumentPositionParams,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> String {
-    let current_line = get_line_string_from_position(uri_to_content, text_document_position);
-    let typing_text = current_line
+    get_line_string_from_position(uri_to_content, text_document_position)
         .map(|(line, byte_pos)| line[..byte_pos].to_string())
-        .unwrap_or_default();
-    typing_text
+        .unwrap_or_default()
 }
 
 /// Handles the `completionItem/resolve` LSP request: attaches documentation
