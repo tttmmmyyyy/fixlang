@@ -697,17 +697,17 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     let source = r##"
         module Main;
 
-        read : [?n : ToString] I64 -> IO ?n;
-        read = |x| pure(x + 1);
-        FFI_EXPORT[read, fix_read];
+        succ_io : [?n : ToString] I64 -> IO ?n;
+        succ_io = |x| pure(x + 1);
+        FFI_EXPORT[succ_io, fix_succ_io];
 
         main : IO ();
-        main = read(2).bind(|n| println(n.to_string));
+        main = succ_io(2).bind(|n| println(n.to_string));
     "##;
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "`Main::read::?n` cannot be used as the return value of an exported function.",
+        "`Main::succ_io::?n` cannot be used as the return value of an exported function.",
     );
     let source = r##"
         module Main;
@@ -736,12 +736,12 @@ pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     let source = r##"
         module Main;
 
-        first : I64 -> IO (Iterator::Item Iterator::RangeIterator);
-        first = |x| pure(x);
-        FFI_EXPORT[first, fix_first];
+        identity_io : I64 -> IO (Iterator::Item Iterator::RangeIterator);
+        identity_io = |x| pure(x);
+        FFI_EXPORT[identity_io, fix_identity_io];
 
         main : IO ();
-        main = first(2).bind(|n| println(n.to_string));
+        main = identity_io(2).bind(|n| println(n.to_string));
     "##;
     test_source_fail(
         &source,
