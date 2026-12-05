@@ -4,7 +4,7 @@ use crate::ast::expr::ExprNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::Scheme;
-use crate::ast::types::{TyCon, TyConVariant, Type, TypeNode};
+use crate::ast::types::{Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
 use crate::ffi::{
@@ -14,7 +14,6 @@ use crate::fixstd::builtin::{make_iostate_ty, run_io};
 use crate::fixstd::runtime::compiler_defined_c_function_reason;
 use crate::generator::Generator;
 use crate::generator::Object;
-use crate::misc::Set;
 use crate::object::create_obj;
 use crate::object::ObjectFieldType;
 use crate::parse::sourcefile::Span;
@@ -120,7 +119,7 @@ impl ExportStatement {
         // Take the name. An `FFI_CALL` of this C function has declared it by now — code generation
         // implements the program's symbols before it reaches here — and a declaration and this
         // definition describe one C function, so the body goes onto that declaration.
-        let signature = CSignature::of_ffi_export(function_type, gc.type_env());
+        let signature = CSignature::of_ffi_export(function_type);
         let func = signature.get_or_declare_in_module(&self.function_name, gc);
         assert_eq!(
             func.count_basic_blocks(),
@@ -212,18 +211,7 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str) -> String {
     if ty.is_128_bit_integer() {
         return unsupported_128_bit_integer_msg(&ty.to_string());
     }
-    head + ". An exported function can exchange scalar values: integers (`I8` to `I64`, `U8` to `U64`), floating point numbers (`F32`, `F64`), and pointers (`Ptr`, and boxed values, which cross as an opaque pointer). The C types in `Std::FFI` such as `CInt` are aliases of these. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements."
-}
-
-/// Finds an opaque type constructor that `ty` holds at any depth. When `ty` holds several, it
-/// returns the first by name, so an error message names the same one on every build.
-fn first_opaque_tycon(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> Option<TyCon> {
-    let mut tycons = Set::default();
-    ty.collect_tycons(&mut tycons);
-    tycons
-        .into_iter()
-        .filter(|tycon| type_env.tycon_info(tycon).variant == TyConVariant::Opaque)
-        .min_by_key(|tycon| tycon.name.to_string())
+    head + ". An exported function can exchange scalar values: integers (`I8` to `I64`, `U8` to `U64`), floating point numbers (`F32`, `F64`), and pointers (`Ptr`). The C types in `Std::FFI` such as `CInt` are aliases of these. To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements."
 }
 
 // The type of an exported Fix value, split into the parts the generated C function is built from.
@@ -285,20 +273,6 @@ impl ExportedFunctionType {
         // Resolve type aliases in `ty`.
         let ty = ty.resolve_type_aliases(type_env)?;
 
-        // The value is instantiated, and its C function built, at this type as written, where an
-        // opaque type stays unresolved and has no layout. An opaque type is rejected at any depth,
-        // including one the C function never lays out, such as the result of `Box (I64 -> ?a)`.
-        if let Some(opaque) = first_opaque_tycon(&ty, type_env) {
-            return Err(Errors::from_msg_srcs(
-                err_msg_prefix
-                    + &format!(
-                        "the type of an exported value should not contain an opaque type such as `{}`.\nHINT: replace `{}` with the type it stands for.",
-                        opaque.name.name, opaque.name.name
-                    ),
-                &[src],
-            ));
-        }
-
         // Split the type `A1 -> A2 -> ... -> An -> B` into `([A1, A2, ..., An], B)`.
         let (doms, mut codom) = ty.collect_app_src(usize::MAX);
 
@@ -316,14 +290,14 @@ impl ExportedFunctionType {
 
         // Each argument and the result should be a type C can carry.
         for dom in &doms {
-            if c_boundary_tycon(dom, type_env).is_none() {
+            if c_boundary_tycon(dom).is_none() {
                 return Err(Errors::from_msg_srcs(
                     err_msg_prefix + &unexportable_type_msg(dom, "an argument"),
                     &[src],
                 ));
             }
         }
-        if !codom.is_unit() && c_boundary_tycon(&codom, type_env).is_none() {
+        if !codom.is_unit() && c_boundary_tycon(&codom).is_none() {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix + &unexportable_type_msg(&codom, "the return value"),
                 &[src],

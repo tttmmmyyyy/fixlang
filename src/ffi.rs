@@ -7,7 +7,6 @@
 
 use crate::ast::export_statement::ExportedFunctionType;
 use crate::ast::name::Name;
-use crate::ast::type_env::TypeEnv;
 use crate::ast::types::{tycon, TyCon, TypeNode};
 use crate::constants::{
     C_CHAR_NAME, C_DOUBLE_NAME, C_FLOAT_NAME, C_INT_NAME, C_LONG_LONG_NAME, C_LONG_NAME,
@@ -391,9 +390,9 @@ impl CSignature {
 
     /// The signature of the C function generated for a value exported at `exported_ty`, whose every
     /// position `ExportedFunctionType::validate` has admitted as one the C ABI can carry.
-    pub fn of_ffi_export(exported_ty: &ExportedFunctionType, type_env: &TypeEnv) -> CSignature {
+    pub fn of_ffi_export(exported_ty: &ExportedFunctionType) -> CSignature {
         let boundary_tycon = |ty: &Arc<TypeNode>| {
-            c_boundary_tycon(ty, type_env)
+            c_boundary_tycon(ty)
                 .unwrap_or_else(|| panic!("`{}` reached an exported signature", ty.to_string()))
         };
         CSignature {
@@ -490,16 +489,16 @@ impl CSignature {
 /// carry the way Fix lays it down.
 ///
 /// A value with one scalar — an integer, a floating point number, or a pointer — is laid down
-/// identically by Fix and by C, and a boxed value is a pointer. An aggregate is laid down
-/// differently: the C ABI classifies a structure by its size and by the class of each of its
-/// eightbytes (System V AMD64), or by whether it is a homogeneous floating-point aggregate
-/// (AAPCS64), and the shapes on which that agrees with Fix's element-wise layout differ from target
-/// to target.
-pub fn c_boundary_tycon(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> Option<Arc<TyCon>> {
+/// identically by Fix and by C. An aggregate is laid down differently: the C ABI classifies a
+/// structure by its size and by the class of each of its eightbytes (System V AMD64), or by whether
+/// it is a homogeneous floating-point aggregate (AAPCS64), and the shapes on which that agrees with
+/// Fix's element-wise layout differ from target to target.
+///
+/// A boxed value is refused, although it is one pointer: crossing as that pointer would hand over
+/// a reference count that the signature does not show. A program converts it with
+/// `Std::FFI::boxed_to_retained_ptr` and `boxed_from_retained_ptr`, which name the transfer.
+pub fn c_boundary_tycon(ty: &Arc<TypeNode>) -> Option<Arc<TyCon>> {
     let head = ty.toplevel_tycon()?;
-    if ty.is_box(type_env) {
-        return Some(tycon(PTR_TYPE.to_fullname()));
-    }
     if !head.is_c_scalar() {
         return None;
     }
@@ -523,9 +522,8 @@ pub fn unsupported_128_bit_integer_msg(ty_name: &str) -> String {
 /// declared parameter is written as such a type; past the `...` the type comes from inference alone,
 /// which is why this checks the type the argument was inferred to.
 ///
-/// A boxed value is admitted at an exported signature, where it crosses as an opaque pointer, and
-/// refused here, where the call would hand C the first word of the heap block instead of the address
-/// of it.
+/// A boxed value is refused, as the call would hand C the first word of the heap block instead of
+/// the address of it.
 pub fn unpassable_variadic_type_msg(ty: &Arc<TypeNode>) -> Option<String> {
     if ty.toplevel_tycon().map_or(false, |head| head.is_c_scalar()) {
         return None;
