@@ -776,6 +776,29 @@ pub fn test_export_of_a_value_holding_an_opaque_type_inside_another_type_is_refu
     );
 }
 
+/// An opaque type of a higher kind is refused where it is applied to a type, as in `?m I64`.
+#[test]
+pub fn test_export_of_a_value_returning_an_applied_higher_kinded_opaque_type_is_refused() {
+    let source = r##"
+        module Main;
+
+        wrap : [?m : Monad] I64 -> ?m I64;
+        wrap = |x| some(x + 1);
+        FFI_EXPORT[wrap, fix_wrap];
+
+        main : IO ();
+        main = (
+            let _ = wrap(2);
+            pure()
+        );
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "the type of an exported value should not contain an opaque type such as `?m`.",
+    );
+}
+
 /// A module holds one function under a name, so an export of a name the compiler writes a body under
 /// is a second definition of one symbol and one of the two loses the name. Both kinds: the entry
 /// point, and a name of the Fix runtime, whether the compiler writes its body into the module or
