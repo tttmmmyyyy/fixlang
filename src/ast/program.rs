@@ -32,7 +32,9 @@ use crate::elaboration::desugar_opaque::{
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
 use crate::elaboration::report_tyvar_names::ReportTyVarNames;
-use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
+use crate::elaboration::typecheck::{
+    uninferred_type_msg, Substitution, TypeCheckContext, UnifOrOtherErr,
+};
 use crate::elaboration::typecheckcache::{entity_identity, EntityIdentity, SharedTypeCheckCache};
 use crate::elaboration::typed_modules::{warning_facts, TypedModules, WarningFact};
 use crate::error::{
@@ -1908,13 +1910,8 @@ impl Program {
         if !ret_ty.is_ground() {
             let tvs = ret_ty.free_vars_vec();
             let names = ReportTyVarNames::new(&tvs);
-            // Must stay in sync with the same message in typecheck.rs (check_is_type_fixed).
             return Err(Errors::from_msg_srcs(
-                format!(
-                    "Cannot infer the type of this expression: inferred as `{}`, but the type variable `{}` is unresolved.\nHINT: add a type annotation to this expression.",
-                    names.ty(ret_ty),
-                    names.name(&tvs[0].name),
-                ),
+                uninferred_type_msg("expression", ret_ty, &tvs[0].name, &names),
                 &[&ret.source],
             ));
         }
