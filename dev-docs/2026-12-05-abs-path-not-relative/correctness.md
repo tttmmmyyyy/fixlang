@@ -83,7 +83,7 @@ std_pair = (1, 2);
 
 ## この変更の外にある反例
 
-- **インデックスの構文に絶対パスのフィールドを書くと、モジュールの `import` 文がそのパスを覆わないとき、存在しない値の名前として報告される。** `Std` を絞って import するモジュールでは、`t[^::Std::Tuple3::1]` は ``Cannot find value named `Std::Tuple3::1`.`` になる。パーサがフィールドのパスそのものを絶対パスの使用として記録するので、`inject_abs_path_imports` が存在しない `import Std::Tuple3::1;` を足し、`validate_import_statements` がそれを報告する。このブランチの前から同じである (#1120)。
+- **インデックスの構文に絶対パスのフィールドを書くと、モジュールの `import` 文がそのパスを覆わないとき、存在しない値の名前として報告される。** `Std` を絞って import するモジュールでは、`t[^::Std::Tuple3::1]` は ``Cannot find value named `Std::Tuple3::1`.`` になる。パーサがフィールドのパスそのものを絶対パスの使用として記録するので、`inject_abs_path_imports` が存在しない `import Std::Tuple3::1;` を足し、`validate_import_statements` がそれを報告する。このブランチの前から同じである (#440)。
 
 ## 付録: 確かめたこと
 
