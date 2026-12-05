@@ -1,6 +1,6 @@
 # 絶対パスが修飾なしの名前に届く範囲を変えないことの正しさ
 
-この文書は、コミット 03a87de66 (ブランチ `abs-path-not-relative`) のコードについて書いた。以後のコードの変更には合わせない。
+この文書は、コミット 995365384 (ブランチ `abs-path-not-relative`) のコードについて書いた。以後のコードの変更には合わせない。
 
 ## 仕組み
 
@@ -80,6 +80,28 @@ std_pair = (1, 2);
 
 - **doc test の例。** `fix test` は、式の形の例を `main : ::Std::IO () = ( ... );` で包んで 1 つのモジュールにする。例が `import Std::{Debug::assert_eq, String};` のように `Std` を絞り、`IO` を import せずに `IO ()` と書いていると、以前は包んだ側の `::Std::IO` のおかげで通った。いまは `Unknown type or associated type name 'IO'.` になる。標準レジストリの 37 プロジェクトの doc test の例 107 個と、`Std` の doc test の例には、`Std` を絞るものがない。
 - **別のモジュールの構造体のフィールドを、インデックスの構文 `s[^f]` で書く例。** パーサは `[^f]` から修飾なしの名前 `act_f` を作る。以前は、同じモジュールのどこかに `::Lib::S::act_f` と書いてあれば、`Lib` を import しなくても届いた。いまは `Lib` の `S::act_f` を import する必要がある。
+
+## LSP の補完が足す import
+
+言語サーバーは、補完の候補を確定するときに、その名前を取り込む `import` 文の編集を付ける (`handle_completion_resolve_document`)。打っている名前が絶対パスのとき、つまりカーソルの前の名前 (`typed_name`) が `::` で始まるときは、この編集を付けない。
+
+絶対パスは `import` なしで届く (論証の 2)。そこへ `import` を足すと、修飾なしの名前が届く実体の集まりが広がる (保つ性質)。モジュールが同じ名前の実体を自分でも持つと、修飾なしで書いたその名前が曖昧になる。
+
+```fix
+module Main;
+
+other_value : I64 = 3;
+
+main : IO () = (
+    let _ = other_value;          // Main::other_value
+    let _ = ::Lib::other_v|       // ここで Lib::other_value を補完する
+    pure()
+);
+```
+
+ここで `import Lib::other_value;` を足すと、`let _ = other_value;` が ``Name `other_value` is ambiguous`` になる。
+
+**前提。** 候補を確定したとき、クライアントが置き換えるのは打っている名前の最後の成分だけで、`::Lib::` は残る。補完の項目は `insert_text` に名前の最後の成分だけを持ち、置き換える範囲を指定しないので、この前提はクライアントが語をどこで区切るかに任されている。慣習である。
 
 ## この変更の外にある反例
 
