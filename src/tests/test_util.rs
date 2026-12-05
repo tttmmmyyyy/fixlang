@@ -1405,11 +1405,11 @@ pub fn assert_succeeded(output: &Output, what: &str) {
 
 /// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
 ///
-/// The library is written under an absolute path, which is what a program linked against it
-/// records: a Mach-O library is named by the path it is written under, and an ELF library without
-/// a `SONAME` by the path on the link line. The program then finds the library from any working
-/// directory. A library that names itself by `@rpath`, as #328 proposes, is found only through the
-/// run path of the program, which the callers would then have to give.
+/// The library is written under an absolute path, and a program linked against it records that
+/// path: a Mach-O library is named by the path it is written under, and an ELF library without a
+/// `SONAME` by the path on the link line. So the program finds the library from any working
+/// directory. If the library named itself by `@rpath`, as #328 proposes, the program would find it
+/// only through its run path, and each caller would have to give one.
 pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
     assert!(
         project_dir.is_absolute(),
