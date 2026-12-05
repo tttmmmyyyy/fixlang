@@ -648,11 +648,7 @@ fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
         .join("::");
 
     // Convert the namespace string to a `NameSpace`.
-    let namespace = NameSpace::parse(&namespace_str);
-    if namespace.is_none() {
-        return NameSpace::new(vec![]);
-    }
-    namespace.unwrap()
+    NameSpace::parse(&namespace_str).unwrap_or_else(|| NameSpace::new(vec![]))
 }
 
 /// The name being typed at the end of `typing_text`: the longest suffix made of characters allowed
