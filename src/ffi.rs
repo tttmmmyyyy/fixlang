@@ -498,11 +498,7 @@ impl CSignature {
 /// a reference count that the signature does not show. A program converts it with
 /// `Std::FFI::boxed_to_retained_ptr` and `boxed_from_retained_ptr`, which name the transfer.
 pub fn c_boundary_tycon(ty: &Arc<TypeNode>) -> Option<Arc<TyCon>> {
-    let head = ty.toplevel_tycon()?;
-    if !head.is_c_scalar() {
-        return None;
-    }
-    Some(head)
+    ty.toplevel_tycon().filter(|head| head.is_c_scalar())
 }
 
 /// The message reporting that `ty_name`, `I128` or `U128`, is written where FFI exchanges a value.
