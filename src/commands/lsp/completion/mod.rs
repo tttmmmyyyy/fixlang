@@ -636,16 +636,7 @@ fn diagnosed_root_files(diag: &DiagnosticsResult) -> Vec<PathBuf> {
 /// letter, or with `_` and an uppercase letter, is a partially typed
 /// value name and is dropped.
 fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
-    // Get the suffix of `typing_text` that consists of characters allowed in identifiers and colons.
-    // Example: input "let x = Std::Array:" -> "Std::Array:"
-    let identifier_chars = chars_allowed_in_identifiers();
-    let suffix_byte_start = typing_text
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !(identifier_chars.contains(*c) || *c == ':'))
-        .map(|(i, c)| i + c.len_utf8())
-        .unwrap_or(0);
-    let namespace_part = &typing_text[suffix_byte_start..];
+    let namespace_part = typed_name(typing_text);
 
     // Remove the trailing colon
     // Example: "Std::Array:" -> "Std::Array"
@@ -672,6 +663,25 @@ fn extract_namespace_from_typing_text(typing_text: &str) -> NameSpace {
         return NameSpace::new(vec![]);
     }
     namespace.unwrap()
+}
+
+/// The name being typed at the end of `typing_text`: the longest suffix made of characters allowed
+/// in identifiers and colons.
+///
+/// # Examples
+///
+/// - `"let x = Std::Array:"` -> `"Std::Array:"`
+/// - `"let _ = ::Lib::other_v"` -> `"::Lib::other_v"`
+/// - `"arr.get_"` -> `"get_"`
+fn typed_name(typing_text: &str) -> &str {
+    let identifier_chars = chars_allowed_in_identifiers();
+    let start = typing_text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(identifier_chars.contains(*c) || *c == ':'))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    &typing_text[start..]
 }
 
 /// Gets the text of the line being typed by the user up to the cursor
@@ -782,7 +792,10 @@ pub(super) fn handle_completion_resolve_document(
         _ => {}
     };
 
-    // Create TextEdits of import statements to import the completion item.
+    // Create TextEdits of import statements to import the completion item. A name typed as an
+    // absolute path reaches its entity without an import, and an import would also let the name
+    // written without `::` reach that entity, which can make it ambiguous elsewhere in the module.
+    let typed_as_absolute_path = typed_name(&typing_text).starts_with("::");
     let import_item_name = match node {
         EndNode::Expr(var, _) => Some(var.name.clone()),
         EndNode::Pattern(_, _) => None,
@@ -795,7 +808,7 @@ pub(super) fn handle_completion_resolve_document(
         EndNode::Field(_, _) | EndNode::Variant(_, _) => None,
         EndNode::InferredType(_) => None,
     };
-    if let Some(import_item_name) = import_item_name {
+    if let Some(import_item_name) = import_item_name.filter(|_| !typed_as_absolute_path) {
         if let Some(latest_content) =
             uri_to_content.get_mut(&text_document_position.text_document.uri)
         {

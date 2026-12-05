@@ -218,6 +218,33 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// Completing a value typed as an absolute path attaches no import edits: the absolute path
+    /// reaches the value without an import, and in the fixture an import of `Lib::other_value`
+    /// would make `other_value`, which names the file's own value, ambiguous.
+    #[test]
+    fn test_completion_of_an_absolute_path_adds_no_import() {
+        let mut ctx = LspCompletionCtx::setup("completion-absolute-path", &["lib.fix", "main.fix"]);
+        let source = fs::read_to_string(ctx.project_dir.join("main.fix")).unwrap();
+        let (line, text) = source
+            .lines()
+            .enumerate()
+            .find(|(_, text)| text.contains("::Lib::other_value"))
+            .unwrap();
+        let col = text.find("other_value").unwrap() + "other_v".len();
+
+        let items = ctx.complete("main.fix", line as u32, col as u32);
+        let item = items
+            .iter()
+            .find(|it| it.get("label").and_then(|l| l.as_str()) == Some("Lib::other_value"))
+            .cloned()
+            .expect("`Lib::other_value` is a candidate");
+        let resolved = ctx.resolve(item);
+
+        assert_eq!(resolved.get("additionalTextEdits"), None, "{}", resolved);
+
+        ctx.shutdown();
+    }
+
     /// `Hoge::old_func` carries a `DEPRECATED[...]` pragma in the fixture.
     /// Its completion item should advertise that to the client via both the
     /// legacy `deprecated: true` boolean (LSP <3.15) and the modern
