@@ -32,6 +32,8 @@
 
 #### Language
 
+- #389, #1122: Referring to an entity by its absolute namespace, as in `::Std::Tuple2`, now leaves `hiding` and `import Std::{}` in force for its name written without the namespace. It used to make that name usable without the namespace in the whole module.
+- #1122: A float literal such as `0.5` now compiles in a module whose imports leave out its type, as with `import Std::{IO};`. It used to fail with ``Unknown type or associated type name `Std::F64`.``
 - #1055, #1064: When the `if` in the value of a `let` or in the expression of an `eval` has no `else`, as in `let x = if c { a };` followed by the rest of the block, the error that a `;` is expected at the bracket closing the block now also points at that `if`, with `` This `if` may be missing its `else`. ``.
 - #1022, #1025: An error that points at an expression built from parts, such as a call `f(x)` or an operation `(a) + (b)`, now covers the whole expression, including a parenthesis at either end. It used to leave out the closing parenthesis of a call and the parentheses of a parenthesized part at an end, and printed the expression as `` `f(x` `` or `` `a) + (b` ``.
 - #1017, #1028: A type error about the result of `*x` now quotes the `*x` and points at all of it, as in `` `*pure((1, 2, 3))` of type `(Std::I64, Std::I64, Std::I64)` does not match the expected type `(#1, #2)`. ``. It used to name the variable `#monadic_value0`, which the program never writes, and point at the `*` alone.

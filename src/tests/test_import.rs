@@ -522,3 +522,86 @@ pub fn test_absolute_path_to_an_undefined_type_of_another_module_is_reported_as_
         "Cannot find entity named `Lib::Missing`.",
     );
 }
+
+/// Verifies that a type written as an absolute path leaves the `hiding` clause in force for the
+/// same name written without the leading `::`.
+#[test]
+pub fn test_absolute_path_to_a_hidden_type_keeps_it_hidden() {
+    let source = r##"
+    module Main;
+    import Std hiding Tuple2;
+
+    type Tuple2 a b = struct { fst : a, snd : b };
+
+    first : Tuple2 a b -> a;
+    first = |t| t.@fst;
+
+    std_pair : ::Std::Tuple2 I64 I64;
+    std_pair = (1, 2);
+
+    main : IO ();
+    main = (
+        assert_eq(|_|"", Tuple2 { fst : 3, snd : 4 }.first, 3);;
+        assert_eq(|_|"", std_pair.@0, 1);;
+        pure()
+    );
+    "##;
+    test_source(source, Configuration::develop_mode());
+}
+
+/// Verifies that types written as absolute paths leave `import Std::{}` importing nothing, so that
+/// `IO` names the module's own type `Main::IO` alone.
+#[test]
+pub fn test_absolute_path_leaves_an_empty_import_importing_nothing() {
+    let source = r##"
+    module Main;
+    import Std::{};
+
+    type IO = unbox struct { tag : ::Std::I64 };
+
+    tag_of : IO -> ::Std::I64;
+    tag_of = |x| x.@tag;
+
+    main : ::Std::IO ();
+    main = ::Std::Debug::assert_eq(|_|"", tag_of(IO { tag : 7 }), 7);
+    "##;
+    test_source(source, Configuration::develop_mode());
+}
+
+/// Verifies that a value written as an absolute path stays unusable without the leading `::` when
+/// the imports leave it out.
+#[test]
+pub fn test_absolute_path_to_a_value_leaves_its_name_unimported() {
+    let source = r##"
+    module Main;
+    import Std::{IO, String};
+
+    main : IO ();
+    main = (
+        ::Std::IO::println("absolute");;
+        println("relative")
+    );
+    "##;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "Unknown name `println`.",
+    );
+}
+
+/// Verifies that a float literal compiles in a module whose imports leave out `F64` and `F32`, as an
+/// integer literal does with `I64`.
+#[test]
+pub fn test_float_literal_compiles_where_the_float_types_are_not_imported() {
+    let source = r##"
+    module Main;
+    import Std::{IO, String, Debug::assert_eq, ToString::to_string};
+
+    main : IO ();
+    main = (
+        assert_eq(|_|"", (0.25).to_string, "0.25");;
+        assert_eq(|_|"", (1.5_F32).to_string, "1.5")
+    );
+    "##;
+    test_source(source, Configuration::develop_mode());
+}

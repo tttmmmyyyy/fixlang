@@ -7,9 +7,38 @@ use crate::parse::sourcefile::{SourcePos, Span};
 use crate::printer::Text;
 use std::cmp::Ordering;
 
-/// Whether any statement of `stmts` makes `name` accessible in the module they are written in.
+/// Whether `stmts` make `name` accessible in the module they are written in, so that a name written
+/// without its leading `::` can reach it.
 pub fn is_accessible(stmts: &[ImportStatement], name: &FullName) -> bool {
-    stmts.iter().any(|stmt| stmt.is_accessible(name))
+    stmts
+        .iter()
+        .any(|stmt| stmt.origin.makes_names_accessible() && stmt.covers(name))
+}
+
+/// What put an import statement into a module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImportOrigin {
+    /// An `import` statement of the source, or one the compiler writes into it.
+    Written,
+    /// The import every module has of itself and of `Std`. A written import of `Std` replaces the
+    /// default one.
+    Default,
+    /// The import the compiler adds for a name written as an absolute path, such as
+    /// `::Std::IO::println`. It makes the named module a dependency of the importer, and the name
+    /// is reached through the absolute path alone: what a name written without the leading `::`
+    /// reaches is decided by the other statements.
+    AbsolutePath,
+}
+
+impl ImportOrigin {
+    /// Whether a statement of this origin makes the names it covers accessible to a name written
+    /// without its leading `::`.
+    pub fn makes_names_accessible(self) -> bool {
+        match self {
+            ImportOrigin::Written | ImportOrigin::Default => true,
+            ImportOrigin::AbsolutePath => false,
+        }
+    }
 }
 
 /// An `import` statement: the module it brings in, the items it takes from that module, and the
@@ -32,9 +61,8 @@ pub struct ImportStatement {
     /// carries none, since no statement stands for it in source; the span of the token that led to
     /// it is in `module_span`.
     pub source: Option<Span>,
-    /// Whether the compiler added the statement rather than the source: every module imports itself
-    /// and `Std` this way.
-    pub implicit: bool,
+    /// What put the statement into the module.
+    pub origin: ImportOrigin,
 }
 
 impl ImportStatement {
@@ -71,9 +99,9 @@ impl ImportStatement {
         return None;
     }
 
-    /// Whether this statement makes `name` accessible: `name` lies in the imported module, an item
-    /// of the statement covers it, and the `hiding` clause leaves it in.
-    pub fn is_accessible(&self, name: &FullName) -> bool {
+    /// Whether this statement takes `name` in: `name` lies in the imported module, an item of the
+    /// statement covers it, and the `hiding` clause leaves it in.
+    pub fn covers(&self, name: &FullName) -> bool {
         if name.module() != self.module_name {
             return false;
         }
@@ -82,15 +110,15 @@ impl ImportStatement {
         if self
             .hiding
             .iter()
-            .any(|hidden_item| hidden_item.is_accessible(&name))
+            .any(|hidden_item| hidden_item.covers(&name))
         {
             return false;
         }
-        self.items.iter().any(|item| item.is_accessible(&name))
+        self.items.iter().any(|item| item.covers(&name))
     }
 
     /// The statement by which `module` brings in every item of its own.
-    pub fn implicit_self_import(module: Name) -> ImportStatement {
+    pub fn default_self_import(module: Name) -> ImportStatement {
         ImportStatement {
             importer: module.clone(),
             module_name: module,
@@ -98,12 +126,12 @@ impl ImportStatement {
             items: vec![ImportTreeNode::Any(None)],
             hiding: vec![],
             source: None,
-            implicit: true,
+            origin: ImportOrigin::Default,
         }
     }
 
     /// The statement by which `module` brings in every item of `Std`.
-    pub fn implicit_std_import(module: Name) -> ImportStatement {
+    pub fn default_std_import(module: Name) -> ImportStatement {
         ImportStatement {
             importer: module,
             module_name: STD_NAME.to_string(),
@@ -111,7 +139,7 @@ impl ImportStatement {
             items: vec![ImportTreeNode::Any(None)],
             hiding: vec![],
             source: None,
-            implicit: true,
+            origin: ImportOrigin::Default,
         }
     }
 
@@ -120,21 +148,35 @@ impl ImportStatement {
     /// # Examples
     /// The statement for `Lib::Ns::f` stringifies to `import Lib::Ns::f;`.
     pub fn import_to_use(importer: Name, name: FullName) -> ImportStatement {
-        Self::import_to_use_with_spans(importer, name, &[])
+        Self::importing_one(importer, name, &[], ImportOrigin::Written)
     }
 
-    /// A statement bringing `name` alone into `importer`, carrying the source spans of the tokens
-    /// that named it.
+    /// The statement of `ImportOrigin::AbsolutePath` for `name` written as an absolute path in
+    /// `importer`.
+    ///
+    /// # Arguments
+    /// * `path_spans` — the span of each name along the path, `[module, namespaces..., name]`.
+    pub fn for_absolute_path(
+        importer: Name,
+        name: FullName,
+        path_spans: &[Span],
+    ) -> ImportStatement {
+        Self::importing_one(importer, name, path_spans, ImportOrigin::AbsolutePath)
+    }
+
+    /// A statement of `origin` bringing `name` alone into `importer`, carrying the source spans of
+    /// the tokens that named it.
     ///
     /// # Arguments
     /// * `path_spans` — the span of each name along `name`'s whole path, `[module, namespaces...,
     ///   name]`. The first becomes the span of the imported module, and each of the rest the span
     ///   of the `ImportTreeNode` that name becomes. Names a shorter `path_spans` leaves uncovered
     ///   carry no span.
-    pub fn import_to_use_with_spans(
+    fn importing_one(
         importer: Name,
         name: FullName,
         path_spans: &[Span],
+        origin: ImportOrigin,
     ) -> ImportStatement {
         let module_span = path_spans.first().cloned();
         let item_spans = path_spans.get(1..).unwrap_or(&[]);
@@ -148,7 +190,7 @@ impl ImportStatement {
             items: vec![ImportTreeNode::from_names_with_spans(&names, item_spans)],
             hiding: vec![],
             source: None,
-            implicit: false,
+            origin,
         }
     }
 
@@ -423,7 +465,7 @@ impl ImportTreeNode {
     }
 
     /// Whether this node covers `name`, a name written relative to the namespace the node sits in.
-    pub fn is_accessible(&self, name: &FullName) -> bool {
+    pub fn covers(&self, name: &FullName) -> bool {
         match self {
             ImportTreeNode::Any(_) => true,
             ImportTreeNode::Symbol(item_name, _) => name.is_local() && name.name == *item_name,
@@ -437,7 +479,7 @@ impl ImportTreeNode {
                 }
                 let mut name = name.clone();
                 assert!(name.pop_front_namespace());
-                items.iter().any(|item| item.is_accessible(&name))
+                items.iter().any(|item| item.covers(&name))
             }
         }
     }

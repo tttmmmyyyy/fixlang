@@ -1176,7 +1176,7 @@ impl BuiltinOp for FloatLitOp {
 }
 
 pub fn expr_float_lit(val: f64, ty: Arc<TypeNode>, source: Option<Span>) -> Arc<ExprNode> {
-    expr_builtin(Box::new(FloatLitOp { val }), ty, source)
+    expr_builtin(Box::new(FloatLitOp { val }), ty, source).global_to_absolute()
 }
 
 /// The null `Ptr`.
