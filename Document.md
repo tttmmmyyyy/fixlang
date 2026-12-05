@@ -2342,6 +2342,7 @@ Any other type is rejected when the program is compiled. FFI does not support th
 * To exchange a struct, a tuple or a union, take a `Ptr` to memory the foreign language owns and copy through it, as described in [Returning more than one value](#returning-more-than-one-value).
 * For a truth value, take a `U8` or a `CInt` and convert it on the Fix side.
 * `String` and `Array` are structs. Wrap one in a boxed struct such as `Std::Box` to hand it over as an opaque pointer, or copy its bytes through a pointer.
+* The type cannot contain an [opaque type](#opaque-types) anywhere, as in `I64 -> ?a` or `I64 -> Box ?a`, since the C function's signature is read from the type as written. Write the type the value has in its place.
 
 #### Names an exported function can take
 
