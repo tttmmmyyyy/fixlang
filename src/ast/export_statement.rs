@@ -215,7 +215,8 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str) -> String {
     head + ". An exported function can exchange scalar values: integers (`I8` to `I64`, `U8` to `U64`), floating point numbers (`F32`, `F64`), and pointers (`Ptr`, and boxed values, which cross as an opaque pointer). The C types in `Std::FFI` such as `CInt` are aliases of these. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements."
 }
 
-/// The opaque type constructor that comes first by name among those `ty` holds at any depth.
+/// Finds an opaque type constructor that `ty` holds at any depth. When `ty` holds several, it
+/// returns the first by name, so an error message names the same one on every build.
 fn first_opaque_tycon(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> Option<TyCon> {
     let mut tycons = Set::default();
     ty.collect_tycons(&mut tycons);
