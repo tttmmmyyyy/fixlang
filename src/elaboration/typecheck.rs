@@ -2875,16 +2875,8 @@ impl TypeCheckContext {
         let tvs = ty.free_vars_vec();
         let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
         let names = ReportTyVarNames::new(&tvs);
-        // Must stay in sync with the same message in program.rs (instantiate_expr).
-        let mut err = Error::from_msg_srcs(
-            format!(
-                "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
-                src_type,
-                names.ty(ty),
-                names.name(&fv.name),
-            ),
-            &[src],
-        );
+        let mut err =
+            Error::from_msg_srcs(uninferred_type_msg(src_type, ty, &fv.name, &names), &[src]);
         err.add_srcs(
             self.tyvar_sources
                 .create_location_messages(&[fv.clone()], &names, None),
@@ -3184,6 +3176,23 @@ impl TypeCheckContext {
         }
         Ok(())
     }
+}
+
+/// The message reporting that the type of a `src_type` ("expression", "pattern", and so on) is
+/// inferred as `ty`, where the type variable `tyvar` is left unresolved, with the hint to annotate
+/// the type. `names` gives the type variables the names the message shows.
+pub fn uninferred_type_msg(
+    src_type: &str,
+    ty: &Arc<TypeNode>,
+    tyvar: &Name,
+    names: &ReportTyVarNames,
+) -> String {
+    format!(
+        "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
+        src_type,
+        names.ty(ty),
+        names.name(tyvar),
+    )
 }
 
 /// The report for a field name a struct literal or a struct pattern for the
