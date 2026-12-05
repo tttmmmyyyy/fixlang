@@ -485,9 +485,7 @@ impl CSignature {
     }
 }
 
-/// The C scalar type a value of `ty` is, and `None` for a value the C ABI cannot carry the way Fix
-/// lays it down. An exported function and a variadic argument of an `FFI_CALL` exchange only such a
-/// value with C.
+/// The head of `ty` when a value of `ty` is a C scalar, and `None` otherwise.
 ///
 /// A value with one scalar — an integer, a floating point number, or a pointer — is laid down
 /// identically by Fix and by C. An aggregate is laid down differently: the C ABI classifies a
@@ -504,8 +502,9 @@ pub fn c_scalar_tycon(ty: &Arc<TypeNode>) -> Option<Arc<TyCon>> {
     ty.toplevel_tycon().filter(|head| head.is_c_scalar())
 }
 
-/// The message reporting that a value of `ty`, which `c_scalar_tycon` refuses, cannot be exchanged
-/// with C where `msg_head` says.
+/// The message reporting that a value of `ty`, which is not a C scalar, cannot be exchanged with C at
+/// the place `msg_head` names. For `Bool` and the 128-bit integers, the message says which type to
+/// use instead, and leaves `advice` out.
 ///
 /// # Arguments
 /// * `msg_head` — the sentence naming the type and the place, without its closing period.

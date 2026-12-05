@@ -20,7 +20,7 @@
 
 #### Language
 
-- #660: An exported function no longer takes or returns a boxed value, whose pointer carried a reference count across the call. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
+- #660: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
 
 #### Tool

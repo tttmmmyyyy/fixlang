@@ -674,9 +674,9 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
     );
 }
 
-/// A value whose type holds an opaque type is refused, though the type it stands for (`I64`, or
-/// `Option` for `?m`) is one an exported function can exchange: at the result, inside the result of
-/// an `IO` action, and applied to a type.
+/// A value whose type holds an opaque type is refused even when the opaque type stands for `I64`,
+/// which an exported function can return: at the result, and inside the result of an `IO` action.
+/// An opaque type applied to a type, as in `?m I64`, is refused as well.
 #[test]
 pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
     let source = r##"
