@@ -221,13 +221,8 @@ fn first_opaque_tycon(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> Option<TyCon> {
     ty.collect_tycons(&mut tycons);
     tycons
         .into_iter()
-        .filter(|tycon| {
-            type_env
-                .tycons()
-                .get(tycon)
-                .map_or(false, |info| info.variant == TyConVariant::Opaque)
-        })
-        .min_by(|a, b| a.name.to_string().cmp(&b.name.to_string()))
+        .filter(|tycon| type_env.tycon_info(tycon).variant == TyConVariant::Opaque)
+        .min_by_key(|tycon| tycon.name.to_string())
 }
 
 // The type of an exported Fix value, split into the parts the generated C function is built from.
