@@ -689,7 +689,8 @@ fn get_typing_text(
 
 /// Handles the `completionItem/resolve` LSP request: attaches documentation
 /// to the completion item, appends an argument-snippet to the insert text of
-/// a global value, and adds text edits that import the completed name.
+/// a global value, and adds text edits that import the completed name unless
+/// the name is typed as an absolute path.
 pub(super) fn handle_completion_resolve_document(
     id: u32,
     params: &CompletionItem,
