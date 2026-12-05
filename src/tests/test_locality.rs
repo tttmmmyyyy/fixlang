@@ -495,10 +495,11 @@ mod runtime_tests {
     use super::CASES;
     use crate::configuration::Configuration;
     use crate::tests::test_util::{
-        build_library, run_source_capture, setup_case_projects, test_source,
+        build_library, build_program, run_in, run_source_capture, setup_case_projects, test_source,
     };
     use std::fs;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use std::thread;
@@ -606,6 +607,11 @@ mod runtime_tests {
 
     /// Verifies that the annotations of a threaded build hold at run time where the program puts
     /// nothing into the threaded state itself and hands a value to another Fix image that does.
+    ///
+    /// The program runs in the directory holding the library, which is where a Mach-O program looks
+    /// for it: the path a program built against a library records is the library's install name,
+    /// and a build gives the library the name it writes it under (`lib.dylib`), which resolves
+    /// against the working directory. An ELF program finds it through the run path instead.
     #[test]
     fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
         let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
@@ -613,13 +619,23 @@ mod runtime_tests {
         let library = build_library(&marker_dir, "max");
 
         let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        config.ld_flags = vec![
-            library.to_str().unwrap().to_string(),
-            format!("-Wl,-rpath,{}", marker_dir.to_str().unwrap()),
-        ];
-        test_source(source, config);
+        let (_build_dir, program) = build_program(
+            source,
+            "experimental",
+            &[
+                "--threaded",
+                "--develop-mode",
+                &format!("--ld-flags={}", library.to_str().unwrap()),
+                &format!("--ld-flags=-Wl,-rpath,{}", marker_dir.to_str().unwrap()),
+            ],
+            None,
+            "a program handing a value to another image",
+        );
+        run_in(
+            &mut Command::new(&program),
+            &marker_dir,
+            "the program handing a value to another image",
+        );
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where a destructor packs
