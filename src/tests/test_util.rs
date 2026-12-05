@@ -1408,7 +1408,8 @@ pub fn assert_succeeded(output: &Output, what: &str) {
 /// The library is written under an absolute path, which is what a program linked against it
 /// records: a Mach-O library is named by the path it is written under, and an ELF library without
 /// a `SONAME` by the path on the link line. The program then finds the library from any working
-/// directory.
+/// directory. A library that names itself by `@rpath`, as #328 proposes, is found only through the
+/// run path of the program, which the callers would then have to give.
 pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
     assert!(
         project_dir.is_absolute(),
