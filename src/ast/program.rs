@@ -2214,10 +2214,7 @@ impl Program {
                 .expect("an export statement carries its function type once it is instantiated");
             descriptions.insert(
                 stmt.function_name.clone(),
-                (
-                    CSignature::of_ffi_export(exported_ty),
-                    stmt.src.clone(),
-                ),
+                (CSignature::of_ffi_export(exported_ty), stmt.src.clone()),
             );
         }
 
