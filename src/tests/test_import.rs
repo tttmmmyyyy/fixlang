@@ -588,3 +588,20 @@ pub fn test_absolute_path_to_a_value_leaves_its_name_unimported() {
         "Unknown name `println`.",
     );
 }
+
+/// Verifies that a float literal compiles in a module whose imports leave out `F64` and `F32`, as an
+/// integer literal does with `I64`.
+#[test]
+pub fn test_float_literal_compiles_where_the_float_types_are_not_imported() {
+    let source = r##"
+    module Main;
+    import Std::{IO, String, Debug::assert_eq, ToString::to_string};
+
+    main : IO ();
+    main = (
+        assert_eq(|_|"", (0.25).to_string, "0.25");;
+        assert_eq(|_|"", (1.5_F32).to_string, "1.5")
+    );
+    "##;
+    test_source(source, Configuration::develop_mode());
+}
