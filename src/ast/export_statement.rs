@@ -295,7 +295,7 @@ impl ExportedFunctionType {
             return Err(Errors::from_msg_srcs(
                 err_msg_prefix
                     + &format!(
-                        "the type of an exported value should not contain an opaque type, as `{}` is.\nHINT: write the type the value has in place of `{}`.",
+                        "the type of an exported value should not contain an opaque type such as `{}`.\nHINT: write the type the value has in place of `{}`.",
                         opaque.name.name, opaque.name.name
                     ),
                 &[src],

@@ -736,7 +736,7 @@ pub fn test_export_of_a_value_returning_an_opaque_type_is_refused_for_the_opaque
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "the type of an exported value should not contain an opaque type, as `?n` is.",
+        "the type of an exported value should not contain an opaque type such as `?n`.",
     );
 }
 
@@ -757,7 +757,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_inside_another_type_is_refu
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "the type of an exported value should not contain an opaque type, as `?n` is.",
+        "the type of an exported value should not contain an opaque type such as `?n`.",
     );
     let source = r##"
         module Main;
@@ -772,7 +772,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_inside_another_type_is_refu
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "the type of an exported value should not contain an opaque type, as `?n` is.",
+        "the type of an exported value should not contain an opaque type such as `?n`.",
     );
 }
 
