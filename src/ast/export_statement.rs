@@ -3,17 +3,14 @@
 use crate::ast::expr::ExprNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::Scheme;
-use crate::ast::types::{Type, TypeNode};
+use crate::ast::types::{Scheme, Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
 use crate::ffi::{assert_crosses_as_c_type, c_scalar_tycon, non_c_scalar_msg, CSignature};
 use crate::fixstd::builtin::{make_iostate_ty, run_io};
 use crate::fixstd::runtime::compiler_defined_c_function_reason;
-use crate::generator::Generator;
-use crate::generator::Object;
-use crate::object::create_obj;
-use crate::object::ObjectFieldType;
+use crate::generator::{Generator, Object};
+use crate::object::{create_obj, ObjectFieldType};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
