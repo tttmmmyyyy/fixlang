@@ -594,17 +594,7 @@ fn recurse_for_hole(
 /// Checks whether the user's typing text ends in a dot followed by
 /// namespaces or a function name.
 fn is_dot_function(typing_text: &str) -> bool {
-    let mut chars = typing_text.chars().rev();
-    let identifier_chars = chars_allowed_in_identifiers();
-    while let Some(c) = chars.next() {
-        if c == '.' {
-            return true;
-        }
-        if !identifier_chars.contains(c) && c != ':' {
-            return false;
-        }
-    }
-    false
+    typing_text[..typing_text.len() - typed_name(typing_text).len()].ends_with('.')
 }
 
 /// The modules of `program` defined in `root_files`, the source files of the root project that
