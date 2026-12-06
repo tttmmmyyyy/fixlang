@@ -547,6 +547,26 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that `:type` reports an expression with a part whose type no use of the expression
+    /// determines, as the evaluation of it does, though the type of the whole is determined.
+    #[test]
+    fn test_repl_reports_the_type_of_an_expression_with_an_undetermined_part() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type [].get_size\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("Cannot infer the type of this expression"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+    }
+
     /// Verifies that `--project` loads the project in the directory it names.
     #[test]
     fn test_repl_loads_the_project_it_is_told_to() {
