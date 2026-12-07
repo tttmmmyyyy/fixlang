@@ -206,13 +206,18 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv)
             ty.to_string()
         )
     };
-    if let Some(head) = ty.toplevel_tycon() {
-        if type_env.tycon_info(&head).variant == TyConVariant::Opaque {
+    // The head of the application spine: `?m` heads `?m I64`, and an associated type of a higher
+    // kind heads the type it is applied to.
+    let mut head = ty;
+    while let Type::TyApp(fun, _) = &head.ty {
+        head = fun;
+    }
+    match &head.ty {
+        Type::TyCon(tycon) if type_env.tycon_info(tycon).variant == TyConVariant::Opaque => {
             return hidden("an opaque type");
         }
-    }
-    if let Type::AssocTy(..) = ty.ty {
-        return hidden("an associated type");
+        Type::AssocTy(..) => return hidden("an associated type"),
+        _ => {}
     }
     let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",

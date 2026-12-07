@@ -731,7 +731,7 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
 
 /// A value whose type holds an associated type is refused, though the type it reduces to (`I64`)
 /// is one an exported function can exchange: inside the result of an `IO` action, and as an
-/// argument.
+/// argument. An associated type of a higher kind applied to a type is refused as well.
 #[test]
 pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     let source = r##"
@@ -763,6 +763,29 @@ pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
         &source,
         Configuration::develop_mode(),
         "an associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        trait fmt : Formatter {
+            type Repr fmt : * -> *;
+        }
+
+        impl () : Formatter {
+            type Repr () = Array;
+        }
+
+        singleton : I64 -> Repr () I64;
+        singleton = |x| [x];
+        FFI_EXPORT[singleton, fix_singleton];
+
+        main : IO ();
+        main = println(singleton(2).@(0).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an associated type `Main::Formatter::Repr () Std::I64` cannot be used in the type of an exported value.",
     );
 }
 
