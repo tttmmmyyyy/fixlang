@@ -78,7 +78,7 @@ pub fn parse_input(text: &str) -> Option<Input> {
         });
     }
     if FixParser::parse(Rule::repl_type_signature, text).is_ok() {
-        return Some(Input::DefinitionPart);
+        return (!is_cut_off(Rule::repl_type_signature, text)).then_some(Input::DefinitionPart);
     }
     if FixParser::parse(Rule::repl_untyped_definition_head, text).is_ok() {
         return (!is_cut_off(Rule::repl_untyped_definition, text)).then_some(Input::DefinitionPart);
