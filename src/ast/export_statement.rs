@@ -199,7 +199,7 @@ impl ExportStatement {
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
 ///   "the return value".
 fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv) -> String {
-    let hidden = |kind: &str| {
+    let msg_without_position = |kind: &str| {
         format!(
             "{} `{}` cannot be used in the type of an exported value.",
             kind,
@@ -214,9 +214,9 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv)
     }
     match &head.ty {
         Type::TyCon(tycon) if type_env.tycon_info(tycon).variant == TyConVariant::Opaque => {
-            return hidden("an opaque type");
+            return msg_without_position("an opaque type");
         }
-        Type::AssocTy(..) => return hidden("an associated type"),
+        Type::AssocTy(..) => return msg_without_position("an associated type"),
         _ => {}
     }
     let msg_head = format!(
