@@ -550,7 +550,7 @@ mod integration_tests {
     /// Verifies that `:type` reports an error, as evaluating does, for an expression whose type is
     /// known but which has a part whose type is not, such as `[].get_size`.
     #[test]
-    fn test_repl_reports_the_type_of_an_expression_with_an_undetermined_part() {
+    fn test_repl_reports_an_expression_with_an_undetermined_part_given_to_the_type_command() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
