@@ -14,13 +14,15 @@
 // names. The dump tests pin what the analysis concluded; these pin that the conclusion holds at run
 // time, which is what a wrong hand-written `result_locality` declaration would break.
 
+/// The directory holding the case projects of this file's tests.
+#[cfg(test)]
+const CASES: &str = "src/tests/test_locality/cases";
+
 #[cfg(test)]
 mod integration_tests {
+    use super::CASES;
     use crate::tests::test_util::{build_project_and_read_rc_ir, setup_case_projects};
     use std::path::Path;
-
-    /// The directory holding this module's case projects.
-    const CASES: &str = "src/tests/test_locality/cases";
 
     /// Build the case project with `--emit-rc-ir Main` and return the dumped RC IR of the `Main`
     /// module. The build works at the `max` optimization level, the only one the locality pass runs
@@ -427,6 +429,28 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a threaded build proves the locality of what nothing puts into the threaded
+    /// state, and proves nothing of what `pack_for_thread` does.
+    #[test]
+    fn test_locality_of_a_threaded_build() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "published_dump");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        assert_rc_state(&dump, "fresh", "deeplocal");
+        assert_rc_state(&dump, "packed", "");
+    }
+
+    /// Verifies that a threaded build proves nothing of a value handed to foreign code, even where
+    /// the program itself puts nothing into the threaded state.
+    #[test]
+    fn test_locality_of_a_value_handed_to_foreign_code_in_a_threaded_build() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "published_handed_dump");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        assert_rc_state(&dump, "fresh", "deeplocal");
+        assert_rc_state(&dump, "handed", "");
+    }
+
     /// Verifies that the release borrow-ification leaves on a global is dropped as global. Reference
     /// counting is inserted for locals, but the borrow rewrite adds a release naming whatever was
     /// passed at a borrowed position — a global included — so resolving an operand by whether it is
@@ -468,8 +492,11 @@ mod integration_tests {
 /// claim the program itself has to satisfy.
 #[cfg(test)]
 mod runtime_tests {
+    use super::CASES;
     use crate::configuration::Configuration;
-    use crate::tests::test_util::{run_source_capture, test_source};
+    use crate::tests::test_util::{
+        build_library, run_source_capture, setup_case_projects, test_source,
+    };
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -548,6 +575,57 @@ mod runtime_tests {
     fn test_annotations_of_leaf_keyed_shapes_hold_at_run_time() {
         let source = include_str!("test_locality/cases/shapes/main.fix");
         test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations of a threaded build hold at run time where `pack_for_thread`
+    /// or `mark_threaded` puts objects into the threaded state that other bindings still reach: the
+    /// packed value itself, a value it holds, a parameter of a function that packs it, a value a
+    /// function's result holds, a payload taken out by a `match`, a captured value, a value a
+    /// closure captures and packs, a value handed to foreign code and rebuilt, a value marked
+    /// threaded in place, a value marked in a global's initializer, a value a closure value hands
+    /// back, a boxed union bound whole by a `match`, and a value a function makes and returns along
+    /// with another binding reaching it.
+    #[test]
+    fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
+        let source = include_str!("test_locality/cases/published/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
+    /// Verifies that the annotations of a threaded build hold at run time where a value handed to
+    /// foreign code comes back along a path no rebuild in the walked code shows: from a closure value
+    /// that rebuilds it, and written through a pointer into a container.
+    #[test]
+    fn test_annotations_hold_where_a_value_handed_to_foreign_code_comes_back_unseen() {
+        let source = include_str!("test_locality/cases/published_foreign/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
+    /// Verifies that the annotations of a threaded build hold at run time where the program puts
+    /// nothing into the threaded state itself and hands a value to another Fix image that does.
+    #[test]
+    fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
+        let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
+        let library = build_library(&case_dir.join("marker"), "max");
+
+        let source = include_str!("test_locality/cases/handed_to_another_image/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        config.ld_flags = vec![library.to_str().unwrap().to_string()];
+        test_source(source, config);
+    }
+
+    /// Verifies that the annotations of a threaded build hold at run time where a destructor packs
+    /// the value it is given, which reaches it from a call the analysis does not see.
+    #[test]
+    fn test_annotations_hold_where_a_destructor_packs_its_value() {
+        let source = include_str!("test_locality/cases/published_unseen/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
     }
 
     /// Verifies the programs under `test_locality/global_reads`, each reading globals in a shape

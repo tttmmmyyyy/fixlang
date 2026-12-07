@@ -1258,6 +1258,187 @@ pub fn test_opaque_multiple_calls_same_type_args() {
 }
 
 // ============================================================
+// An opaque type standing for a trait member's opaque type at a type variable
+// ============================================================
+
+/// The declarations the tests of this section share: a trait member returning an opaque iterator,
+/// implemented by two types whose iterators differ.
+const INNER_ITER_TRAIT: &str = r#"
+    trait c : Inner {
+        inner_iter : [?y : Iterator, Item ?y = I64] c -> ?y;
+    }
+
+    type Leaf = box struct { n : I64 };
+    impl Leaf : Inner {
+        inner_iter = |l| Iterator::range(0, l.@n);
+    }
+
+    type Pair = box struct { x : I64, y : I64 };
+    impl Pair : Inner {
+        inner_iter = |p| [p.@x, p.@y].to_iter.map(|v| v * 10);
+    }
+"#;
+
+/// A generic function returns the opaque iterator of a trait member called on its own type
+/// parameter, and is called at both implementations.
+#[test]
+pub fn test_opaque_generic_function_returns_member_opaque_at_type_parameter() {
+    let source = format!(
+        r#"
+        module Main;
+        {INNER_ITER_TRAIT}
+
+        outer_iter : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x;
+        outer_iter = |v| v.inner_iter;
+
+        main : IO ();
+        main = (
+            assert_eq(|_|"Leaf", Leaf {{ n : 3 }}.outer_iter.to_array, [0, 1, 2]);;
+            assert_eq(|_|"Pair", Pair {{ x : 4, y : 5 }}.outer_iter.to_array, [40, 50]);;
+            pure()
+        );
+    "#
+    );
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An implementation for a generic type returns the opaque iterator of another trait's member
+/// called on the type's parameter.
+#[test]
+pub fn test_opaque_generic_impl_returns_member_opaque_at_type_parameter() {
+    let source = format!(
+        r#"
+        module Main;
+        {INNER_ITER_TRAIT}
+
+        trait c : Outer {{
+            outer_iter : [?z : Iterator, Item ?z = I64] c -> ?z;
+        }}
+
+        type Wrap a = box struct {{ inner : a }};
+        impl [a : Inner] Wrap a : Outer {{
+            outer_iter = |w| w.@inner.inner_iter;
+        }}
+
+        main : IO ();
+        main = (
+            let leaf = Wrap {{ inner : Leaf {{ n : 3 }} }};
+            assert_eq(|_|"Leaf", leaf.outer_iter.to_array, [0, 1, 2]);;
+            let pair = Wrap {{ inner : Pair {{ x : 4, y : 5 }} }};
+            assert_eq(|_|"Pair", pair.outer_iter.to_array, [40, 50]);;
+            pure()
+        );
+    "#
+    );
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A trait member is called on a value whose type is itself an opaque type, so the implementation
+/// is selected by the type that opaque type stands for.
+#[test]
+pub fn test_opaque_member_called_on_opaque_receiver() {
+    let source = format!(
+        r#"
+        module Main;
+        {INNER_ITER_TRAIT}
+
+        trait c : Outer {{
+            outer_iter : [?z : Iterator, Item ?z = I64] c -> ?z;
+        }}
+
+        type Wrap a = box struct {{ inner : a }};
+        impl [a : Inner] Wrap a : Outer {{
+            outer_iter = |w| w.@inner.inner_iter;
+        }}
+
+        make_wrap : [?w : Outer] I64 -> ?w;
+        make_wrap = |n| Wrap {{ inner : Leaf {{ n : n }} }};
+
+        main : IO ();
+        main = (
+            assert_eq(|_|"", make_wrap(3).outer_iter.to_array, [0, 1, 2]);;
+            pure()
+        );
+    "#
+    );
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A generic function returns an iterator built from the opaque iterator of another generic
+/// function, which returns the opaque iterator of a trait member called on its type parameter.
+#[test]
+pub fn test_opaque_member_opaque_at_type_parameter_through_two_functions() {
+    let source = format!(
+        r#"
+        module Main;
+        {INNER_ITER_TRAIT}
+
+        outer_iter : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x;
+        outer_iter = |v| v.inner_iter;
+
+        twice : [a : Inner, ?w : Iterator, Item ?w = I64] a -> ?w;
+        twice = |v| v.outer_iter.append(v.outer_iter);
+
+        main : IO ();
+        main = (
+            assert_eq(|_|"Leaf", Leaf {{ n : 2 }}.twice.to_array, [0, 1, 0, 1]);;
+            assert_eq(|_|"Pair", Pair {{ x : 4, y : 5 }}.twice.to_array, [40, 50, 40, 50]);;
+            pure()
+        );
+    "#
+    );
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The type variable at which a trait member's opaque type is taken appears in the generic value's
+/// signature only as the item type of the opaque type it returns, so the use alone decides it.
+#[test]
+pub fn test_opaque_member_opaque_at_type_variable_fixed_by_item_alone() {
+    let source = r#"
+        module Main;
+
+        trait c : Enum {
+            all_values : [?y : Iterator, Item ?y = c] c -> ?y;
+        }
+
+        trait c : Sample {
+            sample : c;
+        }
+
+        type Color = unbox union { red : (), green : () };
+        impl Color : Enum {
+            all_values = |_| [Color::red(), Color::green()].to_iter;
+        }
+        impl Color : Sample {
+            sample = Color::red();
+        }
+        impl Color : ToString {
+            to_string = |c| if c.is_red { "red" } else { "green" };
+        }
+
+        impl Bool : Enum {
+            all_values = |_| [false, true].to_iter;
+        }
+        impl Bool : Sample {
+            sample = false;
+        }
+
+        values : [a : Enum, a : Sample, ?x : Iterator, Item ?x = a] ?x;
+        values = (Sample::sample : a).all_values;
+
+        main : IO ();
+        main = (
+            let colors : Array Color = values.to_array;
+            assert_eq(|_|"Color", colors.map(to_string), ["red", "green"]);;
+            let bools : Array Bool = values.to_array;
+            assert_eq(|_|"Bool", bools, [false, true]);;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+// ============================================================
 // Where an opaque type variable may stand
 // ============================================================
 
@@ -1741,9 +1922,11 @@ pub fn test_opaque_one_impl_returns_what_itself_returns() {
 /// An implementation for a type of one parameter that returns what the member returns for that
 /// parameter is reported.
 ///
-/// Each step of such a resolution reaches a smaller type and the chain ends, but instantiation
-/// resolves the member's type as the implementation writes it, where the parameter is a type
-/// variable and no implementation matches, so the concrete type is one the compiler cannot use.
+/// Each step of such a resolution reaches a smaller type and the chain ends, but
+/// `validate_opaque_types_are_acyclic` links a resolution to every resolution that could replace
+/// an opaque type of its concrete type. The concrete type for `Wrap a` holds the member's opaque
+/// type at `a`, which the resolution for `Wrap a` itself could replace, so the check reports a
+/// cycle without telling a chain that ends from one that does not.
 #[test]
 pub fn test_opaque_impl_returns_what_the_member_returns_for_its_parameter() {
     let source = r##"

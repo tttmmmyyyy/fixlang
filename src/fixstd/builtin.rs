@@ -1176,7 +1176,7 @@ impl BuiltinOp for FloatLitOp {
 }
 
 pub fn expr_float_lit(val: f64, ty: Arc<TypeNode>, source: Option<Span>) -> Arc<ExprNode> {
-    expr_builtin(Box::new(FloatLitOp { val }), ty, source)
+    expr_builtin(Box::new(FloatLitOp { val }), ty, source).global_to_absolute()
 }
 
 /// The null `Ptr`.
@@ -9075,6 +9075,11 @@ impl BuiltinOp for ToRetainedPtrIOSOp {
         ExtShape::fresh_holding(result_ty, arg_tys, type_env)
     }
 
+    fn published_operand(&self) -> Option<usize> {
+        // `Boxed` hands the value to foreign code, and `PackedForThread` marks it threaded.
+        Some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -10170,6 +10175,10 @@ impl BuiltinOp for MarkThreadedOp {
     ) -> ExtShape {
         // A door out of the local state: it marks the argument's whole graph threaded.
         ExtShape::always(result_ty, type_env)
+    }
+
+    fn published_operand(&self) -> Option<usize> {
+        Some(0)
     }
 
     fn as_any(&self) -> &dyn Any {

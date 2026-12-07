@@ -141,7 +141,12 @@ fn start_default_session(
         fix_config
             .repl_project
             .iter()
-            .filter(|dir| to_absolute_path(dir).ok() != to_absolute_path(run_dir).ok())
+            .filter(
+                |dir| match (to_absolute_path(dir), to_absolute_path(run_dir)) {
+                    (Ok(project_dir), Ok(run_dir)) => project_dir != run_dir,
+                    _ => true,
+                },
+            )
             .cloned(),
     );
     for dir in &project_dirs {
@@ -233,6 +238,11 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
+        Input::DefinitionPart => {
+            return Err(Errors::from_msg(
+                "Write a definition as `name : type = expression;`.".to_string(),
+            ))
+        }
         Input::Command { name, argument } => return run_repl_command(session, &name, &argument),
     }
     Ok(Continue::Yes)

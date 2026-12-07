@@ -358,7 +358,9 @@ trait_alias_defn = { "trait" ~ sep+ ~ trait_name ~ sep* ~ "=" ~ sep* ~ trait_ful
 global_name_type_head = _{ defined_value_name ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* }
 global_name_type_sign = { global_name_type_head ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
 
-global_name_defn = { defined_value_name ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
+// The name a global value is defined with, without its type, and the `=` after it.
+global_name_defn_head = _{ defined_value_name ~ sep* ~ "=" }
+global_name_defn = { global_name_defn_head ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
 
 // === Import statements ===
 // The LSP's import completion re-reads this syntax token by token; a
@@ -506,6 +508,16 @@ repl_first_definition = { SOI ~ sep* ~ global_name_type_sign }
 // The beginning of a global value definition, up to the `=` that tells it from an expression with a
 // type annotation.
 repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
+
+// A type signature written apart from its definition, up to its `;`, whatever follows it. A `;;`
+// there continues an expression with a type annotation.
+repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon ~ !";" }
+
+// The beginning of a global value definition written without its type, up to its `=`.
+repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !"=" }
+
+// A global value definition written without its type, up to its `;`, whatever follows it.
+repl_untyped_definition = { SOI ~ sep* ~ global_name_defn }
 
 // === Lexer for semantic-token syntax highlighting ===
 //

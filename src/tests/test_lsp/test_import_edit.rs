@@ -21,7 +21,7 @@ mod tests {
             source,
         ));
         if !stmts.iter().any(|stmt| stmt.module_name == STD_NAME) {
-            stmts.push(ImportStatement::implicit_std_import("Main".to_string()));
+            stmts.push(ImportStatement::default_std_import("Main".to_string()));
         }
         stmts
     }

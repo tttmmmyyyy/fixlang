@@ -1,0 +1,9 @@
+module Main;
+
+other_value : I64 = 3;
+
+main : IO () = (
+    let _ = other_value;
+    let _ = ::Lib::other_value;
+    pure()
+);

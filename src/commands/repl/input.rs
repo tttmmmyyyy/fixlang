@@ -29,6 +29,10 @@ pub enum Input {
         /// The whole input.
         text: String,
     },
+    /// A type signature alone, such as `sq : I64 -> I64;`, or a global value definition without
+    /// its type, such as `sq = |n| n * n;`. The REPL takes a definition only with its type, in one
+    /// input.
+    DefinitionPart,
     /// An expression.
     Expression(String),
 }
@@ -73,6 +77,12 @@ pub fn parse_input(text: &str) -> Option<Input> {
             ty,
             text: text.to_string(),
         });
+    }
+    if FixParser::parse(Rule::repl_type_signature, text).is_ok() {
+        return (!is_cut_off(Rule::repl_type_signature, text)).then_some(Input::DefinitionPart);
+    }
+    if FixParser::parse(Rule::repl_untyped_definition_head, text).is_ok() {
+        return (!is_cut_off(Rule::repl_untyped_definition, text)).then_some(Input::DefinitionPart);
     }
     (!is_cut_off(Rule::repl_expression, text)).then(|| Input::Expression(text.to_string()))
 }
@@ -228,8 +238,8 @@ mod tests {
         assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
-    /// Verifies that a definition is read with the name it defines and its type, and that one whose
-    /// `;` is missing, after a whole expression or not, waits for more.
+    /// Verifies that a definition, after comments or not, is read with the name it defines and its
+    /// type, and that one whose `;` is missing, after a whole expression or not, waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
@@ -264,6 +274,14 @@ mod tests {
                 text: "f : I64\n    -> I64 = |n| n;".to_string()
             })
         );
+        assert_eq!(
+            parse_input("// a memo\nx : I64 = 1;"),
+            Some(Input::Definition {
+                name: "x".to_string(),
+                ty: "I64".to_string(),
+                text: "// a memo\nx : I64 = 1;".to_string()
+            })
+        );
         assert_eq!(parse_input("x : I64 = 1"), None);
         assert_eq!(parse_input("x : I64 = 1 // a memo"), None);
         assert_eq!(parse_input("x : I64 = let y = 1;"), None);
@@ -288,6 +306,52 @@ mod tests {
             parse_input("x : Bool == true"),
             expression("x : Bool == true")
         );
+    }
+
+    /// Verifies that a type signature alone and a definition without its type are read as parts of
+    /// a definition, the latter waiting for its `;`, and that `x == 1`, `x : I64` and an expression
+    /// with a type annotation followed by `;;` are expressions.
+    #[test]
+    fn a_part_of_a_definition_is_read_as_one() {
+        for text in [
+            "sq : I64 -> I64;",
+            "sq : I64 -> I64; // a memo",
+            "sq = |n| n * n;",
+            "sq =\n    |n| n * n;",
+            "_Sq = 1;",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::DefinitionPart), "{}", text);
+        }
+        assert_eq!(parse_input("sq = |n| n * n"), None);
+        assert_eq!(parse_input("sq = |n|"), None);
+        assert_eq!(parse_input("x == 1"), expression("x == 1"));
+        assert_eq!(parse_input("x : I64"), expression("x : I64"));
+        assert_eq!(
+            parse_input("act : IO ();; println(\"b\")"),
+            expression("act : IO ();; println(\"b\")")
+        );
+        assert_eq!(parse_input("act : IO ();;"), None);
+    }
+
+    /// Verifies that a type signature alone and a definition without its type after comments are
+    /// read as parts of a definition.
+    #[test]
+    fn a_part_of_a_definition_after_comments_is_read_as_one() {
+        for text in [
+            "// the square\nsq : I64 -> I64;",
+            "/* the square */ sq = |n| n * n;",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::DefinitionPart), "{}", text);
+        }
+        assert_eq!(parse_input("// the square\nsq = |n| n * n"), None);
+    }
+
+    /// Verifies that a type signature alone waits for more while a block comment or a bracket after
+    /// its `;` is left open.
+    #[test]
+    fn a_type_signature_with_an_open_comment_after_it_waits_for_more() {
+        assert_eq!(parse_input("sq : I64 -> I64; /* a memo"), None);
+        assert_eq!(parse_input("sq : I64 -> I64; ("), None);
     }
 
     /// Verifies that an import statement is read up to its `;` with the comment after it, waits for

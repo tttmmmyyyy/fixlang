@@ -547,6 +547,26 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that `:type` reports an error, as evaluating does, for an expression whose type is
+    /// known but which has a part whose type is not, such as `[].get_size`.
+    #[test]
+    fn test_repl_reports_an_expression_with_an_undetermined_part_given_to_the_type_command() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type [].get_size\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("Cannot infer the type of this expression"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+    }
+
     /// Verifies that `--project` loads the project in the directory it names.
     #[test]
     fn test_repl_loads_the_project_it_is_told_to() {
@@ -939,6 +959,50 @@ mod integration_tests {
         }
     }
 
+    /// Verifies that a type signature alone and a definition without its type are each reported
+    /// with the form a definition takes, and that neither defines the name.
+    #[test]
+    fn test_repl_reports_a_definition_typed_apart_from_its_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64;\nsq = |n| n * n;\nsq\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stderr
+                .matches("Write a definition as `name : type = expression;`.")
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `sq`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that `:` followed by a name that is not a command is reported with a pointer to
+    /// `:help`, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_name_that_is_not_a_command() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\n:foo\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("`:foo` is not a command. Type `:help` for the commands."),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
     /// Verifies that an input is parsed alone: one that closes a bracket it did not open, as an
     /// expression and after `:type`, and an import statement with a definition after it, are
     /// reported at the position typed and left out of the session.
@@ -1078,6 +1142,24 @@ mod integration_tests {
             "{}",
             stderr_of(&output)
         );
+    }
+
+    /// Verifies that the names the REPL writes into the program around an expression stay out of
+    /// the names the expression reaches: with an import statement that leaves `to_string` out of
+    /// `Std`, the expression `to_string(5)`, which the REPL prints through `to_string`, is reported
+    /// as naming nothing.
+    #[test]
+    fn test_repl_keeps_the_names_it_writes_out_of_the_expression() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{I64, String, IO};\nto_string(5)\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("Unknown name `to_string`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
     }
 
     /// Verifies that a program a signal ends has the signal reported, and that the session goes on.
