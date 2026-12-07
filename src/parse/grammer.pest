@@ -508,8 +508,9 @@ repl_first_definition = { SOI ~ sep* ~ global_name_type_sign }
 // type annotation.
 repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
 
-// A type signature written apart from its definition, up to its `;`, whatever follows it.
-repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon }
+// A type signature written apart from its definition, up to its `;`, whatever follows it. A `;;`
+// there continues an expression with a type annotation.
+repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon ~ !";" }
 
 // The beginning of a global value definition written without its type, up to its `=`.
 repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !"=" }
