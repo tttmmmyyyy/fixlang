@@ -319,6 +319,19 @@ mod tests {
         assert_eq!(parse_input("x : I64"), expression("x : I64"));
     }
 
+    /// Verifies that a type signature alone and a definition without its type after comments are
+    /// read as parts of a definition.
+    #[test]
+    fn a_part_of_a_definition_after_comments_is_read_as_one() {
+        for text in [
+            "// the square\nsq : I64 -> I64;",
+            "/* the square */ sq = |n| n * n;",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::DefinitionPart), "{}", text);
+        }
+        assert_eq!(parse_input("// the square\nsq = |n| n * n"), None);
+    }
+
     /// Verifies that an import statement is read up to its `;` with the comment after it, waits for
     /// more without its `;`, and that a name beginning with `import` is an expression.
     #[test]
