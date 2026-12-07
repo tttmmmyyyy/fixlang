@@ -730,7 +730,8 @@ pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
 }
 
 /// A value whose type holds an associated type is refused, though the type it reduces to (`I64`)
-/// is one an exported function can return.
+/// is one an exported function can exchange: inside the result of an `IO` action, and as an
+/// argument.
 #[test]
 pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
     let source = r##"
@@ -742,6 +743,21 @@ pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
 
         main : IO ();
         main = identity_io(2).bind(|n| println(n.to_string));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        identity : Iterator::Item Iterator::RangeIterator -> I64;
+        identity = |x| x;
+        FFI_EXPORT[identity, fix_identity];
+
+        main : IO ();
+        main = println(identity(2).to_string);
     "##;
     test_source_fail(
         &source,
