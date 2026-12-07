@@ -206,8 +206,8 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv)
             ty.to_string()
         )
     };
-    // The head of the application spine: `?m` heads `?m I64`, and an associated type of a higher
-    // kind heads the type it is applied to.
+    // The head of the application spine: `?m` heads `?m I64`, and the associated type `Repr ()`
+    // heads `Repr () I64`.
     let mut head = ty;
     while let Type::TyApp(fun, _) = &head.ty {
         head = fun;
