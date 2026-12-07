@@ -192,29 +192,27 @@ impl ExportStatement {
 }
 
 /// The error message for a type the C ABI cannot carry appearing in an exported function's
-/// signature. An opaque type and an associated type stand for a type the signature does not write,
-/// and cannot be exported at any position, so the message for them leaves the position out and says
-/// to write that type.
+/// signature. An opaque type and an associated type cannot be exported at any position, so the
+/// message for them leaves the position out.
 ///
 /// # Arguments
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
 ///   "the return value".
 fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv) -> String {
-    let hidden = |kind: &str, written: String| {
+    let hidden = |kind: &str| {
         format!(
-            "{} `{}` cannot be used in the type of an exported value.\nHINT: replace `{}` with the type it stands for.",
+            "{} `{}` cannot be used in the type of an exported value.",
             kind,
-            ty.to_string(),
-            written
+            ty.to_string()
         )
     };
     if let Some(head) = ty.toplevel_tycon() {
         if type_env.tycon_info(&head).variant == TyConVariant::Opaque {
-            return hidden("an opaque type", head.name.name.clone());
+            return hidden("an opaque type");
         }
     }
     if let Type::AssocTy(..) = ty.ty {
-        return hidden("an associated type", ty.to_string());
+        return hidden("an associated type");
     }
     let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",
