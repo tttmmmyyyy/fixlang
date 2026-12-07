@@ -141,7 +141,12 @@ fn start_default_session(
         fix_config
             .repl_project
             .iter()
-            .filter(|dir| to_absolute_path(dir).ok() != to_absolute_path(run_dir).ok())
+            .filter(
+                |dir| match (to_absolute_path(dir), to_absolute_path(run_dir)) {
+                    (Ok(project_dir), Ok(run_dir)) => project_dir != run_dir,
+                    _ => true,
+                },
+            )
             .cloned(),
     );
     for dir in &project_dirs {
