@@ -357,7 +357,9 @@ trait_alias_defn = { "trait" ~ sep+ ~ trait_name ~ sep* ~ "=" ~ sep* ~ trait_ful
 global_name_type_head = _{ (name | underscore_capital_value) ~ sep* ~ ":" ~ sep* ~ type_qualified ~ sep* }
 global_name_type_sign = { global_name_type_head ~ ("=" ~ sep* ~ expr_or_hole ~ sep*)? ~ semicolon }
 
-global_name_defn = { (name | underscore_capital_value) ~ sep* ~ "=" ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
+// The name a global value is defined with, without its type, and the `=` after it.
+global_name_defn_head = _{ (name | underscore_capital_value) ~ sep* ~ "=" }
+global_name_defn = { global_name_defn_head ~ sep* ~ expr_or_hole ~ sep* ~ semicolon }
 
 // === Import statements ===
 // The LSP's import completion re-reads this syntax token by token; a
@@ -510,7 +512,7 @@ repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
 repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon }
 
 // The beginning of a global value definition written without its type, up to its `=`.
-repl_untyped_definition_head = { SOI ~ sep* ~ (name | underscore_capital_value) ~ sep* ~ "=" ~ !"=" }
+repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !"=" }
 
 // A global value definition written without its type, up to its `;`, whatever follows it.
 repl_untyped_definition = { SOI ~ sep* ~ global_name_defn }
