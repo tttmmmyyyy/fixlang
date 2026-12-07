@@ -238,8 +238,8 @@ mod tests {
         assert_eq!(parse_input("1 )"), expression("1 )"));
     }
 
-    /// Verifies that a definition is read with the name it defines and its type, and that one whose
-    /// `;` is missing, after a whole expression or not, waits for more.
+    /// Verifies that a definition, after comments or not, is read with the name it defines and its
+    /// type, and that one whose `;` is missing, after a whole expression or not, waits for more.
     #[test]
     fn a_definition_is_read_with_its_name() {
         assert_eq!(
@@ -272,6 +272,14 @@ mod tests {
                 name: "f".to_string(),
                 ty: "I64 -> I64".to_string(),
                 text: "f : I64\n    -> I64 = |n| n;".to_string()
+            })
+        );
+        assert_eq!(
+            parse_input("// a memo\nx : I64 = 1;"),
+            Some(Input::Definition {
+                name: "x".to_string(),
+                ty: "I64".to_string(),
+                text: "// a memo\nx : I64 = 1;".to_string()
             })
         );
         assert_eq!(parse_input("x : I64 = 1"), None);
