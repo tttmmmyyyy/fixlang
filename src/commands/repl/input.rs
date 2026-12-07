@@ -333,6 +333,14 @@ mod tests {
         assert_eq!(parse_input("// the square\nsq = |n| n * n"), None);
     }
 
+    /// Verifies that a type signature alone waits for more while a block comment or a bracket after
+    /// its `;` is left open.
+    #[test]
+    fn a_type_signature_with_an_open_comment_after_it_waits_for_more() {
+        assert_eq!(parse_input("sq : I64 -> I64; /* a memo"), None);
+        assert_eq!(parse_input("sq : I64 -> I64; ("), None);
+    }
+
     /// Verifies that an import statement is read up to its `;` with the comment after it, waits for
     /// more without its `;`, and that a name beginning with `import` is an expression.
     #[test]
