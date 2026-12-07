@@ -233,6 +233,11 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
+        Input::DefinitionPart => {
+            return Err(Errors::from_msg(
+                "Write a definition as `name : type = expression;`.".to_string(),
+            ))
+        }
         Input::Command { name, argument } => return run_repl_command(session, &name, &argument),
     }
     Ok(Continue::Yes)

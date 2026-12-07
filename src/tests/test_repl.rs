@@ -959,6 +959,30 @@ mod integration_tests {
         }
     }
 
+    /// Verifies that a type signature alone and a definition without its type are reported with
+    /// the form of a definition, and that neither defines the name.
+    #[test]
+    fn test_repl_reports_a_definition_typed_apart_from_its_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64;\nsq = |n| n * n;\nsq\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stderr
+                .matches("Write a definition as `name : type = expression;`.")
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `sq`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
     /// Verifies that a name after `:` which names no command is reported with the way to the
     /// commands, and that the session goes on.
     #[test]

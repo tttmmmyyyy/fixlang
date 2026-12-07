@@ -29,6 +29,9 @@ pub enum Input {
         /// The whole input.
         text: String,
     },
+    /// A type signature alone, such as `sq : I64 -> I64;`, or a global value definition without
+    /// its type, such as `sq = |n| n * n;`. A definition is typed with its type in one input.
+    DefinitionPart,
     /// An expression.
     Expression(String),
 }
@@ -73,6 +76,12 @@ pub fn parse_input(text: &str) -> Option<Input> {
             ty,
             text: text.to_string(),
         });
+    }
+    if FixParser::parse(Rule::repl_type_signature, text).is_ok() {
+        return Some(Input::DefinitionPart);
+    }
+    if FixParser::parse(Rule::repl_untyped_definition_head, text).is_ok() {
+        return (!is_cut_off(Rule::repl_untyped_definition, text)).then_some(Input::DefinitionPart);
     }
     (!is_cut_off(Rule::repl_expression, text)).then(|| Input::Expression(text.to_string()))
 }
@@ -288,6 +297,26 @@ mod tests {
             parse_input("x : Bool == true"),
             expression("x : Bool == true")
         );
+    }
+
+    /// Verifies that a type signature alone and a definition without its type are read as parts of
+    /// a definition, the latter waiting for its `;`, and that `x == 1` and `x : I64` are
+    /// expressions.
+    #[test]
+    fn a_part_of_a_definition_is_read_as_one() {
+        for text in [
+            "sq : I64 -> I64;",
+            "sq : I64 -> I64; // a memo",
+            "sq = |n| n * n;",
+            "sq =\n    |n| n * n;",
+            "_Sq = 1;",
+        ] {
+            assert_eq!(parse_input(text), Some(Input::DefinitionPart), "{}", text);
+        }
+        assert_eq!(parse_input("sq = |n| n * n"), None);
+        assert_eq!(parse_input("sq = |n|"), None);
+        assert_eq!(parse_input("x == 1"), expression("x == 1"));
+        assert_eq!(parse_input("x : I64"), expression("x : I64"));
     }
 
     /// Verifies that an import statement is read up to its `;` with the comment after it, waits for
