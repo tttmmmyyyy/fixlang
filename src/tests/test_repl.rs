@@ -547,8 +547,8 @@ mod integration_tests {
         );
     }
 
-    /// Verifies that `:type` reports an expression with a part whose type no use of the expression
-    /// determines, as the evaluation of it does, though the type of the whole is determined.
+    /// Verifies that `:type` reports an error, as evaluating does, for an expression whose type is
+    /// known but which has a part whose type is not, such as `[].get_size`.
     #[test]
     fn test_repl_reports_the_type_of_an_expression_with_an_undetermined_part() {
         let env = setup_test_env();
@@ -959,8 +959,8 @@ mod integration_tests {
         }
     }
 
-    /// Verifies that a type signature alone and a definition without its type are reported with
-    /// the form of a definition, and that neither defines the name.
+    /// Verifies that a type signature alone and a definition without its type are each reported
+    /// with the form a definition takes, and that neither defines the name.
     #[test]
     fn test_repl_reports_a_definition_typed_apart_from_its_type() {
         let env = setup_test_env();
@@ -983,8 +983,8 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
     }
 
-    /// Verifies that a name after `:` which names no command is reported with the way to the
-    /// commands, and that the session goes on.
+    /// Verifies that `:` followed by a name that is not a command is reported with a pointer to
+    /// `:help`, and that the session goes on.
     #[test]
     fn test_repl_reports_a_name_that_is_not_a_command() {
         let env = setup_test_env();

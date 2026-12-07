@@ -30,7 +30,8 @@ pub enum Input {
         text: String,
     },
     /// A type signature alone, such as `sq : I64 -> I64;`, or a global value definition without
-    /// its type, such as `sq = |n| n * n;`. A definition is typed with its type in one input.
+    /// its type, such as `sq = |n| n * n;`. The REPL takes a definition only with its type, in one
+    /// input.
     DefinitionPart,
     /// An expression.
     Expression(String),
