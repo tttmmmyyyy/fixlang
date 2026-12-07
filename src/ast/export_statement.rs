@@ -193,7 +193,8 @@ impl ExportStatement {
 
 /// The error message for a type the C ABI cannot carry appearing in an exported function's
 /// signature. An opaque type and an associated type stand for a type the signature does not write,
-/// so the message for them says to write that type.
+/// and cannot be exported at any position, so the message for them leaves the position out and says
+/// to write that type.
 ///
 /// # Arguments
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
@@ -201,10 +202,9 @@ impl ExportStatement {
 fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv) -> String {
     let hidden = |kind: &str, written: String| {
         format!(
-            "{} `{}` cannot be used as {} of an exported function.\nHINT: replace `{}` with the type it stands for.",
+            "{} `{}` cannot be used in the type of an exported value.\nHINT: replace `{}` with the type it stands for.",
             kind,
             ty.to_string(),
-            position,
             written
         )
     };
