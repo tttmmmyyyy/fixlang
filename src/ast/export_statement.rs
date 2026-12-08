@@ -3,17 +3,14 @@
 use crate::ast::expr::ExprNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::Scheme;
-use crate::ast::types::{TyConVariant, Type, TypeNode};
+use crate::ast::types::{Scheme, TyConVariant, Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
 use crate::ffi::{assert_crosses_as_c_type, c_scalar_tycon, non_c_scalar_msg, CSignature};
 use crate::fixstd::builtin::{make_iostate_ty, run_io};
 use crate::fixstd::runtime::compiler_defined_c_function_reason;
-use crate::generator::Generator;
-use crate::generator::Object;
-use crate::object::create_obj;
-use crate::object::ObjectFieldType;
+use crate::generator::{Generator, Object};
+use crate::object::{create_obj, ObjectFieldType};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -227,28 +224,28 @@ fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv)
     non_c_scalar_msg(ty, msg_head, "To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements.")
 }
 
-// The type of an exported Fix value, split into the parts the generated C function is built from.
-// The value has type `{doms} -> {codom}` when `io_type` is `Pure`, `{doms} -> IO {codom}` when it
-// is `IO`, and `{doms} -> IOState -> (IOState, {codom})` when it is `IOState`.
+/// The type of an exported Fix value, split into the parts the generated C function is built from.
+/// The value has type `{doms} -> {codom}` when `io_type` is `Pure`, `{doms} -> IO {codom}` when it
+/// is `IO`, and `{doms} -> IOState -> (IOState, {codom})` when it is `IOState`.
 #[derive(Clone)]
 pub struct ExportedFunctionType {
-    // The types of the arguments, in the order the C function takes them.
+    /// The types of the arguments, in the order the C function takes them.
     pub doms: Vec<Arc<TypeNode>>,
-    // The type of the result, with the `IO` wrapper or the `IOState` threading taken off.
+    /// The type of the result, with the `IO` wrapper or the `IOState` threading taken off.
     pub codom: Arc<TypeNode>,
-    // How the value produces a result of type `codom`.
+    /// How the value produces a result of type `codom`.
     pub io_type: IOType,
 }
 
-// How an exported Fix value produces its result.
+/// How an exported Fix value produces its result.
 #[derive(Clone)]
 pub enum IOType {
-    // The value is the result itself.
+    /// The value is the result itself.
     Pure,
-    // The value is an `IO` action, which the generated C function runs.
+    /// The value is an `IO` action, which the generated C function runs.
     IO,
-    // The value takes an `IOState` token and returns it alongside the result. An exported value is
-    // written as `IO {codom}`; an optimization may rewrite it into this form.
+    /// The value takes an `IOState` token and returns it alongside the result. An exported value is
+    /// written as `IO {codom}`; an optimization may rewrite it into this form.
     IOState,
 }
 
