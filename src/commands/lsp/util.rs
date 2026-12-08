@@ -1,4 +1,4 @@
-// Utility functions shared across LSP feature modules.
+//! Utility functions shared across LSP feature modules.
 
 use super::server::{get_file_content_at_previous_diagnostics, LatestContent};
 use crate::ast::expr::{Expr, ExprNode};
@@ -76,7 +76,7 @@ fn calculate_corresponding_line(content0: &str, content1: &str, line0: u32) -> O
         .flatten()
 }
 
-// Convert a `lsp_types::Position` into a byte offset in a string.
+/// Convert a `lsp_types::Position` into a byte offset in a string.
 pub(super) fn position_to_bytes(string: &str, position: Position) -> usize {
     let mut bytes = 0;
     let mut line = 0;
@@ -241,9 +241,9 @@ pub(super) fn scan_outside_comments(
     state
 }
 
-// Translate an LSP cursor position into a `SourcePos` anchored to the
-// diagnostics-time snapshot of the source file (which is what the AST was
-// elaborated from).
+/// Translate an LSP cursor position into a `SourcePos` anchored to the
+/// diagnostics-time snapshot of the source file (which is what the AST was
+/// elaborated from).
 pub(super) fn resolve_source_pos(
     text_position: &TextDocumentPositionParams,
     program: &Program,
@@ -279,8 +279,8 @@ pub(super) fn resolve_source_pos(
     })
 }
 
-// Source spans of one specific local binding: its definition site, plus
-// every use that resolves to it.
+/// Source spans of one specific local binding: its definition site, plus
+/// every use that resolves to it.
 pub(super) struct LocalOccurrences {
     // The binder's source span (e.g. `x` in `let x = ...`).
     pub definition: Span,
@@ -322,9 +322,9 @@ pub(super) fn find_local_occurrences(
     None
 }
 
-// Descend into `expr` along the path that contains `pos`, maintaining a scope
-// stack of `(name, span)` bindings. When the cursor is inside a subtree whose
-// scope binds `target`, return the innermost match from the stack.
+/// Descend into `expr` along the path that contains `pos`, maintaining a scope
+/// stack of `(name, span)` bindings. When the cursor is inside a subtree whose
+/// scope binds `target`, return the innermost match from the stack.
 fn find_enclosing_binder(
     expr: &Arc<ExprNode>,
     pos: &SourcePos,
@@ -481,10 +481,10 @@ fn find_enclosing_binder(
     }
 }
 
-// Walk `expr` collecting source spans of every `Expr::Var(target)` whose
-// innermost enclosing binding equals `def_span`. Uses shadowed by a nested
-// binder of the same name are excluded. The scope stack is threaded in the
-// same way as `find_enclosing_binder`.
+/// Walk `expr` collecting source spans of every `Expr::Var(target)` whose
+/// innermost enclosing binding equals `def_span`. Uses shadowed by a nested
+/// binder of the same name are excluded. The scope stack is threaded in the
+/// same way as `find_enclosing_binder`.
 fn collect_uses_of_binding(
     expr: &Arc<ExprNode>,
     target: &FullName,
@@ -599,7 +599,7 @@ pub(super) fn get_current_dir() -> Option<PathBuf> {
     }
 }
 
-// Convert a `Span` into an LSP `Range`.
+/// Convert a `Span` into an LSP `Range`.
 pub(super) fn span_to_range(span: &Span) -> Range {
     fn pair_to_zero_indexed((x, y): (usize, usize)) -> (usize, usize) {
         (x - 1, y - 1)
@@ -646,8 +646,8 @@ pub(super) fn span_to_location(span: &Span, cdir: &PathBuf) -> Option<Location> 
     }
 }
 
-// Convert a collection of `Span`s into `lsp_types::Location`s using `cdir` as the base directory.
-// Spans that cannot be converted are silently dropped (with a log message).
+/// Convert a collection of `Span`s into `lsp_types::Location`s using `cdir` as the base directory.
+/// Spans that cannot be converted are silently dropped (with a log message).
 pub(super) fn spans_to_locations(spans: Vec<Span>, cdir: &PathBuf) -> Vec<Location> {
     spans
         .into_iter()
@@ -655,7 +655,7 @@ pub(super) fn spans_to_locations(spans: Vec<Span>, cdir: &PathBuf) -> Vec<Locati
         .collect()
 }
 
-// Convert a file path into an LSP URI.
+/// Convert a file path into an LSP URI.
 pub(super) fn path_to_uri(path: &PathBuf) -> Result<Uri, String> {
     // URI-encode each component of the path.
     let path = to_absolute_path(path).map_err(|_| {
@@ -695,9 +695,9 @@ pub(super) fn path_to_uri(path: &PathBuf) -> Result<Uri, String> {
     Ok(uri.unwrap())
 }
 
-// Given a `TextDocumentPositionParams`, get the line string and the byte position in that line.
-// `uri_to_content` is a map to get the source string from the uri of the source file.
-// The returned byte position is converted from the UTF-16 code unit position in the text_position.
+/// Given a `TextDocumentPositionParams`, get the line string and the byte position in that line.
+/// `uri_to_content` is a map to get the source string from the uri of the source file.
+/// The returned byte position is converted from the UTF-16 code unit position in the text_position.
 pub(super) fn get_line_string_from_position(
     uri_to_content: &Map<Uri, LatestContent>,
     text_position: &TextDocumentPositionParams,
@@ -723,7 +723,7 @@ pub(super) fn get_line_string_from_position(
     Some((line_str, byte_pos))
 }
 
-// Get the parameters of a global value from its documentation.
+/// Get the parameters of a global value from its documentation.
 pub(super) fn parameters_of_global_value(
     full_name: &FullName,
     program: &Program,
@@ -825,7 +825,7 @@ pub(super) fn find_trait_or_alias_def_src(program: &Program, trait_: TraitId) ->
     def_src
 }
 
-// Find the source location where the type constructor is defined.
+/// Find the source location where the type constructor is defined.
 pub(super) fn find_tycon_def_src(program: &Program, tycon: TyCon) -> Option<Span> {
     program
         .type_env
@@ -834,8 +834,8 @@ pub(super) fn find_tycon_def_src(program: &Program, tycon: TyCon) -> Option<Span
         .and_then(|ti| ti.source.clone())
 }
 
-// Find the source location of a struct field or union variant declaration
-// (the bare name span in the type definition).
+/// Find the source location of a struct field or union variant declaration
+/// (the bare name span in the type definition).
 pub(super) fn find_field_def_src(program: &Program, tc: &TyCon, name: &Name) -> Option<Span> {
     let td = program.type_defns.iter().find(|td| td.tycon() == *tc)?;
     let fields = match &td.value {

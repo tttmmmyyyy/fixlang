@@ -52,10 +52,7 @@ mod tests {
         /// rename, and run `fix check` over the project. Fails the test when the renamed project
         /// does not compile, which is what a rename the server answered without an error promises.
         fn apply_and_check(&self, workspace_edit: &Value) {
-            let changes = workspace_edit
-                .get("changes")
-                .and_then(|c| c.as_object())
-                .expect("workspace_edit should have changes");
+            let changes = changes_of(workspace_edit);
             for (uri, edits) in changes {
                 let path = path_of_uri(uri)
                     .unwrap_or_else(|| panic!("the edit names a file by `{}`", uri));
@@ -153,6 +150,15 @@ mod tests {
         }
     }
 
+    /// The `changes` of a `WorkspaceEdit`: the `TextEdit`s it makes, under the URI of each file it
+    /// changes.
+    fn changes_of(workspace_edit: &Value) -> &serde_json::Map<String, Value> {
+        workspace_edit
+            .get("changes")
+            .and_then(|c| c.as_object())
+            .expect("workspace_edit should have changes")
+    }
+
     /// The number of `TextEdit`s a `WorkspaceEdit` carries, over all the URIs it changes.
     fn count_edits(workspace_edit: &Value) -> usize {
         workspace_edit
@@ -189,10 +195,7 @@ mod tests {
 
     /// Assert that every `TextEdit` of `workspace_edit` writes `new_name` and nothing else.
     fn assert_all_edits_have_new_text(workspace_edit: &Value, new_name: &str) {
-        let changes = workspace_edit
-            .get("changes")
-            .and_then(|c| c.as_object())
-            .expect("workspace_edit should have changes");
+        let changes = changes_of(workspace_edit);
         for edits in changes.values() {
             for edit in edits.as_array().unwrap_or(&vec![]) {
                 let nt = edit
@@ -222,10 +225,7 @@ mod tests {
                 p["character"].as_u64().unwrap(),
             )
         };
-        let changes = workspace_edit
-            .get("changes")
-            .and_then(|c| c.as_object())
-            .expect("workspace_edit should have changes");
+        let changes = changes_of(workspace_edit);
         let mut edits: Vec<((u64, u64), (u64, u64), String)> = changes
             .values()
             .flat_map(|edits| edits.as_array().cloned().unwrap_or_default())
@@ -533,7 +533,7 @@ mod tests {
         // decl + MakeStruct + 2 getter calls + 1 index-syntax = 5.
         assert_eq!(count_edits(&we), 5, "WorkspaceEdit: {:?}", we);
 
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         let edits: Vec<&Value> = changes
             .values()
             .flat_map(|arr| arr.as_array().unwrap().iter())
@@ -931,7 +931,7 @@ mod tests {
 
         // Verify no edit lands on line 7 col 10 (the `namespace Point {`
         // declaration).
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         for (_uri, arr) in changes {
             for edit in arr.as_array().unwrap() {
                 let start = edit.get("range").unwrap().get("start").unwrap();
@@ -956,7 +956,7 @@ mod tests {
 
         // Find an edit on main.fix line 9 (qualified_get's body) that
         // covers exactly 5 chars (= length of "Point").
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         let mut found = false;
         for (uri, arr) in changes {
             if !uri.contains("main.fix") {
@@ -997,7 +997,7 @@ mod tests {
 
         // Look for an edit on main.fix line 13 covering 5 chars
         // (= length of "Point") with new_text "Pixel".
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         let mut found = false;
         for (uri, arr) in changes {
             if !uri.contains("main.fix") {
@@ -1053,7 +1053,7 @@ mod tests {
         // Inspect every edit: any change inside main.fix's body must
         // be a bare-token rename, never a sub-span rewrite of
         // `MinCostFlowGraph::create`.
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         for (uri, arr) in changes {
             if !uri.contains("main.fix") {
                 continue;
@@ -1097,7 +1097,7 @@ mod tests {
 
         // Find the rebuilt import edit on main.fix line 6 (the import
         // statement). It should cover the whole `import ...;` line.
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         let main_edits = changes
             .iter()
             .find(|(k, _)| k.contains("main.fix"))
@@ -1143,7 +1143,7 @@ mod tests {
     fn test_rename_struct_type_mixed_import_keeps_empty_item_list() {
         let mut ctx = LspTestCtx::setup("rename_mixed_import_empty_list", &["lib.fix", "main.fix"]);
         let we = ctx.rename("lib.fix", 2, 5, "Pixel");
-        let changes = we.get("changes").unwrap().as_object().unwrap();
+        let changes = changes_of(&we);
         let main_edits = changes
             .iter()
             .find(|(k, _)| k.contains("main.fix"))
