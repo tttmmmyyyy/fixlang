@@ -69,17 +69,16 @@ impl Inbox {
     /// arrive in.
     pub(super) fn spawn_stdin_reader() -> Inbox {
         let (send, recv) = mpsc::channel();
-        let reader_send = send.clone();
+        let reader_send = ClosesStdinOnDrop(send.clone());
         thread::Builder::new()
             .name("lsp-stdin".to_string())
             .spawn(move || {
                 let mut stdin = stdin().lock();
                 while let Some(message) = read_message(&mut stdin) {
-                    if reader_send.send(Arrival::Message(message)).is_err() {
+                    if reader_send.0.send(Arrival::Message(message)).is_err() {
                         return;
                     }
                 }
-                let _ = reader_send.send(Arrival::StdinClosed);
             })
             .expect("failed to spawn the thread reading stdin");
         Inbox {
@@ -164,6 +163,17 @@ impl Inbox {
             Some(request) => *request = Incoming::Cancelled(id),
             None => self.queued.push_back(Incoming::LateCancellation(id)),
         }
+    }
+}
+
+/// The sender the stdin reader thread sends the client's messages through. Dropping it sends
+/// `Arrival::StdinClosed`, so the inbox learns that the client's messages have ended however the
+/// thread ends, a panic included.
+struct ClosesStdinOnDrop(Sender<Arrival>);
+
+impl Drop for ClosesStdinOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Arrival::StdinClosed);
     }
 }
 
