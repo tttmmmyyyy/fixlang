@@ -317,7 +317,10 @@ mod tests {
     /// elaboration completed and the overlay never appears.
     #[test]
     fn test_semantic_tokens_refresh_sent_after_diagnostics() {
-        let ctx = LspSemanticTokensCtx::setup();
+        let mut ctx = LspSemanticTokensCtx::setup();
+        // The server takes the pass's result in before it handles a request sent after the pass
+        // ended, so the refresh is out by the time this request is answered.
+        ctx.token_types("main.fix");
 
         let mut saw_refresh = false;
         while let Some(msg) = ctx.client.pop_message() {
