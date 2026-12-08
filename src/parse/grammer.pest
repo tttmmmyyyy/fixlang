@@ -365,7 +365,10 @@ global_name_defn = { global_name_defn_head ~ sep* ~ expr_or_hole ~ sep* ~ semico
 // The LSP's import completion re-reads this syntax token by token; a
 // change here needs a matching change in `classify_fragment`
 // (src/commands/lsp/completion/import.rs).
-import_statement = { "import" ~ sep+ ~ importee ~ sep* ~ semicolon }
+import_statement = { import_keyword ~ importee ~ sep* ~ semicolon }
+
+// The keyword of an import statement and the white space after it.
+import_keyword = _{ "import" ~ sep+ }
 
 importee = { namespace_item ~ (sep* ~ import_items_positive)? ~ (sep* ~ import_items_negative)? }
 
@@ -500,23 +503,26 @@ repl_expression = { SOI ~ sep* ~ expr ~ sep* ~ EOI }
 
 repl_import = { SOI ~ sep* ~ import_statement ~ sep* ~ EOI }
 
-// The beginning of an import statement: `import` and the name of the module it imports. `import`
-// followed by anything else is the name of a value.
-repl_import_head = { SOI ~ sep* ~ "import" ~ sep+ ~ capital_name }
+// The beginning of an import statement: `import` and the module it imports. `import` followed by
+// anything else is the name of a value.
+repl_import_head = { SOI ~ sep* ~ import_keyword ~ &importee }
 
 repl_definition = { SOI ~ sep* ~ (global_defns ~ sep*)+ ~ EOI }
 
 // The beginning of a global value definition, up to the `=` that tells it from an expression with a
 // type annotation.
-repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
+repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ repl_after_defining_eq }
 
 // A type signature written apart from its definition, up to its `;`, whatever follows it. A `;;`
 // there continues an expression with a type annotation.
 repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon ~ !";" }
 
-// The beginning of a global value definition written without its type, up to its `=`. An `=` that
-// begins `==` or `=>` is an operator.
-repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !("=" | ">") }
+// The beginning of a global value definition written without its type, up to its `=`.
+repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ repl_after_defining_eq }
+
+// What follows the `=` of a definition: an `=` followed by `=` or `>` begins the operator `==` or
+// `=>`.
+repl_after_defining_eq = _{ !("=" | ">") }
 
 // === Lexer for semantic-token syntax highlighting ===
 //

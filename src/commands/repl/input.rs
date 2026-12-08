@@ -146,8 +146,8 @@ mod tests {
     }
 
     /// Verifies that a definition is read with the name it defines and its type, after comments,
-    /// over several lines, and with a syntax error after its `=`, and that `x : Bool == true` is an
-    /// expression.
+    /// over several lines, and with a syntax error after its `=`, and that `x : Bool == true` and
+    /// `x : I64 => 1` are expressions.
     #[test]
     fn a_definition_is_read_with_its_name() {
         for (text, name, ty) in [
@@ -166,6 +166,7 @@ mod tests {
             parse_input("x : Bool == true"),
             expression("x : Bool == true")
         );
+        assert_eq!(parse_input("x : I64 => 1"), expression("x : I64 => 1"));
     }
 
     /// Verifies that a type signature alone and a definition without its type, after comments or
