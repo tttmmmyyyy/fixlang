@@ -6,7 +6,7 @@
 mod integration_tests {
     use crate::tests::test_util::{copy_dir_recursive, fix_command};
     use std::fs;
-    use std::io::Write;
+    use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Output, Stdio};
     use tempfile::TempDir;
@@ -40,12 +40,14 @@ mod integration_tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("Failed to start fix repl");
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(inputs.as_bytes())
-            .expect("Failed to write the inputs");
+        // A REPL that ends before reading its inputs, as one whose project fails to load does,
+        // closes the pipe while they are written.
+        match child.stdin.take().unwrap().write_all(inputs.as_bytes()) {
+            Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                panic!("Failed to write the inputs: {}", e)
+            }
+            _ => {}
+        }
         child.wait_with_output().expect("Failed to run fix repl")
     }
 
@@ -78,24 +80,63 @@ mod integration_tests {
         );
     }
 
-    /// Verifies that an expression whose `let` has no body yet is read on over the next lines, and
-    /// that its bindings are unknown to the next input.
+    /// Verifies that a line of the standard input is an input: an expression cut off at the end of
+    /// its line is reported, and `let` bindings hold for the line they are written in alone.
     #[test]
-    fn test_repl_reads_an_expression_over_several_lines() {
+    fn test_repl_reads_a_line_as_an_input() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
             env.path(),
             &["--no-project"],
-            "let x = 10;\nlet y = x * 3;\nx + y\nx\n",
+            "(1 +\n2\nlet x = 10; x * x\nx\n",
         );
-        assert_eq!(stdout_of(&output), "40\n", "{}", stderr_of(&output));
-        // The `let` bindings hold for the expression they are written in alone.
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n100\n", "{}", stderr);
+        assert!(stderr.contains("1 | (1 +\n  |     ^"), "{}", stderr);
+        assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
+    }
+
+    /// Verifies that an input of white space and comments alone does nothing, and that the session
+    /// goes on after it.
+    #[test]
+    fn test_repl_does_nothing_for_a_blank_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "\n   \n// a memo\n/* a memo */\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+        assert!(!stderr.contains("error"), "{}", stderr);
+    }
+
+    /// Verifies that a definition and an import statement without their `;` are reported at the
+    /// end of the input and left out of the session.
+    #[test]
+    fn test_repl_reports_a_statement_without_its_semicolon() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1\nimport Std::{IO}\n:show\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
         assert!(
-            stderr_of(&output).contains("Unknown name `x`"),
+            stderr.contains("1 | x : I64 = 1\n  |            ^"),
             "{}",
-            stderr_of(&output)
+            stderr
         );
+        assert!(
+            stderr.contains("1 | import Std::{IO}\n  |                 ^"),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
     }
 
     /// Verifies that a definition typed again hides the earlier one for later inputs and `:show`,
@@ -363,21 +404,6 @@ mod integration_tests {
             "{}",
             stderr_of(&output)
         );
-    }
-
-    /// Verifies that an error on the second line of an input is quoted at that line.
-    #[test]
-    fn test_repl_reports_an_error_on_a_later_line_of_an_input() {
-        let env = setup_test_env();
-        let output = run_repl(
-            env.path(),
-            env.path(),
-            &["--no-project"],
-            "let x = 1;\nx + y\n",
-        );
-        let stderr = stderr_of(&output);
-        assert!(stderr.contains("Unknown name `y`"), "{}", stderr);
-        assert!(stderr.contains("2 | x + y\n  |     ^"), "{}", stderr);
     }
 
     /// Verifies that a value the user defines as `repl_main` is used as typed, and the REPL gives
@@ -892,18 +918,6 @@ mod integration_tests {
         }
     }
 
-    /// Verifies that an input cut off by the end of the standard input is reported.
-    #[test]
-    fn test_repl_reports_an_input_the_end_of_the_standard_input_cuts_off() {
-        let env = setup_test_env();
-        let output = run_repl(env.path(), env.path(), &["--no-project"], "(1 +\n");
-        assert!(
-            stderr_of(&output).contains("The input ends before it is complete."),
-            "{}",
-            stderr_of(&output)
-        );
-    }
-
     /// Verifies that an input defining a type or a trait alias after the global value it defines is
     /// reported and left out of the session.
     #[test]
@@ -1026,8 +1040,8 @@ mod integration_tests {
         }
     }
 
-    /// Verifies that a `;` after an expression is reported, and that a `;;` at the end of a line
-    /// waits for the action after it.
+    /// Verifies that a `;` after an expression is reported, and that a `;;` runs the action after
+    /// it.
     #[test]
     fn test_repl_reports_a_semicolon_after_an_expression() {
         let env = setup_test_env();
@@ -1035,7 +1049,7 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "1 + 2;\n:type 1 + 2; // three\nprintln(\"a\");;\nprintln(\"b\")\n",
+            "1 + 2;\n:type 1 + 2; // three\nprintln(\"a\");; println(\"b\")\n",
         );
         let stderr = stderr_of(&output);
         assert_eq!(stdout_of(&output), "a\nb\n", "{}", stderr);
@@ -1044,15 +1058,14 @@ mod integration_tests {
         }
     }
 
-    /// Verifies that a definition and an import statement are read up to their `;`, over several
-    /// lines and before a comment, and that `:show` writes the import statement as typed and the
-    /// name and the type of each definition.
+    /// Verifies that a definition and an import statement are read with the comments in and after
+    /// them, and that `:show` writes the import statement as typed and the name and the type of
+    /// each definition.
     #[test]
-    fn test_repl_reads_a_statement_up_to_its_semicolon() {
+    fn test_repl_reads_a_statement_with_its_comments() {
         let env = setup_test_env();
         let statements = "import Std::{I64, Add, IO, ToString}; // used\n\
-                          x : I64 = 1 // a memo\n\
-                          \x20   + 2;\n\
+                          x : I64 = 1 /* a memo */ + 2;\n\
                           y : I64 = x; /* another */\n";
         let output = run_repl(
             env.path(),

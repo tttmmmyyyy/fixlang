@@ -16,12 +16,11 @@
 //! accessor ordering its read after the initializing thread's writes.
 
 use crate::build::build::clang_path;
-use crate::configuration::{Configuration, OutputFileType, Sanitizer, ValgrindTool};
+use crate::configuration::{Configuration, Sanitizer, ValgrindTool};
 use crate::error::panic_if_err;
 use crate::misc::{function_name, platform_thread_sanitizer_supported};
 use crate::tests::test_util::{
-    assert_succeeded, copy_dir_recursive, dlopen_link_arguments, fix_command,
-    fix_command_at_opt_level,
+    assert_succeeded, build_library, copy_dir_recursive, dlopen_link_arguments, fix_command,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -354,20 +353,18 @@ fn build_library_host(project_dir: &Path, sanitizer: &str) -> PathBuf {
 /// that every thread read the whole value and that the initializer ran once.
 fn assert_first_read_of_a_library_from_threads_is_safe(sanitizer: &str) {
     let (_temp_dir, project_dir) = setup_test_env(FIRST_READ_PROJECT);
-    let build = fix_command_at_opt_level("build", "max")
-        .args(["--output-type", "dylib"])
-        .args(["--sanitize", sanitizer])
-        .current_dir(&project_dir)
-        .output()
-        .expect("Failed to execute fix build");
-    assert_succeeded(&build, "the library should be built.");
+    let library = build_library(
+        &project_dir,
+        "max",
+        &["--output-type", "dylib", "--sanitize", sanitizer],
+    );
     let host = build_library_host(&project_dir, sanitizer);
 
     let mut config = Configuration::develop_mode();
     config.set_valgrind(ValgrindTool::None);
     panic_if_err(config.set_sanitizer(panic_if_err(Sanitizer::from_str(sanitizer))));
     let output = panic_if_err(config.program_run_command(&host))
-        .arg(project_dir.join(OutputFileType::DynamicLibrary.default_file_name()))
+        .arg(library)
         .output()
         .expect("Failed to execute the host program");
     assert_ran_without_race(&output, "reading a global value of a library from threads");

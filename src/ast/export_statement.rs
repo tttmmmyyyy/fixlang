@@ -3,19 +3,14 @@
 use crate::ast::expr::ExprNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::Scheme;
-use crate::ast::types::{Type, TypeNode};
+use crate::ast::types::{Scheme, TyConVariant, Type, TypeNode};
 use crate::configuration::OutputFileType;
 use crate::error::Errors;
-use crate::ffi::{
-    assert_crosses_as_c_type, c_boundary_tycon, unsupported_128_bit_integer_msg, CSignature,
-};
+use crate::ffi::{assert_crosses_as_c_type, c_scalar_tycon, non_c_scalar_msg, CSignature};
 use crate::fixstd::builtin::{make_iostate_ty, run_io};
 use crate::fixstd::runtime::compiler_defined_c_function_reason;
-use crate::generator::Generator;
-use crate::generator::Object;
-use crate::object::create_obj;
-use crate::object::ObjectFieldType;
+use crate::generator::{Generator, Object};
+use crate::object::{create_obj, ObjectFieldType};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -119,7 +114,7 @@ impl ExportStatement {
         // Take the name. An `FFI_CALL` of this C function has declared it by now — code generation
         // implements the program's symbols before it reaches here — and a declaration and this
         // definition describe one C function, so the body goes onto that declaration.
-        let signature = CSignature::of_ffi_export(function_type, gc.type_env());
+        let signature = CSignature::of_ffi_export(function_type);
         let func = signature.get_or_declare_in_module(&self.function_name, gc);
         assert_eq!(
             func.count_basic_blocks(),
@@ -194,48 +189,63 @@ impl ExportStatement {
 }
 
 /// The error message for a type the C ABI cannot carry appearing in an exported function's
-/// signature.
+/// signature. An opaque type and an associated type cannot be exported at any position, so the
+/// message for them leaves the position out.
 ///
 /// # Arguments
 /// * `position` — where the type appears, phrased to follow "cannot be used as": "an argument" or
 ///   "the return value".
-fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str) -> String {
-    let head = format!(
+fn unexportable_type_msg(ty: &Arc<TypeNode>, position: &str, type_env: &TypeEnv) -> String {
+    let msg_without_position = |kind: &str| {
+        format!(
+            "{} `{}` cannot be used in the type of an exported value.",
+            kind,
+            ty.to_string()
+        )
+    };
+    // The head of the application spine: `?m` heads `?m I64`, and the associated type `Repr ()`
+    // heads `Repr () I64`.
+    let mut head = ty;
+    while let Type::TyApp(fun, _) = &head.ty {
+        head = fun;
+    }
+    match &head.ty {
+        Type::TyCon(tycon) if type_env.tycon_info(tycon).variant == TyConVariant::Opaque => {
+            return msg_without_position("an opaque type");
+        }
+        Type::AssocTy(..) => return msg_without_position("an associated type"),
+        _ => {}
+    }
+    let msg_head = format!(
         "`{}` cannot be used as {} of an exported function",
         ty.to_string(),
         position
     );
-    if ty.is_boolean() {
-        return head + ". Use `U8` or `CInt`, and convert it on the Fix side.";
-    }
-    if ty.is_128_bit_integer() {
-        return unsupported_128_bit_integer_msg(&ty.to_string());
-    }
-    head + ". An exported function can exchange scalar values: integers (`I8` to `I64`, `U8` to `U64`), floating point numbers (`F32`, `F64`), and pointers (`Ptr`, and boxed values, which cross as an opaque pointer). The C types in `Std::FFI` such as `CInt` are aliases of these. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements."
+    non_c_scalar_msg(ty, msg_head, "To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`. To exchange a struct, take a `Ptr` to memory the foreign side owns and copy through it with `memcpy`; `Std::FFI::borrow_boxed` and `mutate_boxed` give a pointer to the payload of a boxed value, and `Std::Array::borrow_elements` and `mutate_elements` a pointer to an array's elements.")
 }
 
-// The type of an exported Fix value, split into the parts the generated C function is built from.
-// The value has type `{doms} -> {codom}` when `io_type` is `Pure`, `{doms} -> IO {codom}` when it
-// is `IO`, and `{doms} -> IOState -> (IOState, {codom})` when it is `IOState`.
+/// The type of an exported Fix value, split into the parts the generated C function is built from.
+/// The value has type `{doms} -> {codom}` when `io_type` is `Pure`, `{doms} -> IO {codom}` when it
+/// is `IO`, and `{doms} -> IOState -> (IOState, {codom})` when it is `IOState`.
 #[derive(Clone)]
 pub struct ExportedFunctionType {
-    // The types of the arguments, in the order the C function takes them.
+    /// The types of the arguments, in the order the C function takes them.
     pub doms: Vec<Arc<TypeNode>>,
-    // The type of the result, with the `IO` wrapper or the `IOState` threading taken off.
+    /// The type of the result, with the `IO` wrapper or the `IOState` threading taken off.
     pub codom: Arc<TypeNode>,
-    // How the value produces a result of type `codom`.
+    /// How the value produces a result of type `codom`.
     pub io_type: IOType,
 }
 
-// How an exported Fix value produces its result.
+/// How an exported Fix value produces its result.
 #[derive(Clone)]
 pub enum IOType {
-    // The value is the result itself.
+    /// The value is the result itself.
     Pure,
-    // The value is an `IO` action, which the generated C function runs.
+    /// The value is an `IO` action, which the generated C function runs.
     IO,
-    // The value takes an `IOState` token and returns it alongside the result. An exported value is
-    // written as `IO {codom}`; an optimization may rewrite it into this form.
+    /// The value takes an `IOState` token and returns it alongside the result. An exported value is
+    /// written as `IO {codom}`; an optimization may rewrite it into this form.
     IOState,
 }
 
@@ -290,16 +300,16 @@ impl ExportedFunctionType {
 
         // Each argument and the result should be a type C can carry.
         for dom in &doms {
-            if c_boundary_tycon(dom, type_env).is_none() {
+            if c_scalar_tycon(dom).is_none() {
                 return Err(Errors::from_msg_srcs(
-                    err_msg_prefix + &unexportable_type_msg(dom, "an argument"),
+                    err_msg_prefix + &unexportable_type_msg(dom, "an argument", type_env),
                     &[src],
                 ));
             }
         }
-        if !codom.is_unit() && c_boundary_tycon(&codom, type_env).is_none() {
+        if !codom.is_unit() && c_scalar_tycon(&codom).is_none() {
             return Err(Errors::from_msg_srcs(
-                err_msg_prefix + &unexportable_type_msg(&codom, "the return value"),
+                err_msg_prefix + &unexportable_type_msg(&codom, "the return value", type_env),
                 &[src],
             ));
         }

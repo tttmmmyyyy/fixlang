@@ -520,18 +520,13 @@ pub fn probe_parse_for_completion_repair(source: &str) -> Result<(), RepairHint>
     }
 }
 
-/// The byte offset the pest parse error `e` is reported at: its position, or the start of its span.
-pub fn error_offset(e: &PestError<Rule>) -> usize {
-    match e.location {
-        InputLocation::Pos(pos) => pos,
-        InputLocation::Span((start, _)) => start,
-    }
-}
-
 /// Build a `RepairHint` from a pest parse error: pull out the failure
 /// location and classify the expected-rule set.
 fn repair_hint_from_pest_error(e: &PestError<Rule>) -> RepairHint {
-    let insert_at = error_offset(e);
+    let insert_at = match e.location {
+        InputLocation::Pos(p) => p,
+        InputLocation::Span((s, _)) => s,
+    };
     let positives: &[Rule] = match &e.variant {
         ErrorVariant::ParsingError { positives, .. } => positives.as_slice(),
         ErrorVariant::CustomError { .. } => &[],

@@ -11,7 +11,7 @@
 #### Tool
 
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
-- #1079: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
+- #1079, #1131: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
 
 #### Std
 
@@ -21,13 +21,14 @@
 
 #### Language
 
+- #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
 
 #### Tool
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
 - #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
-- #1079: When a signal ends the program, `fix run` now reports it in the words `fix test` uses, as in `The program ended with signal: 11 (SIGSEGV).`. It used to say `Program terminated by signal 11`.
+- #1079, #1131: When a signal ends the program, `fix run` now reports it in the words `fix test` uses, as in `The program ended with signal: 11 (SIGSEGV).`. It used to say `Program terminated by signal 11`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed
@@ -50,6 +51,7 @@
 - #1063, #1086: `FFI_EXPORT` of a value whose type has a type variable and no constraint, such as `f : x -> x`, is now refused because the type has a type variable. It used to be refused for having a constraint unless the type variables were named `a`, `b`, ... in order.
 - #1097, #1102: The type signature of a global value that uses type aliases now means the same as the one with the aliases expanded by hand. With `type Ignore a = I64;`, a use of `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it` no longer fails with an unresolved type variable such as `#1`, and the body of `g : Ignore a -> I64` can no longer name `a`. A program that relied on an alias in an equality on an opaque type, such as `Rebuild ?c (Konst b x) = Array x` with `type Konst a b = a;`, can now fail to compile, as it does with `Rebuild ?c b = Array x`.
 - #337, #1117: A global value can now return the opaque type of a trait member called at one of the value's type variables, as in `outer : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x; outer = |v| v.inner_iter;`, where `inner_iter` returns an opaque iterator. `fix check` accepted such a program, but building it stopped the compiler with `No matching OpaqueTyConResolution found for opaque tycon`.
+- #660, #1125: `FFI_EXPORT` of a value whose type holds an opaque type or an associated type, such as `f : [?a : ToString] I64 -> ?a`, is now reported as an error. Building such a program stopped the compiler with an internal error.
 
 #### Tool
 

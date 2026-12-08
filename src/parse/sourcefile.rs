@@ -299,8 +299,9 @@ pub struct SourceOrigin {
     pub names_file: bool,
     /// The line of `file_path` the first line of the assembled source was taken from, counted from 1.
     pub first_line: usize,
-    /// How each line of the assembled source relates to its line of `file_path`, in order. It is never empty. The end of the source, past the line break that ends its last
-    /// line, stands where the last line does.
+    /// How each line of the assembled source relates to its line of `file_path`, in order. It is
+    /// never empty. The end of the source, past the line break that ends its last line, stands
+    /// where the last line does.
     pub lines: Vec<LineOrigin>,
 }
 

@@ -2236,7 +2236,6 @@ impl Program {
     /// Run this once the exported values are instantiated, so that every statement carries the
     /// function type it exports at, and so that the calls walked are the calls compiled.
     pub fn validate_c_function_calls(&self) -> Result<(), Errors> {
-        let type_env = self.type_env();
         let mut errors = Errors::empty();
 
         // How each C function name has been described so far, and where. The functions the compiler
@@ -2259,10 +2258,7 @@ impl Program {
                 .expect("an export statement carries its function type once it is instantiated");
             descriptions.insert(
                 stmt.function_name.clone(),
-                (
-                    CSignature::of_ffi_export(exported_ty, &type_env),
-                    stmt.src.clone(),
-                ),
+                (CSignature::of_ffi_export(exported_ty), stmt.src.clone()),
             );
         }
 

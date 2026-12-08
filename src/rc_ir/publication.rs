@@ -443,17 +443,9 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv, graphs: &Map<Body, BodyGraph>
 /// The functions whose parameters receive values from callers this analysis does not see: the ones
 /// a closure value can call, the ones a name outside a call's callee position refers to, and the
 /// roots, which the C world calls.
-fn functions_called_unseen(prog: &RcProgram, graphs: &Map<Body, BodyGraph>) -> Set<FuncRef> {
-    let mut unseen: Set<FuncRef> = prog
-        .roots
-        .iter()
-        .map(|name| FuncRef { name: name.clone() })
-        .collect();
-    for graph in graphs.values() {
-        for (f, _) in &graph.closures {
-            unseen.insert(f.clone());
-        }
-    }
+fn functions_called_unseen(prog: &RcProgram) -> Set<FuncRef> {
+    let mut unseen = prog.closure_targets();
+    unseen.extend(prog.roots.iter().map(|name| FuncRef { name: name.clone() }));
     let mut note_if_func = |v: &RcVar| {
         let f = FuncRef {
             name: v.name.clone(),
@@ -534,7 +526,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     }
 
     let summaries = summarize(prog, type_env, &graphs);
-    let unseen = functions_called_unseen(prog, &graphs);
+    let unseen = functions_called_unseen(prog);
     let mut calls_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
     let mut closures_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
     for (body, graph) in &graphs {

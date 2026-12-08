@@ -9,10 +9,8 @@ use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
 use crate::misc::to_absolute_path;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
-use input::{is_complete_input, parse_input, Input};
-use reedline::{
-    Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal, ValidationResult, Validator,
-};
+use input::{parse_input, Input};
+use reedline::{Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal};
 pub use session::ReplBuild;
 use session::Session;
 use std::borrow::Cow;
@@ -36,12 +34,13 @@ pub enum ProjectChoice {
 const HELP: &str = "\
 Type an expression to evaluate it. A value whose type implements `ToString` is printed, and an
 `IO` action is run, its result printed where the type of the result implements `ToString` and is
-not `()`. An expression may span several lines, and `let` bindings in it hold for that expression
-alone:
+not `()`. `let` bindings in an expression hold for that expression alone:
 
-  fix> let x = 10;
-  ...> x * x
+  fix> let x = 10; x * x
   100
+
+Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over
+several lines is one input.
 
 Type `name : type = expression;` to define a global value, and `import Module;` to import a module.
 Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
@@ -68,7 +67,7 @@ Commands:
   :reset           Return to the state the REPL started in: forget every import and definition,
                    undo `:opt`, and read the project again.
   :help            Print this help.
-  :quit, :q        Quit. Ctrl-D quits as well.";
+  :quit, :q        Quit. Ctrl+D quits as well.";
 
 /// Runs the REPL until the user quits.
 ///
@@ -80,12 +79,12 @@ pub fn repl_command(
     project: ProjectChoice,
     fix_config: &ConfigFile,
 ) {
-    // A Ctrl-C at the terminal reaches the program being run, which it ends, and the REPL goes on.
-    // The prompt reads a Ctrl-C as a key, so the handler sees only the ones typed while a program
+    // A Ctrl+C at the terminal reaches the program being run, which it ends, and the REPL goes on.
+    // The prompt reads a Ctrl+C as a key, so the handler sees only the ones typed while a program
     // runs or builds.
     panic_if_err(
         ctrlc::set_handler(|| {})
-            .map_err(|e| Errors::from_msg(format!("Failed to set the Ctrl-C handler: {}", e))),
+            .map_err(|e| Errors::from_msg(format!("Failed to set the Ctrl+C handler: {}", e))),
     );
 
     let run_dir = panic_if_err(
@@ -107,16 +106,7 @@ pub fn repl_command(
             ReadOutcome::Interrupted => continue,
             ReadOutcome::End => break,
         };
-        if text.trim().is_empty() {
-            continue;
-        }
-        // The prompt reads until an input is complete, so an input still cut off here is one the
-        // end of the standard input cut off.
-        let Some(input) = parse_input(&text) else {
-            eprintln!("error: The input ends before it is complete.");
-            continue;
-        };
-        match run_input(&mut session, input) {
+        match run_input(&mut session, parse_input(&text)) {
             Ok(Continue::Yes) => {}
             Ok(Continue::No) => break,
             Err(errors) => eprint!("{}", errors.to_string()),
@@ -235,6 +225,7 @@ enum Continue {
 /// Does what the input `input` asks of `session`.
 fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
     match input {
+        Input::Blank => {}
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
         Input::Import(text) => session.import(&text)?,
@@ -327,18 +318,19 @@ fn no_project_work_dir() -> Result<PathBuf, Errors> {
 
 /// What reading the next input gives.
 enum ReadOutcome {
-    /// The text of a complete input, or of an input cut off by the end of the standard input.
+    /// The text of an input.
     Input(String),
-    /// The input being typed was thrown away by a Ctrl-C.
+    /// The input being typed was thrown away by a Ctrl+C.
     Interrupted,
-    /// The input is over: Ctrl-D at the prompt, or the end of the standard input.
+    /// The input is over: Ctrl+D at the prompt, or the end of the standard input.
     End,
 }
 
-/// Where the inputs come from: the terminal, edited at a prompt, or the standard input read line by
-/// line where it is not a terminal.
+/// Where the inputs come from: the terminal, edited at a prompt, or the standard input where it is
+/// not a terminal, one input on each line.
 enum LineReader {
-    /// A line editor that shows the prompt and reads on while the input is cut off.
+    /// A line editor that shows the prompt. Enter ends an input, and Alt+Enter goes on to a new
+    /// line of it. Text pasted over several lines is put into the input as it is.
     Terminal(Box<Reedline>),
     /// The lines of the standard input, read without a prompt.
     Piped(io::Lines<io::StdinLock<'static>>),
@@ -349,15 +341,13 @@ impl LineReader {
     /// otherwise.
     fn new() -> LineReader {
         if io::stdin().is_terminal() {
-            LineReader::Terminal(Box::new(
-                Reedline::create().with_validator(Box::new(CompletenessValidator)),
-            ))
+            LineReader::Terminal(Box::new(Reedline::create().use_bracketed_paste(true)))
         } else {
             LineReader::Piped(io::stdin().lock().lines())
         }
     }
 
-    /// Reads the next input, the lines it spans joined by line breaks.
+    /// Reads the next input.
     fn read(&mut self) -> ReadOutcome {
         match self {
             LineReader::Terminal(editor) => match editor.read_line(&ReplPrompt) {
@@ -373,44 +363,14 @@ impl LineReader {
                     ReadOutcome::End
                 }
             },
-            LineReader::Piped(lines) => {
-                let mut text = String::new();
-                for line in lines {
-                    let line = match line {
-                        Ok(line) => line,
-                        Err(e) => {
-                            eprintln!("Failed to read the input: {}", e);
-                            return ReadOutcome::End;
-                        }
-                    };
-                    if !text.is_empty() {
-                        text += "\n";
-                    }
-                    text += &line;
-                    if is_complete_input(&text) {
-                        return ReadOutcome::Input(text);
-                    }
-                }
-                if text.is_empty() {
+            LineReader::Piped(lines) => match lines.next() {
+                Some(Ok(line)) => ReadOutcome::Input(line),
+                Some(Err(e)) => {
+                    eprintln!("Failed to read the input: {}", e);
                     ReadOutcome::End
-                } else {
-                    ReadOutcome::Input(text)
                 }
-            }
-        }
-    }
-}
-
-/// Tells the line editor whether the text typed so far is a complete input, so that Enter on an
-/// input cut off before its end starts a new line of it.
-struct CompletenessValidator;
-
-impl Validator for CompletenessValidator {
-    fn validate(&self, line: &str) -> ValidationResult {
-        if is_complete_input(line) {
-            ValidationResult::Complete
-        } else {
-            ValidationResult::Incomplete
+                None => ReadOutcome::End,
+            },
         }
     }
 }

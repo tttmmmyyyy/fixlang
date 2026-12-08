@@ -2335,14 +2335,14 @@ Give the exported value a type the C ABI can carry:
 * Floating point numbers: `F32`, `F64`
 * Pointers: `Ptr`
 * The C numeric types listed in [Calling External Functions from Fix](#calling-external-functions-from-fix), such as `CInt`, which are aliases of the integer and floating point types listed here
-* Boxed types, which the foreign language receives as an opaque pointer (see [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language))
 * `()`, available as the result type, where it becomes `void`
 
 Any other type is rejected when the program is compiled. FFI does not support the 128-bit integer types `I128` and `U128`: exchange such a value as two `U64`s, its low and its high 64 bits.
 
+* To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`, as described in [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language).
 * To exchange a struct, a tuple or a union, take a `Ptr` to memory the foreign language owns and copy through it, as described in [Returning more than one value](#returning-more-than-one-value).
 * For a truth value, take a `U8` or a `CInt` and convert it on the Fix side.
-* `String` and `Array` are structs. Wrap one in a boxed struct such as `Std::Box` to hand it over as an opaque pointer, or copy its bytes through a pointer.
+* `String` and `Array` are structs. Wrap one in a boxed struct such as `Std::Box` and exchange that as a boxed value, or copy its bytes through a pointer.
 
 #### Names an exported function can take
 
@@ -3459,8 +3459,7 @@ impl MyType : MyTrait  {
 $ fix repl
 fix> 1 + 2 * 3
 7
-fix> let x = 10;
-...> x * x
+fix> let x = 10; x * x
 100
 fix> sq : I64 -> I64 = |n| n * n;
 fix> sq(12)
@@ -3469,9 +3468,11 @@ fix> println("hello")
 hello
 ```
 
+Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over several lines is one input. When the standard input is not a terminal, each of its lines is an input.
+
 Each input is one of the following, written as in a source file.
 
-- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
+- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. `let` bindings in an expression hold for that expression alone.
 - A global value definition `name : type = expression;`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
 - An import statement `import Module;`.
 
@@ -3483,7 +3484,7 @@ fix> text.get_size
 1024
 ```
 
-A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl-C while it runs stops it, and pressing Ctrl-C while typing an input discards the input. Ctrl-D quits.
+A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.
 
 The REPL loads one project, whose modules can be imported:
 
