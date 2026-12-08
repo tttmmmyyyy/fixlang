@@ -3484,7 +3484,7 @@ fix> text.get_size
 1024
 ```
 
-A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl-C while it runs stops it, and pressing Ctrl-C while typing an input discards the input. Ctrl-D quits.
+A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.
 
 The REPL loads one project, whose modules can be imported:
 

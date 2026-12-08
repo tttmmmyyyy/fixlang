@@ -67,7 +67,7 @@ Commands:
   :reset           Return to the state the REPL started in: forget every import and definition,
                    undo `:opt`, and read the project again.
   :help            Print this help.
-  :quit, :q        Quit. Ctrl-D quits as well.";
+  :quit, :q        Quit. Ctrl+D quits as well.";
 
 /// Runs the REPL until the user quits.
 ///
@@ -79,12 +79,12 @@ pub fn repl_command(
     project: ProjectChoice,
     fix_config: &ConfigFile,
 ) {
-    // A Ctrl-C at the terminal reaches the program being run, which it ends, and the REPL goes on.
-    // The prompt reads a Ctrl-C as a key, so the handler sees only the ones typed while a program
+    // A Ctrl+C at the terminal reaches the program being run, which it ends, and the REPL goes on.
+    // The prompt reads a Ctrl+C as a key, so the handler sees only the ones typed while a program
     // runs or builds.
     panic_if_err(
         ctrlc::set_handler(|| {})
-            .map_err(|e| Errors::from_msg(format!("Failed to set the Ctrl-C handler: {}", e))),
+            .map_err(|e| Errors::from_msg(format!("Failed to set the Ctrl+C handler: {}", e))),
     );
 
     let run_dir = panic_if_err(
@@ -320,9 +320,9 @@ fn no_project_work_dir() -> Result<PathBuf, Errors> {
 enum ReadOutcome {
     /// The text of an input.
     Input(String),
-    /// The input being typed was thrown away by a Ctrl-C.
+    /// The input being typed was thrown away by a Ctrl+C.
     Interrupted,
-    /// The input is over: Ctrl-D at the prompt, or the end of the standard input.
+    /// The input is over: Ctrl+D at the prompt, or the end of the standard input.
     End,
 }
 
