@@ -518,10 +518,11 @@ repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !"=" }
 // A global value definition written without its type, up to its `;`, whatever follows it.
 repl_untyped_definition = { SOI ~ sep* ~ global_name_defn }
 
-// === Lexer for semantic-token syntax highlighting ===
+// === Lexer for syntax highlighting and the REPL ===
 //
-// An additive, never-failing token scanner used *only* by the LSP semantic
-// tokens feature (see `src/parse/lexer.rs`). It is a separate entry rule
+// An additive, never-failing token scanner (see `src/parse/lexer.rs`). The LSP
+// colors a source file with it, and the REPL counts the brackets and the
+// comments of an input with it. It is a separate entry rule
 // (`lex_tokens`) and does not change the behavior of `file` or any other
 // rule above: `lex_token` only *reuses* a handful of existing rules so the
 // lexical definitions stay single-sourced in this file.
@@ -588,3 +589,8 @@ lex_operator = {
 // Fallback: consume exactly one character so the scan always makes progress
 // and `lex_tokens` can never fail, no matter how broken the input is.
 lex_other = { ANY }
+
+// The tokens of `lex_tokens`, with a string literal running across lines to its closing quote, as
+// the parser reads it. The REPL counts the brackets and the comments of an input with these.
+repl_lex_tokens = { SOI ~ (repl_lex_string | lex_token)* ~ EOI }
+repl_lex_string = { "\"" ~ (("\\" ~ ANY) | (!"\"" ~ ANY))* ~ ("\"" | EOI) }

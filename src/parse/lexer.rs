@@ -69,13 +69,14 @@ pub struct LexToken {
     pub kind: LexTokenKind,
 }
 
-/// Map a grammar rule (the inner rule of a `lex_token`) to a highlight
-/// category. `None` marks a token left uncolored: whitespace and the
-/// punctuation the grammar matches via `lex_other`.
+/// Map a grammar rule (the inner rule of a `lex_token`, or a
+/// `repl_lex_string`) to a highlight category. `None` marks a token left
+/// uncolored: whitespace and the punctuation the grammar matches via
+/// `lex_other`.
 fn kind_of_rule(rule: Rule) -> Option<LexTokenKind> {
     match rule {
         Rule::lex_line_comment | Rule::lex_block_comment => Some(LexTokenKind::Comment),
-        Rule::lex_string | Rule::lex_char => Some(LexTokenKind::String),
+        Rule::lex_string | Rule::repl_lex_string | Rule::lex_char => Some(LexTokenKind::String),
         Rule::expr_number_lit => Some(LexTokenKind::Number),
         Rule::expr_bool_lit => Some(LexTokenKind::Boolean),
         Rule::lex_keyword | Rule::expr_nullptr_lit => Some(LexTokenKind::Keyword),
@@ -91,30 +92,47 @@ fn kind_of_rule(rule: Rule) -> Option<LexTokenKind> {
 /// uncolored punctuation are omitted. The returned tokens are ordered by, and
 /// do not overlap in, their source position. The scan succeeds on every input:
 /// where the scanner rule leaves the source unmatched, the result is empty.
+///
+/// A string literal left open ends at the end of its line, so that a `"` typed
+/// alone in an editor colors that line alone.
 pub fn lex_tokens(content: &str) -> Vec<LexToken> {
-    let mut pairs = match FixParser::parse(Rule::lex_tokens, content) {
+    scan(Rule::lex_tokens, content)
+}
+
+/// Scan `content` as `lex_tokens` does, except that a string literal runs
+/// across lines to its closing quote, or to the end of `content` where it has
+/// none, as the parser reads a string literal.
+pub fn lex_tokens_with_strings_across_lines(content: &str) -> Vec<LexToken> {
+    scan(Rule::repl_lex_tokens, content)
+}
+
+/// Scan `content` with `rule`, `lex_tokens` or `repl_lex_tokens`, into the
+/// tokens `lex_tokens` describes.
+fn scan(rule: Rule, content: &str) -> Vec<LexToken> {
+    let mut pairs = match FixParser::parse(rule, content) {
         Ok(pairs) => pairs,
         Err(_) => return vec![],
     };
-    // `Rule::lex_tokens` always yields exactly one top pair.
+    // The rule always yields exactly one top pair.
     let Some(top) = pairs.next() else {
         return vec![];
     };
 
     let mut tokens = vec![];
-    for lex_token in top.into_inner() {
-        // Skip the trailing `EOI` pair produced by pest.
-        if lex_token.as_rule() != Rule::lex_token {
-            continue;
-        }
-        // `lex_token` wraps exactly one category rule.
-        let Some(inner) = lex_token.into_inner().next() else {
+    for token in top.into_inner() {
+        // `lex_token` wraps exactly one category rule. The trailing `EOI` pair
+        // produced by pest maps to no category.
+        let category = match token.as_rule() {
+            Rule::lex_token => match token.into_inner().next() {
+                Some(inner) => inner,
+                None => continue,
+            },
+            _ => token,
+        };
+        let Some(kind) = kind_of_rule(category.as_rule()) else {
             continue;
         };
-        let Some(kind) = kind_of_rule(inner.as_rule()) else {
-            continue;
-        };
-        let span = inner.as_span();
+        let span = category.as_span();
         tokens.push(LexToken {
             start: span.start(),
             end: span.end(),

@@ -1,7 +1,7 @@
 //! Telling what the user typed at the REPL's prompt apart, and whether it is complete.
 
 use crate::ast::name::Name;
-use crate::parse::lexer::{lex_tokens, LexTokenKind};
+use crate::parse::lexer::{lex_tokens_with_strings_across_lines, LexTokenKind};
 use crate::parse::parser::{error_offset, FixParser, Rule};
 use pest::Parser;
 use std::iter;
@@ -102,7 +102,7 @@ fn starts_with_keyword(text: &str, keyword: &str) -> bool {
 /// The rest of `text` after the comments at its start and the white space around them.
 fn after_leading_comments(text: &str) -> &str {
     let mut rest_from = 0;
-    for token in lex_tokens(text) {
+    for token in lex_tokens_with_strings_across_lines(text) {
         if token.kind != LexTokenKind::Comment || !text[rest_from..token.start].trim().is_empty() {
             break;
         }
@@ -147,7 +147,7 @@ fn is_cut_off(rule: Rule, text: &str) -> bool {
 /// parser can stop at an open bracket well before the end of the text, as it does in
 /// `match x { 1 => 2`, so the brackets are counted apart from it.
 fn leaves_bracket_open(text: &str) -> bool {
-    let masked = lex_tokens(text)
+    let masked = lex_tokens_with_strings_across_lines(text)
         .into_iter()
         .filter(|token| matches!(token.kind, LexTokenKind::Comment | LexTokenKind::String))
         .map(|token| (token.start, token.end));
@@ -169,13 +169,15 @@ fn leaves_bracket_open(text: &str) -> bool {
 
 /// Whether `text` ends inside a block comment, one whose `/*` has no `*/` after it.
 fn leaves_block_comment_open(text: &str) -> bool {
-    lex_tokens(text).last().is_some_and(|token| {
-        let token_text = &text[token.start..token.end];
-        token.kind == LexTokenKind::Comment
+    lex_tokens_with_strings_across_lines(text)
+        .last()
+        .is_some_and(|token| {
+            let token_text = &text[token.start..token.end];
+            token.kind == LexTokenKind::Comment
             && token_text.starts_with("/*")
             // `/*/` opens a comment and leaves it open, though it ends with `*/`.
             && !(token_text.len() >= 4 && token_text.ends_with("*/"))
-    })
+        })
 }
 
 #[cfg(test)]
@@ -392,6 +394,16 @@ mod tests {
         );
         assert_eq!(parse_input("\"/*\""), expression("\"/*\""));
         assert_eq!(parse_input("1 // a /* memo"), expression("1 // a /* memo"));
+    }
+
+    /// Verifies that a string literal running across lines is read to its closing quote, so that
+    /// the brackets and the `/*` in it are left out of the count, and those after it are counted.
+    #[test]
+    fn a_string_literal_across_lines_is_read_to_its_closing_quote() {
+        assert_eq!(parse_input("\"a\n(b\""), expression("\"a\n(b\""));
+        assert_eq!(parse_input("\"a\n/* b\""), expression("\"a\n/* b\""));
+        assert_eq!(parse_input("sq = f(\"a\n)\", 1;"), None);
+        assert_eq!(parse_input("\"a\nb\" + match x { 1 => 2"), None);
     }
 
     /// Verifies that a command is split into its name and its trimmed argument, which is empty
