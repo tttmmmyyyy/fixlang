@@ -371,6 +371,39 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// GV-6: a call written with its namespace, `Lib::helper(x)` on main.fix line 6, is reported
+    /// over the callee's name alone (`helper`, cols 22-28), by the incoming calls of `helper` and
+    /// by the outgoing calls of `use_helper` alike.
+    #[test]
+    fn test_call_hierarchy_ranges_cover_the_name_of_a_qualified_call() {
+        let mut ctx = LspTestCtx::setup("refs_gv", &["lib.fix", "main.fix"]);
+        let expected = vec![json!({
+            "start": { "line": 6, "character": 22 },
+            "end": { "line": 6, "character": 28 },
+        })];
+        let from_ranges = |calls: &[Value], direction: &str, name: &str| -> Vec<Value> {
+            calls
+                .iter()
+                .find(|call| call[direction]["name"].as_str().unwrap().contains(name))
+                .unwrap_or_else(|| panic!("no call {} `{}` in {:?}", direction, name, calls))
+                ["fromRanges"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+
+        let callee = ctx.prepare_call_hierarchy("main.fix", 6, 22);
+        assert_eq!(callee.len(), 1);
+        let incoming = ctx.incoming_calls(&callee[0]);
+        assert_eq!(from_ranges(&incoming, "from", "use_helper"), expected);
+
+        let caller = ctx.prepare_call_hierarchy("main.fix", 6, 0);
+        assert_eq!(caller.len(), 1);
+        let outgoing = ctx.outgoing_calls(&caller[0]);
+        assert_eq!(from_ranges(&outgoing, "to", "helper"), expected);
+        ctx.shutdown();
+    }
+
     // =======================================================================
     // TM: Trait Member tests (project: refs_tm)
     // =======================================================================
@@ -379,17 +412,22 @@ mod tests {
     //   4: describe : a -> String;          (trait member declaration)
     //   9: describe = |n| n.to_string;      (impl member definition)
     //  14: show = |x| x.describe;           (usage in GV RHS)
-    //  29: describe = |v| v.@x.my_format..  (my_format usage in impl RHS)
+    //  22: my_format = |x| x.to_string;     (impl member definition of `my_format`)
+    //  29: describe = |v| v.@x.my_format..  (impl member definition, my_format usage in impl RHS)
     //
     // main.fix lines (0-indexed):
     //   6: show_i64 = |n| n.describe;       (cross-file usage)
+    //
+    // `describe` has 5 references: the declaration, the definitions in the two implementations,
+    // and the two usages. `my_format` has 4: the declaration, the definition in its
+    // implementation, and the two usages on line 29.
 
     /// TM-1: refs from trait member declaration
     #[test]
     fn test_refs_tm1_trait_member_declaration() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 4, 4, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
         assert_has_ref_in_file(&locs, "main.fix");
 
         let items = ctx.prepare_call_hierarchy("lib.fix", 4, 4);
@@ -404,7 +442,7 @@ mod tests {
     fn test_refs_tm2_impl_member_definition() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 9, 4, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -414,7 +452,7 @@ mod tests {
     fn test_refs_tm3_usage_in_gv_rhs() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 14, 14, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
 
         let items = ctx.prepare_call_hierarchy("lib.fix", 14, 14);
         assert_eq!(items.len(), 1);
@@ -430,7 +468,7 @@ mod tests {
         // `    describe = |v| v.@x.my_format + ", " + v.@y.my_format;`
         //  col:                        ^--- col 24 = start of `my_format`
         let locs = ctx.find_refs("lib.fix", 29, 24, true);
-        ctx.assert_refs(&locs, 3, "Lib::Formatter::my_format");
+        ctx.assert_refs(&locs, 4, "Lib::Formatter::my_format");
         ctx.shutdown();
     }
 

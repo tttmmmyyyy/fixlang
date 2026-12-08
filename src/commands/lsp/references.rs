@@ -1,4 +1,4 @@
-// This module implements "Find All References" and "Call Hierarchy" LSP features.
+//! This module implements "Find All References" and "Call Hierarchy" LSP features.
 
 use super::server::{send_response, LatestContent};
 use super::util::{
@@ -29,7 +29,7 @@ use lsp_types::{
 };
 use std::sync::Arc;
 
-// Handle "textDocument/references" method.
+/// Handle "textDocument/references" method.
 pub(super) fn handle_references(
     id: u32,
     params: &ReferenceParams,
@@ -63,7 +63,7 @@ pub(super) fn handle_references(
     send_response(id, Ok::<_, ()>(locations));
 }
 
-// Find all references to the entity represented by `node` in the program.
+/// Find all references to the entity represented by `node` in the program.
 fn find_all_references(
     program: &Program,
     node: &EndNode,
@@ -120,8 +120,8 @@ fn find_all_references(
     refs
 }
 
-// Find all references to the local symbol under the cursor. The symbol is
-// the innermost binding of `name` that is visible at `pos`.
+/// Find all references to the local symbol under the cursor. The symbol is
+/// the innermost binding of `name` that is visible at `pos`.
 fn find_local_refs(
     program: &Program,
     pos: &SourcePos,
@@ -138,7 +138,7 @@ fn find_local_refs(
     refs
 }
 
-// Find all references to a global value (function/constant).
+/// Find all references to a global value (function/constant).
 pub(super) fn find_global_value_references(
     program: &Program,
     target: &FullName,
@@ -158,6 +158,13 @@ pub(super) fn find_global_value_references(
                 // e.g., `main : IO () = ...`.
                 if gv.decl_src.as_ref() != Some(span) {
                     refs.push(span.clone());
+                }
+            }
+            // A trait member is defined in each implementation of the trait, and an
+            // implementation may write its type signature as well.
+            if let SymbolExpr::Method(impls) = &gv.expr {
+                for impl_ in impls {
+                    refs.extend(impl_.lhs_srcs.iter().cloned());
                 }
             }
         }
@@ -182,7 +189,7 @@ pub(super) fn find_global_value_references(
     refs
 }
 
-// Find all references to a type constructor.
+/// Find all references to a type constructor.
 pub(super) fn find_type_references(
     program: &Program,
     target: &TyCon,
@@ -239,7 +246,7 @@ pub(super) fn find_type_references(
     refs
 }
 
-// Find all references to a trait.
+/// Find all references to a trait.
 pub(super) fn find_trait_references(
     program: &Program,
     target: &TraitId,
@@ -290,7 +297,7 @@ pub(super) fn find_trait_references(
     refs
 }
 
-// Find all references to an associated type.
+/// Find all references to an associated type.
 pub(super) fn find_assoc_type_references(
     program: &Program,
     target: &AssocType,
@@ -341,7 +348,7 @@ pub(super) fn find_assoc_type_references(
     refs
 }
 
-// Collect associated type references in a TypeNode tree.
+/// Collect associated type references in a TypeNode tree.
 fn collect_typenode_assoc_type_refs(ty: &Arc<TypeNode>, target: &AssocType, refs: &mut Vec<Span>) {
     match &ty.ty {
         Type::TyCon(_) | Type::TyVar(_) => {}
@@ -362,7 +369,7 @@ fn collect_typenode_assoc_type_refs(ty: &Arc<TypeNode>, target: &AssocType, refs
     }
 }
 
-// Collect associated type references in an Equality.
+/// Collect associated type references in an Equality.
 fn collect_equality_assoc_type_refs(eq: &Equality, target: &AssocType, refs: &mut Vec<Span>) {
     if &eq.assoc_type == target {
         if let Some(span) = &eq.assoc_type.src {
@@ -375,7 +382,7 @@ fn collect_equality_assoc_type_refs(eq: &Equality, target: &AssocType, refs: &mu
     collect_typenode_assoc_type_refs(&eq.value, target, refs);
 }
 
-// Collect associated type references in a Scheme.
+/// Collect associated type references in a Scheme.
 fn collect_scheme_assoc_type_refs(scheme: &Arc<Scheme>, target: &AssocType, refs: &mut Vec<Span>) {
     collect_typenode_assoc_type_refs(&scheme.ty, target, refs);
     for pred in &scheme.predicates {
@@ -386,7 +393,7 @@ fn collect_scheme_assoc_type_refs(scheme: &Arc<Scheme>, target: &AssocType, refs
     }
 }
 
-// Collect associated type references in a QualType.
+/// Collect associated type references in a QualType.
 fn collect_qualtype_assoc_type_refs(qt: &QualType, target: &AssocType, refs: &mut Vec<Span>) {
     collect_typenode_assoc_type_refs(&qt.ty, target, refs);
     for pred in &qt.preds {
@@ -397,7 +404,7 @@ fn collect_qualtype_assoc_type_refs(qt: &QualType, target: &AssocType, refs: &mu
     }
 }
 
-// Collect associated type references in a QualPred.
+/// Collect associated type references in a QualPred.
 fn collect_qualpred_assoc_type_refs(qp: &QualPred, target: &AssocType, refs: &mut Vec<Span>) {
     collect_typenode_assoc_type_refs(&qp.predicate.ty, target, refs);
     for pred in &qp.pred_constraints {
@@ -408,7 +415,7 @@ fn collect_qualpred_assoc_type_refs(qp: &QualPred, target: &AssocType, refs: &mu
     }
 }
 
-// Collect associated type references in an AssocTypeImpl.
+/// Collect associated type references in an AssocTypeImpl.
 fn collect_assoc_type_impl_refs(
     assoc_impl: &AssocTypeImpl,
     target: &AssocType,
@@ -425,11 +432,12 @@ fn collect_assoc_type_impl_refs(
     collect_typenode_assoc_type_refs(&assoc_impl.value, target, refs);
 }
 
-// Collect variable references in a SymbolExpr.
+/// Collects the uses of the variable `target` in `expr`, each as the span of the name alone,
+/// leaving out the namespace written before it.
 fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut Vec<Span>) {
-    expr.walk_var_uses(&mut |var, src| {
+    expr.walk_var_uses(&mut |var, node| {
         if &var.name == target {
-            if let Some(span) = src {
+            if let Some(span) = node.var_name_src() {
                 refs.push(span.clone());
             }
         }
@@ -439,7 +447,7 @@ fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut
     });
 }
 
-// Collect variable references in a pattern.
+/// Collect variable references in a pattern.
 fn collect_pattern_var_refs(pat: &Arc<PatternNode>, target: &FullName, refs: &mut Vec<Span>) {
     pat.walk_nodes(&mut |node| {
         if let Pattern::Var(v, _) = &node.pattern {
@@ -452,14 +460,14 @@ fn collect_pattern_var_refs(pat: &Arc<PatternNode>, target: &FullName, refs: &mu
     });
 }
 
-// Collect type references in a SymbolExpr.
+/// Collect type references in a SymbolExpr.
 fn collect_symbol_expr_type_refs(expr: &SymbolExpr, target: &TyCon, refs: &mut Vec<Span>) {
     for e in expr.exprs() {
         collect_exprnode_type_refs(e, target, refs);
     }
 }
 
-// Collect type references in an expression tree (type annotations, patterns, MakeStruct).
+/// Collect type references in an expression tree (type annotations, patterns, MakeStruct).
 fn collect_exprnode_type_refs(expr: &Arc<ExprNode>, target: &TyCon, refs: &mut Vec<Span>) {
     match &*expr.expr {
         Expr::Var(_) | Expr::Builtin(_) => {}
@@ -520,7 +528,7 @@ fn collect_exprnode_type_refs(expr: &Arc<ExprNode>, target: &TyCon, refs: &mut V
     }
 }
 
-// Collect type references in a pattern.
+/// Collect type references in a pattern.
 fn collect_pattern_type_refs(pat: &Arc<PatternNode>, target: &TyCon, refs: &mut Vec<Span>) {
     pat.walk_nodes(&mut |node| match &node.pattern {
         Pattern::Var(_, opt_ty) => {
@@ -539,7 +547,7 @@ fn collect_pattern_type_refs(pat: &Arc<PatternNode>, target: &TyCon, refs: &mut 
     });
 }
 
-// Collect type constructor references in a TypeNode tree.
+/// Collect type constructor references in a TypeNode tree.
 fn collect_typenode_type_refs(ty: &Arc<TypeNode>, target: &TyCon, refs: &mut Vec<Span>) {
     match &ty.ty {
         Type::TyCon(tc) => {
@@ -562,7 +570,7 @@ fn collect_typenode_type_refs(ty: &Arc<TypeNode>, target: &TyCon, refs: &mut Vec
     }
 }
 
-// Collect type references in a QualPred.
+/// Collect type references in a QualPred.
 fn collect_qualpred_type_refs(qp: &QualPred, target: &TyCon, refs: &mut Vec<Span>) {
     collect_typenode_type_refs(&qp.predicate.ty, target, refs);
     for pred in &qp.pred_constraints {
@@ -576,7 +584,7 @@ fn collect_qualpred_type_refs(qp: &QualPred, target: &TyCon, refs: &mut Vec<Span
     }
 }
 
-// Collect type references in a TypeDefn.
+/// Collect type references in a TypeDefn.
 fn collect_typedecl_type_refs(td: &TypeDefn, target: &TyCon, refs: &mut Vec<Span>) {
     match &td.value {
         TypeDeclValue::Struct(s) => {
@@ -595,7 +603,7 @@ fn collect_typedecl_type_refs(td: &TypeDefn, target: &TyCon, refs: &mut Vec<Span
     }
 }
 
-// Collect type references in a QualType (used for trait members).
+/// Collect type references in a QualType (used for trait members).
 fn collect_qualtype_type_refs(qt: &QualType, target: &TyCon, refs: &mut Vec<Span>) {
     collect_typenode_type_refs(&qt.ty, target, refs);
     for pred in &qt.preds {
@@ -609,7 +617,7 @@ fn collect_qualtype_type_refs(qt: &QualType, target: &TyCon, refs: &mut Vec<Span
     }
 }
 
-// Collect trait references in a Scheme (type signature).
+/// Collect trait references in a Scheme (type signature).
 fn collect_scheme_trait_refs(scheme: &Arc<Scheme>, target: &TraitId, refs: &mut Vec<Span>) {
     for pred in &scheme.predicates {
         if &pred.trait_id == target {
@@ -620,7 +628,7 @@ fn collect_scheme_trait_refs(scheme: &Arc<Scheme>, target: &TraitId, refs: &mut 
     }
 }
 
-// Collect trait references in a QualPred.
+/// Collect trait references in a QualPred.
 fn collect_qualpred_trait_refs(qp: &QualPred, target: &TraitId, refs: &mut Vec<Span>) {
     if &qp.predicate.trait_id == target {
         if let Some(span) = &qp.predicate.trait_src {
@@ -636,7 +644,7 @@ fn collect_qualpred_trait_refs(qp: &QualPred, target: &TraitId, refs: &mut Vec<S
     }
 }
 
-// Collect trait references in a QualType (used for trait members).
+/// Collect trait references in a QualType (used for trait members).
 fn collect_qualtype_trait_refs(qt: &QualType, target: &TraitId, refs: &mut Vec<Span>) {
     for pred in &qt.preds {
         if &pred.trait_id == target {
@@ -673,11 +681,11 @@ impl FieldOccurrence {
     }
 }
 
-// Generate the (prefix, fullname) pairs for each user-callable auto-method
-// of a struct field or union variant. Internal helpers like
-// `_act_x_identity` and `#punch_x` are intentionally excluded (they are
-// not user-visible). Only entries that actually exist in
-// `program.global_values` are returned.
+/// Generate the (prefix, fullname) pairs for each user-callable auto-method
+/// of a struct field or union variant. Internal helpers like
+/// `_act_x_identity` and `#punch_x` are intentionally excluded (they are
+/// not user-visible). Only entries that actually exist in
+/// `program.global_values` are returned.
 fn auto_methods_for(program: &Program, tc: &TyCon, name: &Name) -> Vec<(&'static str, FullName)> {
     let Some(td) = program.type_defns.iter().find(|td| td.tycon() == *tc) else {
         return vec![];
@@ -705,12 +713,12 @@ fn auto_methods_for(program: &Program, tc: &TyCon, name: &Name) -> Vec<(&'static
     result
 }
 
-// Collect all references to a struct field or union variant. The result
-// covers: the bare-name declaration span (when `include_declaration` is
-// true, with `prefix = ""`), every Var occurrence of each user-callable
-// auto-method (`@x`, `set_x`, ...), each import-leaf naming such an
-// auto-method, and bare field-name use sites in `MakeStruct`,
-// `Pattern::Struct`, and `Pattern::Union`.
+/// Collect all references to a struct field or union variant. The result
+/// covers: the bare-name declaration span (when `include_declaration` is
+/// true, with `prefix = ""`), every Var occurrence of each user-callable
+/// auto-method (`@x`, `set_x`, ...), each import-leaf naming such an
+/// auto-method, and bare field-name use sites in `MakeStruct`,
+/// `Pattern::Struct`, and `Pattern::Union`.
 pub(super) fn find_field_occurrences(
     program: &Program,
     tc: &TyCon,
@@ -755,11 +763,11 @@ pub(super) fn find_field_occurrences(
     occs
 }
 
-// Walk a SymbolExpr and emit occurrences at every bare field-name source
-// position: MakeStruct field-name spans (struct case), Pattern::Struct
-// field-name spans (struct case), and Pattern::Union variant-name spans
-// (union case). The TyCon stored in the expression/pattern node must match
-// `tc` for an occurrence to be emitted.
+/// Walk a SymbolExpr and emit occurrences at every bare field-name source
+/// position: MakeStruct field-name spans (struct case), Pattern::Struct
+/// field-name spans (struct case), and Pattern::Union variant-name spans
+/// (union case). The TyCon stored in the expression/pattern node must match
+/// `tc` for an occurrence to be emitted.
 fn collect_field_bare_occs(
     expr: &SymbolExpr,
     tc: &TyCon,
@@ -771,7 +779,7 @@ fn collect_field_bare_occs(
     }
 }
 
-// Recursive walker for `collect_field_bare_occs` over an expression tree.
+/// Recursive walker for `collect_field_bare_occs` over an expression tree.
 fn collect_exprnode_bare_field_occs(
     expr: &Arc<ExprNode>,
     tc: &TyCon,
@@ -843,7 +851,7 @@ fn collect_exprnode_bare_field_occs(
     }
 }
 
-// Recursive walker for `collect_field_bare_occs` over a pattern tree.
+/// Recursive walker for `collect_field_bare_occs` over a pattern tree.
 fn collect_pattern_bare_field_occs(
     pat: &Arc<PatternNode>,
     tc: &TyCon,
@@ -878,8 +886,8 @@ fn collect_pattern_bare_field_occs(
     });
 }
 
-// Walk a SymbolExpr's expression trees and emit a `FieldOccurrence` for
-// every Var whose `FullName` equals `target`, tagging it with `prefix`.
+/// Walk a SymbolExpr's expression trees and emit a `FieldOccurrence` for
+/// every Var whose `FullName` equals `target`, tagging it with `prefix`.
 fn collect_field_var_occs(
     expr: &SymbolExpr,
     prefix: &'static str,
@@ -891,7 +899,7 @@ fn collect_field_var_occs(
     }
 }
 
-// Recursive walker for `collect_field_var_occs` over an expression tree.
+/// Recursive walker for `collect_field_var_occs` over an expression tree.
 fn collect_exprnode_field_occs(
     expr: &Arc<ExprNode>,
     prefix: &'static str,
@@ -969,8 +977,8 @@ fn collect_exprnode_field_occs(
     }
 }
 
-// Emit a `FieldOccurrence` for each import-statement leaf that names the
-// auto-method `target`, tagging it with `prefix`.
+/// Emit a `FieldOccurrence` for each import-statement leaf that names the
+/// auto-method `target`, tagging it with `prefix`.
 fn collect_field_import_occs(
     program: &Program,
     prefix: &'static str,
@@ -1018,9 +1026,9 @@ fn collect_field_import_occs(
     }
 }
 
-// Recursive walker for `collect_field_import_occs` over a single
-// import-tree node, with `traversed` accumulating the namespace path so
-// far.
+/// Recursive walker for `collect_field_import_occs` over a single
+/// import-tree node, with `traversed` accumulating the namespace path so
+/// far.
 fn walk_import_node_for_field(
     node: &ImportTreeNode,
     traversed: &[Name],
@@ -1060,14 +1068,14 @@ fn walk_import_node_for_field(
     }
 }
 
-// Collect spans of import-statement leaves that refer to `target`.
-//
-// `is_value`: when true, match `ImportTreeNode::Symbol` (lowercase value
-// names like `bar` or `act_x`); when false, match
-// `ImportTreeNode::TypeOrTrait` (uppercase type/trait names).
-//
-// Wildcards (`Any(*)`) are not matched since they do not name `target`
-// explicitly.
+/// Collect spans of import-statement leaves that refer to `target`.
+///
+/// `is_value`: when true, match `ImportTreeNode::Symbol` (lowercase value
+/// names like `bar` or `act_x`); when false, match
+/// `ImportTreeNode::TypeOrTrait` (uppercase type/trait names).
+///
+/// Wildcards (`Any(*)`) are not matched since they do not name `target`
+/// explicitly.
 fn collect_import_refs(program: &Program, target: &FullName, is_value: bool, refs: &mut Vec<Span>) {
     if target.namespace.names.is_empty() {
         return;
@@ -1157,7 +1165,7 @@ fn walk_import_node_for_refs(
     }
 }
 
-// Handle "textDocument/prepareCallHierarchy" method.
+/// Handle "textDocument/prepareCallHierarchy" method.
 pub(super) fn handle_call_hierarchy_prepare(
     id: u32,
     params: &CallHierarchyPrepareParams,
@@ -1195,7 +1203,7 @@ pub(super) fn handle_call_hierarchy_prepare(
     }
 }
 
-// Handle "callHierarchy/incomingCalls" method.
+/// Handle "callHierarchy/incomingCalls" method.
 pub(super) fn handle_call_hierarchy_incoming(
     id: u32,
     params: &CallHierarchyIncomingCallsParams,
@@ -1243,7 +1251,7 @@ pub(super) fn handle_call_hierarchy_incoming(
     send_response(id, Ok::<_, ()>(incoming_calls));
 }
 
-// Handle "callHierarchy/outgoingCalls" method.
+/// Handle "callHierarchy/outgoingCalls" method.
 pub(super) fn handle_call_hierarchy_outgoing(
     id: u32,
     params: &CallHierarchyOutgoingCallsParams,
@@ -1297,7 +1305,7 @@ pub(super) fn handle_call_hierarchy_outgoing(
     send_response(id, Ok::<_, ()>(outgoing_calls));
 }
 
-// Create a CallHierarchyItem for a global value.
+/// Create a CallHierarchyItem for a global value.
 fn create_call_hierarchy_item(
     full_name: &FullName,
     program: &Program,
@@ -1323,83 +1331,30 @@ fn create_call_hierarchy_item(
     })
 }
 
-// Collect all global function names called from a SymbolExpr, with their call site spans.
-// Note: for trait method implementations (SymbolExpr::Method), outgoing calls are intentionally
-// not searched.
-// Searching all known implementations is possible in Fix,
-// but it is not standard in other languages and may produce too many results.
+/// Collect all global function names called from a SymbolExpr, with their call site spans.
+/// Note: for trait method implementations (SymbolExpr::Method), outgoing calls are intentionally
+/// not searched.
+/// Searching all known implementations is possible in Fix,
+/// but it is not standard in other languages and may produce too many results.
 fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Span>> {
     let mut result: Map<FullName, Vec<Span>> = Map::default();
     match expr {
         SymbolExpr::Simple(typed_expr) => {
-            collect_exprnode_called_globals(&typed_expr.expr, &mut result);
+            typed_expr.expr.walk_var_uses(&mut |var, node| {
+                if !var.name.is_global() {
+                    return;
+                }
+                if let Some(span) = node.var_name_src() {
+                    result
+                        .entry(var.name.clone())
+                        .or_default()
+                        .push(span.clone());
+                }
+            });
         }
         SymbolExpr::Method(_) => {
             // Intentionally not supported. See the comment above.
         }
     }
     result
-}
-
-// Recursively collect all global function names referenced in an expression tree.
-fn collect_exprnode_called_globals(expr: &Arc<ExprNode>, result: &mut Map<FullName, Vec<Span>>) {
-    match &*expr.expr {
-        Expr::Var(v) => {
-            if v.name.is_global() {
-                if let Some(span) = &expr.source {
-                    result
-                        .entry(v.name.clone())
-                        .or_insert_with(Vec::new)
-                        .push(span.clone());
-                }
-            }
-        }
-        Expr::Builtin(_) => {}
-        Expr::App(func, args) => {
-            collect_exprnode_called_globals(func, result);
-            for arg in args {
-                collect_exprnode_called_globals(arg, result);
-            }
-        }
-        Expr::Lam(_, body) => {
-            collect_exprnode_called_globals(body, result);
-        }
-        Expr::Let(_, bound, val) => {
-            collect_exprnode_called_globals(bound, result);
-            collect_exprnode_called_globals(val, result);
-        }
-        Expr::If(cond, then_expr, else_expr) => {
-            collect_exprnode_called_globals(cond, result);
-            collect_exprnode_called_globals(then_expr, result);
-            collect_exprnode_called_globals(else_expr, result);
-        }
-        Expr::Match(cond, pat_vals) => {
-            collect_exprnode_called_globals(cond, result);
-            for (_, val) in pat_vals {
-                collect_exprnode_called_globals(val, result);
-            }
-        }
-        Expr::TyAnno(e, _) => {
-            collect_exprnode_called_globals(e, result);
-        }
-        Expr::MakeStruct(_, fields) => {
-            for (_, _, val) in fields {
-                collect_exprnode_called_globals(val, result);
-            }
-        }
-        Expr::ArrayLit(elems) => {
-            for elem in elems {
-                collect_exprnode_called_globals(elem, result);
-            }
-        }
-        Expr::FFICall(_, _, _, _, args, _) => {
-            for arg in args {
-                collect_exprnode_called_globals(arg, result);
-            }
-        }
-        Expr::Eval(side, main) => {
-            collect_exprnode_called_globals(side, result);
-            collect_exprnode_called_globals(main, result);
-        }
-    }
 }

@@ -46,6 +46,11 @@ fn uri_of(absolute_path: &Path) -> String {
     format!("file://{}", absolute_path.display())
 }
 
+/// The absolute path a `file://` URI names, the inverse of `uri_of`.
+pub(super) fn path_of_uri(uri: &str) -> Option<PathBuf> {
+    uri.strip_prefix("file://").map(PathBuf::from)
+}
+
 /// Shared state between `LspClient` and the background reader thread.
 /// Each field is an `Arc<Mutex<T>>` so `SharedState` can be cheaply cloned
 /// to share the same data across threads.
@@ -118,11 +123,9 @@ fn process_message(message: Value, shared: &SharedState) {
         let Some(uri_str) = params.get("uri").and_then(|u| u.as_str()) else {
             return;
         };
-        // Extract file path from URI (file:///path/to/file)
-        let Some(path_str) = uri_str.strip_prefix("file://") else {
+        let Some(file_path) = path_of_uri(uri_str) else {
             return;
         };
-        let file_path = PathBuf::from(path_str);
         let Some(diagnostics_value) = params.get("diagnostics") else {
             return;
         };

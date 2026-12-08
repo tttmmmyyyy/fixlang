@@ -468,7 +468,7 @@ impl<'a> Overlay<'a> {
     /// recursing into subexpressions.
     fn collect_expr(&mut self, expr: &Arc<ExprNode>) {
         if let Expr::Var(v) = &*expr.expr {
-            if let Some(span) = &expr.source {
+            if let Some(span) = expr.var_name_src() {
                 let token_type = if v.name.is_local() {
                     T_VARIABLE
                 } else {
@@ -543,10 +543,9 @@ impl<'a> Overlay<'a> {
     fn collect_pattern(&mut self, pat: &PatternNode) {
         match &pat.pattern {
             Pattern::Var(_v, ty) => {
-                // The pattern span covers `name : Type`; color only the name.
-                if let Some(span) = &pat.info.source {
-                    let (s, e) = self.leading_name_range(span.start, span.end);
-                    self.push_value_range(s, e, T_VARIABLE);
+                // The variable's name alone (`info.aux_src`), leaving out its annotation.
+                if let Some(name_src) = &pat.info.aux_src {
+                    self.push_value(name_src, T_VARIABLE);
                 }
                 if let Some(ty) = ty {
                     self.collect_type(ty);
@@ -598,43 +597,15 @@ impl<'a> Overlay<'a> {
     /// Emit a token for a value name — one headed by a lowercase letter, `@`, or a `_` not followed
     /// by a capital letter. Field accessors are skipped: the base layer already colors them.
     fn push_value(&mut self, span: &Span, token_type: u32) {
-        self.push_value_range(span.start, span.end, token_type);
-    }
-
-    /// Emit a token for the byte range `[start, end)`, when it covers a value name and nothing
-    /// else. Field accessors are skipped: the base layer already colors them.
-    fn push_value_range(&mut self, start: usize, end: usize, token_type: u32) {
-        if let Some(text) = self.span_text(start, end) {
+        if let Some(text) = self.span_text(span.start, span.end) {
             if !is_token_of(text, TokenCategory::Name) {
                 return;
             }
             if is_accessor_name(text) {
                 return;
             }
-            self.out.push((start, end, token_type));
+            self.out.push((span.start, span.end, token_type));
         }
-    }
-
-    /// The byte range of the leading identifier within `[start, end)` — used to
-    /// color only the name of a binder whose span also covers a `: Type`
-    /// annotation. Returns the original range if it does not start with an
-    /// identifier character.
-    fn leading_name_range(&self, start: usize, end: usize) -> (usize, usize) {
-        let Some(text) = self.span_text(start, end) else {
-            return (start, end);
-        };
-        let mut name_end = start;
-        for (i, c) in text.char_indices() {
-            let is_name = c.is_ascii_alphanumeric() || c == '_' || c == '@';
-            if i == 0 && !is_name {
-                return (start, end);
-            }
-            if !is_name {
-                return (start, name_end);
-            }
-            name_end = start + i + c.len_utf8();
-        }
-        (start, end)
     }
 
     /// The source text of `[start, end)`, or `None` if it is empty or out of

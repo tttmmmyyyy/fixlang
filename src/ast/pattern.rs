@@ -210,6 +210,26 @@ impl PatternNode {
         out
     }
 
+    /// Each variable this pattern binds, paired with the span of its name where the pattern writes
+    /// it: `y` alone in `y : I64`. A variable of a pattern the compiler builds has no such span and
+    /// is left out.
+    pub fn var_name_srcs(&self) -> Vec<(FullName, Span)> {
+        let mut out = vec![];
+        self.walk_nodes(&mut |node| {
+            if let Pattern::Var(v, _) = &node.pattern {
+                assert!(
+                    node.info.source.is_none() || node.info.aux_src.is_some(),
+                    "the variable pattern `{}` is written in the source and has no span of its name",
+                    v.name.to_string()
+                );
+                if let Some(src) = &node.info.aux_src {
+                    out.push((v.name.clone(), src.clone()));
+                }
+            }
+        });
+        out
+    }
+
     /// Visit every node of this pattern tree, this one included, in the order they are written.
     pub fn walk_nodes<F: FnMut(&PatternNode)>(&self, f: &mut F) {
         f(self);
@@ -258,10 +278,13 @@ impl PatternNode {
                         }
                     }
                 }
-                Some(EndNode::Pattern(
-                    v.as_ref().clone(),
-                    self.info.type_.clone(),
-                ))
+                // The variable is written at its name alone; the rest of the span is the
+                // annotation.
+                self.info
+                    .aux_src
+                    .as_ref()
+                    .filter(|name_src| name_src.includes_pos_lsp(pos))
+                    .map(|_| EndNode::Pattern(v.as_ref().clone(), self.info.type_.clone()))
             }
             Pattern::Struct(tc, field_to_pat, _) => field_to_pat
                 .iter()
@@ -658,7 +681,9 @@ pub struct PatternInfo {
     /// The span the pattern occupies in the source.
     pub source: Option<Span>,
     /// A second span covering one part of the pattern, the part depending on the pattern's form.
-    /// For a struct pattern it covers the type constructor name alone.
+    /// For a struct pattern it covers the type constructor name alone. For a variable pattern it
+    /// covers the variable's name alone, leaving out a type annotation written after it: `y` in
+    /// `y : I64`.
     pub aux_src: Option<Span>,
 }
 

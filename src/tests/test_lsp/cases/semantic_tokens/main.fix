@@ -38,3 +38,9 @@ shorthand = |x| Point { x, y: 0 };
 
 shorthand_pattern : Point -> I64;
 shorthand_pattern = |Point { x, y: _ }| x;
+
+annotated_binder : I64;
+annotated_binder = (let k : I64 = 1; k);
+
+qualified_call : Point;
+qualified_call = Main::shorthand(1);

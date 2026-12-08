@@ -54,6 +54,10 @@
 #### Tool
 
 - #1028: In the language server, renaming a name written after `*` in a field of a struct literal, such as `local` in `S { a : *local }`, now renames that name. It used to rename the struct `S`, and hover and go to definition there answered `S`.
+- #363, #1129: In the language server, renaming a variable whose binder carries a type annotation, such as `y` in `let y : I64 = 10;`, now keeps the annotation. It used to rewrite `y : I64` as a whole, leaving `let w = 10;`.
+- #443, #1129: In the language server, renaming a value written with its namespace, such as `::Lib::helper`, now rewrites `helper` and keeps the namespace. It used to replace `::Lib::helper` as a whole with the new name.
+- #786, #1129: In the language server, renaming a trait member now renames its definition in each implementation of the trait, and find references lists those definitions. The implementations used to keep the old name, and the program no longer compiled.
+- #1129: In the language server, renaming a struct or a union imported together with its accessors, as in `import Lib::{Point::{@x, act_x}};`, now keeps the accessors in the import. It used to replace `Point::{@x, act_x}` with the new name.
 
 ## [1.6.1] - 2026-11-13
 

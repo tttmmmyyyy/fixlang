@@ -15,7 +15,7 @@ use super::server::{send_response, DiagnosticsResult, LatestContent, ResponseErr
 use super::util::{
     find_local_occurrences, get_current_dir, path_to_uri, resolve_source_pos, span_to_range,
 };
-use crate::ast::expr::{Expr, ExprNode, FieldSrc};
+use crate::ast::expr::{Expr, FieldSrc};
 use crate::ast::import::{ImportOrigin, ImportStatement, ImportTreeNode};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::pattern::Pattern;
@@ -32,7 +32,6 @@ use lsp_types::{
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 /// Answers a `textDocument/prepareRename` request: whether the symbol at the cursor can be renamed.
 ///
@@ -860,9 +859,8 @@ fn is_method_of_trait(program: &Program, trait_id: &TraitId, member_fullname: &F
         .unwrap_or(false)
 }
 
-/// Traverses the expression(s) inside `expr`, and for every `Var` whose
-/// resolved `FullName` satisfies `pick`, emits an edit rewriting the `old_name`
-/// component of the Var's source span to `new_name`.
+/// Emits, for every `Var` in `expr` whose resolved `FullName` satisfies `pick`, an edit rewriting
+/// the `old_name` component of the Var's source span to `new_name`.
 fn walk_symbol_expr_for_inline_qualified(
     expr: &SymbolExpr,
     pick: &impl Fn(&FullName) -> bool,
@@ -870,79 +868,16 @@ fn walk_symbol_expr_for_inline_qualified(
     new_name: &Name,
     edits: &mut Vec<(Span, String)>,
 ) {
-    for e in expr.exprs() {
-        walk_expr_for_inline_qualified(e, pick, old_name, new_name, edits);
-    }
-}
-
-/// Walks an expression tree recursively: for every `Var` whose
-/// resolved `FullName` satisfies `pick`, emits an edit rewriting the `old_name`
-/// component of the Var's source span to `new_name`.
-fn walk_expr_for_inline_qualified(
-    expr: &Arc<ExprNode>,
-    pick: &impl Fn(&FullName) -> bool,
-    old_name: &Name,
-    new_name: &Name,
-    edits: &mut Vec<(Span, String)>,
-) {
-    match &*expr.expr {
-        Expr::Var(v) => {
-            if pick(&v.name) {
-                if let Some(span) = &expr.source {
-                    if let Some(edit) = extract_inline_qualified_edit(span, old_name, new_name) {
-                        edits.push(edit);
-                    }
-                }
+    expr.walk_var_uses(&mut |var, node| {
+        if !pick(&var.name) {
+            return;
+        }
+        if let Some(span) = &node.source {
+            if let Some(edit) = extract_inline_qualified_edit(span, old_name, new_name) {
+                edits.push(edit);
             }
         }
-        Expr::Builtin(_) => {}
-        Expr::App(func, args) => {
-            walk_expr_for_inline_qualified(func, pick, old_name, new_name, edits);
-            for a in args {
-                walk_expr_for_inline_qualified(a, pick, old_name, new_name, edits);
-            }
-        }
-        Expr::Lam(_, body) => {
-            walk_expr_for_inline_qualified(body, pick, old_name, new_name, edits);
-        }
-        Expr::Let(_pat, bound, val) => {
-            walk_expr_for_inline_qualified(bound, pick, old_name, new_name, edits);
-            walk_expr_for_inline_qualified(val, pick, old_name, new_name, edits);
-        }
-        Expr::If(c, t, e) => {
-            walk_expr_for_inline_qualified(c, pick, old_name, new_name, edits);
-            walk_expr_for_inline_qualified(t, pick, old_name, new_name, edits);
-            walk_expr_for_inline_qualified(e, pick, old_name, new_name, edits);
-        }
-        Expr::Match(c, pat_vals) => {
-            walk_expr_for_inline_qualified(c, pick, old_name, new_name, edits);
-            for (_p, v) in pat_vals {
-                walk_expr_for_inline_qualified(v, pick, old_name, new_name, edits);
-            }
-        }
-        Expr::TyAnno(e, _) => {
-            walk_expr_for_inline_qualified(e, pick, old_name, new_name, edits);
-        }
-        Expr::MakeStruct(_, fields) => {
-            for (_, _, val) in fields {
-                walk_expr_for_inline_qualified(val, pick, old_name, new_name, edits);
-            }
-        }
-        Expr::ArrayLit(elems) => {
-            for e in elems {
-                walk_expr_for_inline_qualified(e, pick, old_name, new_name, edits);
-            }
-        }
-        Expr::FFICall(_, _, _, _, args, _) => {
-            for a in args {
-                walk_expr_for_inline_qualified(a, pick, old_name, new_name, edits);
-            }
-        }
-        Expr::Eval(side, main) => {
-            walk_expr_for_inline_qualified(side, pick, old_name, new_name, edits);
-            walk_expr_for_inline_qualified(main, pick, old_name, new_name, edits);
-        }
-    }
+    });
 }
 
 /// Re-parses a Var's source span (covering whatever qualified name the

@@ -2667,27 +2667,27 @@ fn parse_expr_nlr(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Arc<ExprNo
     })
 }
 
-/// Parse a user-written hole expression (`?` or `?label`). The label,
-/// when present, is currently retained only as source text — the AST
-/// reduces both forms to a `Std::#hole` reference (the same node the
-/// parser inserts in empty `expr_or_hole` positions).
+/// Parses a hole expression the user writes, `?` or `?label`, into a reference to `Std::#hole`
+/// written at its span. The label stays in the source text alone, and both forms give the same node
+/// as an empty `expr_or_hole` position.
 fn parse_expr_hole(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_hole);
     let span = Span::from_pair(&ctx.source, &pair);
     expr_hole(Some(span))
 }
 
+/// Parses a variable expression, `helper` or `::Lib::helper`, recording the span of its name alone
+/// as its `aux_src`.
 fn parse_expr_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_var);
     let span = Span::from_pair(&ctx.source, &pair);
     let pair = pair.into_inner().next().unwrap();
-    let (name, _) = parse_fullname(pair, ctx);
-    expr_var(name, Some(span))
+    let (name, name_span) = parse_fullname(pair, ctx);
+    expr_var(name, Some(span)).set_aux_src(Some(name_span))
 }
 
 /// Parses a `fullname` rule into the full name it writes, together with the span of its trailing
-/// `name` token alone, which covers the bare name and leaves the namespace prefix outside it. That
-/// span is what a rename or a find-references over such a name works with.
+/// `name` token alone, which covers the bare name and leaves the namespace prefix outside it.
 fn parse_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, Span) {
     assert_eq!(pair.as_rule(), Rule::fullname);
     // The rule `fullname` ends with its `name`, so the last inner pair is that name.
@@ -3502,16 +3502,19 @@ fn parse_pattern_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternNod
     assert_eq!(pair.as_rule(), Rule::pattern_var);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
-    let var_name = pairs.next().unwrap().as_str();
+    let name_pair = pairs.next().unwrap();
+    let name_span = Span::from_pair(&ctx.source, &name_pair);
     let ty = pairs.next().map(|ty| parse_annotation_type(ty, ctx));
-    make_pattern_var(var_name, ty, span, ctx)
+    make_pattern_var(name_pair.as_str(), ty, span, name_span, ctx)
 }
 
-/// The pattern that binds the variable `var_name`, annotated with the type `ty`, written at `span`.
+/// The pattern that binds the variable `var_name`, annotated with the type `ty`, written at `span`
+/// with its name at `name_span`.
 fn make_pattern_var(
     var_name: &str,
     ty: Option<Arc<TypeNode>>,
     span: Span,
+    name_span: Span,
     ctx: &mut ParseContext,
 ) -> Arc<PatternNode> {
     // `_` is a wildcard: it binds a fresh, unreferenceable name so that a
@@ -3522,7 +3525,9 @@ fn make_pattern_var(
     } else {
         var_local(var_name)
     };
-    PatternNode::make_var(var, ty).set_source(span)
+    PatternNode::make_var(var, ty)
+        .set_source(span)
+        .set_aux_src(name_span)
 }
 
 fn parse_pattern_tuple(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternNode> {
@@ -3579,7 +3584,10 @@ fn parse_pattern_struct_field(
     let name = name_pair.as_str().to_string();
     let (pat, is_shorthand) = match pairs.next() {
         Some(pat_pair) => (parse_pattern_nounion(pat_pair, ctx), false),
-        None => (make_pattern_var(&name, None, name_span.clone(), ctx), true),
+        None => (
+            make_pattern_var(&name, None, name_span.clone(), name_span.clone(), ctx),
+            true,
+        ),
     };
     let field_src = FieldSrc {
         name_src: name_span,
@@ -3668,9 +3676,12 @@ fn parse_import_item_node(pair: Pair<Rule>, ctx: &mut ParseContext) -> ImportTre
         Rule::import_item_symbol => ImportTreeNode::Symbol(pair.as_str().to_string(), Some(span)),
         Rule::import_item_capital_item => {
             let mut pairs = pair.into_inner();
-            let capital_name = pairs.next().unwrap().as_str().to_string();
+            let name_pair = pairs.next().unwrap();
+            let capital_name = name_pair.as_str().to_string();
             if let Some(pair) = pairs.next() {
-                ImportTreeNode::NameSpace(capital_name, parse_import_items(pair, ctx), Some(span))
+                let name_span = Span::from_pair(&ctx.source, &name_pair);
+                let items = parse_import_items(pair, ctx);
+                ImportTreeNode::NameSpace(capital_name, items, Some(name_span))
             } else {
                 ImportTreeNode::TypeOrTrait(capital_name, Some(span))
             }

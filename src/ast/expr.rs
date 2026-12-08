@@ -41,6 +41,8 @@ pub struct ExprNode {
     pub source: Option<Span>,
     /// For lambda expressions: the source of the parameter.
     /// For MakeStruct expressions: the source of the type constructor name.
+    /// For variable expressions written as a name: the source of the name alone, leaving out the
+    /// namespace written before it (`helper` in `::Lib::helper`).
     pub aux_src: Option<Span>,
     /// In an application expression, how the application is written.
     pub app_order: AppSourceCodeOrderType,
@@ -1035,14 +1037,24 @@ impl ExprNode {
     }
 
     /// Visit each place this expression tree names a variable, calling `f` with the `Var` and the
-    /// source span of the `ExprNode` holding it. The variables a `Let` or a `Match` arm binds are
-    /// named by their patterns, which `walk_patterns` reaches.
-    pub fn walk_var_uses<F: FnMut(&Var, &Option<Span>)>(&self, f: &mut F) {
+    /// `ExprNode` holding it, whose `source` and `var_name_src` say where it is written. The
+    /// variables a `Let` or a `Match` arm binds are named by their patterns, which `walk_patterns`
+    /// reaches.
+    pub fn walk_var_uses<F: FnMut(&Var, &ExprNode)>(&self, f: &mut F) {
         self.walk_nodes(&mut |node| {
             if let Expr::Var(var) = &*node.expr {
-                f(var, &node.source);
+                f(var, node);
             }
         })
+    }
+
+    /// Where this variable expression writes the variable's name, leaving out the namespace written
+    /// before it: `helper` in `::Lib::helper`. A variable the parser builds from other syntax, such
+    /// as an operator or a field written as its name alone, has no namespace, and the span is its
+    /// whole source.
+    pub fn var_name_src(&self) -> Option<&Span> {
+        assert!(matches!(&*self.expr, Expr::Var(_)));
+        self.aux_src.as_ref().or(self.source.as_ref())
     }
 
     /// How many nodes this expression tree holds, this one included.

@@ -71,10 +71,10 @@ pub enum WarningFact {
 /// expression holds them.
 pub fn warning_facts(expr: &Arc<ExprNode>) -> Vec<WarningFact> {
     let mut facts = vec![];
-    expr.walk_var_uses(&mut |var, src| {
+    expr.walk_var_uses(&mut |var, node| {
         // A use with no source location is synthetic (compiler-generated wrappers, builtin
         // bridges) and not something the user can act on.
-        if let (true, Some(span)) = (var.name.is_global(), src) {
+        if let (true, Some(span)) = (var.name.is_global(), &node.source) {
             facts.push(WarningFact::GlobalUse {
                 name: var.name.clone(),
                 span: span.clone(),
