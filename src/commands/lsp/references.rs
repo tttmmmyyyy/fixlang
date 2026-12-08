@@ -1340,7 +1340,14 @@ fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Sp
     let mut result: Map<FullName, Vec<Span>> = Map::default();
     match expr {
         SymbolExpr::Simple(typed_expr) => {
-            collect_exprnode_called_globals(&typed_expr.expr, &mut result);
+            typed_expr.expr.walk_var_uses(&mut |var, node| {
+                if !var.name.is_global() {
+                    return;
+                }
+                if let Some(span) = node.var_name_src() {
+                    result.entry(var.name.clone()).or_default().push(span.clone());
+                }
+            });
         }
         SymbolExpr::Method(_) => {
             // Intentionally not supported. See the comment above.
@@ -1349,65 +1356,3 @@ fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Sp
     result
 }
 
-/// Recursively collect all global function names referenced in an expression tree.
-fn collect_exprnode_called_globals(expr: &Arc<ExprNode>, result: &mut Map<FullName, Vec<Span>>) {
-    match &*expr.expr {
-        Expr::Var(v) => {
-            if v.name.is_global() {
-                if let Some(span) = expr.var_name_src() {
-                    result
-                        .entry(v.name.clone())
-                        .or_insert_with(Vec::new)
-                        .push(span.clone());
-                }
-            }
-        }
-        Expr::Builtin(_) => {}
-        Expr::App(func, args) => {
-            collect_exprnode_called_globals(func, result);
-            for arg in args {
-                collect_exprnode_called_globals(arg, result);
-            }
-        }
-        Expr::Lam(_, body) => {
-            collect_exprnode_called_globals(body, result);
-        }
-        Expr::Let(_, bound, val) => {
-            collect_exprnode_called_globals(bound, result);
-            collect_exprnode_called_globals(val, result);
-        }
-        Expr::If(cond, then_expr, else_expr) => {
-            collect_exprnode_called_globals(cond, result);
-            collect_exprnode_called_globals(then_expr, result);
-            collect_exprnode_called_globals(else_expr, result);
-        }
-        Expr::Match(cond, pat_vals) => {
-            collect_exprnode_called_globals(cond, result);
-            for (_, val) in pat_vals {
-                collect_exprnode_called_globals(val, result);
-            }
-        }
-        Expr::TyAnno(e, _) => {
-            collect_exprnode_called_globals(e, result);
-        }
-        Expr::MakeStruct(_, fields) => {
-            for (_, _, val) in fields {
-                collect_exprnode_called_globals(val, result);
-            }
-        }
-        Expr::ArrayLit(elems) => {
-            for elem in elems {
-                collect_exprnode_called_globals(elem, result);
-            }
-        }
-        Expr::FFICall(_, _, _, _, args, _) => {
-            for arg in args {
-                collect_exprnode_called_globals(arg, result);
-            }
-        }
-        Expr::Eval(side, main) => {
-            collect_exprnode_called_globals(side, result);
-            collect_exprnode_called_globals(main, result);
-        }
-    }
-}
