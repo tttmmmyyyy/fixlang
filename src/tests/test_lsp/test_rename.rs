@@ -230,7 +230,12 @@ mod tests {
     /// Every `TextEdit` of `workspace_edit` as the `(line, character)` its range starts at, the
     /// one it ends at, and the text it writes, sorted by position.
     fn edit_ranges(workspace_edit: &Value) -> Vec<((u64, u64), (u64, u64), String)> {
-        let position = |p: &Value| (p["line"].as_u64().unwrap(), p["character"].as_u64().unwrap());
+        let position = |p: &Value| {
+            (
+                p["line"].as_u64().unwrap(),
+                p["character"].as_u64().unwrap(),
+            )
+        };
         let changes = workspace_edit
             .get("changes")
             .and_then(|c| c.as_object())
