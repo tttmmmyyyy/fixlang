@@ -1345,7 +1345,10 @@ fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Sp
                     return;
                 }
                 if let Some(span) = node.var_name_src() {
-                    result.entry(var.name.clone()).or_default().push(span.clone());
+                    result
+                        .entry(var.name.clone())
+                        .or_default()
+                        .push(span.clone());
                 }
             });
         }
@@ -1355,4 +1358,3 @@ fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Sp
     }
     result
 }
-
