@@ -6,7 +6,7 @@
 mod integration_tests {
     use crate::tests::test_util::{copy_dir_recursive, fix_command};
     use std::fs;
-    use std::io::Write;
+    use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Output, Stdio};
     use tempfile::TempDir;
@@ -40,12 +40,14 @@ mod integration_tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("Failed to start fix repl");
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(inputs.as_bytes())
-            .expect("Failed to write the inputs");
+        // A REPL that ends before reading its inputs, as one whose project fails to load does,
+        // closes the pipe while they are written.
+        match child.stdin.take().unwrap().write_all(inputs.as_bytes()) {
+            Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                panic!("Failed to write the inputs: {}", e)
+            }
+            _ => {}
+        }
         child.wait_with_output().expect("Failed to run fix repl")
     }
 
