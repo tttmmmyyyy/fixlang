@@ -68,7 +68,7 @@ pub fn parse_input(text: &str) -> Option<Input> {
             argument: argument.trim().to_string(),
         });
     }
-    if starts_with_keyword(after_leading_comments(text), "import") {
+    if FixParser::parse(Rule::repl_import_head, text).is_ok() {
         return (!is_cut_off(Rule::repl_import, text)).then(|| Input::Import(text.to_string()));
     }
     if let Some((name, ty)) = definition_head(text) {
@@ -90,25 +90,6 @@ pub fn parse_input(text: &str) -> Option<Input> {
 /// Whether the prompt stops reading at `text`: it is white space alone, or a complete input.
 pub fn is_complete_input(text: &str) -> bool {
     text.trim().is_empty() || parse_input(text).is_some()
-}
-
-/// Whether `text` begins with the keyword `keyword`, which white space follows.
-fn starts_with_keyword(text: &str, keyword: &str) -> bool {
-    text.trim_start()
-        .strip_prefix(keyword)
-        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-}
-
-/// The rest of `text` after the comments at its start and the white space around them.
-fn after_leading_comments(text: &str) -> &str {
-    let mut rest_from = 0;
-    for token in lex_tokens_with_strings_across_lines(text) {
-        if token.kind != LexTokenKind::Comment || !text[rest_from..token.start].trim().is_empty() {
-            break;
-        }
-        rest_from = token.end;
-    }
-    &text[rest_from..]
 }
 
 /// The name `text` defines and its type, the white space in the type made single spaces, where
@@ -380,6 +361,28 @@ mod tests {
             assert_eq!(parse_input(text), Some(Input::Import(text.to_string())));
         }
         assert_eq!(parse_input("// the arrays\nimport Std::{Array}"), None);
+    }
+
+    /// Verifies that `import` without a module name after it is read as the name of a value, and
+    /// that comments may come between `import` and the module name.
+    #[test]
+    fn import_without_a_module_name_after_it_is_a_name() {
+        assert_eq!(parse_input("import + 1"), expression("import + 1"));
+        assert_eq!(
+            parse_input("import : I64 = 3;"),
+            Some(Input::Definition {
+                name: "import".to_string(),
+                ty: "I64".to_string(),
+                text: "import : I64 = 3;".to_string(),
+            })
+        );
+        assert_eq!(parse_input("import"), expression("import"));
+        assert_eq!(
+            parse_input("import // the arrays\n Std::{Array};"),
+            Some(Input::Import(
+                "import // the arrays\n Std::{Array};".to_string()
+            ))
+        );
     }
 
     /// Verifies that a block comment left open waits for more, and that the input is read once the

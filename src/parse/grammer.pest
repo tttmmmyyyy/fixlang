@@ -499,6 +499,10 @@ repl_expression = { SOI ~ sep* ~ expr ~ sep* ~ EOI }
 
 repl_import = { SOI ~ sep* ~ import_statement ~ sep* ~ EOI }
 
+// The beginning of an import statement: `import` and the name of the module it imports. `import`
+// followed by anything else is the name of a value.
+repl_import_head = { SOI ~ sep* ~ "import" ~ sep+ ~ capital_name }
+
 repl_definition = { SOI ~ sep* ~ (global_defns ~ sep*)+ ~ EOI }
 
 // The first definition of an input, up to its `;`, whatever follows it.
