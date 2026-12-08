@@ -468,7 +468,7 @@ impl<'a> Overlay<'a> {
     /// recursing into subexpressions.
     fn collect_expr(&mut self, expr: &Arc<ExprNode>) {
         if let Expr::Var(v) = &*expr.expr {
-            if let Some(span) = &expr.source {
+            if let Some(span) = expr.var_name_src() {
                 let token_type = if v.name.is_local() {
                     T_VARIABLE
                 } else {
