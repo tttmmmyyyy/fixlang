@@ -3,7 +3,7 @@ use super::completion;
 use super::document_symbol;
 use super::goto_definition;
 use super::hover;
-use super::inbox::{Inbox, Incoming};
+use super::inbox::{DiagnosticsResultSender, Inbox, Incoming};
 use super::references;
 use super::rename;
 use super::semantic_tokens;
@@ -219,9 +219,6 @@ pub fn launch_language_server() {
     let (diag_req_send, diag_req_recv) = mpsc::channel::<DiagnosticsMessage>();
     let mut diag_req_recv = Some(diag_req_recv);
 
-    // Prepare a channel to receive the results of the diagnostics thread.
-    let (diag_res_send, diag_res_recv) = mpsc::channel::<DiagnosticsResult>();
-
     // Session-scoped typecheck cache, owned by this loop and shared with the diagnostics thread
     // and the feature handlers. A feature request arriving before the first successful
     // diagnostics run — or while the saved buffer fails to parse and `last_diag` therefore stays
@@ -251,37 +248,26 @@ pub fn launch_language_server() {
     let mut pending_requests: VecDeque<PendingRequest> = VecDeque::new();
 
     loop {
-        // Take in whatever the diagnostics thread has finished, keeping the newest result. This
-        // sits above the wait for the next message below, so a result finished while the loop was
-        // waiting arrives only after one more message has been handled.
-        // `save_and_wait_for_the_program` of the test client waits that message out, and must stay
-        // in step with this placement.
-        let mut diagnostics_updated = false;
-        while let Ok(diagnostics_result) = diag_res_recv.try_recv() {
-            last_diag = Some(diagnostics_result);
-            diagnostics_updated = true;
-        }
-        if diagnostics_updated {
-            // A freshly elaborated program is now available. Ask the client to
-            // re-request semantic tokens so the AST overlay (local-vs-global
-            // identifier coloring) gets applied; without this prompt the client
-            // keeps the base-layer-only result it fetched before diagnostics
-            // finished and the overlay never appears.
-            server_request_id += 1;
-            send_request(
-                server_request_id,
-                "workspace/semanticTokens/refresh".to_string(),
-                None::<()>,
-            );
-        }
-        if let Some(diag) = last_diag.as_ref() {
-            for req in pending_requests.drain(..) {
-                req.answer(diag);
-            }
-        }
-
         let message = match inbox.next() {
             Some(Incoming::Message(message)) => message,
+            Some(Incoming::Diagnostics(diagnostics_result)) => {
+                let diag = last_diag.insert(diagnostics_result);
+                // A freshly elaborated program is now available. Ask the client to
+                // re-request semantic tokens so the AST overlay (local-vs-global
+                // identifier coloring) gets applied; without this prompt the client
+                // keeps the base-layer-only result it fetched before diagnostics
+                // finished and the overlay never appears.
+                server_request_id += 1;
+                send_request(
+                    server_request_id,
+                    "workspace/semanticTokens/refresh".to_string(),
+                    None::<()>,
+                );
+                for req in pending_requests.drain(..) {
+                    req.answer(diag);
+                }
+                continue;
+            }
             Some(Incoming::Cancelled(id)) => {
                 send_response(id, Err::<(), _>(ResponseError::request_cancelled()));
                 continue;
@@ -320,7 +306,7 @@ pub fn launch_language_server() {
                     &params.unwrap(),
                     diag_req_send.clone(),
                     diag_req_recv.take().unwrap(),
-                    diag_res_send.clone(),
+                    inbox.diagnostics_result_sender(),
                     typecheck_cache.clone(),
                     analyze_debounce_ms.clone(),
                 );
@@ -761,7 +747,7 @@ fn handle_initialized(
     _params: &InitializedParams,
     diag_req_send: Sender<DiagnosticsMessage>,
     diag_req_recv: Receiver<DiagnosticsMessage>,
-    diag_res_send: Sender<DiagnosticsResult>,
+    diag_res_send: DiagnosticsResultSender,
     typecheck_cache: SharedTypeCheckCache,
     debounce_ms: Arc<AtomicU64>,
 ) {
@@ -938,7 +924,7 @@ const DEFAULT_ANALYZE_ON_SAVE: bool = true;
 /// over the dependency libraries always finishes.
 fn diagnostics_thread(
     req_recv: Receiver<DiagnosticsMessage>,
-    res_send: Sender<DiagnosticsResult>,
+    res_send: DiagnosticsResultSender,
     typecheck_cache: SharedTypeCheckCache,
     debounce_ms: Arc<AtomicU64>,
 ) {
@@ -989,7 +975,7 @@ fn diagnostics_thread(
 fn run_diagnostics_pass(
     overrides: Arc<Map<PathBuf, String>>,
     typecheck_cache: &SharedTypeCheckCache,
-    res_send: &Sender<DiagnosticsResult>,
+    res_send: &DiagnosticsResultSender,
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     /// The name the client shows this pass's progress indicator under.
@@ -1027,7 +1013,7 @@ fn run_diagnostics_pass(
 fn run_diagnostics_and_publish(
     overrides: Arc<Map<PathBuf, String>>,
     typecheck_cache: &SharedTypeCheckCache,
-    res_send: &Sender<DiagnosticsResult>,
+    res_send: &DiagnosticsResultSender,
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     // Run diagnostics against the coalesced live overrides.
@@ -1037,7 +1023,7 @@ fn run_diagnostics_and_publish(
     let errs = match res {
         Ok(mut res) => {
             let errs = mem::replace(&mut res.program.deferred_errors, Errors::empty());
-            res_send.send(res).unwrap();
+            res_send.send(res);
             errs
         }
         Err(errs) => errs,

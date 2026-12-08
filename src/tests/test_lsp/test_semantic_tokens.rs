@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::{poll_every, LspClient};
+    use super::super::lsp_client::LspClient;
     use serde_json::json;
     use std::{
         fs,
@@ -44,13 +44,6 @@ mod tests {
         _temp_dir: TempDir,
     }
 
-    /// How long the overlay a finished analysis adds to the tokens is waited for.
-    const OVERLAY_TIMEOUT: Duration = Duration::from_secs(10);
-
-    /// How long the wait for the overlay sits between two `semanticTokens` requests. Each round
-    /// of that wait asks the server for the tokens again, so the gap is sized for a round trip.
-    const OVERLAY_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
     impl LspSemanticTokensCtx {
         /// Start a server on a fresh copy of the `semantic_tokens` project, open
         /// `main.fix`, and wait for an initial elaboration.
@@ -65,7 +58,7 @@ mod tests {
                 .expect("Failed to open main.fix");
             // Elaborate the project so the AST overlay has a program whose
             // snapshot matches the (unmodified) buffer.
-            client.save_and_wait_for_the_program(Path::new("main.fix"));
+            client.save_and_wait_for_a_pass(Path::new("main.fix"));
             Self {
                 client,
                 project_dir,
@@ -144,18 +137,6 @@ mod tests {
                 .collect()
         }
 
-        /// Like `token_types`, but waits for the AST overlay to be applied: the
-        /// diagnostics result can be picked up by the server's main loop slightly
-        /// after the progress-end notification, so retry until a typechecked
-        /// token (a local variable, which only the overlay emits) appears.
-        fn token_types_with_overlay(&mut self, file: &str) -> Vec<u64> {
-            let types_with_overlay = poll_every(OVERLAY_POLL_INTERVAL, OVERLAY_TIMEOUT, || {
-                let types = self.token_types(file);
-                types.contains(&T_VARIABLE).then_some(types)
-            });
-            types_with_overlay.unwrap_or_else(|| self.token_types(file))
-        }
-
         /// Replace the whole content of `file` via a `didChange` notification.
         fn change_text(&mut self, file: &str, text: &str) {
             let uri = self.file_uri(file);
@@ -187,8 +168,6 @@ mod tests {
     #[test]
     fn test_semantic_tokens_do_not_overlap() {
         let mut ctx = LspSemanticTokensCtx::setup();
-        // Wait for the overlay, which is the layer that can produce a token spanning a whole path.
-        ctx.token_types_with_overlay("main.fix");
         let positions = ctx.token_positions("main.fix");
         for pair in positions.windows(2) {
             let (line, col, length) = pair[0];
@@ -214,7 +193,7 @@ mod tests {
     #[test]
     fn test_semantic_tokens_overlay_precise_classification() {
         let mut ctx = LspSemanticTokensCtx::setup();
-        let types = ctx.token_types_with_overlay("main.fix");
+        let types = ctx.token_types("main.fix");
 
         let want = [
             (T_VARIABLE, "local variable"),      // p, s, n, x, y
@@ -248,7 +227,6 @@ mod tests {
     #[test]
     fn test_semantic_tokens_field_shorthand_colored_as_its_value() {
         let mut ctx = LspSemanticTokensCtx::setup();
-        ctx.token_types_with_overlay("main.fix");
         assert_eq!(ctx.token_types_at("main.fix", 36, 24), vec![T_VARIABLE]);
         assert_eq!(ctx.token_types_at("main.fix", 36, 27), vec![T_PROPERTY]);
         ctx.shutdown();
@@ -259,7 +237,6 @@ mod tests {
     #[test]
     fn test_semantic_tokens_pattern_field_shorthand_colored_as_its_binder() {
         let mut ctx = LspSemanticTokensCtx::setup();
-        ctx.token_types_with_overlay("main.fix");
         assert_eq!(ctx.token_types_at("main.fix", 39, 29), vec![T_VARIABLE]);
         assert_eq!(ctx.token_types_at("main.fix", 39, 32), vec![T_PROPERTY]);
         ctx.shutdown();
@@ -307,9 +284,6 @@ mod tests {
     #[test]
     fn test_semantic_tokens_overlay_survives_single_line_edit() {
         let mut ctx = LspSemanticTokensCtx::setup();
-        // Apply the overlay first.
-        let _ = ctx.token_types_with_overlay("main.fix");
-
         // Edit a single body line; the type/trait/struct definitions on other
         // lines are untouched.
         let original = fs::read_to_string(ctx.project_dir.join("main.fix")).expect("read main.fix");
@@ -317,7 +291,7 @@ mod tests {
         assert_ne!(original, edited, "the edit should change the buffer");
         ctx.change_text("main.fix", &edited);
 
-        let types = ctx.token_types_with_overlay("main.fix");
+        let types = ctx.token_types("main.fix");
         for (t, label) in [
             (T_STRUCT, "struct"),
             (T_ENUM, "enum"),

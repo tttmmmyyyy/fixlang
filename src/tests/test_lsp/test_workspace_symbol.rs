@@ -44,7 +44,7 @@ mod tests {
                     .unwrap_or_else(|_| panic!("Failed to open {}", f));
             }
             let trigger_file = files.last().unwrap();
-            client.save_and_wait_for_the_program(Path::new(trigger_file));
+            client.save_and_wait_for_a_pass(Path::new(trigger_file));
             Self {
                 client,
                 _project_dir: project_dir,

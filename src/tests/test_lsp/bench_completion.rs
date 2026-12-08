@@ -139,7 +139,7 @@ mod bench {
 
         // Warm the typecheck cache / snapshot by running diagnostics once and
         // waiting for it to settle, so that what follows is measured warm.
-        client.save_and_wait_for_the_program(main_rel);
+        client.save_and_wait_for_a_pass(main_rel);
 
         let uri = client.file_uri(main_rel);
 

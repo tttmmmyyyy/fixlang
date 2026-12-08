@@ -31,7 +31,7 @@ mod tests {
         client
             .open_document(Path::new("lib.fix"))
             .expect("Failed to open lib.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
         (temp_dir, project_dir, client)
     }
 
@@ -313,6 +313,47 @@ mod tests {
             .expect("Reader thread should not have errors");
     }
 
+    /// A documentSymbol request the server holds, waiting for a program, is answered once a pass
+    /// yields one, with no further message from the client.
+    #[test]
+    fn test_a_waiting_request_is_answered_when_the_program_arrives() {
+        let (_temp_dir, project_dir, mut client) = open_session_without_a_program();
+        let main_fix = Path::new("main.fix");
+
+        let symbols_id = client
+            .send_request(
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": client.file_uri(main_fix) } }),
+            )
+            .expect("Failed to send documentSymbol");
+        // Once the request after it is answered, the server has taken the request in and holds it.
+        let probe_id = request_tokens(&mut client);
+        client.expect_response(probe_id);
+        assert!(
+            client.take_response(symbols_id).is_none(),
+            "the documentSymbol request is expected to wait for a program"
+        );
+
+        let project_file = project_dir.join("fixproj.toml");
+        let repaired =
+            fs::read_to_string(&project_file)
+                .unwrap()
+                .replacen("[general\n", "[general]\n", 1);
+        fs::write(&project_file, repaired).unwrap();
+        client.save_and_wait_for_a_pass(main_fix);
+        assert_eq!(
+            error_code(&client.expect_response(symbols_id)),
+            None,
+            "the pass over the repaired project yields a program, which answers the documentSymbol \
+             request the server was holding"
+        );
+
+        client.shutdown().expect("Failed to shutdown LSP");
+        client
+            .verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
+    }
+
     /// A request the server held for a program and answered `RequestCancelled` is not answered a
     /// second time when a program arrives.
     #[test]
@@ -333,7 +374,7 @@ mod tests {
                 .unwrap()
                 .replacen("[general\n", "[general]\n", 1);
         fs::write(&project_file, repaired).unwrap();
-        client.save_and_wait_for_the_program(main_fix);
+        client.save_and_wait_for_a_pass(main_fix);
         // A documentSymbol request is answered with a result only out of a program, so this one
         // shows that the program has arrived and the server has answered what it held.
         let after_id = client

@@ -388,7 +388,8 @@ impl LspClient {
 
     /// Run `trigger`, which asks the server for a diagnostics pass, and return once one more pass
     /// has ended than had ended before it ran, so that the reports that pass publishes have
-    /// arrived.
+    /// arrived, and a request sent after the return is answered from the program the pass
+    /// elaborated, when it elaborated one.
     pub fn wait_for_one_more_pass(&mut self, trigger: impl FnOnce(&mut Self)) {
         let passes_before = self.ended_pass_count();
         trigger(self);
@@ -397,38 +398,12 @@ impl LspClient {
     }
 
     /// Save `file` and return once the pass it triggers has ended, so that the reports the pass
-    /// publishes have arrived.
+    /// publishes have arrived, and a request sent after the return is answered from the program
+    /// the pass elaborated, when it elaborated one.
     pub fn save_and_wait_for_a_pass(&mut self, file: &Path) {
         self.wait_for_one_more_pass(|client| {
             client.save_document(file).expect("Failed to save document")
         });
-    }
-
-    /// Save `file` and return once the server's main loop holds what the pass it triggers
-    /// produced, so that a request answered out of the elaborated program sees this pass's
-    /// program.
-    ///
-    /// The main loop takes a pass's result in at the top of an iteration, before it blocks
-    /// reading the next message, so the result of a pass that has just ended reaches it only once
-    /// it has read one more message. The wait therefore ends the pass, sends a notification the
-    /// loop reads and ignores, and then waits out one request: the notification is what the loop
-    /// reads before it takes the result in, and the answer to the request is what says it has.
-    ///
-    /// The request is `textDocument/semanticTokens/full` because it is the one the server answers
-    /// whether or not it holds a program — which is what a project whose source fails to
-    /// elaborate needs.
-    pub fn save_and_wait_for_the_program(&mut self, file: &Path) {
-        self.save_and_wait_for_a_pass(file);
-        self.send_notification("$/ping", json!(null))
-            .expect("Failed to send the notification the main loop reads before the result");
-        let id = self
-            .send_request(
-                "textDocument/semanticTokens/full",
-                json!({ "textDocument": { "uri": self.file_uri(file) } }),
-            )
-            .expect("Failed to send the request that waits the main loop out");
-        self.wait_for_response(id, Self::RESPONSE_TIMEOUT)
-            .expect("the request that waits the main loop out is expected to be answered");
     }
 
     /// The `file://` URI the server knows `file` by, `file` being taken as relative to the

@@ -403,7 +403,7 @@ mod tests {
         client
             .open_document(Path::new("main.fix"))
             .expect("open main.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         // Replay: the user types `.` after `42`, turning the line
         // into `    42.`. didChange notifications carry the full text
@@ -1412,7 +1412,7 @@ mod tests {
         client
             .open_document(Path::new("main.fix"))
             .expect("open main.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         let abs_path = project_dir.join("main.fix");
         let with_multibyte = fs::read_to_string(&abs_path)
@@ -1646,7 +1646,7 @@ mod tests {
         client
             .open_document(Path::new("main.fix"))
             .expect("Failed to open main.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         // The buffer drops the broken import and adds a dot completion site, unsaved.
         let live = format!(
@@ -1704,7 +1704,7 @@ mod tests {
         client
             .open_document(Path::new("main.fix"))
             .expect("Failed to open main.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
         let uri = client.file_uri(Path::new("main.fix"));
@@ -1723,7 +1723,7 @@ mod tests {
 
         fs::write(&path, &original).unwrap();
         client.change_document(Path::new("main.fix")).unwrap();
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
         let id = client
             .send_request("textDocument/completion", request)
             .unwrap();

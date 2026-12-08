@@ -58,7 +58,7 @@ mod tests {
             .initialize(&project_dir, Duration::from_secs(10))
             .expect("Failed to initialize LSP");
         client.open_document(file).expect("Failed to open document");
-        client.save_and_wait_for_the_program(file);
+        client.save_and_wait_for_a_pass(file);
         (temp_dir, project_dir, client)
     }
 
@@ -95,7 +95,7 @@ mod tests {
 
         // The pass this asks for is what says the server is still running: a server that ended on
         // the message above sends no progress, and the wait times out.
-        client.save_and_wait_for_the_program(lib_fix);
+        client.save_and_wait_for_a_pass(lib_fix);
 
         client.shutdown().expect("Failed to shutdown LSP");
         client
