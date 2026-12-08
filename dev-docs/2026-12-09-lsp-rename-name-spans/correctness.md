@@ -4,10 +4,10 @@
 
 ## 仕組み
 
-言語サーバーの rename (`handle_rename`、`src/commands/lsp/rename.rs`) は、名前の出現を集め、その span を新しい名前で置き換える編集 (`TextEdit`) を返す。値 (大域値、トレイトのメンバ、局所変数) の rename では、出現は次の 2 つの関数が集める。
+言語サーバーの rename (`handle_rename`、`src/commands/lsp/rename.rs`) は、名前の出現を集め、その span を新しい名前で置き換える編集 (`TextEdit`) を返す。値 (グローバル値、トレイトのメンバ、ローカル変数) の rename では、出現は次の 2 つの関数が集める。
 
-- 大域値とトレイトのメンバ: `find_global_value_references` (`src/commands/lsp/references.rs`)。find references も同じ関数を使う。
-- 局所変数: `find_local_occurrences` (`src/commands/lsp/util.rs`)。束縛子を探す `find_enclosing_binder` と、使用を集める `collect_uses_of_binding` が、スコープのスタックをたどる。
+- グローバル値とトレイトのメンバ: `find_global_value_references` (`src/commands/lsp/references.rs`)。find references も同じ関数を使う。
+- ローカル変数: `find_local_occurrences` (`src/commands/lsp/util.rs`)。束縛箇所を探す `find_enclosing_binder` と、使用を集める `collect_uses_of_binding` が、スコープのスタックをたどる。
 
 ソースのどこに名前が書かれているかは、パーサが AST の span として記録する。名前は、型注釈 (`y : I64`) や名前空間 (`::Lib::helper`) と一緒に書かれることがある。その場合でも、パーサは名前だけの span を次の場所に記録する。
 
@@ -28,16 +28,16 @@
 
 ## 論証
 
-1. **大域値。** `find_global_value_references` が返すのは次の span で、どれも名前のトークンちょうどを覆う。
+1. **グローバル値。** `find_global_value_references` が返すのは次の span で、どれも名前のトークンちょうどを覆う。
    - 宣言と定義の左辺 (`decl_src`、`defn_src`)。
    - トレイトのメンバなら、各実装の `lhs_srcs` (P3)。
    - その値を指す変数の式ごとの `var_name_src` (P1)。
    - import 文の `Symbol` の span と、プラグマに書いた名前。
 
    したがって、置き換えた後もプログラムの形は変わらない。
-2. **局所変数。** スコープのスタックの各要素は、束縛子の名前の span (`var_name_srcs`、P2) を鍵にする。使用は局所変数を指す変数の式の `source` で、局所変数は名前空間を持たないので、これは名前のトークンである。
-   - 束縛子の span が名前だけになっても、どの束縛子をどのスタックの要素に対応させるかは変わらない。そのため、shadowing の解決も変わらない。
-   - P2 が破れて名前の span がないパターンがあると、その束縛子はスタックから落ちる。すると外側の同名の変数が rename の対象になってしまう。この場合を assert が止める。
+2. **ローカル変数。** スコープのスタックの各要素は、束縛箇所の名前の span (`var_name_srcs`、P2) を鍵にする。使用はローカル変数を指す変数の式の `source` で、ローカル変数は名前空間を持たないので、これは名前のトークンである。
+   - 束縛箇所の span が名前だけになっても、どの束縛箇所をどのスタックの要素に対応させるかは変わらない。そのため、shadowing の解決も変わらない。
+   - P2 が破れて名前の span がないパターンがあると、その束縛箇所はスタックから落ちる。すると外側の同名の変数が rename の対象になってしまう。この場合を assert が止める。
 3. **型の rename の import 文。** `collect_import_edits_for_type` が名前空間に出す編集は、`NameSpace` の span (P4) を覆う。そのため、`Point::{@x, act_x}` の `{@x, act_x}` は残る。
 4. **import 文の中の位置の解決。** `ImportTreeNode::find_node_at` は、`NameSpace` の span で子の探索を打ち切らなくなった。子はそれぞれ自分の span でカーソルの位置を判定するので、子に届く位置は変わらない。
 
