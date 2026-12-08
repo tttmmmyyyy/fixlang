@@ -1037,12 +1037,13 @@ impl ExprNode {
     }
 
     /// Visit each place this expression tree names a variable, calling `f` with the `Var` and the
-    /// source span of the `ExprNode` holding it. The variables a `Let` or a `Match` arm binds are
-    /// named by their patterns, which `walk_patterns` reaches.
-    pub fn walk_var_uses<F: FnMut(&Var, &Option<Span>)>(&self, f: &mut F) {
+    /// `ExprNode` holding it, whose `source` and `var_name_src` say where it is written. The
+    /// variables a `Let` or a `Match` arm binds are named by their patterns, which `walk_patterns`
+    /// reaches.
+    pub fn walk_var_uses<F: FnMut(&Var, &ExprNode)>(&self, f: &mut F) {
         self.walk_nodes(&mut |node| {
             if let Expr::Var(var) = &*node.expr {
-                f(var, &node.source);
+                f(var, node);
             }
         })
     }

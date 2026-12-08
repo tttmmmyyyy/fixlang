@@ -435,12 +435,10 @@ fn collect_assoc_type_impl_refs(
 /// Collects the uses of the variable `target` in `expr`, each as the span of the name alone,
 /// leaving out the namespace written before it.
 fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut Vec<Span>) {
-    expr.walk_nodes(&mut |node| {
-        if let Expr::Var(var) = &*node.expr {
-            if &var.name == target {
-                if let Some(span) = node.var_name_src() {
-                    refs.push(span.clone());
-                }
+    expr.walk_var_uses(&mut |var, node| {
+        if &var.name == target {
+            if let Some(span) = node.var_name_src() {
+                refs.push(span.clone());
             }
         }
     });

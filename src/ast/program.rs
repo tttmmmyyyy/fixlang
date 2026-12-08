@@ -348,7 +348,7 @@ impl SymbolExpr {
     }
 
     /// Visit every `Expr::Var` occurrence inside this symbol's expressions.
-    pub fn walk_var_uses<F: FnMut(&Var, &Option<Span>)>(&self, f: &mut F) {
+    pub fn walk_var_uses<F: FnMut(&Var, &ExprNode)>(&self, f: &mut F) {
         for expr in self.exprs() {
             expr.walk_var_uses(f);
         }
@@ -2351,9 +2351,9 @@ impl Program {
                 continue;
             }
             let expr = symbol.expr.as_ref().unwrap();
-            expr.walk_var_uses(&mut |var, src| {
+            expr.walk_var_uses(&mut |var, node| {
                 if instances.contains(&var.name) {
-                    uses.push((&symbol.name, src.clone()));
+                    uses.push((&symbol.name, node.source.clone()));
                 }
             });
         }
