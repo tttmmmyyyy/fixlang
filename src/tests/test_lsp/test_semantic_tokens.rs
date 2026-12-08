@@ -265,6 +265,22 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// Verifies that a binder written with a type annotation (`let k : I64 = 1;`, line 42) is
+    /// colored as a local variable over its name alone, leaving the annotation to the base layer.
+    #[test]
+    fn test_semantic_tokens_annotated_binder_colored_over_its_name() {
+        let mut ctx = LspSemanticTokensCtx::setup();
+        ctx.token_types_with_overlay("main.fix");
+        assert_eq!(ctx.token_types_at("main.fix", 42, 24), vec![T_VARIABLE]);
+        let positions = ctx.token_positions("main.fix");
+        assert!(
+            positions.contains(&(42, 24, 1)),
+            "a token covers `k` alone: {:?}",
+            positions
+        );
+        ctx.shutdown();
+    }
+
     /// Verifies that on a broken / drifted buffer the server still responds with
     /// the base lexical layer, and withholds the AST overlay, which would be
     /// misaligned there: the answer carries base-layer token types alone.

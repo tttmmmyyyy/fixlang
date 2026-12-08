@@ -326,6 +326,28 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// Rename a global value, starting from an import that names it inside a namespace's item
+    /// list (`import Lib::{Point::{act_x, user_helper}};`).
+    #[test]
+    fn test_rename_global_from_import_inside_a_namespace() {
+        let mut ctx = LspTestCtx::setup("rename_mixed_import", &["lib.fix", "main.fix"]);
+        // Cursor on `user_helper` in the import of main.fix (line 6, col 28).
+        let we = ctx.rename("main.fix", 6, 28, "aid");
+        // lib.fix: declaration (line 5) and definition (line 6); main.fix: the import (line 6).
+        assert_eq!(
+            edit_ranges(&we),
+            vec![
+                ((5, 4), (5, 15), "aid".to_string()),
+                ((6, 4), (6, 15), "aid".to_string()),
+                ((6, 28), (6, 39), "aid".to_string()),
+            ],
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
     /// Verifies that renaming a global value referenced via an absolute
     /// path (`::Lib::helper`) from a file with no `import Lib;` rewrites
     /// the call-site occurrence, while the import the compiler adds
@@ -1548,17 +1570,28 @@ mod tests {
     //  13:     let S { f : a : I64 } = s;         binder `a` col 16
     //  14:     a + a                              uses col 4, 8
     //  18: inlambda = |q : I64| q + 1;            binder `q` col 12, use col 21
+    //  22:     some(v : I64) => v + v,            binder `v` col 9, uses col 21, 25
     // =======================================================================
 
     /// Renaming a variable whose binder carries a type annotation rewrites the variable's name and
-    /// leaves the annotation in place. The binder is a `let`, a field of a struct pattern, or a
-    /// parameter of a lambda.
+    /// leaves the annotation in place. The binder is a `let`, a field of a struct pattern, a
+    /// parameter of a lambda, or the payload of a `match` arm, and the rename starts at the binder
+    /// or at a use.
     #[test]
     fn test_rename_local_keeps_the_annotation_on_its_binder() {
+        let let_names = vec![(6, 8), (7, 4), (7, 8)];
+        let field_names = vec![(13, 16), (14, 4), (14, 8)];
+        let lambda_names = vec![(18, 12), (18, 21)];
+        let match_names = vec![(22, 9), (22, 21), (22, 25)];
         let cases = [
-            ((6, 8), vec![(6, 8), (7, 4), (7, 8)]),
-            ((13, 16), vec![(13, 16), (14, 4), (14, 8)]),
-            ((18, 12), vec![(18, 12), (18, 21)]),
+            ((6, 8), let_names.clone()),
+            ((7, 8), let_names),
+            ((13, 16), field_names.clone()),
+            ((14, 4), field_names),
+            ((18, 12), lambda_names.clone()),
+            ((18, 21), lambda_names),
+            ((22, 9), match_names.clone()),
+            ((22, 25), match_names),
         ];
         for ((line, col), names) in cases {
             let mut ctx = LspTestCtx::setup("rename_annotated_binders", &["main.fix"]);
@@ -1567,7 +1600,14 @@ mod tests {
                 .into_iter()
                 .map(|(l, c)| ((l, c), (l, c + 1), "w".to_string()))
                 .collect();
-            assert_eq!(edit_ranges(&we), expected, "WorkspaceEdit: {:?}", we);
+            assert_eq!(
+                edit_ranges(&we),
+                expected,
+                "rename from ({}, {}); WorkspaceEdit: {:?}",
+                line,
+                col,
+                we
+            );
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
