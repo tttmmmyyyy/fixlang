@@ -216,8 +216,15 @@ impl PatternNode {
     pub fn var_name_srcs(&self) -> Vec<(FullName, Span)> {
         let mut out = vec![];
         self.walk_nodes(&mut |node| {
-            if let (Pattern::Var(v, _), Some(src)) = (&node.pattern, &node.info.aux_src) {
-                out.push((v.name.clone(), src.clone()));
+            if let Pattern::Var(v, _) = &node.pattern {
+                assert!(
+                    node.info.source.is_none() || node.info.aux_src.is_some(),
+                    "the variable pattern `{}` is written in the source and has no span of its name",
+                    v.name.to_string()
+                );
+                if let Some(src) = &node.info.aux_src {
+                    out.push((v.name.clone(), src.clone()));
+                }
             }
         });
         out
