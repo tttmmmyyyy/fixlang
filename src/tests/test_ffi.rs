@@ -590,51 +590,6 @@ pub fn test_c_numeric_types_ignore_a_c_types_json_left_in_the_project() {
     );
 }
 
-/// A boxed value returned to the foreign language arrives as an opaque pointer carrying one
-/// responsibility to release, and an exported function taking a boxed argument takes that
-/// responsibility over. The two together are balanced, which memcheck checks.
-#[test]
-pub fn test_export_boxed_value() {
-    let source = r##"
-        module Main;
-
-        type Resource = box struct { tag : I64 };
-
-        make_resource : I64 -> IO Resource;
-        make_resource = |tag| pure $ Resource { tag : tag };
-        FFI_EXPORT[make_resource, c_make_resource];
-
-        make_resource_pure : I64 -> Resource;
-        make_resource_pure = |tag| Resource { tag : tag };
-        FFI_EXPORT[make_resource_pure, c_make_resource_pure];
-
-        read_resource : Resource -> I64;
-        read_resource = |res| res.@tag;
-        FFI_EXPORT[read_resource, c_read_resource];
-
-        main : IO ();
-        main = (
-            let res = FFI_CALL[CInt run_c()];
-            assert_eq(|_|"C reported failure", res, 0.c_int);;
-            pure()
-        );
-    "##;
-    let c_source = r##"
-        #include <stdint.h>
-
-        void *c_make_resource(int64_t tag);
-        void *c_make_resource_pure(int64_t tag);
-        int64_t c_read_resource(void *res);
-
-        int run_c() {
-            if (c_read_resource(c_make_resource(42)) != 42) { return 1; }
-            if (c_read_resource(c_make_resource_pure(7)) != 7) { return 1; }
-            return 0;
-        }
-    "##;
-    test_source_with_c(&source, &c_source, function_name!());
-}
-
 /// A C identifier is written in ASCII, so a letter outside it is refused even though it is a
 /// letter. The grammar takes any character up to the `]`, so the name reaches this check.
 #[test]
@@ -716,6 +671,157 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
         &source,
         Configuration::develop_mode(),
         "the type of an exported value should not have any constraints.",
+    );
+}
+
+/// A value whose type holds an opaque type is refused even when the opaque type stands for `I64`,
+/// which an exported function can return: at the result, and inside the result of an `IO` action.
+/// An opaque type applied to a type, as in `?m I64`, is refused as well.
+#[test]
+pub fn test_export_of_a_value_holding_an_opaque_type_is_refused() {
+    let source = r##"
+        module Main;
+
+        succ : [?n : ToString] I64 -> ?n;
+        succ = |x| x + 1;
+        FFI_EXPORT[succ, fix_succ];
+
+        main : IO ();
+        main = println(succ(2).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an opaque type `Main::succ::?n` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        succ_io : [?n : ToString] I64 -> IO ?n;
+        succ_io = |x| pure(x + 1);
+        FFI_EXPORT[succ_io, fix_succ_io];
+
+        main : IO ();
+        main = succ_io(2).bind(|n| println(n.to_string));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an opaque type `Main::succ_io::?n` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        wrap : [?m : Monad] I64 -> ?m I64;
+        wrap = |x| some(x + 1);
+        FFI_EXPORT[wrap, fix_wrap];
+
+        main : IO ();
+        main = (
+            let _ = wrap(2);
+            pure()
+        );
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an opaque type `Main::wrap::?m Std::I64` cannot be used in the type of an exported value.",
+    );
+}
+
+/// A value whose type holds an associated type is refused, though the type it reduces to (`I64`)
+/// is one an exported function can exchange: inside the result of an `IO` action, and as an
+/// argument. An associated type of a higher kind applied to a type is refused as well.
+#[test]
+pub fn test_export_of_a_value_holding_an_associated_type_is_refused() {
+    let source = r##"
+        module Main;
+
+        identity_io : I64 -> IO (Iterator::Item Iterator::RangeIterator);
+        identity_io = |x| pure(x);
+        FFI_EXPORT[identity_io, fix_identity_io];
+
+        main : IO ();
+        main = identity_io(2).bind(|n| println(n.to_string));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        identity : Iterator::Item Iterator::RangeIterator -> I64;
+        identity = |x| x;
+        FFI_EXPORT[identity, fix_identity];
+
+        main : IO ();
+        main = println(identity(2).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an associated type `Std::Iterator::Item Std::Iterator::RangeIterator` cannot be used in the type of an exported value.",
+    );
+    let source = r##"
+        module Main;
+
+        trait fmt : Formatter {
+            type Repr fmt : * -> *;
+        }
+
+        impl () : Formatter {
+            type Repr () = Array;
+        }
+
+        singleton : I64 -> Repr () I64;
+        singleton = |x| [x];
+        FFI_EXPORT[singleton, fix_singleton];
+
+        main : IO ();
+        main = println(singleton(2).@(0).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "an associated type `Main::Formatter::Repr () Std::I64` cannot be used in the type of an exported value.",
+    );
+}
+
+/// A boxed value is refused as an argument and as the result, and the message names the functions
+/// that convert it to and from a `Ptr`.
+#[test]
+pub fn test_export_of_a_value_exchanging_a_boxed_value_is_refused() {
+    let source = r##"
+        module Main;
+
+        unbox : Box I64 -> I64;
+        unbox = |b| b.@value;
+        FFI_EXPORT[unbox, fix_unbox];
+
+        main : IO ();
+        main = println(unbox(Box::make(2)).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "`Std::Box Std::I64` cannot be used as an argument of an exported function.",
+    );
+    let source = r##"
+        module Main;
+
+        make_boxed : I64 -> IO (Box I64);
+        make_boxed = |x| pure $ Box::make(x);
+        FFI_EXPORT[make_boxed, fix_make_boxed];
+
+        main : IO ();
+        main = make_boxed(2).bind(|b| println(b.@value.to_string));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.",
     );
 }
 
@@ -1506,16 +1612,16 @@ pub fn test_export_aggregate_through_pointer() {
     test_source_with_c(&source, &c_source, function_name!());
 }
 
-/// A boxed value crosses the FFI boundary as an opaque pointer, and the C side keeps it alive
+/// A boxed value crosses the FFI boundary as a retained pointer, and the C side keeps it alive
 /// through the `void (*)(void*)` functions that `get_funptr_retain` and `get_funptr_release`
 /// return. This test follows the accounting the documentation prescribes: the pointer that
 /// `boxed_to_retained_ptr` returns carries one responsibility to release, each retain adds one,
-/// and passing the pointer to an exported function takes one over.
+/// and `boxed_from_retained_ptr` takes one over.
 ///
 /// The destructor of the exchanged value calls back into C, so the C side sees exactly when the
 /// value is destroyed rather than inferring it.
 #[test]
-pub fn test_export_boxed_value_and_reference_counting_funptrs() {
+pub fn test_retained_pointer_across_an_export_and_reference_counting_funptrs() {
     let source = r##"
         module Main;
 
@@ -1525,8 +1631,11 @@ pub fn test_export_boxed_value_and_reference_counting_funptrs() {
         );
 
         // Takes over one responsibility to release the resource it is given.
-        resource_tag : Destructor I64 -> I64;
-        resource_tag = |res| res.borrow(|tag| tag);
+        resource_tag : Ptr -> IO I64;
+        resource_tag = |ptr| (
+            let res : Destructor I64 = *ptr.boxed_from_retained_ptr;
+            pure $ res.borrow(|tag| tag)
+        );
         FFI_EXPORT[resource_tag, c_resource_tag];
 
         main : IO ();

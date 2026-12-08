@@ -20,6 +20,7 @@
 
 #### Language
 
+- #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
 
 #### Tool
@@ -48,6 +49,7 @@
 - #1063, #1086: `FFI_EXPORT` of a value whose type has a type variable and no constraint, such as `f : x -> x`, is now refused because the type has a type variable. It used to be refused for having a constraint unless the type variables were named `a`, `b`, ... in order.
 - #1097, #1102: The type signature of a global value that uses type aliases now means the same as the one with the aliases expanded by hand. With `type Ignore a = I64;`, a use of `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it` no longer fails with an unresolved type variable such as `#1`, and the body of `g : Ignore a -> I64` can no longer name `a`. A program that relied on an alias in an equality on an opaque type, such as `Rebuild ?c (Konst b x) = Array x` with `type Konst a b = a;`, can now fail to compile, as it does with `Rebuild ?c b = Array x`.
 - #337, #1117: A global value can now return the opaque type of a trait member called at one of the value's type variables, as in `outer : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x; outer = |v| v.inner_iter;`, where `inner_iter` returns an opaque iterator. `fix check` accepted such a program, but building it stopped the compiler with `No matching OpaqueTyConResolution found for opaque tycon`.
+- #660, #1125: `FFI_EXPORT` of a value whose type holds an opaque type or an associated type, such as `f : [?a : ToString] I64 -> ?a`, is now reported as an error. Building such a program stopped the compiler with an internal error.
 
 #### Tool
 
