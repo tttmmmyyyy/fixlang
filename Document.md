@@ -3459,8 +3459,7 @@ impl MyType : MyTrait  {
 $ fix repl
 fix> 1 + 2 * 3
 7
-fix> let x = 10;
-...> x * x
+fix> let x = 10; x * x
 100
 fix> sq : I64 -> I64 = |n| n * n;
 fix> sq(12)
@@ -3469,9 +3468,11 @@ fix> println("hello")
 hello
 ```
 
+Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over several lines is one input. When the standard input is not a terminal, each of its lines is an input.
+
 Each input is one of the following, written as in a source file.
 
-- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. An expression may span several lines: while it is incomplete, the prompt changes to `...>` and waits for the rest. `let` bindings in an expression hold for that expression alone.
+- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. `let` bindings in an expression hold for that expression alone.
 - A global value definition `name : type = expression;`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
 - An import statement `import Module;`.
 
