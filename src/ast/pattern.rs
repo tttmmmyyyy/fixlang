@@ -271,10 +271,13 @@ impl PatternNode {
                         }
                     }
                 }
-                Some(EndNode::Pattern(
-                    v.as_ref().clone(),
-                    self.info.type_.clone(),
-                ))
+                // The variable is written at its name alone; the rest of the span is the
+                // annotation.
+                self.info
+                    .aux_src
+                    .as_ref()
+                    .filter(|name_src| name_src.includes_pos_lsp(pos))
+                    .map(|_| EndNode::Pattern(v.as_ref().clone(), self.info.type_.clone()))
             }
             Pattern::Struct(tc, field_to_pat, _) => field_to_pat
                 .iter()
