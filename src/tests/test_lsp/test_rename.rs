@@ -1579,24 +1579,24 @@ mod tests {
     /// or at a use.
     #[test]
     fn test_rename_local_keeps_the_annotation_on_its_binder() {
-        let let_names = vec![(6, 8), (7, 4), (7, 8)];
-        let field_names = vec![(13, 16), (14, 4), (14, 8)];
-        let lambda_names = vec![(18, 12), (18, 21)];
-        let match_names = vec![(22, 9), (22, 21), (22, 25)];
+        let let_occurrences = vec![(6, 8), (7, 4), (7, 8)];
+        let field_occurrences = vec![(13, 16), (14, 4), (14, 8)];
+        let lambda_occurrences = vec![(18, 12), (18, 21)];
+        let match_occurrences = vec![(22, 9), (22, 21), (22, 25)];
         let cases = [
-            ((6, 8), let_names.clone()),
-            ((7, 8), let_names),
-            ((13, 16), field_names.clone()),
-            ((14, 4), field_names),
-            ((18, 12), lambda_names.clone()),
-            ((18, 21), lambda_names),
-            ((22, 9), match_names.clone()),
-            ((22, 25), match_names),
+            ((6, 8), let_occurrences.clone()),
+            ((7, 8), let_occurrences),
+            ((13, 16), field_occurrences.clone()),
+            ((14, 4), field_occurrences),
+            ((18, 12), lambda_occurrences.clone()),
+            ((18, 21), lambda_occurrences),
+            ((22, 9), match_occurrences.clone()),
+            ((22, 25), match_occurrences),
         ];
-        for ((line, col), names) in cases {
+        for ((line, col), occurrences) in cases {
             let mut ctx = LspTestCtx::setup("rename_annotated_binders", &["main.fix"]);
             let we = ctx.rename("main.fix", line, col, "w");
-            let expected: Vec<_> = names
+            let expected: Vec<_> = occurrences
                 .into_iter()
                 .map(|(l, c)| ((l, c), (l, c + 1), "w".to_string()))
                 .collect();
