@@ -1354,7 +1354,7 @@ fn collect_exprnode_called_globals(expr: &Arc<ExprNode>, result: &mut Map<FullNa
     match &*expr.expr {
         Expr::Var(v) => {
             if v.name.is_global() {
-                if let Some(span) = &expr.source {
+                if let Some(span) = expr.var_name_src() {
                     result
                         .entry(v.name.clone())
                         .or_insert_with(Vec::new)
