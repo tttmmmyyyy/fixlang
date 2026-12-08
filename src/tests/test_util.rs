@@ -1399,14 +1399,15 @@ pub fn assert_succeeded(output: &Output, what: &str) {
     assert!(output.status.success(), "{}\n{}", what, streams(output));
 }
 
-/// Builds `project_dir` as a dynamic library at `opt_level` and returns the path of the library.
+/// Builds `project_dir` as a dynamic library at `opt_level`, passing `extra_args` to `fix build`, and
+/// returns the path of the library.
 ///
 /// The library is written under an absolute path, and a program linked against it records that
 /// path: a Mach-O library is named by the path it is written under, and an ELF library without a
 /// `SONAME` by the path on the link line. So the program finds the library from any working
 /// directory. If the library named itself by `@rpath`, as #328 proposes, the program would find it
 /// only through its run path, and each caller would have to give one.
-pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
+pub fn build_library(project_dir: &Path, opt_level: &str, extra_args: &[&str]) -> PathBuf {
     assert!(
         project_dir.is_absolute(),
         "the library of {} would be named by a relative path",
@@ -1416,6 +1417,7 @@ pub fn build_library(project_dir: &Path, opt_level: &str) -> PathBuf {
     let output = fix_command_at_opt_level("build", opt_level)
         .arg("-o")
         .arg(&library)
+        .args(extra_args)
         .current_dir(project_dir)
         .output()
         .expect("Failed to execute `fix build`");

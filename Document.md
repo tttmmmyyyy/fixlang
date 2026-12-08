@@ -2335,14 +2335,14 @@ Give the exported value a type the C ABI can carry:
 * Floating point numbers: `F32`, `F64`
 * Pointers: `Ptr`
 * The C numeric types listed in [Calling External Functions from Fix](#calling-external-functions-from-fix), such as `CInt`, which are aliases of the integer and floating point types listed here
-* Boxed types, which the foreign language receives as an opaque pointer (see [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language))
 * `()`, available as the result type, where it becomes `void`
 
 Any other type is rejected when the program is compiled. FFI does not support the 128-bit integer types `I128` and `U128`: exchange such a value as two `U64`s, its low and its high 64 bits.
 
+* To exchange a boxed value, convert it to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`, as described in [Managing ownership of Fix's boxed value in a foreign language](#managing-ownership-of-fixs-boxed-value-in-a-foreign-language).
 * To exchange a struct, a tuple or a union, take a `Ptr` to memory the foreign language owns and copy through it, as described in [Returning more than one value](#returning-more-than-one-value).
 * For a truth value, take a `U8` or a `CInt` and convert it on the Fix side.
-* `String` and `Array` are structs. Wrap one in a boxed struct such as `Std::Box` to hand it over as an opaque pointer, or copy its bytes through a pointer.
+* `String` and `Array` are structs. Wrap one in a boxed struct such as `Std::Box` and exchange that as a boxed value, or copy its bytes through a pointer.
 
 #### Names an exported function can take
 
