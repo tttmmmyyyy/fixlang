@@ -512,8 +512,9 @@ repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ !"=" }
 // there continues an expression with a type annotation.
 repl_type_signature = { SOI ~ sep* ~ global_name_type_head ~ semicolon ~ !";" }
 
-// The beginning of a global value definition written without its type, up to its `=`.
-repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !"=" }
+// The beginning of a global value definition written without its type, up to its `=`. An `=` that
+// begins `==` or `=>` is an operator.
+repl_untyped_definition_head = { SOI ~ sep* ~ global_name_defn_head ~ !("=" | ">") }
 
 // A global value definition written without its type, up to its `;`, whatever follows it.
 repl_untyped_definition = { SOI ~ sep* ~ global_name_defn }

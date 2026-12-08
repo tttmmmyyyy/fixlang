@@ -311,8 +311,8 @@ mod tests {
     }
 
     /// Verifies that a type signature alone and a definition without its type are read as parts of
-    /// a definition, the latter waiting for its `;`, and that `x == 1`, `x : I64` and an expression
-    /// with a type annotation followed by `;;` are expressions.
+    /// a definition, the latter waiting for its `;`, and that `x == 1`, `x => 1`, `x : I64` and an
+    /// expression with a type annotation followed by `;;` are expressions.
     #[test]
     fn a_part_of_a_definition_is_read_as_one() {
         for text in [
@@ -327,6 +327,7 @@ mod tests {
         assert_eq!(parse_input("sq = |n| n * n"), None);
         assert_eq!(parse_input("sq = |n|"), None);
         assert_eq!(parse_input("x == 1"), expression("x == 1"));
+        assert_eq!(parse_input("x => 1"), expression("x => 1"));
         assert_eq!(parse_input("x : I64"), expression("x : I64"));
         assert_eq!(
             parse_input("act : IO ();; println(\"b\")"),
