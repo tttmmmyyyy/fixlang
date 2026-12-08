@@ -1683,6 +1683,63 @@ mod tests {
         let _ = client.shutdown();
     }
 
+    /// A completion outside a dot, asked while no diagnostics pass has produced a program — the
+    /// saved `main.fix` imports a module that does not exist, so every pass fails — is answered
+    /// with an empty list marked incomplete, so that the client asks again as the user types on.
+    /// Once a pass produces a program, the same request is answered with the candidates.
+    #[test]
+    fn test_completion_without_a_program_is_marked_incomplete() {
+        let (_temp_dir, project_dir) = setup_test_env("completion");
+        let path = project_dir.join("main.fix");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            original.replace("module Main;\n", "module Main;\nimport Nowhere;\n"),
+        )
+        .unwrap();
+        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
+        client
+            .initialize(&project_dir, Duration::from_secs(5))
+            .expect("Failed to initialize LSP");
+        client
+            .open_document(Path::new("main.fix"))
+            .expect("Failed to open main.fix");
+        client.save_and_wait_for_the_program(Path::new("main.fix"));
+
+        // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
+        let uri = client.file_uri(Path::new("main.fix"));
+        let request = json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
+        let id = client
+            .send_request("textDocument/completion", request.clone())
+            .unwrap();
+        let response = client
+            .wait_for_response(id, Duration::from_secs(60))
+            .expect("completion should respond");
+        assert_eq!(
+            response.get("result"),
+            Some(&json!({"isIncomplete": true, "items": []})),
+            "a completion with no program to collect candidates from should be an empty list marked incomplete"
+        );
+
+        fs::write(&path, &original).unwrap();
+        client.change_document(Path::new("main.fix")).unwrap();
+        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        let id = client
+            .send_request("textDocument/completion", request)
+            .unwrap();
+        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
+            .expect("completion should respond");
+        assert!(
+            items
+                .iter()
+                .any(|item| item.get("label") == Some(&json!("Lib::my_func"))),
+            "once a program is built, the candidates should be offered; got {:?}",
+            items
+        );
+
+        let _ = client.shutdown();
+    }
+
     /// The accessors the compiler defines for a private field or variant of a dependency's type
     /// rank below every other candidate, as the private items of the dependency do: `@_x`,
     /// `set__x`, `mod__x` and `act__x` of `Lib::Pub`, and `as__v`, `is__v` and `mod__v` of

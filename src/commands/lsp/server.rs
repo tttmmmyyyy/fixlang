@@ -388,7 +388,8 @@ pub fn launch_language_server() {
                 // every completion request, and an unanswered one looks
                 // like a crashed server. With `None` for the snapshot
                 // program, `handle_completion` falls back to the
-                // dot-extract program (or replies empty).
+                // dot-extract program, or replies with an empty list marked
+                // incomplete.
                 let Some((id, params)) = parse_request::<CompletionParams>(&message, method) else {
                     continue;
                 };
