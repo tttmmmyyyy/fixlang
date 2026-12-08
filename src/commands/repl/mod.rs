@@ -327,7 +327,7 @@ enum ReadOutcome {
 }
 
 /// Where the inputs come from: the terminal, edited at a prompt, or the standard input where it is
-/// not a terminal, a line of which is an input.
+/// not a terminal, one input on each line.
 enum LineReader {
     /// A line editor that shows the prompt. Enter ends an input, and Alt+Enter goes on to a new
     /// line of it. Text pasted over several lines is put into the input as it is.

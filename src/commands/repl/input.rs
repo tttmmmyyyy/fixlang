@@ -120,7 +120,7 @@ mod tests {
     }
 
     /// Verifies that white space and comments alone are blank, and that an open block comment is
-    /// an expression, whose error is reported.
+    /// an expression.
     #[test]
     fn white_space_and_comments_alone_are_blank() {
         for text in ["", "  ", "// a memo", "/* a memo */", "/* a */ // memo\n  "] {
@@ -130,8 +130,8 @@ mod tests {
     }
 
     /// Verifies that an expression, including one with a type annotation, one over several lines
-    /// and one the parser rejects, is read with its text unchanged but the white space that ends
-    /// it.
+    /// and one the parser rejects, is read with its text unchanged, the white space that ends it
+    /// taken off.
     #[test]
     fn an_expression_is_read_as_it_is_typed() {
         assert_eq!(parse_input("1 + 2 * 3"), expression("1 + 2 * 3"));
