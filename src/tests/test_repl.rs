@@ -97,6 +97,48 @@ mod integration_tests {
         assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
     }
 
+    /// Verifies that an input of white space and comments alone does nothing, and that the session
+    /// goes on after it.
+    #[test]
+    fn test_repl_does_nothing_for_a_blank_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "\n   \n// a memo\n/* a memo */\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+        assert!(!stderr.contains("error"), "{}", stderr);
+    }
+
+    /// Verifies that a definition and an import statement without their `;` are reported at the
+    /// end of the input and left out of the session.
+    #[test]
+    fn test_repl_reports_a_statement_without_its_semicolon() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1\nimport Std::{IO}\n:show\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("1 | x : I64 = 1\n  |            ^"),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("1 | import Std::{IO}\n  |                 ^"),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
+    }
+
     /// Verifies that a definition typed again hides the earlier one for later inputs and `:show`,
     /// while a definition typed before it keeps using the earlier one.
     #[test]
