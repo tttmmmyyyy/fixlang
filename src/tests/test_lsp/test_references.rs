@@ -371,6 +371,39 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// GV-6: a call written with its namespace, `Lib::helper(x)` on main.fix line 6, is reported
+    /// over the callee's name alone (`helper`, cols 22-28), by the incoming calls of `helper` and
+    /// by the outgoing calls of `use_helper` alike.
+    #[test]
+    fn test_call_hierarchy_ranges_cover_the_name_of_a_qualified_call() {
+        let mut ctx = LspTestCtx::setup("refs_gv", &["lib.fix", "main.fix"]);
+        let expected = vec![json!({
+            "start": { "line": 6, "character": 22 },
+            "end": { "line": 6, "character": 28 },
+        })];
+        let from_ranges = |calls: &[Value], direction: &str, name: &str| -> Vec<Value> {
+            calls
+                .iter()
+                .find(|call| call[direction]["name"].as_str().unwrap().contains(name))
+                .unwrap_or_else(|| panic!("no call {} `{}` in {:?}", direction, name, calls))
+                ["fromRanges"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+
+        let callee = ctx.prepare_call_hierarchy("main.fix", 6, 22);
+        assert_eq!(callee.len(), 1);
+        let incoming = ctx.incoming_calls(&callee[0]);
+        assert_eq!(from_ranges(&incoming, "from", "use_helper"), expected);
+
+        let caller = ctx.prepare_call_hierarchy("main.fix", 6, 0);
+        assert_eq!(caller.len(), 1);
+        let outgoing = ctx.outgoing_calls(&caller[0]);
+        assert_eq!(from_ranges(&outgoing, "to", "helper"), expected);
+        ctx.shutdown();
+    }
+
     // =======================================================================
     // TM: Trait Member tests (project: refs_tm)
     // =======================================================================
