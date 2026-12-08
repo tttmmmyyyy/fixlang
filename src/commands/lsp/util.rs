@@ -388,12 +388,12 @@ fn find_enclosing_binder(
             // outer binding.
             if let Some(pat_span) = &pat.info.source {
                 if pat_span.includes_pos_lsp(pos) {
-                    for (n, s) in pat.var_name_srcs() {
-                        if &n == target {
-                            return Some(s);
-                        }
-                    }
-                    return lookup(stack);
+                    return pat
+                        .var_name_srcs()
+                        .into_iter()
+                        .find(|(n, _)| n == target)
+                        .map(|(_, s)| s)
+                        .or_else(|| lookup(stack));
                 }
             }
             let bindings = pat.var_name_srcs();
@@ -424,12 +424,12 @@ fn find_enclosing_binder(
             for (pat, val) in arms {
                 if let Some(pat_span) = &pat.info.source {
                     if pat_span.includes_pos_lsp(pos) {
-                        for (n, s) in pat.var_name_srcs() {
-                            if &n == target {
-                                return Some(s);
-                            }
-                        }
-                        return lookup(stack);
+                        return pat
+                            .var_name_srcs()
+                            .into_iter()
+                            .find(|(n, _)| n == target)
+                            .map(|(_, s)| s)
+                            .or_else(|| lookup(stack));
                     }
                 }
                 let bindings = pat.var_name_srcs();
