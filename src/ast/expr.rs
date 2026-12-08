@@ -42,7 +42,7 @@ pub struct ExprNode {
     /// For lambda expressions: the source of the parameter.
     /// For MakeStruct expressions: the source of the type constructor name.
     /// For variable expressions written as a name: the source of the name alone, leaving out the
-    /// namespace written before it (`helper` in `::Lib::helper`). `var_name_src` reads it.
+    /// namespace written before it (`helper` in `::Lib::helper`).
     pub aux_src: Option<Span>,
     /// In an application expression, how the application is written.
     pub app_order: AppSourceCodeOrderType,
@@ -1048,9 +1048,9 @@ impl ExprNode {
     }
 
     /// Where this variable expression writes the variable's name, leaving out the namespace written
-    /// before it: `helper` in `::Lib::helper`. A variable the parser builds from other syntax, an
-    /// operator or a field written as its name alone, is written with no namespace, and the span
-    /// is its whole source.
+    /// before it: `helper` in `::Lib::helper`. A variable the parser builds from other syntax, such
+    /// as an operator or a field written as its name alone, has no namespace, and the span is its
+    /// whole source.
     pub fn var_name_src(&self) -> Option<&Span> {
         assert!(matches!(&*self.expr, Expr::Var(_)));
         self.aux_src.as_ref().or(self.source.as_ref())

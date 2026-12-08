@@ -432,7 +432,8 @@ fn collect_assoc_type_impl_refs(
     collect_typenode_assoc_type_refs(&assoc_impl.value, target, refs);
 }
 
-// Collect variable references in a SymbolExpr, each the span of the name alone (`var_name_src`).
+/// Collects the uses of the variable `target` in `expr`, each as the span of the name alone,
+/// leaving out the namespace written before it.
 fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut Vec<Span>) {
     expr.walk_nodes(&mut |node| {
         if let Expr::Var(var) = &*node.expr {

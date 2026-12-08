@@ -46,8 +46,7 @@ fn uri_of(absolute_path: &Path) -> String {
     format!("file://{}", absolute_path.display())
 }
 
-/// The absolute path a `file://` URI names, the inverse of `uri_of`. `None` for a URI of another
-/// scheme.
+/// The absolute path a `file://` URI names, the inverse of `uri_of`.
 pub(super) fn path_of_uri(uri: &str) -> Option<PathBuf> {
     uri.strip_prefix("file://").map(PathBuf::from)
 }

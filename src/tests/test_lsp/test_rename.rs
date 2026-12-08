@@ -326,8 +326,9 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// Rename a global value, starting from an import that names it inside a namespace's item
-    /// list (`import Lib::{Point::{act_x, user_helper}};`).
+    /// Verifies that renaming a global value from an import that names it inside a namespace's item
+    /// list (`import Lib::{Point::{act_x, user_helper}};`) rewrites that name alone in the import,
+    /// together with the value's declaration and definition.
     #[test]
     fn test_rename_global_from_import_inside_a_namespace() {
         let mut ctx = LspTestCtx::setup("rename_mixed_import", &["lib.fix", "main.fix"]);
