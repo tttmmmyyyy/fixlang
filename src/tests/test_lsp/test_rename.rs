@@ -207,24 +207,10 @@ mod tests {
     /// Every `TextEdit` of `workspace_edit` as its start `(line, character)` and the text it
     /// writes, sorted by position.
     fn edits_by_position(workspace_edit: &Value) -> Vec<((u64, u64), String)> {
-        let changes = workspace_edit
-            .get("changes")
-            .and_then(|c| c.as_object())
-            .expect("workspace_edit should have changes");
-        let mut edits: Vec<((u64, u64), String)> = changes
-            .values()
-            .flat_map(|edits| edits.as_array().cloned().unwrap_or_default())
-            .map(|edit| {
-                let start = &edit["range"]["start"];
-                let pos = (
-                    start["line"].as_u64().unwrap(),
-                    start["character"].as_u64().unwrap(),
-                );
-                (pos, edit["newText"].as_str().unwrap().to_string())
-            })
-            .collect();
-        edits.sort();
-        edits
+        edit_ranges(workspace_edit)
+            .into_iter()
+            .map(|(start, _end, text)| (start, text))
+            .collect()
     }
 
     /// Every `TextEdit` of `workspace_edit` as the `(line, character)` its range starts at, the
