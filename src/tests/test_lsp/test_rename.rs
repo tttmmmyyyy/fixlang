@@ -3,9 +3,13 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::LspClient;
+    use super::super::lsp_client::{path_of_uri, LspClient};
+    use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
+    use crate::tests::test_util::run_fix;
     use serde_json::{json, Value};
-    use std::{path::Path, time::Duration};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     /// A running language server over a private copy of one fixture project, with that
@@ -13,6 +17,8 @@ mod tests {
     struct LspTestCtx {
         /// The connection to the running server.
         client: LspClient,
+        /// The root of the copy, in absolute form.
+        project_dir: PathBuf,
         /// Holds the temporary directory containing the copy alive; dropping it deletes
         /// the copy.
         _temp_dir: TempDir,
@@ -37,8 +43,36 @@ mod tests {
             client.save_and_wait_for_the_program(Path::new(trigger_file));
             Self {
                 client,
+                project_dir,
                 _temp_dir: temp_dir,
             }
+        }
+
+        /// Write `workspace_edit` into the project's files on disk, the way an editor applies a
+        /// rename, and run `fix check` over the project. Fails the test when the renamed project
+        /// does not compile, which is what a rename the server answered without an error promises.
+        fn apply_and_check(&self, workspace_edit: &Value) {
+            let changes = workspace_edit
+                .get("changes")
+                .and_then(|c| c.as_object())
+                .expect("workspace_edit should have changes");
+            for (uri, edits) in changes {
+                let path = path_of_uri(uri)
+                    .unwrap_or_else(|| panic!("the edit names a file by `{}`", uri));
+                let source = fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e));
+                let edits = parse_text_edits(edits.as_array().expect("edits should be an array"));
+                fs::write(&path, apply_lsp_edits(&source, &edits))
+                    .unwrap_or_else(|e| panic!("Failed to write {}: {}", path.display(), e));
+            }
+            let output = run_fix(&self.project_dir, &["check"]);
+            assert!(
+                output.status.success(),
+                "the renamed project does not compile.\nWorkspaceEdit: {:?}\nstdout:\n{}\nstderr:\n{}",
+                workspace_edit,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
 
         /// The `file://` URI the server knows `file` by, `file` being a path relative to the
@@ -193,6 +227,29 @@ mod tests {
         edits
     }
 
+    /// Every `TextEdit` of `workspace_edit` as the `(line, character)` its range starts at, the
+    /// one it ends at, and the text it writes, sorted by position.
+    fn edit_ranges(workspace_edit: &Value) -> Vec<((u64, u64), (u64, u64), String)> {
+        let position = |p: &Value| (p["line"].as_u64().unwrap(), p["character"].as_u64().unwrap());
+        let changes = workspace_edit
+            .get("changes")
+            .and_then(|c| c.as_object())
+            .expect("workspace_edit should have changes");
+        let mut edits: Vec<((u64, u64), (u64, u64), String)> = changes
+            .values()
+            .flat_map(|edits| edits.as_array().cloned().unwrap_or_default())
+            .map(|edit| {
+                (
+                    position(&edit["range"]["start"]),
+                    position(&edit["range"]["end"]),
+                    edit["newText"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        edits.sort();
+        edits
+    }
+
     // =======================================================================
     // rename_basic fixture lines (0-indexed):
     //
@@ -232,6 +289,7 @@ mod tests {
         );
 
         assert_all_edits_have_new_text(&we, "boost");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -242,6 +300,7 @@ mod tests {
         // Cursor on first `helper` in `double = |x| helper(helper(x));` (line 6, col 13).
         let we = ctx.rename("lib.fix", 6, 13, "boost");
         assert_eq!(count_edits(&we), 6);
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -252,6 +311,7 @@ mod tests {
         // Cursor on `helper` in `use_helper = |a| helper(a) + 2;` (line 5, col 17).
         let we = ctx.rename("main.fix", 5, 17, "boost");
         assert_eq!(count_edits(&we), 6);
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -262,6 +322,7 @@ mod tests {
         // Cursor on `helper` in `import Lib::{helper};` (line 2, col 13).
         let we = ctx.rename("main.fix", 2, 13, "boost");
         assert_eq!(count_edits(&we), 6);
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -289,7 +350,18 @@ mod tests {
             vec![("lib.fix".to_string(), 2), ("main.fix".to_string(), 1)]
         );
 
-        assert_all_edits_have_new_text(&we, "boost");
+        // In main.fix, the edit covers `helper` alone and leaves the `::Lib::` written before it.
+        assert_eq!(
+            edit_ranges(&we),
+            vec![
+                ((2, 0), (2, 6), "boost".to_string()),
+                ((3, 0), (3, 6), "boost".to_string()),
+                ((3, 24), (3, 30), "boost".to_string()),
+            ],
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -304,6 +376,7 @@ mod tests {
         let per_file = changes_per_file(&we);
         assert_eq!(per_file, vec![("main.fix".to_string(), 4)]);
         assert_all_edits_have_new_text(&we, "z");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -418,6 +491,7 @@ mod tests {
             vec![("lib.fix".to_string(), 3), ("main.fix".to_string(), 3)]
         );
         assert_all_edits_have_new_text(&we, "Counter");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -430,6 +504,7 @@ mod tests {
         // decl + impl + import = 3
         assert_eq!(count_edits(&we), 3, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "Speaker");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -471,6 +546,7 @@ mod tests {
             "expected 2 bare `horiz` edits, got {}: {:?}",
             bare_count, new_texts
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -484,6 +560,7 @@ mod tests {
         // decl + Pattern::Union usage = 2
         assert_eq!(count_edits(&we), 2, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "present");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -494,6 +571,7 @@ mod tests {
         // `bump : MyInt -> MyInt;` — `MyInt` at line 4, col 7 in main.fix.
         let we = ctx.rename("main.fix", 4, 7, "Counter");
         assert_eq!(count_edits(&we), 6);
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -509,6 +587,7 @@ mod tests {
         //   line 17 sig (2), line 37 impl. = 8
         assert!(count_edits(&we) >= 7, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "Pixel");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -521,6 +600,7 @@ mod tests {
         // Bare-name occurrences: decl + 1 in `unwrap_default`'s sig = 2.
         assert_eq!(count_edits(&we), 2, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "Optional");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -823,6 +903,7 @@ mod tests {
         // Every edit's new_text should be just `Pixel` (the rebuilt-import
         // case is not triggered here because the namespace import is all-auto).
         assert_all_edits_have_new_text(&we, "Pixel");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -848,6 +929,7 @@ mod tests {
                 );
             }
         }
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -887,6 +969,7 @@ mod tests {
             }
         }
         assert!(found, "expected inline qualified `Point` edit on line 9");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -925,6 +1008,7 @@ mod tests {
             found,
             "expected inline `^Point::x` -> `^Pixel::x` edit on line 13"
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -984,6 +1068,7 @@ mod tests {
                 );
             }
         }
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1033,6 +1118,7 @@ mod tests {
             "did not find a split-rebuilt import on line 6 in {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1059,6 +1145,7 @@ mod tests {
             "the empty item list under `Shapes` is kept: {:?}",
             rebuilt
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1078,6 +1165,7 @@ mod tests {
         // = 4 edits, all in main.fix.
         assert_eq!(count_edits(&we), 4, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "fresh_func");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1091,6 +1179,7 @@ mod tests {
         let we = ctx.rename("main.fix", 4, 11, "fresh_func");
         assert_eq!(count_edits(&we), 4, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "fresh_func");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1103,6 +1192,7 @@ mod tests {
         let we = ctx.rename("main.fix", 5, 11, "fresh_func");
         assert_eq!(count_edits(&we), 4, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "fresh_func");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1115,6 +1205,7 @@ mod tests {
             let we = ctx.rename("main.fix", line, col, "fresh_test");
             assert_eq!(count_edits(&we), 3, "WorkspaceEdit: {:?}", we);
             assert_all_edits_have_new_text(&we, "fresh_test");
+            ctx.apply_and_check(&we);
             ctx.shutdown();
         }
     }
@@ -1152,6 +1243,7 @@ mod tests {
         // Binder on line 10 + use on line 11 = 2 edits.
         assert_eq!(count_edits(&we), 2, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "idx");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1164,6 +1256,7 @@ mod tests {
         let we = ctx.rename("main.fix", 10, 8, "idx");
         assert_eq!(count_edits(&we), 2, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "idx");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1202,6 +1295,7 @@ mod tests {
         // = 5 edits.
         assert_eq!(count_edits(&we), 5, "WorkspaceEdit: {:?}", we);
         assert_all_edits_have_new_text(&we, "NumberProvider");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1212,7 +1306,7 @@ mod tests {
     //   4: y : I64;
     //   5: y = 10;
     //   8: make = |x| S { x, y };                   binder `x` col 8, `x` col 15, `y` col 18
-    //  11: sum = |S { x, y }| x + y;                `x` col 11, `y` col 14, uses col 19, 23
+    //  11: tot = |S { x, y }| x + y;                `x` col 11, `y` col 14, uses col 19, 23
     //  20: first = |R { q : Q { u } }| u;           `u` col 21, use col 28
     //  27:     to_q = |u| Q { u };                  binder `u` col 12, `u` col 19
     //
@@ -1233,6 +1327,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1248,6 +1343,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1263,6 +1359,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1283,6 +1380,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1302,6 +1400,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1317,6 +1416,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1332,6 +1432,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1349,6 +1450,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1380,6 +1482,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1399,6 +1502,7 @@ mod tests {
             "WorkspaceEdit: {:?}",
             we
         );
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1417,6 +1521,7 @@ mod tests {
             we
         );
         assert_all_edits_have_new_text(&we, "_Bar");
+        ctx.apply_and_check(&we);
         ctx.shutdown();
     }
 
@@ -1433,5 +1538,70 @@ mod tests {
             resp
         );
         ctx.shutdown();
+    }
+
+    // =======================================================================
+    // rename_annotated_binders fixture, main.fix (0-indexed):
+    //
+    //   6:     let y : I64 = 10;                  binder `y` col 8
+    //   7:     y + y                              uses col 4, 8
+    //  13:     let S { f : a : I64 } = s;         binder `a` col 16
+    //  14:     a + a                              uses col 4, 8
+    //  18: inlambda = |q : I64| q + 1;            binder `q` col 12, use col 21
+    // =======================================================================
+
+    /// Renaming a variable whose binder carries a type annotation rewrites the variable's name and
+    /// leaves the annotation in place. The binder is a `let`, a field of a struct pattern, or a
+    /// parameter of a lambda.
+    #[test]
+    fn test_rename_local_keeps_the_annotation_on_its_binder() {
+        let cases = [
+            ((6, 8), vec![(6, 8), (7, 4), (7, 8)]),
+            ((13, 16), vec![(13, 16), (14, 4), (14, 8)]),
+            ((18, 12), vec![(18, 12), (18, 21)]),
+        ];
+        for ((line, col), names) in cases {
+            let mut ctx = LspTestCtx::setup("rename_annotated_binders", &["main.fix"]);
+            let we = ctx.rename("main.fix", line, col, "w");
+            let expected: Vec<_> = names
+                .into_iter()
+                .map(|(l, c)| ((l, c), (l, c + 1), "w".to_string()))
+                .collect();
+            assert_eq!(edit_ranges(&we), expected, "WorkspaceEdit: {:?}", we);
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    // =======================================================================
+    // rename_trait_member fixture, main.fix (0-indexed):
+    //
+    //   3:     to_q : a -> I64;                   declaration, col 4
+    //   7:     to_q = |x| x + 1;                  `impl I64 : ToQ`, col 4
+    //  11:     to_q : Bool -> I64;                `impl Bool : ToQ`, col 4
+    //  12:     to_q = |b| if b { 1 } else { 0 };  col 4
+    //  16: main = println((1.to_q + true.to_q).to_string);   uses col 18, 30
+    // =======================================================================
+
+    /// Renaming a trait member rewrites its name where each implementation defines it and where
+    /// an implementation writes its type signature, besides the declaration and the uses. The
+    /// rename starts at the declaration, at a use, or at an implementation's definition.
+    #[test]
+    fn test_rename_trait_member_rewrites_its_implementations() {
+        for (line, col) in [(3, 4), (16, 18), (7, 4)] {
+            let mut ctx = LspTestCtx::setup("rename_trait_member", &["main.fix"]);
+            let we = ctx.rename("main.fix", line, col, "to_r");
+            assert_eq!(
+                edit_ranges(&we),
+                [(3, 4), (7, 4), (11, 4), (12, 4), (16, 18), (16, 30)]
+                    .into_iter()
+                    .map(|(l, c)| ((l, c), (l, c + 4), "to_r".to_string()))
+                    .collect::<Vec<_>>(),
+                "WorkspaceEdit: {:?}",
+                we
+            );
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
     }
 }

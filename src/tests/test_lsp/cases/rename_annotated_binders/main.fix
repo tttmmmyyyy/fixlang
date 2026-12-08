@@ -1,0 +1,22 @@
+module Main;
+
+type S = struct { f : I64 };
+
+annotated : I64;
+annotated = (
+    let y : I64 = 10;
+    y + y
+);
+
+infield : I64;
+infield = (
+    let s = S { f : 1 };
+    let S { f : a : I64 } = s;
+    a + a
+);
+
+inlambda : I64 -> I64;
+inlambda = |q : I64| q + 1;
+
+main : IO ();
+main = println((annotated + infield + inlambda(1)).to_string);

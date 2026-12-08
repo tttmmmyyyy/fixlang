@@ -1,0 +1,17 @@
+module Main;
+
+trait a : ToQ {
+    to_q : a -> I64;
+}
+
+impl I64 : ToQ {
+    to_q = |x| x + 1;
+}
+
+impl Bool : ToQ {
+    to_q : Bool -> I64;
+    to_q = |b| if b { 1 } else { 0 };
+}
+
+main : IO ();
+main = println((1.to_q + true.to_q).to_string);
