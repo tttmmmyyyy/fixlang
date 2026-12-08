@@ -160,6 +160,13 @@ pub(super) fn find_global_value_references(
                     refs.push(span.clone());
                 }
             }
+            // A trait member is defined in each implementation of the trait, and an
+            // implementation may write its type signature as well.
+            if let SymbolExpr::Method(impls) = &gv.expr {
+                for impl_ in impls {
+                    refs.extend(impl_.lhs_srcs.iter().cloned());
+                }
+            }
         }
     }
 
@@ -425,12 +432,14 @@ fn collect_assoc_type_impl_refs(
     collect_typenode_assoc_type_refs(&assoc_impl.value, target, refs);
 }
 
-// Collect variable references in a SymbolExpr.
+// Collect variable references in a SymbolExpr, each the span of the name alone (`var_name_src`).
 fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut Vec<Span>) {
-    expr.walk_var_uses(&mut |var, src| {
-        if &var.name == target {
-            if let Some(span) = src {
-                refs.push(span.clone());
+    expr.walk_nodes(&mut |node| {
+        if let Expr::Var(var) = &*node.expr {
+            if &var.name == target {
+                if let Some(span) = node.var_name_src() {
+                    refs.push(span.clone());
+                }
             }
         }
     });

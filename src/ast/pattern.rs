@@ -210,6 +210,19 @@ impl PatternNode {
         out
     }
 
+    /// Each variable this pattern binds, paired with the span of its name where the pattern writes
+    /// it: `y` alone in `y : I64`. A variable of a pattern the compiler builds has no such span and
+    /// is left out.
+    pub fn var_name_srcs(&self) -> Vec<(FullName, Span)> {
+        let mut out = vec![];
+        self.walk_nodes(&mut |node| {
+            if let (Pattern::Var(v, _), Some(src)) = (&node.pattern, &node.info.aux_src) {
+                out.push((v.name.clone(), src.clone()));
+            }
+        });
+        out
+    }
+
     /// Visit every node of this pattern tree, this one included, in the order they are written.
     pub fn walk_nodes<F: FnMut(&PatternNode)>(&self, f: &mut F) {
         f(self);
@@ -658,7 +671,9 @@ pub struct PatternInfo {
     /// The span the pattern occupies in the source.
     pub source: Option<Span>,
     /// A second span covering one part of the pattern, the part depending on the pattern's form.
-    /// For a struct pattern it covers the type constructor name alone.
+    /// For a struct pattern it covers the type constructor name alone. For a variable pattern it
+    /// covers the variable's name alone, leaving out a type annotation written after it: `y` in
+    /// `y : I64`.
     pub aux_src: Option<Span>,
 }
 

@@ -272,8 +272,8 @@ impl ImportStatement {
 }
 
 /// A node of the tree an import path spells out under the imported module, as `Lib::{f, Ns::g}`
-/// does. Each node carries the source span of the token that named it; the nodes of a statement the
-/// compiler added carry none.
+/// does. Each node carries the source span of the token that named it — for a namespace, its name
+/// alone, `Ns` in `Ns::g` — and the nodes of a statement the compiler added carry none.
 #[derive(Clone)]
 pub enum ImportTreeNode {
     /// The `*` of `import Lib::*`, standing for every item of the namespace the node sits in.
@@ -318,14 +318,7 @@ impl ImportTreeNode {
                 let name = FullName::new(namespace, name);
                 return Some(EndNode::TypeOrTrait(name));
             }
-            ImportTreeNode::NameSpace(name, items, span) => {
-                if span.is_none() {
-                    return None;
-                }
-                let span = span.as_ref().unwrap();
-                if !span.includes_pos_lsp(pos) {
-                    return None;
-                }
+            ImportTreeNode::NameSpace(name, items, _name_span) => {
                 let mut namespace = namespace.clone();
                 namespace.push_back(name.clone());
                 for item in items {

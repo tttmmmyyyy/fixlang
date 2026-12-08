@@ -3,7 +3,6 @@
 use super::server::{get_file_content_at_previous_diagnostics, LatestContent};
 use crate::ast::expr::{Expr, ExprNode};
 use crate::ast::name::{FullName, Name};
-use crate::ast::pattern::PatternNode;
 use crate::ast::program::{EndNode, Program};
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
@@ -323,17 +322,6 @@ pub(super) fn find_local_occurrences(
     None
 }
 
-// For each variable bound by `pat`, return its name paired with the
-// source span of the binder. Variables from synthetic / desugared
-// patterns (no source span) are omitted — a missing span cannot be the
-// target of a jump-to-definition.
-fn pat_name_spans(pat: &PatternNode) -> Vec<(FullName, Span)> {
-    pat.var_infos()
-        .into_iter()
-        .filter_map(|(n, info)| info.source.map(|s| (n, s)))
-        .collect()
-}
-
 // Descend into `expr` along the path that contains `pos`, maintaining a scope
 // stack of `(name, span)` bindings. When the cursor is inside a subtree whose
 // scope binds `target`, return the innermost match from the stack.
@@ -400,17 +388,15 @@ fn find_enclosing_binder(
             // outer binding.
             if let Some(pat_span) = &pat.info.source {
                 if pat_span.includes_pos_lsp(pos) {
-                    for (n, info) in pat.var_infos() {
+                    for (n, s) in pat.var_name_srcs() {
                         if &n == target {
-                            if let Some(s) = info.source {
-                                return Some(s);
-                            }
+                            return Some(s);
                         }
                     }
                     return lookup(stack);
                 }
             }
-            let bindings = pat_name_spans(pat);
+            let bindings = pat.var_name_srcs();
             let pushed = bindings.len();
             stack.extend(bindings);
             let res = find_enclosing_binder(val, pos, target, stack);
@@ -438,17 +424,15 @@ fn find_enclosing_binder(
             for (pat, val) in arms {
                 if let Some(pat_span) = &pat.info.source {
                     if pat_span.includes_pos_lsp(pos) {
-                        for (n, info) in pat.var_infos() {
+                        for (n, s) in pat.var_name_srcs() {
                             if &n == target {
-                                if let Some(s) = info.source {
-                                    return Some(s);
-                                }
+                                return Some(s);
                             }
                         }
                         return lookup(stack);
                     }
                 }
-                let bindings = pat_name_spans(pat);
+                let bindings = pat.var_name_srcs();
                 let pushed = bindings.len();
                 stack.extend(bindings);
                 let res = find_enclosing_binder(val, pos, target, stack);
@@ -554,7 +538,7 @@ fn collect_uses_of_binding(
         Expr::Let(pat, bound, val) => {
             // Non-recursive `let`: bound sees the outer scope.
             collect_uses_of_binding(bound, target, def_span, stack, out);
-            let bindings = pat_name_spans(pat);
+            let bindings = pat.var_name_srcs();
             let pushed = bindings.len();
             stack.extend(bindings);
             collect_uses_of_binding(val, target, def_span, stack, out);
@@ -570,7 +554,7 @@ fn collect_uses_of_binding(
         Expr::Match(cond, arms) => {
             collect_uses_of_binding(cond, target, def_span, stack, out);
             for (pat, val) in arms {
-                let bindings = pat_name_spans(pat);
+                let bindings = pat.var_name_srcs();
                 let pushed = bindings.len();
                 stack.extend(bindings);
                 collect_uses_of_binding(val, target, def_span, stack, out);
