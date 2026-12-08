@@ -2667,16 +2667,17 @@ fn parse_expr_nlr(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Arc<ExprNo
     })
 }
 
-/// Parse a user-written hole expression (`?` or `?label`). The label,
-/// when present, is currently retained only as source text — the AST
-/// reduces both forms to a `Std::#hole` reference (the same node the
-/// parser inserts in empty `expr_or_hole` positions).
+/// Parses a hole expression the user writes, `?` or `?label`, into a reference to `Std::#hole`
+/// written at its span. The label stays in the source text alone, and both forms give the same node
+/// as an empty `expr_or_hole` position.
 fn parse_expr_hole(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_hole);
     let span = Span::from_pair(&ctx.source, &pair);
     expr_hole(Some(span))
 }
 
+/// Parses a variable expression, `helper` or `::Lib::helper`, recording the span of its name alone
+/// as its `aux_src`.
 fn parse_expr_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_var);
     let span = Span::from_pair(&ctx.source, &pair);
@@ -2686,8 +2687,7 @@ fn parse_expr_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
 }
 
 /// Parses a `fullname` rule into the full name it writes, together with the span of its trailing
-/// `name` token alone, which covers the bare name and leaves the namespace prefix outside it. That
-/// span is what a rename or a find-references over such a name works with.
+/// `name` token alone, which covers the bare name and leaves the namespace prefix outside it.
 fn parse_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, Span) {
     assert_eq!(pair.as_rule(), Rule::fullname);
     // The rule `fullname` ends with its `name`, so the last inner pair is that name.
