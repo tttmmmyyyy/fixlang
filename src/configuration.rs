@@ -1315,7 +1315,7 @@ impl Configuration {
     pub fn entry_io_value_name(&self) -> FullName {
         match &self.test_build {
             Some(test_build) => test_build.entry(),
-            None => FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME),
+            None => main_function_full_name(),
         }
     }
 
@@ -1921,4 +1921,9 @@ mod tests {
              it is the entry point, which `test_build` gives."
         );
     }
+}
+
+/// The name of `Main::main`, the value of type `IO ()` a program starts from.
+pub fn main_function_full_name() -> FullName {
+    FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME)
 }

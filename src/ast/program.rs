@@ -737,6 +737,18 @@ impl Program {
             .is_some_and(|gv| gv.compiler_defined_method)
     }
 
+    /// The trait `name` is a member of, where it is one: `Std::ToString` for
+    /// `Std::ToString::to_string`.
+    pub fn trait_member_of(&self, name: &FullName) -> Option<TraitId> {
+        let (trait_id, member) = TraitId::split_member_fullname(name)?;
+        let trait_defn = self.trait_env.traits.get(&trait_id)?;
+        trait_defn
+            .members
+            .iter()
+            .any(|m| m.name == member)
+            .then_some(trait_id)
+    }
+
     /// Whether `tc` is a struct or a union.
     pub fn is_struct_or_union(&self, tc: &TyCon) -> bool {
         self.type_env

@@ -10,7 +10,8 @@
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
-    NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole, Symbol,
+    owner_of_global_value, NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole,
+    Symbol,
 };
 use super::server::{
     run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
@@ -21,14 +22,13 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
 use crate::ast::types::{AssocType, TyCon};
-use crate::constants::{
-    MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, STRUCT_ACCESSOR_PREFIXES, TEST_FUNCTION_NAME,
-    TEST_MODULE_NAME, UNION_ACCESSOR_PREFIXES,
-};
+use crate::configuration::main_function_full_name;
+use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
 use crate::parse::sourcefile::Span;
+use crate::test_build::test_function_full_name;
 use lsp_types::{
     PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
@@ -318,9 +318,9 @@ fn check_rename_allowed(
 /// For a global value a `fix` command runs by its name, what runs it: `Main::main`, the entry
 /// point of a program, and `Test::test`, which `fix test` runs as a test.
 fn runs_by_name(name: &FullName) -> Option<&'static str> {
-    if *name == FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME) {
+    if *name == main_function_full_name() {
         Some("a program starts")
-    } else if *name == FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME) {
+    } else if *name == test_function_full_name() {
         Some("`fix test` runs it")
     } else {
         None
@@ -595,20 +595,16 @@ impl<'a> RenamedSymbols<'a> {
             (Symbol::Type(tc), Symbol::Variant(owner, name)) if owner == tc => {
                 Symbol::Variant(self.renamed_tycon(tc), name.clone())
             }
-            (Symbol::Type(tc), Symbol::Global(name))
-                if name.namespace == tc.name.to_namespace()
-                    && self.program.is_compiler_defined_method(name) =>
+            (Symbol::Type(_) | Symbol::Trait(_), Symbol::Global(name))
+                if owner_of_global_value(self.program, name).as_ref() == Some(self.target) =>
             {
+                let owner = match self.target {
+                    Symbol::Type(tc) => &tc.name,
+                    Symbol::Trait(trait_id) => &trait_id.name,
+                    _ => unreachable!(),
+                };
                 Symbol::Global(FullName::new(
-                    &self.renamed_tycon(tc).name.to_namespace(),
-                    &name.name,
-                ))
-            }
-            (Symbol::Trait(trait_id), Symbol::Global(name))
-                if self.is_member_of(trait_id, name) =>
-            {
-                Symbol::Global(FullName::new(
-                    &self.renamed(&trait_id.name).to_namespace(),
+                    &self.renamed(owner).to_namespace(),
                     &name.name,
                 ))
             }
@@ -660,18 +656,6 @@ impl<'a> RenamedSymbols<'a> {
     /// `name` with its last name replaced by the new name.
     fn renamed(&self, name: &FullName) -> FullName {
         FullName::new(&name.namespace, self.new_name)
-    }
-
-    /// Whether `name` is a member of the trait `trait_id`. A namespace named after a trait can hold
-    /// other values, which stay where they are when the trait is renamed.
-    fn is_member_of(&self, trait_id: &TraitId, name: &FullName) -> bool {
-        name.namespace == trait_id.name.to_namespace()
-            && self
-                .program
-                .trait_env
-                .traits
-                .get(trait_id)
-                .is_some_and(|trait_defn| trait_defn.members.iter().any(|m| m.name == name.name))
     }
 
     /// The type constructor `tc` under the new name.
