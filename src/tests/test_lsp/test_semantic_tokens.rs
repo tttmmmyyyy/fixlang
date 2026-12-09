@@ -10,10 +10,10 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::LspClient;
+    use super::super::lsp_client::{poll, LspClient};
     use serde_json::json;
     use std::{
-        fs,
+        fs, iter,
         path::{Path, PathBuf},
         time::Duration,
     };
@@ -311,31 +311,36 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// Verifies that when diagnostics finish, the server prompts the client to
-    /// re-request semantic tokens (`workspace/semanticTokens/refresh`);
-    /// otherwise the client keeps the base-layer-only result it fetched before
-    /// elaboration completed and the overlay never appears.
+    /// When a diagnostics pass ends with no message from the client after it, the server still
+    /// asks the client to refresh the semantic tokens (`workspace/semanticTokens/refresh`), so
+    /// that the client replaces the base-layer tokens it fetched before the pass with ones that
+    /// carry the overlay.
     #[test]
-    fn test_semantic_tokens_refresh_sent_after_diagnostics() {
-        let mut ctx = LspSemanticTokensCtx::setup();
-        // The server takes the pass's result in before it handles a request sent after the pass
-        // ended, so the refresh is out by the time this request is answered.
-        ctx.token_types("main.fix");
+    fn test_semantic_tokens_refresh_sent_with_no_message_after_the_pass() {
+        let (_temp_dir, project_dir) = setup_test_env("semantic_tokens");
+        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
+        client
+            .initialize(&project_dir, Duration::from_secs(10))
+            .expect("Failed to initialize LSP");
+        // The `initialized` notification starts a pass and is the last message the client sends.
+        client
+            .wait_for_ended_passes(1, LspClient::PASS_TIMEOUT)
+            .expect("the pass `initialized` starts is expected to end");
 
-        let mut saw_refresh = false;
-        while let Some(msg) = ctx.client.pop_message() {
-            if msg.get("method").and_then(|m| m.as_str())
-                == Some("workspace/semanticTokens/refresh")
-            {
-                saw_refresh = true;
-                break;
-            }
-        }
+        let saw_refresh = poll(LspClient::RESPONSE_TIMEOUT, || {
+            iter::from_fn(|| client.pop_message())
+                .any(|msg| {
+                    msg.get("method").and_then(|m| m.as_str())
+                        == Some("workspace/semanticTokens/refresh")
+                })
+                .then_some(())
+        });
         assert!(
-            saw_refresh,
-            "server should send workspace/semanticTokens/refresh after diagnostics complete"
+            saw_refresh.is_some(),
+            "the server should send workspace/semanticTokens/refresh once the pass ends, without \
+             waiting for a message from the client"
         );
 
-        ctx.shutdown();
+        client.shutdown().expect("Failed to shutdown LSP");
     }
 }
