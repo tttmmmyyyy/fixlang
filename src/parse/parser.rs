@@ -78,18 +78,13 @@ struct ParseContext {
     namespace: NameSpace,
     // Configuration.
     config: Configuration,
-    /// Every absolute-path `FullName` (value or type position) parsed
-    /// from this source, paired with a `Vec<Span>` covering each token
-    /// of the path in order: `[module_span, ns1_span, ..., leaf_span]`.
-    /// Drained when the module finishes parsing to add an import of
-    /// `ImportOrigin::AbsolutePath` for each absolute path, so module dependency tracking
-    /// picks up modules reached only via absolute paths. The spans
-    /// flow onto the synthesized import as `module.1` (for the module
-    /// token) and into the `Option<Span>` slot of each
-    /// `ImportTreeNode` (NameSpace / Symbol / TypeOrTrait) — the same
-    /// shape a user-written `import Mod::Ns::hoge;` produces — so
-    /// diagnostics and LSP queries can locate any component of the
-    /// absolute path.
+    /// Every absolute-path `FullName` (value or type position) parsed from this source, paired with
+    /// the span of each token of the path in order: `[module_span, ns1_span, ..., leaf_span]`.
+    /// Drained when the module finishes parsing to add an import of `ImportOrigin::AbsolutePath`
+    /// for each absolute path, so that module dependency tracking picks up modules reached only via
+    /// absolute paths. The spans become the `module_span` of the import and the span of each of its
+    /// `ImportTreeNode`s, the same shape a written `import Mod::Ns::hoge;` produces, so that
+    /// diagnostics and LSP queries can locate any component of the absolute path.
     abs_path_uses: Vec<(FullName, Vec<Span>)>,
     /// Counter for naming pattern-wildcard (`_`) binders; see
     /// `fresh_pattern_wildcard_name`.
