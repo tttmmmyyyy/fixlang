@@ -7,7 +7,9 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::{error_code, is_progress, poll, LspClient};
+    use super::super::lsp_client::{
+        error_code, is_progress, is_semantic_tokens_refresh, poll, LspClient,
+    };
     use crate::commands::lsp::server::INVALID_REQUEST;
     use serde_json::{json, Value};
     use std::iter;
@@ -25,14 +27,6 @@ mod tests {
                 }),
             )
             .expect("Failed to send hover")
-    }
-
-    /// Send `exit`, see the server exit, and check that the session met no protocol error.
-    fn exit(client: &mut LspClient) {
-        client.exit().expect("the server is expected to exit");
-        client
-            .verify_no_protocol_error()
-            .expect("Reader thread should not have errors");
     }
 
     /// A request sent after `shutdown` is answered `InvalidRequest`.
@@ -56,7 +50,7 @@ mod tests {
             "a request sent after shutdown is expected to be answered InvalidRequest"
         );
 
-        exit(&mut client);
+        client.exit_cleanly();
     }
 
     /// A pass that is running when `shutdown` arrives leaves the server sending no
@@ -90,16 +84,13 @@ mod tests {
         };
         let refresh = iter::from_fn(|| client.pop_message())
             .skip_while(|message| !is_shutdown_answer(message))
-            .find(|message| {
-                message.get("method").and_then(|m| m.as_str())
-                    == Some("workspace/semanticTokens/refresh")
-            });
+            .find(is_semantic_tokens_refresh);
         assert!(
             refresh.is_none(),
             "the server is expected to send no request after answering shutdown, but sent {:?}",
             refresh
         );
 
-        exit(&mut client);
+        client.exit_cleanly();
     }
 }

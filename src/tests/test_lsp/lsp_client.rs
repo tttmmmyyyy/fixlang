@@ -113,6 +113,12 @@ pub(super) fn is_progress(message: &Value, kind: &str) -> bool {
         && message["params"]["value"]["kind"].as_str() == Some(kind)
 }
 
+/// Whether `message` is the `workspace/semanticTokens/refresh` request, which the server sends when
+/// a diagnostics pass yields a program.
+pub(super) fn is_semantic_tokens_refresh(message: &Value) -> bool {
+    message.get("method").and_then(|m| m.as_str()) == Some("workspace/semanticTokens/refresh")
+}
+
 /// Whether `message` is a `textDocument/publishDiagnostics` notification.
 fn is_publish_diagnostics(message: &Value) -> bool {
     message.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
@@ -607,6 +613,14 @@ impl LspClient {
     pub fn exit(&mut self) -> Result<(), String> {
         self.send_notification("exit", json!(null))?;
         self.wait_for_exit(Self::EXIT_TIMEOUT)
+    }
+
+    /// Send `exit`, see the server process end, and check that the reader thread met no protocol
+    /// error.
+    pub fn exit_cleanly(&mut self) {
+        self.exit().expect("the server is expected to exit");
+        self.verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
     }
 
     /// Close the pipe to the server, which the server reads as the editor going away.

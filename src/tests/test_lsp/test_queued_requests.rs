@@ -388,10 +388,7 @@ mod tests {
             );
         }
 
-        client.exit().expect("the server is expected to exit");
-        client
-            .verify_no_protocol_error()
-            .expect("Reader thread should not have errors");
+        client.exit_cleanly();
     }
 
     /// A request the server held for a program and answered `RequestCancelled` is not answered a
