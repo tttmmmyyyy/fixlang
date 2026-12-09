@@ -541,6 +541,20 @@ pub fn impl_signature_mismatch_error(
     )
 }
 
+/// The field of a struct or the variant of a union an accessor the compiler defines accesses, as
+/// `Program::field_of_accessor` answers it.
+pub struct AccessedField {
+    /// The struct or the union.
+    pub tycon: TyCon,
+    /// The name of the field or the variant.
+    pub field: Name,
+    /// Whether `field` is a variant of a union. Otherwise it is a field of a struct.
+    pub is_variant: bool,
+    /// What the accessor's name writes before `field`: `set_` for `set_x`, the empty string for a
+    /// union's constructor.
+    pub prefix: &'static str,
+}
+
 /// A module of the program, and the sources it is made of.
 #[derive(Clone)]
 pub struct ModuleInfo {
@@ -711,15 +725,40 @@ impl Program {
     /// Whether `name` is an accessor the compiler defines for a field of a struct or a variant of a
     /// union whose name starts with `_`.
     fn is_private_field_accessor(&self, name: &FullName) -> bool {
+        self.field_of_accessor(name)
+            .is_some_and(|accessed| is_private_name(&accessed.field))
+    }
+
+    /// Whether `name` is a global value the compiler defines for a struct or a union: an accessor of
+    /// a field or a variant, or one the compiler uses itself.
+    pub fn is_compiler_defined_method(&self, name: &FullName) -> bool {
+        self.global_values
+            .get(name)
+            .is_some_and(|gv| gv.compiler_defined_method)
+    }
+
+    /// Whether `tc` is a struct or a union.
+    pub fn is_struct_or_union(&self, tc: &TyCon) -> bool {
+        self.type_env.tycons().get(tc).is_some_and(|ti| {
+            matches!(ti.variant, TyConVariant::Struct | TyConVariant::Union)
+        })
+    }
+
+    /// For the name of an accessor the compiler defines for a field of a struct or a variant of a
+    /// union, the field or the variant it accesses. A name lying in the namespace of a struct or a
+    /// union is an accessor where it is a field's or a variant's name written after one of the
+    /// prefixes of `STRUCT_ACCESSOR_PREFIXES` or `UNION_ACCESSOR_PREFIXES`.
+    ///
+    /// # Examples
+    /// `Lib::Point::set_x` accesses the field `x` of `Lib::Point`, written after `set_`.
+    pub fn field_of_accessor(&self, name: &FullName) -> Option<AccessedField> {
         if name.namespace.is_local() {
-            return false;
+            return None;
         }
-        // The namespace of a field accessor is the full name of its owning struct/union.
+        // The namespace of an accessor is the full name of the struct or the union.
         let tycon = TyCon::new(name.namespace.clone().to_fullname());
-        let Some(ty_info) = self.type_env.tycons().get(&tycon) else {
-            return false;
-        };
-        let accessor_prefixes: &[&str] = match ty_info.variant {
+        let ty_info = self.type_env.tycons().get(&tycon)?;
+        let prefixes: &[&'static str] = match ty_info.variant {
             TyConVariant::Struct => &STRUCT_ACCESSOR_PREFIXES,
             TyConVariant::Union => &UNION_ACCESSOR_PREFIXES,
             TyConVariant::Primitive
@@ -727,17 +766,21 @@ impl Program {
             | TyConVariant::Array
             | TyConVariant::DynamicObject
             | TyConVariant::ArrayStorage
-            | TyConVariant::Opaque => return false,
+            | TyConVariant::Opaque => return None,
         };
-        ty_info
-            .fields
-            .iter()
-            .filter(|field| is_private_name(&field.name))
-            .any(|field| {
-                accessor_prefixes
-                    .iter()
-                    .any(|prefix| name.name == format!("{}{}", prefix, field.name))
-            })
+        prefixes.iter().find_map(|prefix| {
+            let field = name.name.strip_prefix(prefix)?;
+            ty_info
+                .fields
+                .iter()
+                .any(|f| f.name == field)
+                .then(|| AccessedField {
+                    is_variant: ty_info.variant == TyConVariant::Union,
+                    tycon: tycon.clone(),
+                    field: field.to_string(),
+                    prefix,
+                })
+        })
     }
 
     /// The modules declared in `files`, compared by absolute path, in the order of
@@ -1478,7 +1521,7 @@ impl Program {
         tc: &TypeCheckContext,
     ) -> Option<TypedExpr> {
         let (mut te, _nrctx, tc) = self.body_ready_for_type_check(loc, nrenv, tc).ok()?;
-        te.expr = tc.resolve_names_by_scope(&te.expr, &mut vec![]);
+        te.expr = tc.resolve_names_by_scope(&te.expr);
         Some(te)
     }
 

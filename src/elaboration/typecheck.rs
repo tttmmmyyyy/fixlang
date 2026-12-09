@@ -1,4 +1,5 @@
 use super::check_holes::collect_hole_errors;
+use crate::ast::traverse::{EndVisitResult, ExprVisitor, StartVisitResult, VisitState};
 use crate::{
     ast::{
         equality::{Equality, EqualityScheme},
@@ -800,7 +801,7 @@ impl TypeCheckContext {
     /// failed, and every later tree walk relies on each node carrying a type
     /// (see `fix_types`), so the substitute is typed throughout.
     fn set_fallback_types(&mut self, ei: &Arc<ExprNode>, ty: Arc<TypeNode>) -> Arc<ExprNode> {
-        let ei = self.resolve_names_by_scope(ei, &mut vec![]);
+        let ei = self.resolve_names_by_scope(ei);
         let expr = self
             .map_types(
                 &ei,
@@ -823,101 +824,10 @@ impl TypeCheckContext {
     /// alone can stand for whatever the types are: a variable with one candidate, and the variant
     /// of a union pattern that one union in scope declares. The language server reads what the
     /// names of the subtree refer to from the result.
-    ///
-    /// # Arguments
-    /// * `bound` — the local variables the subtree binds around `ei`, which hide the globals of the
-    ///   same name.
-    pub fn resolve_names_by_scope(
-        &self,
-        ei: &Arc<ExprNode>,
-        bound: &mut Vec<Name>,
-    ) -> Arc<ExprNode> {
-        match &*ei.expr {
-            Expr::Var(var) => {
-                let name = &var.name;
-                let is_bound = name.is_local()
-                    && (bound.contains(&name.name) || self.scope.has_value(&name.name));
-                if is_bound || name.is_generated() {
-                    return ei.clone();
-                }
-                let mut candidates = self
-                    .scope
-                    .overloaded_candidates(name, self.imported_statements());
-                match candidates.pop() {
-                    Some((ns, _)) if candidates.is_empty() => ei.set_var_namespace(ns),
-                    _ => ei.clone(),
-                }
-            }
-            Expr::Builtin(_) => ei.clone(),
-            Expr::App(fun, args) => {
-                let args = args
-                    .iter()
-                    .map(|arg| self.resolve_names_by_scope(arg, bound))
-                    .collect();
-                ei.set_app_func(self.resolve_names_by_scope(fun, bound))
-                    .set_app_args(args)
-            }
-            Expr::Lam(params, body) => {
-                let depth = bound.len();
-                bound.extend(params.iter().map(|param| param.name.name.clone()));
-                let body = self.resolve_names_by_scope(body, bound);
-                bound.truncate(depth);
-                ei.set_lam_body(body)
-            }
-            Expr::Let(pat, value, body) => {
-                let value = self.resolve_names_by_scope(value, bound);
-                let pat = self.resolve_variants_by_scope(pat);
-                let depth = bound.len();
-                bound.extend(pat.pattern.vars().into_iter().map(|var| var.name));
-                let body = self.resolve_names_by_scope(body, bound);
-                bound.truncate(depth);
-                ei.set_let_pat(pat).set_let_bound(value).set_let_value(body)
-            }
-            Expr::If(cond, then_expr, else_expr) => ei
-                .set_if_cond(self.resolve_names_by_scope(cond, bound))
-                .set_if_then(self.resolve_names_by_scope(then_expr, bound))
-                .set_if_else(self.resolve_names_by_scope(else_expr, bound)),
-            Expr::Match(cond, arms) => {
-                let cond = self.resolve_names_by_scope(cond, bound);
-                let arms = arms
-                    .iter()
-                    .map(|(pat, val)| {
-                        let pat = self.resolve_variants_by_scope(pat);
-                        let depth = bound.len();
-                        bound.extend(pat.pattern.vars().into_iter().map(|var| var.name));
-                        let val = self.resolve_names_by_scope(val, bound);
-                        bound.truncate(depth);
-                        (pat, val)
-                    })
-                    .collect();
-                ei.set_match_cond(cond).set_match_pat_vals(arms)
-            }
-            Expr::TyAnno(e, _) => ei.set_tyanno_expr(self.resolve_names_by_scope(e, bound)),
-            Expr::MakeStruct(_, fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, field_src, val)| {
-                        let val = self.resolve_names_by_scope(val, bound);
-                        (name.clone(), field_src.clone(), val)
-                    })
-                    .collect();
-                ei.set_make_struct_fields(fields)
-            }
-            Expr::ArrayLit(elems) => ei.set_array_lit_elems(
-                elems
-                    .iter()
-                    .map(|elem| self.resolve_names_by_scope(elem, bound))
-                    .collect(),
-            ),
-            Expr::FFICall(_, _, _, _, args, _) => ei.set_ffi_call_args(
-                args.iter()
-                    .map(|arg| self.resolve_names_by_scope(arg, bound))
-                    .collect(),
-            ),
-            Expr::Eval(side, main) => ei
-                .set_eval_side(self.resolve_names_by_scope(side, bound))
-                .set_eval_main(self.resolve_names_by_scope(main, bound)),
-        }
+    pub fn resolve_names_by_scope(&self, ei: &Arc<ExprNode>) -> Arc<ExprNode> {
+        NamesByScope { tc: self }
+            .visit_expr(ei, &mut VisitState::default())
+            .expr
     }
 
     /// `pat`, a pattern whose elaboration failed or was skipped, with each variant of a union
@@ -1618,7 +1528,7 @@ impl TypeCheckContext {
                 let arg = args[0].clone();
 
                 let arg_tv = self.new_tyvar_star();
-                self.add_tyvar_source(arg_tv.name.clone(), ei.aux_src.clone());
+                self.add_tyvar_source(arg_tv.name.clone(), ei.param_src.clone());
                 let arg_ty = type_from_tyvar(arg_tv);
 
                 let body_tv = self.new_tyvar_star();
@@ -4063,6 +3973,55 @@ impl From<UnificationErr> for UnifOrOtherErr {
     /// failure of type checking is expected.
     fn from(e: UnificationErr) -> Self {
         UnifOrOtherErr::UnifErr(e)
+    }
+}
+
+/// The walk of `TypeCheckContext::resolve_names_by_scope`.
+struct NamesByScope<'a> {
+    /// The context the failed subtree was checked in, whose scope holds the local variables bound
+    /// around the subtree and the global values.
+    tc: &'a TypeCheckContext,
+}
+
+impl<'a> ExprVisitor for NamesByScope<'a> {
+    fn start_visit_var(&mut self, ei: &Arc<ExprNode>, state: &mut VisitState) -> StartVisitResult {
+        let Expr::Var(var) = &*ei.expr else {
+            unreachable!()
+        };
+        let name = &var.name;
+        let is_bound = name.is_local()
+            && (state.scope.has_value(&name.name) || self.tc.scope.has_value(&name.name));
+        if is_bound || name.is_generated() {
+            return StartVisitResult::Return;
+        }
+        let mut candidates = self
+            .tc
+            .scope
+            .overloaded_candidates(name, self.tc.imported_statements());
+        match candidates.pop() {
+            Some((ns, _)) if candidates.is_empty() => {
+                StartVisitResult::ReplaceAndReturn(ei.set_var_namespace(ns))
+            }
+            _ => StartVisitResult::Return,
+        }
+    }
+
+    fn end_visit_let(&mut self, ei: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        let Expr::Let(pat, _, _) = &*ei.expr else {
+            unreachable!()
+        };
+        EndVisitResult::changed(ei.set_let_pat(self.tc.resolve_variants_by_scope(pat)))
+    }
+
+    fn end_visit_match(&mut self, ei: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        let Expr::Match(cond, arms) = &*ei.expr else {
+            unreachable!()
+        };
+        let arms = arms
+            .iter()
+            .map(|(pat, val)| (self.tc.resolve_variants_by_scope(pat), val.clone()))
+            .collect();
+        EndVisitResult::changed(ei.set_match_cond(cond.clone()).set_match_pat_vals(arms))
     }
 }
 

@@ -37,7 +37,6 @@ pub(super) fn handle_references(
         .map(|occ| occ.span.clone())
         .collect();
     spans.sort();
-    spans.dedup();
 
     let Some(cdir) = get_current_dir() else {
         send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));

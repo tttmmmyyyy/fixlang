@@ -40,7 +40,7 @@ pub struct ExprNode {
     /// Where the expression is written in the source.
     pub source: Option<Span>,
     /// For lambda expressions: the source of the parameter.
-    pub aux_src: Option<Span>,
+    pub param_src: Option<Span>,
     /// Where the name this expression writes is written: the name of a variable expression
     /// (`::Lib::helper`), or the type constructor name of a struct construction. `None` for a
     /// variable the parser builds from other syntax, such as an operator, a field written as its
@@ -62,7 +62,7 @@ impl ExprNode {
             expr: self.expr.clone(),
             free_vars: Arc::new(Mutex::new(None)),
             source: self.source.clone(),
-            aux_src: self.aux_src.clone(),
+            param_src: self.param_src.clone(),
             name_src: self.name_src.clone(),
             app_order: self.app_order.clone(),
             struct_act_func_in_index_syntax: self.struct_act_func_in_index_syntax,
@@ -76,7 +76,7 @@ impl ExprNode {
             expr: self.expr.clone(),
             free_vars: self.free_vars.clone(),
             source: self.source.clone(),
-            aux_src: self.aux_src.clone(),
+            param_src: self.param_src.clone(),
             name_src: self.name_src.clone(),
             app_order: self.app_order.clone(),
             struct_act_func_in_index_syntax: self.struct_act_func_in_index_syntax,
@@ -1448,21 +1448,21 @@ pub enum Expr {
 impl Expr {
     /// This expression as a node of its own, written at `src`.
     pub fn into_expr_node(self: &Arc<Self>, src: Option<Span>) -> Arc<ExprNode> {
-        self.into_expr_node_with_aux_src(src, None)
+        self.into_expr_node_with_param_src(src, None)
     }
 
-    /// This expression as a node of its own, written at `src`, with `aux_src` for the parameter of
+    /// This expression as a node of its own, written at `src`, with `param_src` for the parameter of
     /// a lambda.
-    pub fn into_expr_node_with_aux_src(
+    pub fn into_expr_node_with_param_src(
         self: &Arc<Self>,
         src: Option<Span>,
-        aux_src: Option<Span>,
+        param_src: Option<Span>,
     ) -> Arc<ExprNode> {
         Arc::new(ExprNode {
             expr: self.clone(),
             free_vars: Default::default(),
             source: src,
-            aux_src,
+            param_src,
             name_src: None,
             app_order: AppSourceCodeOrderType::FX,
             struct_act_func_in_index_syntax: false,
@@ -1664,7 +1664,7 @@ pub fn expr_abs_param_src(
     src: Option<Span>,
     param_src: Option<Span>,
 ) -> Arc<ExprNode> {
-    Arc::new(Expr::Lam(vars, val)).into_expr_node_with_aux_src(src, param_src)
+    Arc::new(Expr::Lam(vars, val)).into_expr_node_with_param_src(src, param_src)
 }
 
 pub fn expr_abs_many(mut vars: Vec<Arc<Var>>, mut val: Arc<ExprNode>) -> Arc<ExprNode> {

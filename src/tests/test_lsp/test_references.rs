@@ -434,6 +434,13 @@ mod tests {
         assert_eq!(items.len(), 1);
         let incoming = ctx.incoming_calls(&items[0]);
         assert_has_caller(&incoming, "show");
+        // The definitions in the implementations name the member without calling it.
+        let callers = call_names(&incoming, "from");
+        assert!(
+            !callers.contains(&"Lib::Describable::describe".to_string()),
+            "the member is not its own caller: {:?}",
+            callers
+        );
         ctx.shutdown();
     }
 

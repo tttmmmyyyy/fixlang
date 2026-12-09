@@ -12,8 +12,7 @@ use crate::ast::qual_type::QualType;
 use crate::ast::equality::Equality;
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::types::{AssocType, TyCon, Type, TypeNode};
-use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
+use crate::ast::types::{AssocType, TyCon, TyConVariant, Type, TypeNode};
 use crate::misc::{Map, Set};
 use crate::parse::sourcefile::{SourcePos, Span};
 use std::sync::Arc;
@@ -233,19 +232,17 @@ impl<'a> Collector<'a> {
                 self.push(span, symbol.clone(), Some(Declaration::Defines));
             }
             self.collect_qual_type(&gv.syn_qual_ty);
-            self.in_value = Some(name.clone());
             match &gv.expr {
-                SymbolExpr::Simple(te) => self.collect_expr(&te.expr),
+                SymbolExpr::Simple(te) => self.collect_body(name, &te.expr),
                 SymbolExpr::Method(impls) => {
                     for impl_ in impls {
                         for span in &impl_.lhs_srcs {
                             self.push(span, symbol.clone(), Some(Declaration::Defines));
                         }
-                        self.collect_expr(&impl_.expr.expr);
+                        self.collect_body(name, &impl_.expr.expr);
                     }
                 }
             }
-            self.in_value = None;
         }
         for td in &program.type_defns {
             let tc = td.tycon();
@@ -353,9 +350,24 @@ impl<'a> Collector<'a> {
         self.push(&name_src.name, Symbol::Global(name.clone()), None);
         let owner = self.owner_of_global_value(name);
         self.collect_namespace(name, name_src, owner);
-        if let Some((symbol, prefix)) = self.field_of_accessor(name) {
-            self.push_field_in_name(&name_src.name, prefix, symbol);
-        }
+        self.collect_field_of_accessor(name, &name_src.name);
+    }
+
+    /// Where `name` is an accessor the compiler defines, records the field or the variant it
+    /// accesses, written at `name_span`. The span writes the accessor's name, or, in the `x` of
+    /// the index syntax `[^x]`, the field's name alone.
+    fn collect_field_of_accessor(&mut self, name: &FullName, name_span: &Span) {
+        let Some(accessed) = self.program.field_of_accessor(name) else {
+            return;
+        };
+        let writes_field_alone = name_span.end - name_span.start == accessed.field.len();
+        let prefix = if writes_field_alone { "" } else { accessed.prefix };
+        let symbol = if accessed.is_variant {
+            Symbol::Variant(accessed.tycon, accessed.field)
+        } else {
+            Symbol::Field(accessed.tycon, accessed.field)
+        };
+        self.push_field_in_name(name_span, prefix, symbol);
     }
 
     /// Records `symbol`, a field or a variant, written in the name at `name_span` after `prefix`.
@@ -374,7 +386,7 @@ impl<'a> Collector<'a> {
     /// What the namespace right before the name of the global value `name` stands for: the struct
     /// or union of an accessor the compiler defines, or the trait of a trait member.
     fn owner_of_global_value(&self, name: &FullName) -> Option<Symbol> {
-        if self.is_compiler_defined_method(name) {
+        if self.program.is_compiler_defined_method(name) {
             return Some(Symbol::Type(TyCon::new(name.namespace.clone().to_fullname())));
         }
         let (trait_id, member) = TraitId::split_member_fullname(name)?;
@@ -384,45 +396,6 @@ impl<'a> Collector<'a> {
             .iter()
             .any(|m| m.name == member)
             .then(|| Symbol::Trait(trait_id))
-    }
-
-    /// Whether `name` is a global value the compiler defines for a struct or a union.
-    fn is_compiler_defined_method(&self, name: &FullName) -> bool {
-        self.program
-            .global_values
-            .get(name)
-            .map_or(false, |gv| gv.compiler_defined_method)
-    }
-
-    /// For an accessor the compiler defines, the field or the variant it accesses, with the prefix
-    /// its name writes before the field's name: `@` for `@x`, the empty string for a union's
-    /// constructor.
-    fn field_of_accessor(&self, name: &FullName) -> Option<(Symbol, &'static str)> {
-        if !self.is_compiler_defined_method(name) {
-            return None;
-        }
-        let tc = TyCon::new(name.namespace.clone().to_fullname());
-        let td = self.program.type_defns.iter().find(|td| td.tycon() == tc)?;
-        let (prefixes, fields) = match &td.value {
-            TypeDeclValue::Struct(s) => (&STRUCT_ACCESSOR_PREFIXES, &s.fields),
-            TypeDeclValue::Union(u) => (&UNION_ACCESSOR_PREFIXES, &u.fields),
-            TypeDeclValue::Alias(_) => return None,
-        };
-        let is_union = matches!(&td.value, TypeDeclValue::Union(_));
-        for prefix in prefixes {
-            let Some(field_name) = name.name.strip_prefix(prefix) else {
-                continue;
-            };
-            if fields.iter().any(|f| f.name == field_name) {
-                let symbol = if is_union {
-                    Symbol::Variant(tc, field_name.to_string())
-                } else {
-                    Symbol::Field(tc, field_name.to_string())
-                };
-                return Some((symbol, prefix));
-            }
-        }
-        None
     }
 
     /// Records the trait `trait_id` written at `name_src`.
@@ -500,6 +473,13 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// Records the names the body `expr` of the global value `value` writes.
+    fn collect_body(&mut self, value: &FullName, expr: &Arc<ExprNode>) {
+        self.in_value = Some(value.clone());
+        self.collect_expr(expr);
+        self.in_value = None;
+    }
+
     /// Records the names an expression writes. `self.scope` holds the local variables in scope.
     fn collect_expr(&mut self, expr: &Arc<ExprNode>) {
         match &*expr.expr {
@@ -531,17 +511,7 @@ impl<'a> Collector<'a> {
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
-                    if expr.struct_act_func_in_index_syntax {
-                        // `[^x]` writes the field alone, and names the accessor `act_x`.
-                        self.push(&name_src.name, Symbol::Global(name.clone()), None);
-                        let owner = self.owner_of_global_value(name);
-                        self.collect_namespace(name, name_src, owner);
-                        if let Some((symbol, _)) = self.field_of_accessor(name) {
-                            self.push_field_in_name(&name_src.name, "", symbol);
-                        }
-                    } else {
-                        self.collect_global_value_name(name, name_src);
-                    }
+                    self.collect_global_value_name(name, name_src);
                 } else if let Some(span) = &expr.source {
                     // A variable built from other syntax: an operator, or a field written as its
                     // name alone. Only the latter writes the name.
@@ -628,7 +598,12 @@ impl<'a> Collector<'a> {
         match &pat.pattern {
             Pattern::Var(var, ty) => {
                 if !var.name.is_generated() && !var.name.is_pattern_wildcard() {
-                    if let Some(span) = &pat.info.aux_src {
+                    assert!(
+                        pat.info.source.is_none() || pat.info.var_name_src.is_some(),
+                        "the variable pattern `{}` is written in the source and has no span of its name",
+                        var.name.to_string()
+                    );
+                    if let Some(span) = &pat.info.var_name_src {
                         self.push(span, Symbol::Local(span.clone()), Some(Declaration::Declares));
                         self.scope.push((var.name.clone(), span.clone()));
                     }
@@ -666,9 +641,8 @@ impl<'a> Collector<'a> {
 
     /// Whether the union `tc` declares the variant `name`.
     fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
-        self.program.type_defns.iter().any(|td| {
-            td.tycon() == *tc
-                && matches!(&td.value, TypeDeclValue::Union(u) if u.fields.iter().any(|f| &f.name == name))
+        self.program.type_env.tycons().get(tc).is_some_and(|ti| {
+            ti.variant == TyConVariant::Union && ti.fields.iter().any(|f| &f.name == name)
         })
     }
 
@@ -683,9 +657,7 @@ impl<'a> Collector<'a> {
                 let Some(span) = span else { return };
                 let full = FullName::new(path, name);
                 self.push(span, Symbol::Global(full.clone()), None);
-                if let Some((symbol, prefix)) = self.field_of_accessor(&full) {
-                    self.push_field_in_name(span, prefix, symbol);
-                }
+                self.collect_field_of_accessor(&full, span);
             }
             ImportTreeNode::TypeOrTrait(name, span) => {
                 let Some(span) = span else { return };
@@ -715,8 +687,7 @@ impl<'a> Collector<'a> {
     fn type_or_trait(&self, full: &FullName) -> Option<Symbol> {
         let program = self.program;
         let tc = TyCon::new(full.clone());
-        if program.type_env.tycons().contains_key(&tc) || program.type_env.aliases.contains_key(&tc)
-        {
+        if self.is_declared_type(&tc) {
             return Some(Symbol::Type(tc));
         }
         let trait_id = TraitId::from_fullname(full.clone());
@@ -744,7 +715,7 @@ impl<'a> Collector<'a> {
         let program = self.program;
         let full = namespace.clone().to_fullname();
         let tc = TyCon::new(full.clone());
-        if program.type_defns.iter().any(|td| td.tycon() == tc)
+        if program.is_struct_or_union(&tc)
             && classify_namespace_children(program, namespace, children)
                 == NamespaceClassification::AllAuto
         {
@@ -814,10 +785,7 @@ pub(super) fn classify_child(
         ImportTreeNode::Any(_) => scan_namespace_for_auto_user(program, namespace_path),
         ImportTreeNode::Symbol(name, _) => {
             let full = FullName::new(namespace_path, name);
-            let is_auto = program
-                .global_values
-                .get(&full)
-                .map_or(false, |gv| gv.compiler_defined_method);
+            let is_auto = program.is_compiler_defined_method(&full);
             (is_auto, !is_auto)
         }
         ImportTreeNode::TypeOrTrait(_, _) | ImportTreeNode::NameSpace(_, _, _) => (false, true),

@@ -18,7 +18,6 @@ use crate::ast::import::{ImportOrigin, ImportStatement, ImportTreeNode};
 use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
-use crate::ast::typedecl::TypeDeclValue;
 use crate::ast::types::{AssocType, TyCon};
 use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
@@ -167,7 +166,7 @@ fn rename_edits(
         .map(|occ| occurrence_edit(occ, new_name))
         .collect();
     if let Symbol::Type(tc) = symbol {
-        if is_struct_or_union_type(program, tc) {
+        if program.is_struct_or_union(tc) {
             let rebuilt = rebuild_mixed_imports_for_type(program, tc, new_name);
             // A rebuilt statement carries the edits inside it.
             edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
@@ -232,11 +231,7 @@ fn check_rename_allowed(
     symbol: &Symbol,
 ) -> Result<(), String> {
     if let Symbol::Global(name) = symbol {
-        let is_accessor = diag
-            .program
-            .global_values
-            .get(name)
-            .map_or(false, |gv| gv.compiler_defined_method);
+        let is_accessor = diag.program.is_compiler_defined_method(name);
         if is_accessor {
             return Err("Cannot rename an auto-generated accessor. \
                         Rename the field or variant declaration instead."
@@ -244,14 +239,14 @@ fn check_rename_allowed(
         }
     }
     let declared_in_project = occurrences_of(&index.occurrences, symbol)
-        .any(|occ| occ.declaration.is_some() && is_in_project(diag, &occ.span));
+        .any(|occ| occ.declaration.is_some() && is_in_project(&diag.user_source_contents, &occ.span));
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
     // A name outside the project's source files cannot refer to a symbol the project declares.
     let names = names_written_for(symbol);
     if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
-        names.contains(&unresolved.name) && is_in_project(diag, &unresolved.span)
+        names.contains(&unresolved.name) && is_in_project(&diag.user_source_contents, &unresolved.span)
     }) {
         let span = &unresolved.span;
         let (line, col) = span.start_line_col();
@@ -267,10 +262,10 @@ fn check_rename_allowed(
     Ok(())
 }
 
-/// Whether `span` lies in one of the project's source files.
-fn is_in_project(diag: &DiagnosticsResult, span: &Span) -> bool {
-    to_absolute_path(&span.input.file_path)
-        .map_or(false, |path| diag.user_source_contents.contains_key(&path))
+/// Whether `span` lies in one of the project's source files, which `user_sources` holds by absolute
+/// path.
+fn is_in_project(user_sources: &Map<PathBuf, String>, span: &Span) -> bool {
+    to_absolute_path(&span.input.file_path).is_ok_and(|path| user_sources.contains_key(&path))
 }
 
 /// The names a program writes to refer to `symbol`, each without the namespace written before it:
@@ -346,7 +341,7 @@ fn check_meanings_kept(
     for occ in index
         .occurrences
         .iter()
-        .filter(|occ| is_in_project(diag, &occ.span))
+        .filter(|occ| is_in_project(&diag.user_source_contents, &occ.span))
     {
         // A name in an import statement the rename writes anew is not followed.
         if let Some((start, end)) = moves.moved_span(&occ.span, occ.shorthand) {
@@ -358,7 +353,7 @@ fn check_meanings_kept(
     let mut found: Set<Key> = Set::default();
     for occ in occurrence_index(&after.program).occurrences.iter() {
         let span = &occ.span;
-        if !is_in_project(diag, span) || moves.is_in_rewritten_statement(span) {
+        if !is_in_project(&diag.user_source_contents, span) || moves.is_in_rewritten_statement(span) {
             continue;
         }
         let key = (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone());
@@ -399,9 +394,7 @@ impl<'a> EditMoves<'a> {
         let mut by_file: Map<PathBuf, Vec<&RenameEdit>> = Map::default();
         for edit in edits {
             let file = &edit.span.input.file_path;
-            let in_project = to_absolute_path(file)
-                .map_or(false, |path| user_sources.contains_key(&path));
-            if !in_project {
+            if !is_in_project(user_sources, &edit.span) {
                 return Err(format!(
                     "Cannot rename: it would edit `{}`, which is not a source file of this project.",
                     file.display()
@@ -511,7 +504,8 @@ impl<'a> RenamedSymbols<'a> {
                 Symbol::Variant(self.renamed_tycon(tc), name.clone())
             }
             (Symbol::Type(tc), Symbol::Global(name))
-                if name.namespace == tc.name.to_namespace() && self.is_accessor(name) =>
+                if name.namespace == tc.name.to_namespace()
+                    && self.program.is_compiler_defined_method(name) =>
             {
                 Symbol::Global(FullName::new(&self.renamed_tycon(tc).name.to_namespace(), &name.name))
             }
@@ -531,15 +525,15 @@ impl<'a> RenamedSymbols<'a> {
                     src: None,
                 })
             }
-            (Symbol::Field(tc, field) | Symbol::Variant(tc, field), Symbol::Global(name))
-                if name.namespace == tc.name.to_namespace() && self.is_accessor(name) =>
-            {
-                match name.name.strip_suffix(field.as_str()) {
-                    Some(prefix) => Symbol::Global(FullName::new(
-                        &name.namespace,
-                        &format!("{}{}", prefix, self.new_name),
-                    )),
-                    None => symbol.clone(),
+            (Symbol::Field(tc, field) | Symbol::Variant(tc, field), Symbol::Global(name)) => {
+                match self.program.field_of_accessor(name) {
+                    Some(accessed) if &accessed.tycon == tc && &accessed.field == field => {
+                        Symbol::Global(FullName::new(
+                            &name.namespace,
+                            &format!("{}{}", accessed.prefix, self.new_name),
+                        ))
+                    }
+                    _ => symbol.clone(),
                 }
             }
             _ => symbol.clone(),
@@ -574,26 +568,6 @@ impl<'a> RenamedSymbols<'a> {
     fn renamed_tycon(&self, tc: &TyCon) -> TyCon {
         TyCon::new(self.renamed(&tc.name))
     }
-
-    /// Whether `name` is an accessor the compiler defines.
-    fn is_accessor(&self, name: &FullName) -> bool {
-        self.program
-            .global_values
-            .get(name)
-            .map_or(false, |gv| gv.compiler_defined_method)
-    }
-}
-
-/// Whether `tc` is declared by a struct or a union definition, which gives it a namespace of
-/// accessors the compiler defines.
-fn is_struct_or_union_type(program: &Program, tc: &TyCon) -> bool {
-    program
-        .type_defns
-        .iter()
-        .find(|td| td.tycon() == *tc)
-        .map_or(false, |td| {
-            matches!(td.value, TypeDeclValue::Struct(_) | TypeDeclValue::Union(_))
-        })
 }
 
 /// The grammar token category a new name for `symbol` must satisfy.

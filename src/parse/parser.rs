@@ -3494,7 +3494,7 @@ fn make_pattern_var(
     };
     PatternNode::make_var(var, ty)
         .set_source(span)
-        .set_aux_src(name_span)
+        .set_var_name_src(name_span)
 }
 
 fn parse_pattern_tuple(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternNode> {

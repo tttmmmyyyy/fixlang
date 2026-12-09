@@ -223,16 +223,10 @@ mod tests {
         let eq = TraitId::from_fullname(FullName::from_strs(&["Std"], "Eq"));
         let mut first = Predicate::make(eq.clone(), make_i64_ty());
         first.src = span(5, 13);
-        first.trait_src = span(11, 13).map(|name| NameSrc {
-            namespace: vec![],
-            name,
-        });
+        first.trait_src = span(11, 13).map(NameSrc::bare);
         let mut second = Predicate::make(eq.clone(), make_i64_ty());
         second.src = span(15, 23);
-        second.trait_src = span(21, 23).map(|name| NameSrc {
-            namespace: vec![],
-            name,
-        });
+        second.trait_src = span(21, 23).map(NameSrc::bare);
         let other_trait = Predicate::make(
             TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
             make_i64_ty(),

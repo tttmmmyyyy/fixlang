@@ -440,6 +440,10 @@ impl<'a> Overlay<'a> {
     /// Walk a type tree, emitting a token per source-backed node: type
     /// constructors as type/struct/enum, type variables as typeParameter.
     fn collect_type(&mut self, ty: &Arc<TypeNode>) {
+        // A type an alias expansion produced is read as written.
+        if let Some(written) = &ty.info.written {
+            return self.collect_type(written);
+        }
         match &ty.ty {
             Type::TyVar(_) => {
                 if let Some(s) = ty.get_source() {
@@ -546,8 +550,8 @@ impl<'a> Overlay<'a> {
     fn collect_pattern(&mut self, pat: &PatternNode) {
         match &pat.pattern {
             Pattern::Var(_v, ty) => {
-                // The variable's name alone (`info.aux_src`), leaving out its annotation.
-                if let Some(name_src) = &pat.info.aux_src {
+                // The variable's name alone (`info.var_name_src`), leaving out its annotation.
+                if let Some(name_src) = &pat.info.var_name_src {
                     self.push_value(name_src, T_VARIABLE);
                 }
                 if let Some(ty) = ty {
