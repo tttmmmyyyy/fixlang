@@ -253,14 +253,9 @@ mod tests {
         fs::write(&project_file, repaired).unwrap();
     }
 
-    /// Send the request `method` with `params` to a server that has no program, see the server
-    /// hold it, and cancel it. Asserts that the server answers it `RequestCancelled`, and returns
-    /// its id.
-    fn cancel_a_request_waiting_for_the_program(
-        client: &mut LspClient,
-        method: &str,
-        params: Value,
-    ) -> u32 {
+    /// Send the request `method` with `params` to a server that has no program, and see the server
+    /// hold it. Returns its id.
+    fn send_a_request_the_server_holds(client: &mut LspClient, method: &str, params: Value) -> u32 {
         let id = client
             .send_request(method, params)
             .unwrap_or_else(|e| panic!("Failed to send {}: {}", method, e));
@@ -272,6 +267,18 @@ mod tests {
             "the {} request is expected to wait for a program",
             method
         );
+        id
+    }
+
+    /// Send the request `method` with `params` to a server that has no program, see the server
+    /// hold it, and cancel it. Asserts that the server answers it `RequestCancelled`, and returns
+    /// its id.
+    fn cancel_a_request_waiting_for_the_program(
+        client: &mut LspClient,
+        method: &str,
+        params: Value,
+    ) -> u32 {
+        let id = send_a_request_the_server_holds(client, method, params);
         client
             .send_notification("$/cancelRequest", json!({ "id": id }))
             .expect("Failed to send cancelRequest");
@@ -331,19 +338,9 @@ mod tests {
         let (_temp_dir, project_dir, mut client) = open_session_without_a_program();
         let main_fix = Path::new("main.fix");
 
-        let symbols_id = client
-            .send_request(
-                "textDocument/documentSymbol",
-                json!({ "textDocument": { "uri": client.file_uri(main_fix) } }),
-            )
-            .expect("Failed to send documentSymbol");
-        // Once the request after it is answered, the server has taken the request in and holds it.
-        let probe_id = request_tokens(&mut client);
-        client.expect_response(probe_id);
-        assert!(
-            client.take_response(symbols_id).is_none(),
-            "the documentSymbol request is expected to wait for a program"
-        );
+        let params = json!({ "textDocument": { "uri": client.file_uri(main_fix) } });
+        let symbols_id =
+            send_a_request_the_server_holds(&mut client, "textDocument/documentSymbol", params);
 
         repair_project_file(&project_dir);
         client.save_and_wait_for_a_pass(main_fix);

@@ -1636,22 +1636,9 @@ mod tests {
     /// sortText, while `Lib::_Ns::helper` gets one.
     #[test]
     fn test_dot_completion_without_a_diagnostics_result_ranks_own_private_items_as_own() {
-        let (_temp_dir, project_dir) = setup_test_env("underscore_names_dependency");
+        let (_temp_dir, project_dir, original, mut client) =
+            open_session_without_a_program("underscore_names_dependency");
         let path = project_dir.join("main.fix");
-        let original = fs::read_to_string(&path).unwrap();
-        fs::write(
-            &path,
-            original.replace("module Main;\n", "module Main;\nimport Nowhere;\n"),
-        )
-        .unwrap();
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(5))
-            .expect("Failed to initialize LSP");
-        client
-            .open_document(Path::new("main.fix"))
-            .expect("Failed to open main.fix");
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         // The buffer drops the broken import and adds a dot completion site, unsaved.
         let live = format!(
