@@ -2081,6 +2081,70 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// The rename of a type is refused where a value whose body fails its type check writes the
+    /// type as the namespace of a name the compiler cannot resolve: the `S` of `S::@x`, where
+    /// three structs named `S` define `@x`.
+    #[test]
+    fn test_rename_reject_type_written_in_an_unresolved_name() {
+        let mut ctx = LspTestCtx::setup("rename_type_written_in_an_ambiguous_name", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 2, 5, "T");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.starts_with("Cannot rename: `S::@x` at ") && msg.contains("main.fix:14:10"),
+            "expected the rejection naming `S::@x`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
+    /// Renaming a trait alias leaves a value of a namespace written with the alias's name where it
+    /// is: `Shown::helper` keeps its name when the alias `Shown` becomes `Printed`.
+    #[test]
+    fn test_rename_trait_alias_beside_a_namespace_of_its_name() {
+        let mut ctx = LspTestCtx::setup(
+            "rename_trait_alias_beside_a_namespace_of_its_name",
+            &["main.fix"],
+        );
+        let we = ctx.rename("main.fix", 2, 6, "Printed");
+        assert_eq!(
+            sorted_edits(&we),
+            expected_edits(&[
+                ("main.fix", 2, 6, "Printed"),
+                ("main.fix", 9, 12, "Printed")
+            ]),
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// The rename of `Main::main` and of `Test::test` is refused: a program starts from
+    /// `Main::main`, and `fix test` runs `Test::test`, by their names.
+    #[test]
+    fn test_rename_reject_value_run_by_its_name() {
+        for (file, expected) in [
+            (
+                "main.fix",
+                "Cannot rename `Main::main`: a program starts by this name.",
+            ),
+            (
+                "test.fix",
+                "Cannot rename `Test::test`: `fix test` runs it by this name.",
+            ),
+        ] {
+            let mut ctx = LspTestCtx::setup("rename_values_run_by_name", &["main.fix", "test.fix"]);
+            let resp = ctx.rename_raw(file, 2, 0, "start");
+            assert_eq!(
+                resp["error"]["message"].as_str(),
+                Some(expected),
+                "response: {:?}",
+                resp
+            );
+            ctx.shutdown();
+        }
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]
