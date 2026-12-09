@@ -592,14 +592,10 @@ impl<'a> RenamedSymbols<'a> {
             (Symbol::Type(tc), Symbol::Variant(owner, name)) if owner == tc => {
                 Symbol::Variant(self.renamed_tycon(tc), name.clone())
             }
-            (Symbol::Type(_) | Symbol::Trait(_), Symbol::Global(name))
-                if owner_of_global_value(self.program, name).as_ref() == Some(self.target) =>
-            {
-                let owner = match self.target {
-                    Symbol::Type(tc) => &tc.name,
-                    Symbol::Trait(trait_id) => &trait_id.name,
-                    _ => unreachable!(),
-                };
+            (
+                Symbol::Type(TyCon { name: owner }) | Symbol::Trait(TraitId { name: owner }),
+                Symbol::Global(name),
+            ) if owner_of_global_value(self.program, name).as_ref() == Some(self.target) => {
                 Symbol::Global(FullName::new(
                     &self.renamed(owner).to_namespace(),
                     &name.name,
