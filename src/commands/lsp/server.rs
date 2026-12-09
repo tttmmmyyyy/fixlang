@@ -221,8 +221,7 @@ pub fn launch_language_server() {
 
     // Session-scoped typecheck cache, owned by this loop and shared with the diagnostics thread
     // and the feature handlers. A feature request arriving before the first successful
-    // diagnostics run — or while the saved buffer fails to parse and `last_diag` therefore stays
-    // `None` — drives an elaborate of its own, and this cache answers it out of memory.
+    // diagnostics run — or while every run fails and `last_diag` therefore stays `None` — drives an elaborate of its own, and this cache answers it out of memory.
     let typecheck_cache: SharedTypeCheckCache = Arc::new(typecheckcache::MemoryCache::new());
 
     // Analyze (diagnostics) settings, configurable from the client via
