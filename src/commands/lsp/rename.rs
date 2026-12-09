@@ -34,6 +34,7 @@ use lsp_types::{
 };
 use std::collections::HashMap;
 use std::fs;
+use std::iter;
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -293,7 +294,7 @@ fn check_rename_allowed(
     let names = names_written_for(symbol);
     if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
         let written = &unresolved.written;
-        let may_refer = std::iter::once(&written.name)
+        let may_refer = iter::once(&written.name)
             .chain(written.namespace.names.iter())
             .any(|name| names.contains(name));
         may_refer && is_in_project(&diag.user_source_contents, &unresolved.span)
