@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::{
-        open_analyzed_session, request_a_completion_that_holds_the_server, setup_test_env,
+        open_analyzed_session, request_a_completion_that_keeps_the_server_busy, setup_test_env,
     };
     use super::super::lsp_client::{
         error_code, is_progress, is_semantic_tokens_refresh, poll, LspClient,
@@ -61,7 +61,7 @@ mod tests {
         // The completion request elaborates the program, which holds the server long enough for
         // `shutdown`, the hover request and its cancellation to arrive behind it; the server
         // therefore reaches the hover request after `shutdown` with its cancellation taken in.
-        request_a_completion_that_holds_the_server(&mut client);
+        request_a_completion_that_keeps_the_server_busy(&mut client);
         let shutdown_id = client
             .send_request("shutdown", json!(null))
             .expect("Failed to send shutdown");

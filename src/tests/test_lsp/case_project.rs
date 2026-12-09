@@ -51,7 +51,7 @@ pub fn open_analyzed_session(project_name: &str, file: &Path) -> (TempDir, PathB
 /// return its id. The request elaborates the program, which holds the server long enough for the
 /// messages the client sends right after it to arrive behind it, so the server reaches them with
 /// all of them queued.
-pub fn request_a_completion_that_holds_the_server(client: &mut LspClient) -> u32 {
+pub fn request_a_completion_that_keeps_the_server_busy(client: &mut LspClient) -> u32 {
     client
         .send_request(
             "textDocument/completion",

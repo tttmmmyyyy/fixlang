@@ -11,7 +11,9 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::{request_a_completion_that_holds_the_server, setup_test_env};
+    use super::super::case_project::{
+        request_a_completion_that_keeps_the_server_busy, setup_test_env,
+    };
     use super::super::lsp_client::{error_code, LspClient};
     use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
     use serde_json::{json, Value};
@@ -49,7 +51,7 @@ mod tests {
         client: &mut LspClient,
         follow: impl FnOnce(&mut LspClient, u32),
     ) -> (u32, u32) {
-        let completion_id = request_a_completion_that_holds_the_server(client);
+        let completion_id = request_a_completion_that_keeps_the_server_busy(client);
         let tokens_id = client
             .send_request(
                 "textDocument/semanticTokens/full",
@@ -181,7 +183,7 @@ mod tests {
     fn test_a_cancellation_passes_over_a_response_carrying_the_same_id() {
         let (_temp_dir, _project_dir, mut client) = open_session();
 
-        let completion_id = request_a_completion_that_holds_the_server(&mut client);
+        let completion_id = request_a_completion_that_keeps_the_server_busy(&mut client);
         // The client numbers its requests in order, so the next request carries
         // `completion_id + 1`.
         client
