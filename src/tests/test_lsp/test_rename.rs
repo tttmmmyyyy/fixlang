@@ -2063,8 +2063,8 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// The rename of a field is refused where a value whose body fails to resolve the names of its
-    /// types writes the field in a struct construction: the struct it constructs is left unresolved.
+    /// Renaming a field is refused where a struct construction writes the field in a body whose
+    /// type names fail to resolve: the struct it constructs is left unresolved.
     #[test]
     fn test_rename_reject_field_of_an_unresolved_struct_construction() {
         let mut ctx = LspTestCtx::setup(

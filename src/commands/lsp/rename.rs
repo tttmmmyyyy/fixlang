@@ -256,10 +256,14 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
     format!("{}: {}", field, value)
 }
 
-/// Refuses a rename of an accessor the compiler defines, of `Main::main` and `Test::test`, which a
-/// `fix` command runs by their names, of a symbol declared outside this project's source files
-/// (those `fixproj.toml`'s `files` section lists), and of a symbol a name the compiler could not
-/// resolve may refer to. The error is the message the client shows the user.
+/// Refuses a rename of:
+/// - an accessor the compiler defines;
+/// - `Main::main` and `Test::test`, which `fix` commands run by their names;
+/// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
+///   section lists);
+/// - a symbol that a name the compiler could not resolve may refer to.
+///
+/// The error is the message the client shows the user.
 ///
 /// An accessor is renamed through its field or its variant, whose new name carries no prefix such
 /// as `@` or `set_`.
@@ -313,8 +317,12 @@ fn check_rename_allowed(
     Ok(())
 }
 
-/// For a global value a `fix` command runs by its name, what runs it: `Main::main`, the entry
-/// point of a program, and `Test::test`, which `fix test` runs as a test.
+/// What runs the global value `name` by its name, as a phrase for the message refusing its
+/// rename. `Main::main` and `Test::test` have one.
+///
+/// # Examples
+/// `runner_of(Main::main)` is `Some("a program starts")`, and `runner_of(Test::test)` is
+/// ``Some("`fix test` runs it")``.
 fn runner_of(name: &FullName) -> Option<&'static str> {
     if *name == main_function_full_name() {
         Some("a program starts")

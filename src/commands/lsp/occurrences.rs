@@ -182,8 +182,8 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    /// Records the name `written`, whose name is written at `span`, as one the compiler could not
-    /// resolve.
+    /// Records the name `written` as one the compiler could not resolve. `span` covers the name
+    /// alone, without the namespace written before it.
     fn push_unresolved(&mut self, written: &FullName, span: &Span) {
         self.unresolved.push(UnresolvedName {
             written: written.clone(),
@@ -605,8 +605,8 @@ impl<'a> Collector<'a> {
     }
 
     /// Records the field `name` of the struct `tc`, written at `field_src` in a struct construction
-    /// or a struct pattern. A name that names no field of a declared struct, as the field of a
-    /// struct name resolution left unresolved does, is recorded as an unresolved name.
+    /// or a struct pattern. When `tc` declares no field `name`, as when name resolution left the
+    /// struct unresolved, the name is recorded as unresolved.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
             if !self.program.struct_declares_field(tc, name) {
@@ -759,9 +759,9 @@ impl<'a> Collector<'a> {
 }
 
 /// What the namespace written right before the name of the global value `name` stands for: the
-/// struct or the union of an accessor the compiler defines, or the trait of a trait member. A
-/// value of any other namespace has no owner, and a rename of a type or a trait leaves it where
-/// it is.
+/// struct or the union of an accessor the compiler defines, or the trait of a trait member. Any
+/// other value has no owner, even where its namespace is spelled like a type or a trait, as
+/// `Tr::helper` where `helper` is no member of the trait `Tr`.
 pub(super) fn owner_of_global_value(program: &Program, name: &FullName) -> Option<Symbol> {
     if program.is_compiler_defined_method(name) {
         return Some(Symbol::Type(TyCon::new(
