@@ -2145,6 +2145,17 @@ mod tests {
         }
     }
 
+    /// Renaming a struct rewrites the `hiding` clause of an import statement that hides an
+    /// accessor of the struct together with another item of the namespace its name names.
+    #[test]
+    fn test_rename_struct_hidden_with_another_item_of_its_namespace() {
+        let mut ctx =
+            LspTestCtx::setup("rename_struct_in_a_hiding_import", &["lib.fix", "main.fix"]);
+        let we = ctx.rename("lib.fix", 2, 5, "Pt");
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]

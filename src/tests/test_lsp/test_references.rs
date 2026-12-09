@@ -1103,4 +1103,17 @@ mod tests {
 
         ctx.shutdown();
     }
+
+    /// In a value whose body fails its type check, a variable an arm or a lambda binds hides the
+    /// global value of the same name: the references to the global `w` are its declaration, its
+    /// definition and the `w` of the `none()` arm.
+    #[test]
+    fn test_refs_global_hidden_by_locals_of_an_ill_typed_body() {
+        let mut ctx = LspTestCtx::setup("refs_locals_in_ill_typed_body", &["main.fix"]);
+        let locs = ctx.find_refs("main.fix", 2, 0, true);
+        ctx.assert_refs(&locs, 3, "Main::w");
+        let locs = ctx.find_refs("main.fix", 7, 29, true);
+        ctx.assert_refs(&locs, 2, "w");
+        ctx.shutdown();
+    }
 }

@@ -1,0 +1,13 @@
+module Main;
+
+w : I64;
+w = 7;
+
+bad : Option I64 -> String;
+bad = |o| match o {
+    some(w) => w + (let k = |w| w + 1; k(w)),
+    none() => w
+};
+
+main : IO ();
+main = pure();
