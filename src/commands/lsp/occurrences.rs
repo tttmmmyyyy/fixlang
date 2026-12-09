@@ -609,7 +609,7 @@ impl<'a> Collector<'a> {
     /// struct name resolution left unresolved does, is recorded as an unresolved name.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
-            if !self.declares_field(tc, name) {
+            if !self.program.struct_declares_field(tc, name) {
                 self.push_unresolved(&FullName::local(name), &field_src.name_src);
                 return;
             }
@@ -660,7 +660,7 @@ impl<'a> Collector<'a> {
             Pattern::Union(variant, variant_src, sub) => {
                 if let Some(variant_src) = variant_src {
                     match Pattern::variant_union_tycon(variant)
-                        .filter(|tc| self.declares_variant(tc, &variant.name))
+                        .filter(|tc| self.program.union_declares_variant(tc, &variant.name))
                     {
                         Some(tc) => {
                             let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
@@ -673,24 +673,6 @@ impl<'a> Collector<'a> {
                 self.collect_pattern(sub);
             }
         }
-    }
-
-    /// Whether the struct `tc` declares the field `name`.
-    fn declares_field(&self, tc: &TyCon, name: &Name) -> bool {
-        self.program
-            .type_env
-            .tycons()
-            .get(tc)
-            .is_some_and(|ti| ti.declares_field(name))
-    }
-
-    /// Whether the union `tc` declares the variant `name`.
-    fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
-        self.program
-            .type_env
-            .tycons()
-            .get(tc)
-            .is_some_and(|ti| ti.declares_variant(name))
     }
 
     /// Records the names an import tree node writes.
@@ -743,11 +725,8 @@ impl<'a> Collector<'a> {
         {
             return Some(Symbol::Trait(trait_id));
         }
-        let (owner, assoc_name) = TraitId::split_member_fullname(full)?;
-        let trait_defn = program.trait_env.traits.get(&owner)?;
-        trait_defn
-            .declares_assoc_type(&assoc_name)
-            .then(|| Symbol::AssocType(assoc_type_of(&owner, &assoc_name)))
+        let owner = program.trait_of_assoc_type(full)?;
+        Some(Symbol::AssocType(assoc_type_of(&owner, &full.name)))
     }
 
     /// What the namespace `namespace` of an import statement, holding `children`, stands for: the

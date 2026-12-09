@@ -748,6 +748,33 @@ impl Program {
             .then_some(trait_id)
     }
 
+    /// The trait that declares the associated type `name`, where one does: `Std::Iterator` for
+    /// `Std::Iterator::Item`.
+    pub fn trait_of_assoc_type(&self, name: &FullName) -> Option<TraitId> {
+        let (trait_id, assoc_name) = TraitId::split_member_fullname(name)?;
+        self.trait_env
+            .traits
+            .get(&trait_id)?
+            .declares_assoc_type(&assoc_name)
+            .then_some(trait_id)
+    }
+
+    /// Whether `tc` is a struct declaring the field `name`.
+    pub fn struct_declares_field(&self, tc: &TyCon, name: &Name) -> bool {
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_field(name))
+    }
+
+    /// Whether `tc` is a union declaring the variant `name`.
+    pub fn union_declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_variant(name))
+    }
+
     /// Whether `tc` is a struct or a union.
     pub fn is_struct_or_union(&self, tc: &TyCon) -> bool {
         self.type_env
