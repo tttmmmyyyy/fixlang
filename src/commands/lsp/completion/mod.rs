@@ -113,7 +113,7 @@ pub(super) fn handle_completion(
             // Without a diagnostics snapshot there is nothing to
             // enumerate modules or entities from.
             let Some(diag) = diag else {
-                reply_until_a_program_is_built(id);
+                reply_empty_and_incomplete(id);
                 return;
             };
             let items = import_completion_items(
@@ -156,7 +156,7 @@ pub(super) fn handle_completion(
         None => diag.map(|diag| (&diag.program, diagnosed_root_files(diag))),
     };
     let Some((active_program, root_files)) = active else {
-        reply_until_a_program_is_built(id);
+        reply_empty_and_incomplete(id);
         return;
     };
     let dot_ranking = dot_extract.as_ref().map(|d| {
@@ -280,7 +280,7 @@ pub(super) fn handle_completion(
 /// Answers completion request `id` while no program is available to collect candidates from: an
 /// empty list marked incomplete, so the client asks again as the user types on rather than
 /// filtering the empty list, and the candidates appear once a diagnostics run builds a program.
-fn reply_until_a_program_is_built(id: u32) {
+fn reply_empty_and_incomplete(id: u32) {
     send_response(
         id,
         Ok::<_, ()>(CompletionList {
