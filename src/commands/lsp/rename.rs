@@ -21,7 +21,10 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
 use crate::ast::types::{AssocType, TyCon};
-use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
+use crate::constants::{
+    MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, STRUCT_ACCESSOR_PREFIXES, TEST_FUNCTION_NAME,
+    TEST_MODULE_NAME, UNION_ACCESSOR_PREFIXES,
+};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
@@ -272,6 +275,15 @@ fn check_rename_allowed(
                 .to_string());
         }
     }
+    if let Symbol::Global(name) = symbol {
+        if let Some(runner) = runs_by_name(name) {
+            return Err(format!(
+                "Cannot rename `{}`: {} by this name.",
+                name.to_string(),
+                runner
+            ));
+        }
+    }
     let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
         occ.declaration.is_some() && is_in_project(&diag.user_source_contents, &occ.span)
     });
@@ -279,23 +291,40 @@ fn check_rename_allowed(
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
     // A name outside the project's source files cannot refer to a symbol the project declares.
+    // A part of the namespace written before a name may refer to the symbol too: the `S` of
+    // `S::@x`.
     let names = names_written_for(symbol);
     if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
-        names.contains(&unresolved.name)
-            && is_in_project(&diag.user_source_contents, &unresolved.span)
+        let written = &unresolved.written;
+        let may_refer = std::iter::once(&written.name)
+            .chain(written.namespace.names.iter())
+            .any(|name| names.contains(name));
+        may_refer && is_in_project(&diag.user_source_contents, &unresolved.span)
     }) {
         let span = &unresolved.span;
         let (line, col) = span.start_line_col();
         return Err(format!(
             "Cannot rename: `{}` at {}:{}:{} may refer to this symbol, but the errors around it \
              keep the compiler from telling what it refers to. Fix those errors first.",
-            unresolved.name,
+            unresolved.written.to_string(),
             span.input.file_path.display(),
             line,
             col
         ));
     }
     Ok(())
+}
+
+/// For a global value a `fix` command runs by its name, what runs it: `Main::main`, the entry
+/// point of a program, and `Test::test`, which `fix test` runs as a test.
+fn runs_by_name(name: &FullName) -> Option<&'static str> {
+    if *name == FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME) {
+        Some("a program starts")
+    } else if *name == FullName::from_strs(&[TEST_MODULE_NAME], TEST_FUNCTION_NAME) {
+        Some("`fix test` runs it")
+    } else {
+        None
+    }
 }
 
 /// Whether `span` lies in one of the project's source files, which `user_sources` holds by absolute

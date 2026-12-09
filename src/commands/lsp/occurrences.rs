@@ -86,9 +86,9 @@ pub(super) enum ShorthandRole {
 /// meaning of: a name more than one entity in scope can stand for, or one no entity stands for.
 #[derive(Clone)]
 pub(super) struct UnresolvedName {
-    /// The name, without the namespace written before it.
-    pub name: Name,
-    /// The span of the name.
+    /// The name as written, with the namespace written before it.
+    pub written: FullName,
+    /// The span of the name, without the namespace.
     pub span: Span,
 }
 
@@ -182,10 +182,11 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    /// Records the name `name` written at `span` as one the compiler could not resolve.
-    fn push_unresolved(&mut self, name: &Name, span: &Span) {
+    /// Records the name `written`, whose name is written at `span`, as one the compiler could not
+    /// resolve.
+    fn push_unresolved(&mut self, written: &FullName, span: &Span) {
         self.unresolved.push(UnresolvedName {
-            name: name.clone(),
+            written: written.clone(),
             span: span.clone(),
         });
     }
@@ -203,7 +204,7 @@ impl<'a> Collector<'a> {
             self.push(&name_src.name, Symbol::Type(tc.clone()), None);
             self.collect_namespace(&tc.name, name_src, None);
         } else {
-            self.push_unresolved(&tc.name.name, &name_src.name);
+            self.push_unresolved(&tc.name, &name_src.name);
         }
     }
 
@@ -543,12 +544,12 @@ impl<'a> Collector<'a> {
                         Some(binder) => self.push(&name_span, Symbol::Local(binder), None),
                         // A name bound by no variable in scope names a global value that name
                         // resolution left unresolved.
-                        None => self.push_unresolved(&name.name, &name_span),
+                        None => self.push_unresolved(name, &name_span),
                     }
                     return;
                 }
                 if !self.program.global_values.contains_key(name) {
-                    self.push_unresolved(&name.name, &name_span);
+                    self.push_unresolved(name, &name_span);
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
@@ -626,7 +627,7 @@ impl<'a> Collector<'a> {
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
             if !self.is_declared_type(tc) {
-                self.push_unresolved(name, &field_src.name_src);
+                self.push_unresolved(&FullName::local(name), &field_src.name_src);
                 return;
             }
             self.occurrences.push(Occurrence {
@@ -683,7 +684,7 @@ impl<'a> Collector<'a> {
                             self.push(&variant_src.name, symbol, None);
                             self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
                         }
-                        None => self.push_unresolved(&variant.name, &variant_src.name),
+                        None => self.push_unresolved(variant, &variant_src.name),
                     }
                 }
                 self.collect_pattern(sub);
