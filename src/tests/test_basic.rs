@@ -3031,7 +3031,7 @@ cases = [
     case_organ_pipe,
     case_lone_minimum,
     case_pair_descending,
-    case_ascending,
+    case_nondescending,
     case_descending,
     case_ascending_but_last,
     case_descending_but_last,
@@ -3088,8 +3088,8 @@ case_lone_minimum = Array::from_map(31, |i| if i == 15 { 0 } else { i + 1 });
 case_pair_descending : Array I64;
 case_pair_descending = [2, 1];
 
-case_ascending : Array I64;
-case_ascending = Array::from_map(50, |i| i / 3);
+case_nondescending : Array I64;
+case_nondescending = Array::from_map(50, |i| i / 3);
 
 case_descending : Array I64;
 case_descending = Array::from_map(50, |i| 50 - i);
