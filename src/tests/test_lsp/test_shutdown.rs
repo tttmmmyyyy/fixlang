@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::{open_session, setup_test_env};
     use super::super::lsp_client::{
         error_code, is_progress, is_semantic_tokens_refresh, poll, LspClient,
     };
@@ -32,15 +32,8 @@ mod tests {
     /// A request sent after `shutdown` is answered `InvalidRequest`.
     #[test]
     fn test_a_request_after_shutdown_is_answered_invalid_request() {
-        let (_temp_dir, project_dir) = setup_test_env("goto_local");
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(10))
-            .expect("Failed to initialize LSP");
-        client
-            .open_document(Path::new("main.fix"))
-            .expect("Failed to open main.fix");
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        let (_temp_dir, _project_dir, mut client) =
+            open_session("goto_local", Path::new("main.fix"));
 
         client.send_shutdown();
         let hover_id = request_hover(&mut client);

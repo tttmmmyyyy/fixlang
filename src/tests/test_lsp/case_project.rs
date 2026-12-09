@@ -1,7 +1,9 @@
 //! The copy of a test project a session runs over.
 
+use super::lsp_client::LspClient;
 use crate::tests::test_util::copy_dir_recursive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The directory holding the LSP test projects, one subdirectory per
@@ -30,4 +32,16 @@ pub fn setup_test_env(project_name: &str) -> (TempDir, PathBuf) {
         .canonicalize()
         .expect("Failed to canonicalize test case path");
     (temp_dir, test_case_dst)
+}
+
+/// A session over a copy of the test project `project_name`, with `file` opened and analyzed once.
+pub fn open_session(project_name: &str, file: &Path) -> (TempDir, PathBuf, LspClient) {
+    let (temp_dir, project_dir) = setup_test_env(project_name);
+    let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
+    client
+        .initialize(&project_dir, Duration::from_secs(10))
+        .expect("Failed to initialize LSP");
+    client.open_document(file).expect("Failed to open document");
+    client.save_and_wait_for_a_pass(file);
+    (temp_dir, project_dir, client)
 }
