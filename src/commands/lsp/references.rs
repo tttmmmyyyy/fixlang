@@ -77,12 +77,12 @@ pub(super) fn handle_call_hierarchy_incoming(
     params: &CallHierarchyIncomingCallsParams,
     program: &Program,
 ) {
-    let Some(target) = call_hierarchy_item_value(&params.item) else {
+    let Some(item_value) = call_hierarchy_item_value(&params.item) else {
         send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyIncomingCall>>));
         return;
     };
     let index = occurrence_index(program);
-    let target = Symbol::Global(target);
+    let target = Symbol::Global(item_value);
     let mut calls_by_caller: Map<FullName, Vec<Span>> = Map::default();
     for occ in occurrences_of(&index.occurrences, &target) {
         if let Some(caller) = &occ.in_value {
@@ -113,9 +113,9 @@ pub(super) fn handle_call_hierarchy_outgoing(
     params: &CallHierarchyOutgoingCallsParams,
     program: &Program,
 ) {
-    let source = call_hierarchy_item_value(&params.item)
+    let item_value = call_hierarchy_item_value(&params.item)
         .filter(|name| matches!(program.global_values.get(name), Some(gv) if matches!(gv.expr, SymbolExpr::Simple(_))));
-    let Some(source) = source else {
+    let Some(item_value) = item_value else {
         send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyOutgoingCall>>));
         return;
     };
@@ -123,7 +123,7 @@ pub(super) fn handle_call_hierarchy_outgoing(
     let mut calls_by_callee: Map<FullName, Vec<Span>> = Map::default();
     for occ in &index.occurrences {
         if let (Symbol::Global(callee), Some(caller)) = (&occ.symbol, &occ.in_value) {
-            if caller == &source {
+            if caller == &item_value {
                 calls_by_callee
                     .entry(callee.clone())
                     .or_default()

@@ -111,14 +111,14 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     };
     collector.collect_program();
     let unresolved = collector.unresolved;
-    let mut out = collector.out;
+    let mut occurrences = collector.out;
     // A span writing a field as its name alone also writes a variable or a global value.
-    let shorthand_spans: Set<Span> = out
+    let shorthand_spans: Set<Span> = occurrences
         .iter()
         .filter(|occ| occ.shorthand == Some(ShorthandRole::Field))
         .map(|occ| occ.span.clone())
         .collect();
-    for occ in &mut out {
+    for occ in &mut occurrences {
         if occ.shorthand.is_none() && shorthand_spans.contains(&occ.span) {
             occ.shorthand = Some(ShorthandRole::Value);
         }
@@ -127,7 +127,7 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     // name in the constraint of its member's type, for one. Each name is listed once, as a
     // declaration where one of its records says so.
     let mut merged: Map<(Span, Symbol, &'static str), Occurrence> = Map::default();
-    for occ in out {
+    for occ in occurrences {
         let key = (occ.span.clone(), occ.symbol.clone(), occ.prefix);
         match merged.get_mut(&key) {
             Some(kept) => {
