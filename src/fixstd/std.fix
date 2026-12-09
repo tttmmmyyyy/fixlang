@@ -520,10 +520,10 @@ namespace Array {
         let pivot_i = (start + end) / 2;
         let pivot = arr.@(pivot_i);
 
-        // Move pivot to the last.
+        // Move the pivot to the last, out of the range the partition rearranges.
         let arr = arr.unsafe_swap_bounds_unchecked(pivot_i, end - 1);
 
-        let (arr, pivot_i) = arr._move_to_front_by_ranged(|elem| less_than((elem, pivot)), start, end);
+        let (arr, pivot_i) = arr._move_to_front_by_ranged(|elem| less_than((elem, pivot)), start, end - 1);
 
         // Move pivot to pivot_i.
         let arr = arr.unsafe_swap_bounds_unchecked(pivot_i, end - 1);
@@ -553,6 +553,10 @@ namespace Array {
     // Moves to the front of `arr[start, end)` the elements the predicate holds of, in the order it
     // meets them, and returns the array with the index just past the last of them.
     //
+    // Every element of the range is swapped whether or not the predicate holds of it, so that the
+    // loop does not branch on the predicate: on a range in random order that branch is mispredicted
+    // on half of the elements.
+    //
     // The caller must keep `0 <= start <= end <= arr.@size`: the range is read and written without
     // checking an index against the size.
     //
@@ -564,11 +568,8 @@ namespace Array {
     _move_to_front_by_ranged : (a -> Bool) -> I64 -> I64 -> Array a -> (Array a, I64);
     _move_to_front_by_ranged = |pred, start, end, arr| (
         range(start, end).fold((arr, start), |j, (arr, i)|
-            if pred(arr.unsafe_get_bounds_unchecked(j)) {
-                (arr.unsafe_swap_bounds_unchecked(i, j), i + 1)
-            } else {
-                (arr, i)
-            }
+            let holds = pred(arr.unsafe_get_bounds_unchecked(j));
+            (arr.unsafe_swap_bounds_unchecked(i, j), if holds { i + 1 } else { i })
         )
     );
 
