@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::{
     ast::{
         import::{self, ImportStatement},
@@ -11,6 +9,7 @@ use crate::{
     misc::{self, Map, Set},
     parse::sourcefile::Span,
 };
+use std::sync::Arc;
 
 // Environment for name resolution.
 pub struct NameResolutionEnv {

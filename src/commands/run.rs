@@ -131,7 +131,7 @@ pub fn run_command(config: &Configuration) {
     let output = panic_if_err(output);
 
     if let Err(e) = output {
-        panic_with_msg(&format!("Failed to run the program: {}", e));
+        panic_with_msg(&program_run_failure_report(&e));
     }
     let output = output.unwrap();
 
@@ -148,4 +148,10 @@ pub fn run_command(config: &Configuration) {
 /// `The program ended with signal: 11 (SIGSEGV).`
 pub fn program_end_report(status: ExitStatus) -> String {
     format!("The program ended with {}.", status)
+}
+
+/// The message reporting that a built program could not be run, with `error`, the error the
+/// attempt to start it gave.
+pub fn program_run_failure_report(error: &io::Error) -> String {
+    format!("Failed to run the program: {}", error)
 }

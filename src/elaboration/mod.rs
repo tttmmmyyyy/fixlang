@@ -235,8 +235,8 @@ pub fn parse_source_files(
     Ok((parsed_programs, errors))
 }
 
-/// Load all source files specified in the configuration, together with the modules of its generated
-/// sources, link them, and return the resulting `Program`.
+/// The program linked from `Std`, the source files `config` names and the modules of its generated
+/// sources.
 pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
     let (parsed_programs, mut errors) = parse_source_files(config)?;
     let mut parsed_programs = parsed_programs

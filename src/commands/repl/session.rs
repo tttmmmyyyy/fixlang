@@ -14,7 +14,7 @@ use crate::ast::program::{BodyLocation, ModuleInfo, Program};
 use crate::ast::qual_type::QualType;
 use crate::ast::types::Scheme;
 use crate::commands::repl::check_has_project;
-use crate::commands::run::{program_end_report, TemporaryExecutable};
+use crate::commands::run::{program_end_report, program_run_failure_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
@@ -534,10 +534,7 @@ impl Session {
                 report_status(status);
                 Ok(())
             }
-            Err(e) => Err(Errors::from_msg(format!(
-                "Failed to run the program: {}",
-                e
-            ))),
+            Err(e) => Err(Errors::from_msg(program_run_failure_report(&e))),
         }
     }
 }

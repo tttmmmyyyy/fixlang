@@ -190,9 +190,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     // Surface any errors that were deferred to the diagnostic stage —
     // most importantly, deprecation diagnostics promoted to errors by
     // `--deny-deprecated`.
-    if program.deferred_errors.has_error() {
-        return Err(program.deferred_errors);
-    }
+    program.deferred_errors.to_result()?;
     program.check_multi_threading_requirement(&config)?;
     let obj_files = build_object_files(program, &config)?;
 
