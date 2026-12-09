@@ -223,8 +223,8 @@ pub fn launch_language_server() {
 
     // Session-scoped typecheck cache, owned by this loop and shared with the diagnostics thread
     // and the feature handlers. A feature request arriving before the first successful
-    // diagnostics run — or while the saved buffer fails to parse and `last_diag` therefore stays
-    // `None` — drives an elaborate of its own, and this cache answers it out of memory.
+    // diagnostics run — or while every run fails and `last_diag` therefore stays `None` — drives
+    // an elaborate of its own, and this cache answers it out of memory.
     let typecheck_cache: SharedTypeCheckCache = Arc::new(typecheckcache::MemoryCache::new());
 
     // Analyze (diagnostics) settings, configurable from the client via
@@ -535,14 +535,13 @@ pub fn launch_language_server() {
 
 /// Read the `params` of a message as `T`. A payload that does not read as `T` is logged.
 pub(super) fn parse_params<T: DeserializeOwned>(params: Value) -> Option<T> {
-    let params: Result<T, _> = serde_json::from_value(params);
-    if params.is_err() {
-        let mut msg = "Failed to parse the params: \n".to_string();
-        msg.push_str(&format!("{:?}", params.err().unwrap()));
-        write_log!("{}", msg);
-        return None;
+    match serde_json::from_value(params) {
+        Ok(params) => Some(params),
+        Err(e) => {
+            write_log!("Failed to parse the params: \n{:?}", e);
+            None
+        }
     }
-    params.ok()
 }
 
 /// The `id` of `message`. A message that carries none is logged under `method`, the method that
@@ -794,7 +793,6 @@ fn handle_shutdown(
         send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
     }
 
-    // Respond to the client.
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
     send_response(id, response);
 }

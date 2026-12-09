@@ -37,7 +37,7 @@ mod tests {
     #[test]
     fn test_a_request_after_shutdown_is_answered_invalid_request() {
         let (_temp_dir, _project_dir, mut client) =
-            open_analyzed_session("goto_local", Path::new("main.fix"));
+            open_analyzed_session("goto_local", &["main.fix"]);
 
         client.shutdown_without_exit().expect("Failed to shut down");
         let hover_id = request_hover(&mut client);
@@ -56,7 +56,7 @@ mod tests {
     fn test_a_request_after_shutdown_cancelled_before_it_is_reached_is_answered_request_cancelled()
     {
         let (_temp_dir, _project_dir, mut client) =
-            open_analyzed_session("goto_local", Path::new("lib.fix"));
+            open_analyzed_session("goto_local", &["lib.fix"]);
 
         // The completion request keeps the server busy until `shutdown`, the hover request and its
         // cancellation have all arrived, so the server reaches the hover request after `shutdown`
