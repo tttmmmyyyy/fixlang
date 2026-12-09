@@ -1,6 +1,6 @@
 use crate::{
     ast::type_env::TypeEnv,
-    commands::run::run,
+    commands::run::{program_end_report, run},
     configuration::{Configuration, DeprecationMode, OutputFileType},
     constants::COMPILER_TEST_WORKING_PATH,
     env_vars::MAX_OPT_LEVEL_VAR,
@@ -1036,12 +1036,8 @@ pub fn test_sources(sources: &[&str], config: Configuration) {
     if !stderr.is_empty() {
         eprintln!("{}", stderr);
     }
-    let code = match output.status.code() {
-        Some(code) => code,
-        None => panic_with_msg("The process was terminated by signal."),
-    };
-    if code != 0 {
-        panic_with_msg(&format!("The program exited with non-zero code: {}", code));
+    if !output.status.success() {
+        panic_with_msg(&program_end_report(output.status));
     }
 }
 

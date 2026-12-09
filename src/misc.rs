@@ -3,7 +3,7 @@ use crate::{
     constants::{COMPILER_THREAD_STACK_SIZE, TEMPORARY_SRC_PATH},
     error::Errors,
     hash::{md5_hex, md5_u64},
-    parse::sourcefile::SourceFile,
+    parse::sourcefile::{SourceFile, SourceOrigin},
     project_fs::{create_dir_guarding_project_links, DOT_FIXLANG_LINK_HINT},
 };
 use colored::{control, Colorize};
@@ -254,6 +254,22 @@ pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile
 
     let source_file = SourceFile::from_file_path_and_content(path, source.to_string());
     Ok(source_file)
+}
+
+/// Saves `source`, assembled from the lines `origin` records, in the temporary directory as
+/// `save_temporary_source` does, under a name beginning with `file_name`, and answers with the
+/// source file carrying `origin`.
+///
+/// The name is decided by the origin as well as by the content, so that a source read back from a
+/// cache, which carries its path, finds this content and this origin at that path.
+pub fn save_assembled_source(
+    source: &str,
+    file_name: &str,
+    origin: SourceOrigin,
+) -> Result<SourceFile, Errors> {
+    let origin_text = serde_json::to_string(&origin).expect("a `SourceOrigin` is written as JSON");
+    let file_name = format!("{}.{}", file_name, md5_hex(&origin_text));
+    Ok(save_temporary_source(source, &file_name)?.with_origin(origin))
 }
 
 /// The values of `results`, in the order they are produced, or the first error among them.

@@ -1,0 +1,1270 @@
+// ==================== Integration Tests ====================
+// These tests drive `fix repl` with its standard input piped, the way a script would. The REPL
+// reads the inputs line by line then, and writes no prompt.
+
+#[cfg(test)]
+mod integration_tests {
+    use crate::tests::test_util::{copy_dir_recursive, fix_command};
+    use std::fs;
+    use std::io::{ErrorKind, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Output, Stdio};
+    use tempfile::TempDir;
+
+    /// The directory of the projects the tests load.
+    fn test_cases_dir() -> PathBuf {
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("src/tests/test_repl/cases");
+        path
+    }
+
+    /// A temporary directory holding a copy of the test projects.
+    fn setup_test_env() -> TempDir {
+        let temp_dir = TempDir::new().expect("Failed to create temp directory");
+        copy_dir_recursive(&test_cases_dir(), &temp_dir.path().to_path_buf())
+            .expect("Failed to copy test cases");
+        temp_dir
+    }
+
+    /// Runs `fix repl` with `args` in `dir`, typing `inputs` into it, with `home` as the home
+    /// directory, so that the configuration file and the caches of the REPL are the test's own.
+    fn run_repl(dir: &Path, home: &Path, args: &[&str], inputs: &str) -> Output {
+        let mut child = fix_command()
+            .arg("repl")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", home)
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("Failed to start fix repl");
+        // A REPL that ends before reading its inputs, as one whose project fails to load does,
+        // closes the pipe while they are written.
+        match child.stdin.take().unwrap().write_all(inputs.as_bytes()) {
+            Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                panic!("Failed to write the inputs: {}", e)
+            }
+            _ => {}
+        }
+        child.wait_with_output().expect("Failed to run fix repl")
+    }
+
+    /// The standard output of `output`, as text.
+    fn stdout_of(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stdout).to_string()
+    }
+
+    /// The standard error of `output`, as text.
+    fn stderr_of(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stderr).to_string()
+    }
+
+    /// Verifies that a value whose type implements `ToString` is printed, and that an `IO ()`
+    /// action is run.
+    #[test]
+    fn test_repl_prints_values_and_runs_actions() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "1 + 2 * 3\n\"abc\"\nprintln(\"hello\")\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "7\nabc\nhello\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a line of the standard input is an input: an expression cut off at the end of
+    /// its line is reported, and `let` bindings hold for the line they are written in alone.
+    #[test]
+    fn test_repl_reads_a_line_as_an_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "(1 +\n2\nlet x = 10; x * x\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n100\n", "{}", stderr);
+        assert!(stderr.contains("1 | (1 +\n  |     ^"), "{}", stderr);
+        assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
+    }
+
+    /// Verifies that an input of white space and comments alone does nothing, and that the session
+    /// goes on after it.
+    #[test]
+    fn test_repl_does_nothing_for_a_blank_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "\n   \n// a memo\n/* a memo */\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+        assert!(!stderr.contains("error"), "{}", stderr);
+    }
+
+    /// Verifies that a definition and an import statement without their `;` are reported at the
+    /// end of the input and left out of the session.
+    #[test]
+    fn test_repl_reports_a_statement_without_its_semicolon() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1\nimport Std::{IO}\n:show\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("1 | x : I64 = 1\n  |            ^"),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("1 | import Std::{IO}\n  |                 ^"),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `x`"), "{}", stderr);
+    }
+
+    /// Verifies that a definition typed again hides the earlier one for later inputs and `:show`,
+    /// while a definition typed before it keeps using the earlier one.
+    #[test]
+    fn test_repl_keeps_definitions_and_a_redefinition_hides_the_earlier_one() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64 = |n| n * n;\n\
+             f : I64 -> I64 = |n| sq(n) + 1;\n\
+             sq : I64 -> I64 = |n| n * n * n;\n\
+             f(3)\n\
+             sq(3)\n\
+             :show\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "10\n27\nf : I64 -> I64\nsq : I64 -> I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a definition or an import statement that fails to compile is reported and left
+    /// out of the session, so that the inputs after it see what was there before.
+    #[test]
+    fn test_repl_leaves_out_what_fails_to_compile() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64 = |n| n * n;\n\
+             sq : I64 -> I64 = |n| n + \"a\";\n\
+             import Nowhere;\n\
+             sq(3)\n\
+             :show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "9\nsq : I64 -> I64\n", "{}", stderr);
+        assert_eq!(stderr.matches("error:").count(), 2, "{}", stderr);
+    }
+
+    /// Verifies that an input defining a second global value after the first is reported and left
+    /// out of the session.
+    #[test]
+    fn test_repl_reports_an_input_defining_two_values() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "a : I64 = 0; b : I64 = 41;\n:show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("An input defines one global value."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that `:reset` forgets the definitions and the import statements, and that `:quit`
+    /// ends the session before the inputs after it.
+    #[test]
+    fn test_repl_forgets_everything_on_reset_and_ends_on_quit() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{IO};\nsq : I64 -> I64 = |n| n * n;\n:reset\n:show\nsq(3)\n:quit\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(stderr.contains("Unknown name `sq`"), "{}", stderr);
+    }
+
+    /// Verifies that the project in the directory the REPL is started in is loaded in place of the
+    /// one `repl_project` names.
+    #[test]
+    fn test_repl_prefers_the_project_it_is_started_in() {
+        let env = setup_test_env();
+        fs::write(
+            env.path().join(".fixconfig.toml"),
+            "repl_project = \"library\"\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &env.path().join("app"),
+            env.path(),
+            &[],
+            "import Main;\nmain\nimport Geometry;\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "the main of the project\n",
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("Cannot find module `Geometry`"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that an error is quoted at the line and the column the user typed, without the text
+    /// the REPL wraps around the input or the file it saved the input in, and that the session goes
+    /// on.
+    #[test]
+    fn test_repl_reports_an_error_at_the_position_typed() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], "1 + y\n2\n");
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("Unknown name `y`"), "{}", stderr);
+        assert!(stderr.contains("1 | 1 + y\n  |     ^"), "{}", stderr);
+        // The source the REPL wraps the input in is not shown, and neither is the file it saved
+        // the input in.
+        assert!(!stderr.contains("repl_value"), "{}", stderr);
+        assert!(!stderr.contains(".fixlang"), "{}", stderr);
+        // The session goes on after the error.
+        assert_eq!(stdout_of(&output), "2\n");
+    }
+
+    /// Verifies that a value that is neither an `IO` action nor of a type implementing `ToString`
+    /// is reported with its type.
+    #[test]
+    fn test_repl_reports_a_value_it_cannot_evaluate() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "|x| x + 1\nStd::IO::stdout\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("A value of type `Std::I64 -> Std::I64` cannot be evaluated"),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains("A value of type `Std::IO::IOHandle` cannot be evaluated"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a value whose type is not determined is reported with the error the compiler
+    /// reports for a type it cannot infer, and is printed once its type is written.
+    #[test]
+    fn test_repl_reports_a_value_whose_type_is_not_determined() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "[]\nOption::none()\npure()\n[] : Array I64\n",
+        );
+        let stderr = stderr_of(&output);
+        for ty in ["Std::Array #1", "() -> Std::Option #1", "() -> #1 ()"] {
+            let report = format!(
+                "Cannot infer the type of this expression: inferred as `{}`, but the type variable `#1` is unresolved.",
+                ty
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+        }
+        assert!(!stderr.contains("cannot be evaluated"), "{}", stderr);
+        assert_eq!(stdout_of(&output), "[]\n", "{}", stderr);
+    }
+
+    /// Verifies that an `IO` action whose result type implements `ToString` is run and its result
+    /// printed, and that a `()` result is left unprinted.
+    #[test]
+    fn test_repl_prints_the_result_of_an_io_action() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "pure(5) : IO I64\nprintln(\"x\")\n",
+        );
+        assert_eq!(stdout_of(&output), "5\nx\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that the program reads an empty standard input, so that reading a line gives the
+    /// empty string and the next input is still read from the REPL's input.
+    #[test]
+    fn test_repl_runs_a_program_with_an_empty_standard_input() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "read_line(stdin).try(exit_with_msg(1))\n1 + 1\n",
+        );
+        assert_eq!(stdout_of(&output), "\n2\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a program exiting with a status other than 0 has the status printed.
+    #[test]
+    fn test_repl_reports_the_exit_status_of_a_program() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "exit(3) : IO ()\n",
+        );
+        assert!(
+            stderr_of(&output).contains("The program ended with exit status: 3."),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that the name in the expression of a definition refers to that definition itself,
+    /// even where an earlier definition of the name exists.
+    #[test]
+    fn test_repl_redefines_a_recursive_function() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "fact : I64 -> I64 = |n| 0;\n\
+             fact : I64 -> I64 = |n| if n == 0 { 1 } else { n * fact(n - 1) };\n\
+             fact(5)\n",
+        );
+        assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that an `IO` action whose result type is a free type variable is run.
+    #[test]
+    fn test_repl_runs_an_io_action_whose_result_type_is_left_free() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], "exit(3)\n");
+        assert!(
+            stderr_of(&output).contains("The program ended with exit status: 3."),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that an `IO` action whose result type does not implement `ToString` is run, and its
+    /// result dropped without an error.
+    #[test]
+    fn test_repl_runs_an_io_action_whose_result_cannot_be_printed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "println(\"ran\").map(|_| stdout)\n",
+        );
+        assert_eq!(stdout_of(&output), "ran\n", "{}", stderr_of(&output));
+        assert!(
+            !stderr_of(&output).contains("error"),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a value the user defines as `repl_main` is used as typed, and the REPL gives
+    /// its own entry another name.
+    #[test]
+    fn test_repl_names_its_entry_apart_from_a_value_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "repl_main : IO () = println(\"typed\");\nrepl_main\n",
+        );
+        assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a warning in an input is reported, and that a warning in a definition is
+    /// reported once, when the definition is typed.
+    #[test]
+    fn test_repl_reports_the_warnings_of_what_was_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "[1, 2].get_size\nn : I64 = [1].get_size;\nn + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n2\n", "{}", stderr);
+        assert_eq!(stderr.matches("is deprecated").count(), 2, "{}", stderr);
+    }
+
+    /// Verifies that a warning in a source of the project is not reported.
+    #[test]
+    fn test_repl_reports_no_warning_of_the_project() {
+        let env = setup_test_env();
+        let project = env.path().join("warned");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("fixproj.toml"),
+            "[general]\nname = \"warned\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"lib.fix\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("lib.fix"),
+            "module Lib;\nsize : I64 = [1, 2, 3].get_size;\n",
+        )
+        .unwrap();
+        let output = run_repl(&project, env.path(), &[], "import Lib;\nsize\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(!stderr.contains("is deprecated"), "{}", stderr);
+    }
+
+    /// Verifies that a project with modules named as the REPL names the modules of the inputs is
+    /// loaded, and that its modules and the inputs are both used.
+    #[test]
+    fn test_repl_loads_a_project_with_modules_named_as_the_inputs() {
+        let env = setup_test_env();
+        let project = env.path().join("named");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("fixproj.toml"),
+            "[general]\nname = \"named\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"one.fix\", \"two.fix\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("one.fix"),
+            "module Repl.Input1;\nfirst : I64 = 1;\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("two.fix"),
+            "module Repl.Input2;\nsecond : I64 = 2;\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &project,
+            env.path(),
+            &[],
+            "import Repl.Input1;\nimport Repl.Input2;\nthree : I64 = first + second;\nthree\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+    }
+
+    /// Verifies that an import statement ending in a line comment holds for later inputs, and that
+    /// `:show` writes it as typed.
+    #[test]
+    fn test_repl_keeps_an_import_a_line_comment_ends() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{IO, I64, ToString}; // what the inputs use\n3\n:show\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "3\nimport Std::{IO, I64, ToString}; // what the inputs use\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that the `main` of the loaded project can be imported and run.
+    #[test]
+    fn test_repl_runs_the_main_of_a_project() {
+        let env = setup_test_env();
+        let app = env.path().join("app");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", app.to_str().unwrap()],
+            "import Main;\nmain\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "the main of the project\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a value the user defines as `main` can be run.
+    #[test]
+    fn test_repl_runs_a_main_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "main : IO () = println(\"typed\");\nmain\n",
+        );
+        assert_eq!(stdout_of(&output), "typed\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that `:type` prints the type of an expression.
+    #[test]
+    fn test_repl_prints_the_type_of_an_expression() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], ":type [1, 2]\n");
+        assert_eq!(
+            stdout_of(&output),
+            "Std::Array Std::I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that `:type` prints a polymorphic value's type with its type variables generalized
+    /// under their constraints.
+    #[test]
+    fn test_repl_generalizes_the_type_variables_of_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type to_string\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "[a : Std::ToString] a -> Std::String\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that `:type` reports an error, as evaluating does, for an expression whose type is
+    /// known but which has a part whose type is not, such as `[].get_size`.
+    #[test]
+    fn test_repl_reports_an_expression_with_an_undetermined_part_given_to_the_type_command() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type [].get_size\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("Cannot infer the type of this expression"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+    }
+
+    /// Verifies that `--project` loads the project in the directory it names.
+    #[test]
+    fn test_repl_loads_the_project_it_is_told_to() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            "import Geometry;\nsquare_area(7)\n",
+        );
+        assert_eq!(stdout_of(&output), "49\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that, started outside a project, the REPL loads the project `repl_project` names,
+    /// reading a relative path from the home directory.
+    #[test]
+    fn test_repl_loads_the_project_the_configuration_file_names() {
+        let env = setup_test_env();
+        // A relative path is read from the home directory.
+        fs::write(
+            env.path().join(".fixconfig.toml"),
+            "repl_project = \"library\"\n",
+        )
+        .unwrap();
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let output = run_repl(
+            &elsewhere,
+            env.path(),
+            &[],
+            "import Geometry;\nsquare_area(3)\n",
+        );
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr_of(&output));
+    }
+
+    /// A copy of the project `library` whose source fails to type-check, in the directory
+    /// `broken` of `env`.
+    fn broken_project(env: &TempDir) -> PathBuf {
+        let broken = env.path().join("broken");
+        copy_dir_recursive(&env.path().join("library"), &broken).unwrap();
+        fs::write(
+            broken.join("lib.fix"),
+            "module Geometry;\nsquare_area : I64 -> I64 = |side| side + \"a\";\n",
+        )
+        .unwrap();
+        broken
+    }
+
+    /// Verifies that the REPL started in a project that fails to load reports it and loads the
+    /// project `repl_project` names.
+    #[test]
+    fn test_repl_loads_the_configured_project_in_place_of_one_that_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        fs::write(
+            env.path().join(".fixconfig.toml"),
+            "repl_project = \"library\"\n",
+        )
+        .unwrap();
+        let output = run_repl(
+            &broken,
+            env.path(),
+            &[],
+            "import Geometry;\nsquare_area(3)\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+        assert!(
+            stderr.contains("fails to load, so the REPL goes on without it."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL started in a project that fails to load, with no `repl_project`,
+    /// starts with no project.
+    #[test]
+    fn test_repl_starts_with_no_project_in_place_of_one_that_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        let output = run_repl(&broken, env.path(), &[], "1 + 2\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(
+            stderr.contains("No project is loaded, so only `Std` is available."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL told to load a project that fails to load reports its errors and
+    /// ends.
+    #[test]
+    fn test_repl_ends_where_the_project_it_is_told_to_load_fails_to_load() {
+        let env = setup_test_env();
+        let broken = broken_project(&env);
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", broken.to_str().unwrap()],
+            "1 + 2\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(!output.status.success(), "{}", stderr);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(stderr.contains("found `Std::String`"), "{}", stderr);
+    }
+
+    /// Verifies that the REPL told to load the project of a directory that has no project file, or
+    /// that does not exist, reports it and ends, and creates nothing there.
+    #[test]
+    fn test_repl_ends_where_the_directory_it_is_told_has_no_project() {
+        let env = setup_test_env();
+        let empty = env.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        for dir in ["empty", "nothing"] {
+            let output = run_repl(env.path(), env.path(), &["--project", dir], "1 + 2\n");
+            let stderr = stderr_of(&output);
+            assert!(!output.status.success(), "{}", stderr);
+            assert_eq!(stdout_of(&output), "", "{}", stderr);
+            let report = format!(
+                "There is no project in \"{0}\": \"{0}/fixproj.toml\" does not exist.",
+                dir
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+        }
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        assert!(!env.path().join("nothing").exists());
+    }
+
+    /// Verifies that the REPL starts with no project where `repl_project` names a directory that
+    /// has no project file, or that does not exist, and reports it without pointing at
+    /// `fix check`.
+    #[test]
+    fn test_repl_starts_with_no_project_where_the_configured_directory_has_none() {
+        let env = setup_test_env();
+        let empty = env.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        for dir in ["empty", "nothing"] {
+            fs::write(
+                env.path().join(".fixconfig.toml"),
+                format!("repl_project = \"{}\"\n", dir),
+            )
+            .unwrap();
+            let output = run_repl(env.path(), env.path(), &[], "1 + 2\n");
+            let stderr = stderr_of(&output);
+            assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+            let report = format!(
+                "There is no project in \"{}\", so the REPL goes on without it.",
+                env.path().join(dir).to_string_lossy()
+            );
+            assert!(stderr.contains(&report), "{}", stderr);
+            assert!(!stderr.contains("fix check"), "{}", stderr);
+        }
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    }
+
+    /// Verifies that `:reset` reports a project whose project file is gone, and keeps the project
+    /// read before.
+    #[test]
+    fn test_repl_keeps_the_project_it_read_before_when_the_project_file_is_gone() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let project_file = library.join("fixproj.toml");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "\"rm {}\".borrow_c_str_io(|cmd| FFI_CALL_IO[CInt system(Ptr), cmd]).forget\n\
+                 :reset\nimport Geometry;\nsquare_area(3)\n",
+                project_file.to_string_lossy()
+            ),
+        );
+        let stderr = stderr_of(&output);
+        assert!(!project_file.exists(), "{}", stderr);
+        assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+        assert!(
+            stderr.contains("There is no project in ")
+                && stderr.contains("the REPL goes on with the version read before."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a program runs in the directory the REPL was started in, even where the
+    /// project is loaded from another directory, so that a relative file path is read from there.
+    #[test]
+    fn test_repl_runs_a_program_in_the_directory_it_was_started_in() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("data.txt"), "a\nb\nc\n").unwrap();
+        let output = run_repl(
+            &elsewhere,
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            "text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform;\n\
+             text.get_size\n",
+        );
+        assert_eq!(stdout_of(&output), "6\n", "{}", stderr_of(&output));
+    }
+
+    /// The input that writes `content` to the file at `path`, for a test that edits the project
+    /// during a session.
+    fn write_file_input(path: &Path, content: &str) -> String {
+        format!(
+            "write_file_string({:?}, {:?}).try(exit_with_msg(1))\n",
+            path.to_str().unwrap(),
+            content
+        )
+    }
+
+    /// Verifies that `:reset` reads an edited project file, so that a source it adds can be
+    /// imported.
+    #[test]
+    fn test_repl_reads_the_project_file_again_on_reset() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        fs::write(
+            library.join("more.fix"),
+            "module More;\n\ncube_volume : I64 -> I64 = |side| side * side * side;\n",
+        )
+        .unwrap();
+        let project_file = library.join("fixproj.toml");
+        let modified = fs::read_to_string(&project_file).unwrap().replace(
+            "files = [\"lib.fix\"]",
+            "files = [\"lib.fix\", \"more.fix\"]",
+        );
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "{}:reset\nimport More;\ncube_volume(2)\n",
+                write_file_input(&project_file, &modified)
+            ),
+        );
+        assert_eq!(stdout_of(&output), "8\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that the session compiles the sources of the project as it read them, so that an
+    /// edit to a source holds from the `:reset` after it on.
+    #[test]
+    fn test_repl_holds_the_project_it_read_until_it_is_reset() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry;\n{}square_area(3)\n:reset\nimport Geometry;\nsquare_area(3)\n",
+                write_file_input(
+                    &library.join("lib.fix"),
+                    "module Geometry;\nsquare_area : I64 -> I64 = |side| side * side * 10;\n"
+                )
+            ),
+        );
+        assert_eq!(stdout_of(&output), "9\n90\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a source of the project renamed during a session leaves the session compiling
+    /// the project as it read it, a definition and `:type` included.
+    #[test]
+    fn test_repl_compiles_the_project_it_read_after_a_source_is_renamed() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--project", library.to_str().unwrap()],
+            &format!(
+                "import Geometry;\n\
+                 {:?}.borrow_c_str_io(|from| {:?}.borrow_c_str_io(|to| \
+                 FFI_CALL_IO[I32 rename(Ptr, Ptr), from, to])).forget\n\
+                 area : I64 = square_area(4);\n\
+                 area\n\
+                 :type square_area\n",
+                library.join("lib.fix").to_str().unwrap(),
+                library.join("renamed.fix").to_str().unwrap()
+            ),
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "16\nStd::I64 -> Std::I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a `:reset` whose project parses but fails to type-check, or fails to parse,
+    /// forgets what was typed and leaves the session with the project it read before.
+    #[test]
+    fn test_repl_keeps_the_project_it_read_before_when_a_reset_fails_to_read_it() {
+        for body in ["side +", "side + \"a\""] {
+            let env = setup_test_env();
+            let library = env.path().join("library");
+            let output = run_repl(
+                env.path(),
+                env.path(),
+                &["--project", library.to_str().unwrap()],
+                &format!(
+                    "import Geometry;\narea : I64 = 1;\n{}:reset\n:show\nimport Geometry;\nsquare_area(3)\n",
+                    write_file_input(
+                        &library.join("lib.fix"),
+                        &format!(
+                            "module Geometry;\nsquare_area : I64 -> I64 = |side| {};\n",
+                            body
+                        )
+                    )
+                ),
+            );
+            let stderr = stderr_of(&output);
+            assert_eq!(stdout_of(&output), "9\n", "{}", stderr);
+            assert!(
+                stderr.contains("the REPL goes on with the version read before."),
+                "{}",
+                stderr
+            );
+        }
+    }
+
+    /// Verifies that an input defining a type or a trait alias after the global value it defines is
+    /// reported and left out of the session.
+    #[test]
+    fn test_repl_reports_an_input_defining_a_type_or_a_trait_alias_beside_a_value() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "a : I64 = 0; type T = unbox struct { x : I64 };\n\
+             b : I64 = 0; trait Shown = ToString;\n\
+             :show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert_eq!(
+            stderr.matches("An input defines one global value.").count(),
+            2,
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that `:type` with no expression is reported as such, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_type_command_without_an_expression() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], ":type\n1 + 1\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+        assert!(stderr.contains("`:type` takes an expression"), "{}", stderr);
+    }
+
+    /// Verifies that a command which takes no argument, given one, is reported and does nothing:
+    /// `:q now` leaves the session running.
+    #[test]
+    fn test_repl_reports_an_argument_to_a_command_without_one() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\n:reset now\n:show x\n:q now\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+        for command in [":reset", ":show", ":q"] {
+            assert!(
+                stderr.contains(&format!("`{}` takes no argument.", command)),
+                "{}",
+                stderr
+            );
+        }
+    }
+
+    /// Verifies that a type signature alone and a definition without its type are each reported
+    /// with the form a definition takes, and that neither defines the name.
+    #[test]
+    fn test_repl_reports_a_definition_typed_apart_from_its_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq : I64 -> I64;\nsq = |n| n * n;\nsq\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stderr
+                .matches("Write a definition as `name : type = expression;`.")
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `sq`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that `:` followed by a name that is not a command is reported with a pointer to
+    /// `:help`, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_name_that_is_not_a_command() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\n:foo\nx\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("`:foo` is not a command. Type `:help` for the commands."),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that an input is parsed alone: one that closes a bracket it did not open, as an
+    /// expression and after `:type`, and an import statement with a definition after it, are
+    /// reported at the position typed and left out of the session.
+    #[test]
+    fn test_repl_parses_an_input_alone() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "\"a\") + (\"b\"\n:type 1) + (2\nimport Std::{I64}; x : I64 = 1\n:show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        for quoted in [
+            "1 | \"a\") + (\"b\"\n  |    ^",
+            "1 | 1) + (2\n  |  ^",
+            "1 | import Std::{I64}; x : I64 = 1\n  |                    ^",
+        ] {
+            assert!(stderr.contains(quoted), "{}", stderr);
+        }
+    }
+
+    /// Verifies that a `;` after an expression is reported, and that a `;;` runs the action after
+    /// it.
+    #[test]
+    fn test_repl_reports_a_semicolon_after_an_expression() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "1 + 2;\n:type 1 + 2; // three\nprintln(\"a\");; println(\"b\")\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "a\nb\n", "{}", stderr);
+        for quoted in ["1 | 1 + 2;\n  |      ^", "1 | 1 + 2; // three\n  |      ^"] {
+            assert!(stderr.contains(quoted), "{}", stderr);
+        }
+    }
+
+    /// Verifies that a definition and an import statement are read with the comments in and after
+    /// them, and that `:show` writes the import statement as typed and the name and the type of
+    /// each definition.
+    #[test]
+    fn test_repl_reads_a_statement_with_its_comments() {
+        let env = setup_test_env();
+        let statements = "import Std::{I64, Add, IO, ToString}; // used\n\
+                          x : I64 = 1 /* a memo */ + 2;\n\
+                          y : I64 = x; /* another */\n";
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            &format!("{}:show\ny\n", statements),
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "import Std::{I64, Add, IO, ToString}; // used\nx : I64\ny : I64\n3\n",
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a `*` is bound within the expression typed, so that an expression is evaluated
+    /// at the type `:type` gives it.
+    #[test]
+    fn test_repl_binds_within_the_expression_typed() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "three : IO I64 = pure(3);\n*three + 1\n:type *three + 1\npure(*three + 1)\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "4\n", "{}", stderr);
+        assert_eq!(
+            stderr
+                .matches("error: `Std::IO #1 : Std::Add` cannot be deduced.")
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that one text is compiled anew where the import statements before it name other
+    /// items of the same modules, in the sessions on one project, which share the caches.
+    #[test]
+    fn test_repl_compiles_one_text_anew_where_what_it_imports_differs() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        for (file, module, value) in [("a.fix", "A", 1), ("b.fix", "B", 2)] {
+            let source = format!("module {};\nv : I64 = {};\nw : I64 = 0;\n", module, value);
+            fs::write(library.join(file), source).unwrap();
+        }
+        let project_file = library.join("fixproj.toml");
+        let modified = fs::read_to_string(&project_file)
+            .unwrap()
+            .replace("[\"lib.fix\"]", "[\"lib.fix\", \"a.fix\", \"b.fix\"]");
+        fs::write(&project_file, modified).unwrap();
+        for (inputs, expected) in [
+            ("import A::{v};\nimport B::{w};\nv\n", "1\n"),
+            ("import A::{w};\nimport B::{v};\nv\n", "2\n"),
+        ] {
+            let output = run_repl(
+                env.path(),
+                env.path(),
+                &["--project", library.to_str().unwrap()],
+                inputs,
+            );
+            assert_eq!(stdout_of(&output), expected, "{}", stderr_of(&output));
+        }
+    }
+
+    /// Verifies that values the user defines under the names the REPL applies to an expression, and
+    /// an import statement that leaves them out of `Std`, change nothing in how it is evaluated.
+    #[test]
+    fn test_repl_evaluates_apart_from_the_names_in_scope() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "three : IO I64 = pure(3);\n\
+             action : IO () = println(\"ran\");\n\
+             println : I64 = 1;\nbind : I64 = 1;\nto_string : I64 = 1;\nforget : I64 = 1;\n\
+             import Std::{I64, String};\n\
+             40 + 2\nthree\naction\n\"text\"\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "42\n3\nran\ntext\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that the names the REPL writes into the program around an expression stay out of
+    /// the names the expression reaches: with an import statement that leaves `to_string` out of
+    /// `Std`, the expression `to_string(5)`, which the REPL prints through `to_string`, is reported
+    /// as naming nothing.
+    #[test]
+    fn test_repl_keeps_the_names_it_writes_out_of_the_expression() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{I64, String, IO};\nto_string(5)\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("Unknown name `to_string`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+    }
+
+    /// Verifies that a program a signal ends has the signal reported, and that the session goes on.
+    #[test]
+    fn test_repl_reports_the_signal_that_ends_a_program() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "println(undefined(\"reached\"))\n1 + 1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("The program ended with signal: 6 (SIGABRT)"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "2\n", "{}", stderr);
+    }
+
+    /// Verifies that an `IOFail` value is reported as a value that cannot be evaluated, and is not
+    /// run.
+    #[test]
+    fn test_repl_does_not_run_an_iofail_value() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "lift(println(\"ran\")) : IOFail ()\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("A value of type `Std::IO::IOFail ()` cannot be evaluated"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL started outside a project, with no `repl_project`, starts with no
+    /// project and shows how to write `repl_project`.
+    #[test]
+    fn test_repl_shows_how_to_name_a_project_where_none_is_configured() {
+        let env = setup_test_env();
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let output = run_repl(&elsewhere, env.path(), &[], "1 + 2\n");
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("HINT:") && line.contains("repl_project")),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the REPL keeps its build files out of the directory it was started in, with a
+    /// project loaded from another directory and with no project.
+    #[test]
+    fn test_repl_creates_nothing_in_the_directory_it_was_started_in() {
+        let env = setup_test_env();
+        let library = env.path().join("library");
+        let elsewhere = env.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        for args in [
+            vec!["--project", library.to_str().unwrap()],
+            vec!["--no-project"],
+        ] {
+            let output = run_repl(&elsewhere, env.path(), &args, "1 + 2\n");
+            assert_eq!(stdout_of(&output), "3\n", "{}", stderr_of(&output));
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{:?}", args);
+        }
+    }
+
+    /// Verifies that `:type` prints the equalities a type variable of the type has to satisfy.
+    #[test]
+    fn test_repl_prints_the_equalities_of_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type |it| it.advance.map(|(_, x)| x + 1)\n",
+        );
+        assert!(
+            stdout_of(&output).contains("Std::Iterator::Item a = Std::I64"),
+            "{}",
+            stderr_of(&output)
+        );
+    }
+}

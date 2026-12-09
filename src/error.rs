@@ -42,6 +42,7 @@ impl Severity {
 }
 
 /// The diagnostics gathered over a piece of compilation, errors and warnings together.
+#[derive(Clone)]
 pub struct Errors {
     /// The diagnostics, in the order they were reported.
     errs: Vec<Error>,

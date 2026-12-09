@@ -181,18 +181,16 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     let out_path = config.get_output_file_path();
 
     let mut program = elaborate_via_config(&config)?;
-    if let Some(test_build) = &config.test_build {
+    if let Some(generated_sources) = &config.generated_sources {
         program
             .deferred_errors
-            .retain_warnings(|warning| test_build.reports_warning(warning));
+            .retain_warnings(|warning| generated_sources.reports_warning(warning));
     }
     program.flush_warnings_to_stderr();
     // Surface any errors that were deferred to the diagnostic stage —
     // most importantly, deprecation diagnostics promoted to errors by
     // `--deny-deprecated`.
-    if program.deferred_errors.has_error() {
-        return Err(program.deferred_errors);
-    }
+    program.deferred_errors.to_result()?;
     program.check_multi_threading_requirement(&config)?;
     let obj_files = build_object_files(program, &config)?;
 

@@ -22,8 +22,8 @@ use crate::{
         },
     },
     constants::{
-        ERR_AMBIGUOUS_NAME, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH, ERR_UNKNOWN_NAME,
-        WRAP_OPAQUE_TYVAR_PREFIX,
+        ERR_AMBIGUOUS_NAME, ERR_CANNOT_INFER_TYPE, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH,
+        ERR_UNKNOWN_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
     },
     elaboration::name_resolution::NameResolutionContext,
     elaboration::report_tyvar_names::ReportTyVarNames,
@@ -2183,41 +2183,11 @@ impl TypeCheckContext {
     ) -> Result<(Arc<ExprNode>, Errors), Errors> {
         self.assert_freshness();
 
-        /// Build the error reported when a constraint required by the
-        /// inference cannot be deduced from the assumptions, attaching
-        /// source-location notes for the type variables it mentions. It
-        /// points at the use of the value that required the constraint,
-        /// or at `src` for a constraint no use required.
-        fn make_error(
-            tc: &TypeCheckContext,
-            unif_err: UnificationErr,
-            src: &Option<Span>,
-        ) -> Error {
-            let src = &unif_err
-                .required_by()
-                .map_or(src.clone(), |site| Some(site.span.clone()));
-            let unif_err = tc.substitution.substitute_unification_error(&unif_err);
-            let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
-            let printed_err = names.rename_unification_error(&unif_err);
-            let mut error = Error::from_msg_srcs(
-                printed_err.message_with_note(format!(
-                    "`{}` is required in the type inference of this expression but cannot be deduced from assumptions.",
-                    printed_err.to_constraint_string()
-                )),
-                &[src],
-            );
-            error.add_srcs(
-                tc.tyvar_sources
-                    .create_location_messages(names.vars(), &names, None),
-            );
-            error
-        }
-
         let specified_ty = UnifOrOtherErr::extract_others(
             self.instantiate_scheme(&expect_scm, InstantiationMode::Assume),
         )?;
         if let Err(e) = specified_ty {
-            return Err(Errors::from_err(make_error(self, e, &expr.source)));
+            return Err(Errors::from_err(self.undeducible_error(e, &expr.source)));
         }
         let specified_ty = specified_ty.ok().unwrap();
 
@@ -2298,24 +2268,128 @@ impl TypeCheckContext {
         // failure (return `Err` from `check_type`, not just a
         // tolerated error).
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
         if self.predicates.len() > 0 {
             // `reduce_predicates` puts the predicates a use required first, so the report points
             // at a use when one is left.
             let pred = &self.predicates[0];
             let e = UnificationErr::Unsatisfiable(pred.clone());
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
 
         // Layer 4: equalities.
         if self.equalities.len() > 0 {
             let eq = &self.equalities[0];
             let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
-            return Ok((expr, Errors::from_err(make_error(self, e, &src))));
+            return Ok((expr, Errors::from_err(self.undeducible_error(e, &src))));
         }
 
         Ok((expr, Errors::empty()))
+    }
+
+    /// The expression annotated with the types inferred on every subnode, and the scheme of `expr`
+    /// that holds wherever `expr` stands: the type of `expr` with each of its type variables
+    /// generalized, under the trait constraints and the equalities those variables still have to
+    /// satisfy.
+    ///
+    /// Reports as errors, as `check_type` does: a hole; a type variable that appears in a subnode
+    /// but not in the type of `expr`, which no use of `expr` can determine; and a constraint on
+    /// anything other than the type variables of that type.
+    ///
+    /// # Examples
+    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`.
+    pub fn infer_scheme(
+        &mut self,
+        expr: Arc<ExprNode>,
+    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
+        self.assert_freshness();
+        let src = expr.source.clone();
+        let ty = self.fresh_ty_with_src(&src);
+        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
+        let expr = self.fix_types(expr)?;
+        let hole_errors = collect_hole_errors(&expr, self);
+        if hole_errors.has_diagnostics() {
+            return Err(hole_errors);
+        }
+        // The constraints are reduced while the type variables are free to be bound, so that an
+        // instance deduces a constraint on a type built of them.
+        if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
+            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+        }
+        let ty = self.substitute_and_reduce_type(&ty)?;
+        let gen_vars = ty.free_vars_vec();
+        let generalizes = |vars: &[Arc<TyVar>]| {
+            vars.iter()
+                .all(|var| gen_vars.iter().any(|gen_var| gen_var.name == var.name))
+        };
+        // The variables of the type stand for themselves in the subnodes, as those of a declared
+        // scheme do in a body `check_type` checks.
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        self.check_types_are_fixed(&expr)?;
+
+        let mut predicates = mem::take(&mut self.predicates);
+        for pred in &mut predicates {
+            self.substitute_predicate(pred);
+        }
+        let mut equalities = mem::take(&mut self.equalities);
+        for eq in &mut equalities {
+            self.substitute_equality(eq);
+        }
+        // A constraint on a variable the scheme does not generalize is one the expression leaves
+        // unsatisfied.
+        let unsatisfied_pred = predicates
+            .iter()
+            .filter(|pred| {
+                let mut vars = vec![];
+                pred.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|pred| UnificationErr::Unsatisfiable(pred.clone()));
+        let unsatisfied_eq = equalities
+            .iter()
+            .filter(|eq| {
+                let mut vars = vec![];
+                eq.free_vars_to_vec(&mut vars);
+                !generalizes(&vars)
+            })
+            .map(|eq| UnificationErr::Disjoint(eq.lhs(), eq.value.clone()));
+        if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
+            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+        }
+        Ok((
+            expr,
+            Scheme::generalize(QualType {
+                preds: predicates,
+                eqs: equalities,
+                kind_signs: vec![],
+                ty,
+            }),
+        ))
+    }
+
+    /// The error reported when a constraint the inference requires cannot be deduced from the
+    /// assumptions, with a note on where each type variable it mentions arose. It points at the use
+    /// of the value that required the constraint, or at `src` for a constraint no use required.
+    fn undeducible_error(&self, unif_err: UnificationErr, src: &Option<Span>) -> Error {
+        let src = &unif_err
+            .required_by()
+            .map_or(src.clone(), |site| Some(site.span.clone()));
+        let unif_err = self.substitution.substitute_unification_error(&unif_err);
+        let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
+        let printed_err = names.rename_unification_error(&unif_err);
+        let mut error = Error::from_msg_srcs(
+            printed_err.message_with_note(format!(
+                "`{}` is required in the type inference of this expression but cannot be deduced from assumptions.",
+                printed_err.to_constraint_string()
+            )),
+            &[src],
+        );
+        error.add_srcs(
+            self.tyvar_sources
+                .create_location_messages(names.vars(), &names, None),
+        );
+        error
     }
 
     /// Composes `subst` into the accumulated substitution, then re-examines the
@@ -2875,8 +2949,7 @@ impl TypeCheckContext {
         let tvs = ty.free_vars_vec();
         let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
         let names = ReportTyVarNames::new(&tvs);
-        let mut err =
-            Error::from_msg_srcs(uninferred_type_msg(src_type, ty, &fv.name, &names), &[src]);
+        let mut err = cannot_infer_type_error(src_type, src, ty, &fv.name, &names);
         err.add_srcs(
             self.tyvar_sources
                 .create_location_messages(&[fv.clone()], &names, None),
@@ -3176,23 +3249,6 @@ impl TypeCheckContext {
         }
         Ok(())
     }
-}
-
-/// The message reporting that the type of a `src_type` ("expression", "pattern", and so on) is
-/// inferred as `ty`, where the type variable `tyvar` is left unresolved, with the hint to annotate
-/// the type. `names` gives the type variables the names the message shows.
-pub fn uninferred_type_msg(
-    src_type: &str,
-    ty: &Arc<TypeNode>,
-    tyvar: &Name,
-    names: &ReportTyVarNames,
-) -> String {
-    format!(
-        "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
-        src_type,
-        names.ty(ty),
-        names.name(tyvar),
-    )
 }
 
 /// The report for a field name a struct literal or a struct pattern for the
@@ -4038,4 +4094,27 @@ mod tests {
             "every node and pattern of the substitute should carry a type"
         );
     }
+}
+
+/// The error reported where the source at `src`, a `what` such as "expression" or "pattern", has
+/// the type `ty`, in which the type variable `unresolved` is left unresolved. `names` names the type
+/// variables of `ty` as the message shows them.
+pub fn cannot_infer_type_error(
+    what: &str,
+    src: &Option<Span>,
+    ty: &Arc<TypeNode>,
+    unresolved: &Name,
+    names: &ReportTyVarNames,
+) -> Error {
+    let mut err = Error::from_msg_srcs(
+        format!(
+            "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
+            what,
+            names.ty(ty),
+            names.name(unresolved),
+        ),
+        &[src],
+    );
+    err.code = Some(ERR_CANNOT_INFER_TYPE);
+    err
 }

@@ -103,6 +103,7 @@
         - [Declaring tests with `TEST` (Experimental)](#declaring-tests-with-test-experimental)
         - [Fix examples in comments (Experimental)](#fix-examples-in-comments-experimental)
     - [Generating documentation](#generating-documentation)
+    - [REPL (Experimental)](#repl-experimental)
     - [Language Server Protocol](#language-server-protocol)
         - [Specifying parameter list in the documentation comment as a hint to the language server](#specifying-parameter-list-in-the-documentation-comment-as-a-hint-to-the-language-server)
     - [Debugging Fix program](#debugging-fix-program)
@@ -3191,6 +3192,9 @@ registries = [
     "https://second-searched-registry.com/registry.toml",
     "/path/to/my_registry.toml"
 ]
+
+# The directory of the project "fix repl" loads when it is started outside a project (see "REPL (Experimental)"). A relative path is taken from the home directory.
+repl_project = "/path/to/project"
 ```
 
 ## Registry file
@@ -3446,6 +3450,54 @@ impl MyType : MyTrait  {
     to_number = |mt| mt.@x;
 }
 ```
+
+## REPL (Experimental)
+
+`fix repl` starts a session that evaluates what you type:
+
+```
+$ fix repl
+fix> 1 + 2 * 3
+7
+fix> let x = 10; x * x
+100
+fix> sq : I64 -> I64 = |n| n * n;
+fix> sq(12)
+144
+fix> println("hello")
+hello
+```
+
+Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over several lines is one input. When the standard input is not a terminal, each of its lines is an input.
+
+Each input is one of the following, written as in a source file.
+
+- An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString`. `let` bindings in an expression hold for that expression alone.
+- A global value definition `name : type = expression;`. The value can be used by the inputs that follow.
+- An import statement `import Module;`.
+
+A program runs in the directory the REPL was started in. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.
+
+The REPL loads one project, whose modules can be imported:
+
+- Started in a directory with a project file, it loads that project.
+- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). Add the libraries you use in the REPL to that project with `fix deps add`.
+- With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
+
+The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in.
+
+The programs are built at the optimization level `max`. To change it, give `-O <level>` when starting the REPL, or type `:opt <level>` after it has started.
+
+The REPL understands these commands:
+
+| Command | What it does |
+| --- | --- |
+| `:type <expr>` | Prints the type of the expression. |
+| `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
+| `:show` | Prints the import statements in scope now, and the name and the type of each definition in scope now, as in `sq : I64 -> I64`. |
+| `:reset` | Returns to the state the REPL started in. |
+| `:help` | Prints the help. |
+| `:quit`, `:q` | Quits. |
 
 ## Language Server Protocol
 

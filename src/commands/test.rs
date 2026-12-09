@@ -1,6 +1,6 @@
 use crate::ast::name::FullName;
 use crate::ast::program::Program;
-use crate::commands::run::TemporaryExecutable;
+use crate::commands::run::{program_end_report, program_run_failure_report, TemporaryExecutable};
 use crate::configuration::{Configuration, UserSourceFiles};
 use crate::constants::TEST_INDEX_ENV_VAR;
 use crate::doc_test::{collect_examples, ExampleTask, FixExample};
@@ -487,7 +487,7 @@ fn run_command(
     dispatch_index: Option<usize>,
     args: &[String],
 ) -> Result<Command, Errors> {
-    let mut command = executable.config().program_run_command(executable.path())?;
+    let mut command = executable.command()?;
     command.args(args);
     if let Some(index) = dispatch_index {
         command.env(TEST_INDEX_ENV_VAR, index.to_string());
@@ -499,11 +499,11 @@ fn run_command(
 /// `None` where it exited with status 0.
 fn run_failure(command: Command) -> Option<String> {
     match run_collecting_output(command) {
-        Err(e) => Some(format!("Failed to run the program: {}", e)),
+        Err(e) => Some(program_run_failure_report(&e)),
         Ok((status, _)) if status.success() => None,
         Ok((status, output)) => Some(format!(
-            "The program ended with {}.\n{}",
-            status,
+            "{}\n{}",
+            program_end_report(status),
             String::from_utf8_lossy(&output)
         )),
     }

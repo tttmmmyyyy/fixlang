@@ -33,7 +33,7 @@ use crate::elaboration::desugar_opaque::{
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
 use crate::elaboration::report_tyvar_names::ReportTyVarNames;
 use crate::elaboration::typecheck::{
-    uninferred_type_msg, Substitution, TypeCheckContext, UnifOrOtherErr,
+    cannot_infer_type_error, Substitution, TypeCheckContext, UnifOrOtherErr,
 };
 use crate::elaboration::typecheckcache::{entity_identity, EntityIdentity, SharedTypeCheckCache};
 use crate::elaboration::typed_modules::{warning_facts, TypedModules, WarningFact};
@@ -92,6 +92,7 @@ pub struct Symbol {
 }
 
 /// A global value required at a type, whose symbol `instantiate_symbols` has yet to build.
+#[derive(Clone)]
 struct InstantiationRequest {
     /// The name the symbol is known by (`Symbol::name`).
     name: FullName,
@@ -137,6 +138,7 @@ pub struct GlobalValueDefn {
 }
 
 /// The global value, which is either a value or trait method.
+#[derive(Clone)]
 pub struct GlobalValue {
     /// The type of this value, with its type aliases expanded. For a declared value it is `None`
     /// until `GlobalValue::make_scheme_from_declaration` makes it.
@@ -548,13 +550,27 @@ pub struct ModuleInfo {
     pub name: Name,
     /// The `module` declaration the module is defined by.
     pub source: Span,
+    /// The path of the file the module is declared in, canonicalized when the module was parsed,
+    /// or the error canonicalizing it gave. It stays valid when the file is renamed or removed after
+    /// the parse, so a program kept parsed still names the file it was read from.
+    absolute_source_path: Result<PathBuf, Errors>,
 }
 
 impl ModuleInfo {
+    /// The module `name` declared by the `module` declaration at `source`.
+    pub fn new(name: Name, source: Span) -> ModuleInfo {
+        let absolute_source_path = to_absolute_path(&source.input.file_path);
+        ModuleInfo {
+            name,
+            source,
+            absolute_source_path,
+        }
+    }
+
     /// The path of the file the module is declared in, canonicalized so that two paths leading to
     /// that file give one path.
     pub fn absolute_source_path(&self) -> Result<PathBuf, Errors> {
-        to_absolute_path(&self.source.input.file_path)
+        self.absolute_source_path.clone()
     }
 }
 
@@ -563,6 +579,7 @@ impl ModuleInfo {
 ///
 /// A program of a single module is what parsing one source produces, and `link` joins such a program
 /// into the one being built.
+#[derive(Clone)]
 pub struct Program {
     /* AST */
     /// Every global value the program declares, by its full name. A value is defined either by one
@@ -1372,7 +1389,7 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<CheckedBody, Errors> {
-        let (te, req_scm, def_mod) = self.body_at(loc);
+        let (body, req_scm, def_mod) = self.body_at(loc);
         if let Some(impl_idx) = loc.impl_idx {
             let gv = &self.global_values[&loc.val_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
@@ -1391,25 +1408,13 @@ impl Program {
                 return Err(impl_signature_mismatch_error(
                     req_scm,
                     &impl_.scm_via_defn,
-                    &te.expr.source.as_ref().map(|s| s.to_head_character()),
+                    &body.expr.source.as_ref().map(|s| s.to_head_character()),
                     &gv.decl_src.as_ref().map(|s| s.to_head_character()),
                 ));
             }
         }
 
-        let def_mod = self.find_mod(&def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
-        let mut te = te.clone();
-
-        // Perform namespace inference.
-        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
-
-        // Resolve type aliases in expression.
-        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
-
-        // Perform type-checking.
-        let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
+        let (mut te, mut nrctx, mut tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
         let (typed_expr, diagnostics) = tc.check_type(te.expr.clone(), req_scm.clone())?;
         te.expr = typed_expr;
         // Fill in the concrete rhs for opaque type resolutions set up during desugaring.
@@ -1426,6 +1431,43 @@ impl Program {
             diagnostics,
             error_tolerant: tc.error_tolerant,
         })
+    }
+
+    /// The scheme the body at `loc` has, inferred with no regard to the type the value is declared
+    /// with (see `TypeCheckContext::infer_scheme`).
+    ///
+    /// # Arguments
+    /// * `nrenv` — the environment `create_name_resolution_env` gives.
+    pub fn infer_body_scheme(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<Arc<Scheme>, Errors> {
+        let (body, _req_scm, def_mod) = self.body_at(loc);
+        let (te, _nrctx, mut tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
+        let (_typed_expr, scheme) = tc.infer_scheme(te.expr)?;
+        Ok(scheme)
+    }
+
+    /// The body `te` of the module `def_mod` with the names and the type aliases in it resolved in
+    /// that module, the context the names were resolved in, and a copy of `tc` that checks a body
+    /// of that module.
+    fn resolve_body(
+        &self,
+        te: &TypedExpr,
+        def_mod: &Name,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
+        let def_mod = self.find_mod(def_mod).unwrap();
+        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
+        let mut te = te.clone();
+        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
+        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
+        let mut tc = tc.clone();
+        tc.current_module = Some(def_mod.clone());
+        Ok((te, nrctx, tc))
     }
 
     /// Checks the bodies at `locs` on the compiler threads, answering with the result of each in
@@ -1910,10 +1952,13 @@ impl Program {
         if !ret_ty.is_ground() {
             let tvs = ret_ty.free_vars_vec();
             let names = ReportTyVarNames::new(&tvs);
-            return Err(Errors::from_msg_srcs(
-                uninferred_type_msg("expression", ret_ty, &tvs[0].name, &names),
-                &[&ret.source],
-            ));
+            return Err(Errors::from_err(cannot_infer_type_error(
+                "expression",
+                &ret.source,
+                ret_ty,
+                &tvs[0].name,
+                &names,
+            )));
         }
         Ok(ret)
     }
@@ -1999,8 +2044,7 @@ impl Program {
                         let scm = trait_impl.member_scheme(&member.name, trait_);
                         let scm_via_defn = trait_impl.member_scheme_by_defn(&member.name, trait_);
                         let expr = trait_impl.member_expr(&member.name);
-                        // An implementation the compiler builds rather than parses names its
-                        // members on no left-hand side.
+                        // An implementation the compiler builds records no entry.
                         let lhs_srcs = trait_impl
                             .member_lhs_srcs
                             .get(&member.name)
@@ -3573,8 +3617,8 @@ impl Program {
     }
 
     /// A type checker for this program: the trait, type and kind environments it declares, the
-    /// modules each module imports, the cache the settings name, and the declared type of every
-    /// global value.
+    /// modules each module imports, and the declared type of every global value. It runs on the
+    /// number of worker threads `config` names.
     ///
     /// The checker tolerates a type error where the `diagnostics` subcommand asks it to, so that an
     /// editor is given a typed expression for a file that does not check; every other subcommand
