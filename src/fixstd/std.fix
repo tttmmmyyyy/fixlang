@@ -483,8 +483,38 @@ namespace Array {
     // ```
     sort_by : ((a, a) -> Bool) -> Array a -> Array a;
     sort_by = |less_than, arr| (
-        let depth = loop((arr.@size, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
-        arr._introsort_by_internal(less_than, 0, arr.@size, depth)
+        let n = arr.@size;
+        if n <= 1 { arr };
+        // An array already in order, or in strictly reverse order, is finished by this one scan. On
+        // any other array the scan stops at the first element that breaks the run, which on an
+        // array in random order is one of the first few.
+        let descending = less_than((arr.@(1), arr.@(0)));
+        if _run_end_by(less_than, descending, 2, arr) == n {
+            if descending { arr.reverse } else { arr }
+        };
+        let depth = loop((n, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
+        arr._introsort_by_internal(less_than, 0, n, depth)
+    );
+
+    // Returns the index just past the run that starts at index 0 of `arr`, where the first `i`
+    // elements are known to be in the run. The run is strictly descending when `descending` holds,
+    // and nondescending otherwise.
+    //
+    // The caller must keep `1 <= i <= arr.@size`: elements are read without checking an index
+    // against the size.
+    //
+    // # Parameters
+    // - `less_than`: A function that takes two elements and returns true if the first is
+    //   less than the second.
+    // - `descending`: Whether the run is strictly descending.
+    // - `i`: The index of the next element to compare with the one before it.
+    // - `arr`: The array whose run is measured.
+    _run_end_by : ((a, a) -> Bool) -> Bool -> I64 -> Array a -> I64;
+    _run_end_by = |less_than, descending, i, arr| (
+        if i == arr.@size { i };
+        let falls = less_than((arr.unsafe_get_bounds_unchecked(i), arr.unsafe_get_bounds_unchecked(i - 1)));
+        if falls != descending { i };
+        _run_end_by(less_than, descending, i + 1, arr)
     );
 
     // Reverse an array.
@@ -520,10 +550,10 @@ namespace Array {
         let pivot_i = (start + end) / 2;
         let pivot = arr.@(pivot_i);
 
-        // Move pivot to the last.
+        // Move the pivot to the end, out of the range the partition rearranges.
         let arr = arr.unsafe_swap_bounds_unchecked(pivot_i, end - 1);
 
-        let (arr, pivot_i) = arr._move_to_front_by_ranged(|elem| less_than((elem, pivot)), start, end);
+        let (arr, pivot_i) = arr._move_to_front_by_ranged(|elem| less_than((elem, pivot)), start, end - 1);
 
         // Move pivot to pivot_i.
         let arr = arr.unsafe_swap_bounds_unchecked(pivot_i, end - 1);
@@ -553,6 +583,10 @@ namespace Array {
     // Moves to the front of `arr[start, end)` the elements the predicate holds of, in the order it
     // meets them, and returns the array with the index just past the last of them.
     //
+    // Every element of the range is swapped whether or not the predicate holds of it, so that the
+    // loop does not branch on the predicate: on a range in random order that branch is mispredicted
+    // on about a quarter to a third of the elements.
+    //
     // The caller must keep `0 <= start <= end <= arr.@size`: the range is read and written without
     // checking an index against the size.
     //
@@ -564,11 +598,8 @@ namespace Array {
     _move_to_front_by_ranged : (a -> Bool) -> I64 -> I64 -> Array a -> (Array a, I64);
     _move_to_front_by_ranged = |pred, start, end, arr| (
         range(start, end).fold((arr, start), |j, (arr, i)|
-            if pred(arr.unsafe_get_bounds_unchecked(j)) {
-                (arr.unsafe_swap_bounds_unchecked(i, j), i + 1)
-            } else {
-                (arr, i)
-            }
+            let holds = pred(arr.unsafe_get_bounds_unchecked(j));
+            (arr.unsafe_swap_bounds_unchecked(i, j), if holds { i + 1 } else { i })
         )
     );
 
