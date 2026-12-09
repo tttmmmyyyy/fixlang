@@ -276,7 +276,8 @@ impl SourceFile {
 /// The Fix example of a comment is compiled from such a source: line `k` of it is line
 /// `first_line + k - 1` of the file the comment is written in, with what precedes the comment's text
 /// taken off the front, and the text the example is wrapped in is written on the lines of its
-/// fences, or into the line its expression begins on.
+/// fences, or into the line its expression begins on. An input of `fix repl` is compiled from one
+/// too, whose lines are the lines the user typed, taken whole.
 ///
 /// # Examples
 /// The source `"main : IO () = (\npure()\n);\n"` assembled from lines 7 to 9 of
@@ -285,13 +286,17 @@ impl SourceFile {
 /// // pure()
 /// // ```
 /// ~~~
-/// has the origin `{ first_line: 7, lines: [Written { column: 4, width: 6 }, Taken { shift: 3,
-/// inserted: None }, Written { column: 4, width: 3 }] }`, and the `p` of `pure` is reported at
-/// line 8, column 4.
+/// has the origin `{ names_file: true, first_line: 7, lines: [Written { column: 4, width: 6 },
+/// Taken { shift: 3, inserted: None }, Written { column: 4, width: 3 }] }`, and the `p` of `pure`
+/// is reported at line 8, column 4.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Debug)]
 pub struct SourceOrigin {
     /// The file the lines were taken from.
     pub file_path: PathBuf,
+    /// Whether a diagnostic names `file_path` above the lines it quotes. What the user typed at
+    /// the prompt of `fix repl` is saved in a file the user has never seen, so it is quoted without
+    /// a name.
+    pub names_file: bool,
     /// The line of `file_path` the first line of the assembled source was taken from, counted from 1.
     pub first_line: usize,
     /// How each line of the assembled source relates to its line of `file_path`, in order. It is
@@ -448,6 +453,15 @@ impl Span {
         Self {
             input: src.clone(),
             start: usize::max_value(),
+            end: 0,
+        }
+    }
+
+    /// The empty span at the beginning of `src`.
+    pub fn beginning_of(src: &SourceFile) -> Self {
+        Self {
+            input: src.clone(),
+            start: 0,
             end: 0,
         }
     }
@@ -639,14 +653,21 @@ impl Span {
             .unwrap_or(0);
 
         let mut ret: String = String::default();
-        ret += &format!(
-            "{}:{}-{}:{} in \"{}\", \n",
-            start.0,
-            start.1,
-            end.0,
-            end.1,
-            self.input.reported_path().to_str().unwrap().to_string()
-        );
+        if self
+            .input
+            .origin
+            .as_ref()
+            .map_or(true, |origin| origin.names_file)
+        {
+            ret += &format!(
+                "{}:{}-{}:{} in \"{}\", \n",
+                start.0,
+                start.1,
+                end.0,
+                end.1,
+                self.input.reported_path().to_str().unwrap().to_string()
+            );
+        }
         ret += &(" ".repeat(linenum_str_size) + &" | " + "\n");
         for quoted in quoted_lines {
             let linenum_str = quoted.line.to_string();

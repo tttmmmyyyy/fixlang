@@ -1,6 +1,6 @@
 use crate::constants::{
     BIND_RESULT_VAR_PREFIX, GENERATED_NAME_PREFIX, MODULE_SEPARATOR, NAMESPACE_SEPARATOR,
-    PATTERN_WILDCARD_VAR_PREFIX,
+    PATTERN_WILDCARD_VAR_PREFIX, STD_NAME,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -345,6 +345,14 @@ impl FullName {
             name: own_name,
         } = self;
         namespace.is(ns) && own_name == name
+    }
+
+    /// The name `name` in the namespace `namespace` of `Std`, written with a leading `::`, such as
+    /// `::Std::IO::println`.
+    pub fn absolute_std(namespace: &str, name: &str) -> Self {
+        let mut full_name = Self::from_strs(&[STD_NAME, namespace], name);
+        full_name.set_absolute();
+        full_name
     }
 
     /// The name `name` written with no namespace.

@@ -33,9 +33,7 @@ pub fn check(mut config: Configuration) -> Result<(), Errors> {
     program.flush_warnings_to_stderr();
 
     // Check for deferred errors (parse errors and type errors accumulated during diagnostics).
-    if program.deferred_errors.has_error() {
-        return Err(program.deferred_errors);
-    }
+    program.deferred_errors.to_result()?;
 
     info_msg("No errors found.");
     Ok(())
