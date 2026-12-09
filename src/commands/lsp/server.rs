@@ -125,8 +125,8 @@ pub struct DiagnosticsResult {
 }
 
 /// A request that waits for an analysis to yield a program, and is then answered from it. If the
-/// client cancels it, it is answered `RequestCancelled`; if it is still waiting at `shutdown`, it is
-/// answered `RequestFailed`.
+/// client cancels it, it is answered `RequestCancelled`; if it is still waiting at `shutdown`, it
+/// is answered `RequestFailed`.
 enum PendingRequest {
     /// A `textDocument/documentSymbol` request.
     DocumentSymbol {
