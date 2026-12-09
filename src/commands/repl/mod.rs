@@ -33,8 +33,8 @@ pub enum ProjectChoice {
 /// The text `:help` prints.
 const HELP: &str = "\
 Type an expression to evaluate it. A value whose type implements `ToString` is printed, and an
-`IO` action is run, its result printed where the type of the result implements `ToString` and is
-not `()`. `let` bindings in an expression hold for that expression alone:
+`IO` action is run, its result printed where the type of the result implements `ToString`. `let`
+bindings in an expression hold for that expression alone:
 
   fix> let x = 10; x * x
   100
@@ -43,29 +43,16 @@ Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text 
 several lines is one input.
 
 Type `name : type = expression;` to define a global value, and `import Module;` to import a module.
-Both hold for the inputs that follow. Defining a name again hides the earlier definition, and the
-definitions typed before keep using the earlier one. In its expression, the name stands for the
-definition itself, so a function may call itself.
-
-Each input builds and runs the program anew, so a global value is evaluated again for each input.
-To process the content of a file in several inputs, define it as a global value with
-`unsafe_perform`:
-
-  fix> text : String = read_file_string(\"data.txt\").try(exit_with_msg(1)).unsafe_perform;
-
-Do this only with an `IO` action that gives the same result each time it runs, such as reading a
-file. The program runs with an empty standard input.
+Both hold for the inputs that follow.
 
 The project is read when the REPL starts. After editing its sources or its project file, type
 `:reset` to read it again, which returns the REPL to the state it started in.
 
 Commands:
-  :type <expr>     Print the type of the expression, its type variables generalized.
+  :type <expr>     Print the type of the expression.
   :opt <level>     Build at the optimization level: none, basic, max or experimental.
-  :show            Print the imports, and the names and types of the definitions the next input
-                   sees.
-  :reset           Return to the state the REPL started in: forget every import and definition,
-                   undo `:opt`, and read the project again.
+  :show            Print the imports, and the names and types of the definitions, in scope now.
+  :reset           Return to the state the REPL started in.
   :help            Print this help.
   :quit, :q        Quit. Ctrl+D quits as well.";
 

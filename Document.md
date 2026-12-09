@@ -3193,7 +3193,7 @@ registries = [
     "/path/to/my_registry.toml"
 ]
 
-# The directory of the project "fix repl" loads when it is started outside a project (see "REPL (Experimental)").
+# The directory of the project "fix repl" loads when it is started outside a project (see "REPL (Experimental)"). A relative path is taken from the home directory.
 repl_project = "/path/to/project"
 ```
 
@@ -3476,34 +3476,26 @@ Each input is one of the following, written as in a source file.
 - A global value definition `name : type = expression;`. The value can be used by the inputs that follow.
 - An import statement `import Module;`.
 
-Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
-
-```
-fix> text : String = read_file_string("data.txt").try(exit_with_msg(1)).unsafe_perform;
-fix> text.get_size
-1024
-```
-
-A program runs in the directory the REPL was started in, with an empty standard input. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.
+A program runs in the directory the REPL was started in. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.
 
 The REPL loads one project, whose modules can be imported:
 
 - Started in a directory with a project file, it loads that project.
-- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). A relative path there is read from the home directory. Add the libraries you use in the REPL to that project with `fix deps add`.
+- Started elsewhere, it loads the project in the directory that `repl_project` of the configuration file names (see [Configuration file](#configuration-file)). Add the libraries you use in the REPL to that project with `fix deps add`.
 - With `--project <dir>`, it loads the project in `<dir>`. With `--no-project`, it loads no project, and only `Std` is available.
 
 The REPL reads the project when it starts. After editing the sources of the project or its project file, type `:reset` to read it again, which returns the REPL to the state it started in.
 
-The programs are built at the optimization level `max`, which `-O <level>` changes.
+The programs are built at the optimization level `max`. To change it, give `-O <level>` when starting the REPL, or type `:opt <level>` after it has started.
 
 The REPL understands these commands:
 
 | Command | What it does |
 | --- | --- |
-| `:type <expr>` | Prints the type of the expression, with its type variables generalized, as in `[a : Std::ToString] a -> Std::String`. |
+| `:type <expr>` | Prints the type of the expression. |
 | `:opt <level>` | Builds at the optimization level `none`, `basic`, `max` or `experimental` from then on. |
-| `:show` | Prints the import statements the next input sees, and the name and the type of each definition it sees, as in `sq : I64 -> I64`. |
-| `:reset` | Returns to the state the REPL started in: forgets every import statement and definition, undoes `:opt`, and reads the project again. |
+| `:show` | Prints the import statements in scope now, and the name and the type of each definition in scope now, as in `sq : I64 -> I64`. |
+| `:reset` | Returns to the state the REPL started in. |
 | `:help` | Prints the help. |
 | `:quit`, `:q` | Quits. |
 
