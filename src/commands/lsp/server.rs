@@ -124,7 +124,9 @@ pub struct DiagnosticsResult {
     pub user_source_contents: Map<PathBuf, String>,
 }
 
-/// A request that waits for an analysis to yield a program, and is then answered from it.
+/// A request that waits for an analysis to yield a program, and is then answered from it. One the
+/// client cancels is answered `RequestCancelled`, and one still waiting at `shutdown` is answered
+/// `RequestFailed`.
 enum PendingRequest {
     /// A `textDocument/documentSymbol` request.
     DocumentSymbol {
@@ -247,16 +249,9 @@ pub fn launch_language_server() {
     // The requests waiting for an analysis to yield a program, in the order they arrived.
     let mut pending_requests: VecDeque<PendingRequest> = VecDeque::new();
 
-    // Whether the client has sent `shutdown`. From then on this loop answers every request but
-    // `exit` with `InvalidRequest` and drops the results of passes, so it sends the client nothing
-    // of its own accord.
-    let mut shutdown_received = false;
-
     loop {
         let message = match inbox.next() {
             Some(Incoming::Message(message)) => message,
-            // A pass that was running when `shutdown` arrived.
-            Some(Incoming::Diagnostics(_)) if shutdown_received => continue,
             Some(Incoming::Diagnostics(diagnostics_result)) => {
                 let diag = last_diag.insert(diagnostics_result);
                 // A freshly elaborated program is now available. Ask the client to
@@ -294,13 +289,6 @@ pub fn launch_language_server() {
         // Depending on the method, handle the message.
         if let Some(method) = message.method.as_ref() {
             write_log!("Handling method: {}", method);
-            if shutdown_received && method != "exit" {
-                if let Some(id) = message.id {
-                    let msg = format!("\"{}\" was sent after \"shutdown\".", method);
-                    send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
-                }
-                continue;
-            }
             if method == "initialize" {
                 let Some((id, params)) = parse_request::<InitializeParams>(&message, method) else {
                     continue;
@@ -329,8 +317,9 @@ pub fn launch_language_server() {
                 if id.is_none() {
                     continue;
                 }
-                handle_shutdown(id.unwrap(), diag_req_send.clone(), &mut pending_requests);
-                shutdown_received = true;
+                handle_shutdown(id.unwrap(), &diag_req_send, &mut pending_requests);
+                answer_until_exit(&mut inbox);
+                break;
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
@@ -590,6 +579,9 @@ fn send_request<T: Serialize>(id: u32, method: String, params: Option<T>) {
     send_message(&msg);
 }
 
+/// The error code JSON-RPC reserves for an invalid request.
+pub(crate) const INVALID_REQUEST: i64 = -32600;
+
 /// The `error` of a response, in the shape the protocol gives it.
 #[derive(Serialize)]
 pub(super) struct ResponseError {
@@ -603,9 +595,8 @@ impl ResponseError {
     /// The request cannot be carried out as it was sent. The client may show `message` to the
     /// user.
     pub(super) fn invalid_request(message: impl Into<String>) -> Self {
-        // -32600 is the code JSON-RPC reserves for an invalid request.
         ResponseError {
-            code: -32600,
+            code: INVALID_REQUEST,
             message: message.into(),
         }
     }
@@ -793,10 +784,10 @@ fn handle_initialized(
 /// request still waiting for a program, then reply to the client.
 fn handle_shutdown(
     id: u32,
-    diag_send: Sender<DiagnosticsMessage>,
+    diag_send: &Sender<DiagnosticsMessage>,
     pending_requests: &mut VecDeque<PendingRequest>,
 ) {
-    send_to_diagnostics_thread(&diag_send, DiagnosticsMessage::Stop);
+    send_to_diagnostics_thread(diag_send, DiagnosticsMessage::Stop);
 
     for req in pending_requests.drain(..) {
         let msg = "The server shut down before it had a program to answer from.";
@@ -806,6 +797,32 @@ fn handle_shutdown(
     // Respond to the client.
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
     send_response(id, response);
+}
+
+/// Serve the client after `shutdown` until it sends `exit` or closes the pipe: answer every
+/// other request `InvalidRequest`, and drop notifications and the results of passes, so that the
+/// server sends nothing of its own accord.
+fn answer_until_exit(inbox: &mut Inbox) {
+    while let Some(incoming) = inbox.next() {
+        match incoming {
+            Incoming::Message(message) => {
+                if message.method.as_deref() == Some("exit") {
+                    write_log!("Exiting the language server.");
+                    return;
+                }
+                if let (Some(method), Some(id)) = (&message.method, message.id) {
+                    let msg = format!("\"{}\" was sent after \"shutdown\".", method);
+                    send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+                }
+            }
+            Incoming::Cancelled(id) => {
+                send_response(id, Err::<(), _>(ResponseError::request_cancelled()));
+            }
+            // A cancellation of a request answered already, or the result of a pass that was
+            // running when `shutdown` arrived.
+            Incoming::LateCancellation(_) | Incoming::Diagnostics(_) => {}
+        }
+    }
 }
 
 /// Record the content of the buffer the editor opened, so that the features reading live buffers
