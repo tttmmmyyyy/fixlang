@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::{open_session, setup_test_env};
+    use super::super::case_project::{open_analyzed_session, setup_test_env};
     use super::super::lsp_client::{
         error_code, is_progress, is_semantic_tokens_refresh, poll, LspClient,
     };
@@ -33,9 +33,9 @@ mod tests {
     #[test]
     fn test_a_request_after_shutdown_is_answered_invalid_request() {
         let (_temp_dir, _project_dir, mut client) =
-            open_session("goto_local", Path::new("main.fix"));
+            open_analyzed_session("goto_local", Path::new("main.fix"));
 
-        client.send_shutdown();
+        client.shutdown_without_exit();
         let hover_id = request_hover(&mut client);
         assert_eq!(
             error_code(&client.expect_response(hover_id)),
@@ -63,7 +63,7 @@ mod tests {
         })
         .expect("the pass `initialized` starts is expected to begin");
 
-        let shutdown_id = client.send_shutdown();
+        let shutdown_id = client.shutdown_without_exit();
         client
             .wait_for_ended_passes(1, LspClient::PASS_TIMEOUT)
             .expect("the pass running at shutdown is expected to end");

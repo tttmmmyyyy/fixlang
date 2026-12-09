@@ -368,9 +368,9 @@ mod tests {
             json!({ "query": "" }),
         );
 
-        client.send_shutdown();
+        client.shutdown_without_exit();
         for (id, method) in [
-            (symbols_id, "documentSymbol"),
+            (symbols_id, "textDocument/documentSymbol"),
             (workspace_symbols_id, "workspace/symbol"),
         ] {
             let response = client.take_response(id).unwrap_or_else(|| {

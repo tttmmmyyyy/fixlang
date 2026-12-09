@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::open_session;
+    use super::super::case_project::open_analyzed_session;
     use super::super::lsp_client::LspClient;
     use serde_json::json;
     use std::path::Path;
@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn test_a_uri_whose_escapes_are_not_utf8_leaves_the_server_serving() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         let undecodable_uri = format!("file://{}/%FF.fix", project_dir.display());
         client
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn test_a_uri_whose_escapes_are_not_utf8_records_no_buffer() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         // One escape per notification that records a buffer, each a byte that starts no UTF-8
         // sequence: a lone continuation byte, a three-byte sequence cut short, and a byte no
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn test_document_symbol_answers_for_the_path_the_uri_decodes_to() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         // `%6C%69%62` is `lib` written escape by escape, which a client is free to send.
         let escaped = format!("file://{}/%6C%69%62.fix", project_dir.display());

@@ -35,7 +35,7 @@ pub fn setup_test_env(project_name: &str) -> (TempDir, PathBuf) {
 }
 
 /// A session over a copy of the test project `project_name`, with `file` opened and analyzed once.
-pub fn open_session(project_name: &str, file: &Path) -> (TempDir, PathBuf, LspClient) {
+pub fn open_analyzed_session(project_name: &str, file: &Path) -> (TempDir, PathBuf, LspClient) {
     let (temp_dir, project_dir) = setup_test_env(project_name);
     let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
     client

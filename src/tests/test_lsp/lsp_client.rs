@@ -600,8 +600,8 @@ impl LspClient {
         self.exit()
     }
 
-    /// Send `shutdown`, which is expected to be answered, and return its id.
-    pub fn send_shutdown(&mut self) -> u32 {
+    /// Send `shutdown` and return its id once it is answered, leaving the server waiting for `exit`.
+    pub fn shutdown_without_exit(&mut self) -> u32 {
         let id = self
             .send_request("shutdown", json!(null))
             .expect("Failed to send shutdown");
