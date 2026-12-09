@@ -576,7 +576,7 @@ impl<'a> RenamedSymbols<'a> {
                 ))
             }
             (Symbol::Trait(trait_id), Symbol::Global(name))
-                if name.namespace == trait_id.name.to_namespace() =>
+                if self.is_member_of(trait_id, name) =>
             {
                 Symbol::Global(FullName::new(
                     &self.renamed(&trait_id.name).to_namespace(),
@@ -631,6 +631,18 @@ impl<'a> RenamedSymbols<'a> {
     /// `name` with its last name replaced by the new name.
     fn renamed(&self, name: &FullName) -> FullName {
         FullName::new(&name.namespace, self.new_name)
+    }
+
+    /// Whether `name` is a member of the trait `trait_id`. A namespace named after a trait can hold
+    /// other values, which stay where they are when the trait is renamed.
+    fn is_member_of(&self, trait_id: &TraitId, name: &FullName) -> bool {
+        name.namespace == trait_id.name.to_namespace()
+            && self
+                .program
+                .trait_env
+                .traits
+                .get(trait_id)
+                .is_some_and(|trait_defn| trait_defn.members.iter().any(|m| m.name == name.name))
     }
 
     /// The type constructor `tc` under the new name.

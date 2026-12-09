@@ -621,9 +621,14 @@ impl<'a> Collector<'a> {
     }
 
     /// Records the field `name` of the struct `tc`, written at `field_src` in a struct construction
-    /// or a struct pattern.
+    /// or a struct pattern. The field of a struct name resolution left unresolved is recorded as an
+    /// unresolved name.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
+            if !self.is_declared_type(tc) {
+                self.push_unresolved(name, &field_src.name_src);
+                return;
+            }
             self.occurrences.push(Occurrence {
                 span: field_src.name_src.clone(),
                 symbol: Symbol::Field(tc.clone(), name.clone()),
