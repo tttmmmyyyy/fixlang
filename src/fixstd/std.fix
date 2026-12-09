@@ -585,7 +585,7 @@ namespace Array {
     //
     // Every element of the range is swapped whether or not the predicate holds of it, so that the
     // loop does not branch on the predicate: on a range in random order that branch is mispredicted
-    // on half of the elements.
+    // on about a quarter to a third of the elements.
     //
     // The caller must keep `0 <= start <= end <= arr.@size`: the range is read and written without
     // checking an index against the size.
