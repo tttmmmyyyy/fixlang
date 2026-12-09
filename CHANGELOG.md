@@ -53,6 +53,9 @@
 
 #### Tool
 
+- #1133: In the language server, completion asked for before the first analysis of the project ends, or while every analysis fails, now answers an empty list marked incomplete, so that the editor asks again as you type and shows the candidates once an analysis succeeds. It used to answer a plain empty list, after which an editor could keep showing no candidates.
+- #1133: In the language server, document symbols and workspace symbols asked for before the first analysis ends are now answered as soon as it ends. They used to wait for the editor's next message.
+- #1133: The language server now answers requests sent after `shutdown` with `InvalidRequest`, and answers document symbol and workspace symbol requests still waiting for an analysis at `shutdown` with `RequestFailed`. It used to answer the former as usual and leave the latter unanswered.
 - #1028: In the language server, renaming a name written after `*` in a field of a struct literal, such as `local` in `S { a : *local }`, now renames that name. It used to rename the struct `S`, and hover and go to definition there answered `S`.
 
 ## [1.6.1] - 2026-11-13
