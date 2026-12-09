@@ -97,6 +97,11 @@ pub struct LspClient {
     next_id: u32,
 }
 
+/// The method `message` names, or `None` for a response.
+fn method_of(message: &Value) -> Option<&str> {
+    message.get("method").and_then(|m| m.as_str())
+}
+
 /// The error code a response carries, or `None` for a response carrying a result.
 pub(super) fn error_code(response: &Value) -> Option<i64> {
     response.get("error").map(|error| {
@@ -109,19 +114,19 @@ pub(super) fn error_code(response: &Value) -> Option<i64> {
 /// Whether `message` is the `$/progress` notification of the kind `kind` (`"begin"`, `"report"`
 /// or `"end"`). The server reports each diagnostics pass with one `begin` and one `end`.
 pub(super) fn is_progress(message: &Value, kind: &str) -> bool {
-    message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
+    method_of(message) == Some("$/progress")
         && message["params"]["value"]["kind"].as_str() == Some(kind)
 }
 
 /// Whether `message` is the `workspace/semanticTokens/refresh` request, which the server sends when
 /// a diagnostics pass yields a program.
 pub(super) fn is_semantic_tokens_refresh(message: &Value) -> bool {
-    message.get("method").and_then(|m| m.as_str()) == Some("workspace/semanticTokens/refresh")
+    method_of(message) == Some("workspace/semanticTokens/refresh")
 }
 
 /// Whether `message` is a `textDocument/publishDiagnostics` notification.
 fn is_publish_diagnostics(message: &Value) -> bool {
-    message.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
+    method_of(message) == Some("textDocument/publishDiagnostics")
 }
 
 /// Take `message` into `shared`: the response to a request under the request's id, the end of a
