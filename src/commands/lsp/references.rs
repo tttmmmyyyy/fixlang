@@ -2,7 +2,9 @@
 
 use super::occurrences::{occurrence_at, occurrence_index, occurrences_of, Symbol};
 use super::server::{send_response, LatestContent};
-use super::util::{get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations};
+use super::util::{
+    get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations,
+};
 use crate::ast::name::FullName;
 use crate::ast::program::{Program, SymbolExpr};
 use crate::misc::Map;

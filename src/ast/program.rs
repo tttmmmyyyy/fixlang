@@ -22,10 +22,10 @@ use crate::configuration::{
 use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
-    STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
+    STRUCT_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
     STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
-    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_AS_SYMBOL, UNION_IS_SYMBOL,
-    UNION_MOD_SYMBOL,
+    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES,
+    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
 use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
@@ -739,9 +739,10 @@ impl Program {
 
     /// Whether `tc` is a struct or a union.
     pub fn is_struct_or_union(&self, tc: &TyCon) -> bool {
-        self.type_env.tycons().get(tc).is_some_and(|ti| {
-            matches!(ti.variant, TyConVariant::Struct | TyConVariant::Union)
-        })
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| matches!(ti.variant, TyConVariant::Struct | TyConVariant::Union))
     }
 
     /// For the name of an accessor the compiler defines for a field of a struct or a variant of a

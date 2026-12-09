@@ -1729,7 +1729,12 @@ mod tests {
         for (line, col, new_name, expected) in cases {
             let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
             let we = ctx.rename("lib.fix", line, col, new_name);
-            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(
+                sorted_edits(&we),
+                expected_edits(expected),
+                "WorkspaceEdit: {:?}",
+                we
+            );
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -1760,7 +1765,8 @@ mod tests {
             ("main.fix", 6, 11, "Describable2"),
             ("main.fix", 10, 29, "Describable2"),
         ];
-        let both: &[(&str, u64, u64, &str)] = &[("main.fix", 20, 6, "Pair"), ("main.fix", 21, 16, "Pair")];
+        let both: &[(&str, u64, u64, &str)] =
+            &[("main.fix", 20, 6, "Pair"), ("main.fix", 21, 16, "Pair")];
         for (line, col, new_name, expected) in [
             (2, 10, "Describable2", describable),
             (10, 29, "Describable2", describable),
@@ -1769,7 +1775,12 @@ mod tests {
         ] {
             let mut ctx = LspTestCtx::setup("rename_trait_alias_rhs", &["main.fix"]);
             let we = ctx.rename("main.fix", line, col, new_name);
-            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(
+                sorted_edits(&we),
+                expected_edits(expected),
+                "WorkspaceEdit: {:?}",
+                we
+            );
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -1785,7 +1796,11 @@ mod tests {
             let mut ctx = LspTestCtx::setup("rename_types_in_assoc_type_impls", &["main.fix"]);
             let we = ctx.rename("main.fix", line, col, new_name);
             let edits = sorted_edits(&we);
-            let in_impl = ("main.fix".to_string(), (impl_line, impl_col), new_name.to_string());
+            let in_impl = (
+                "main.fix".to_string(),
+                (impl_line, impl_col),
+                new_name.to_string(),
+            );
             assert!(edits.contains(&in_impl), "WorkspaceEdit: {:?}", we);
             ctx.apply_and_check(&we);
             ctx.shutdown();
@@ -1811,8 +1826,10 @@ mod tests {
     #[test]
     fn test_rename_trait_written_as_a_namespace() {
         for (file, line, col) in [("lib.fix", 2, 10), ("main.fix", 2, 13)] {
-            let mut ctx =
-                LspTestCtx::setup("rename_trait_written_as_namespace", &["lib.fix", "main.fix"]);
+            let mut ctx = LspTestCtx::setup(
+                "rename_trait_written_as_namespace",
+                &["lib.fix", "main.fix"],
+            );
             let we = ctx.rename(file, line, col, "ToR");
             assert_eq!(
                 sorted_edits(&we),
@@ -1839,7 +1856,12 @@ mod tests {
     fn test_rename_type_alias_written_where_it_is_expanded() {
         let mut ctx = LspTestCtx::setup("rename_type_alias_uses", &["main.fix"]);
         let we = ctx.rename("main.fix", 3, 5, "Alias2");
-        assert_eq!(count_edits(&we), 14, "WorkspaceEdit: {:?}", sorted_edits(&we));
+        assert_eq!(
+            count_edits(&we),
+            14,
+            "WorkspaceEdit: {:?}",
+            sorted_edits(&we)
+        );
         ctx.apply_and_check(&we);
         ctx.shutdown();
     }
@@ -1909,7 +1931,12 @@ mod tests {
         for (line, col, new_name, expected) in [
             (6, 12, "a", "would refer to something else"),
             (9, 5, "helper", "would have more errors"),
-            (2, 0, "f", "Duplicate definition for global value: `Main::f`."),
+            (
+                2,
+                0,
+                "f",
+                "Duplicate definition for global value: `Main::f`.",
+            ),
         ] {
             let mut ctx = LspTestCtx::setup("rename_name_collision", &["main.fix"]);
             let resp = ctx.rename_raw("main.fix", line, col, new_name);
@@ -1945,8 +1972,10 @@ mod tests {
     /// fails its type check, a name two values can stand for.
     #[test]
     fn test_rename_reject_new_name_making_a_name_ambiguous() {
-        let mut ctx =
-            LspTestCtx::setup("rename_name_made_ambiguous_in_ill_typed_value", &["main.fix"]);
+        let mut ctx = LspTestCtx::setup(
+            "rename_name_made_ambiguous_in_ill_typed_value",
+            &["main.fix"],
+        );
         let resp = ctx.rename_raw("main.fix", 6, 4, "helper");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
@@ -2006,7 +2035,12 @@ mod tests {
         for (col, expected) in [(5, outer), (71, outer), (38, arm), (44, arm)] {
             let mut ctx = LspTestCtx::setup("rename_match_arm_binder_scope", &["main.fix"]);
             let we = ctx.rename("main.fix", 3, col, "w");
-            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(
+                sorted_edits(&we),
+                expected_edits(expected),
+                "WorkspaceEdit: {:?}",
+                we
+            );
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -2046,8 +2080,10 @@ mod tests {
     /// imported by the `*` of `import Lib::{Point, Point::*};`.
     #[test]
     fn test_rename_struct_whose_namespace_holds_a_user_type() {
-        let mut ctx =
-            LspTestCtx::setup("rename_struct_with_namespace_items", &["lib.fix", "main.fix"]);
+        let mut ctx = LspTestCtx::setup(
+            "rename_struct_with_namespace_items",
+            &["lib.fix", "main.fix"],
+        );
         let we = ctx.rename("lib.fix", 2, 5, "Pixel");
         ctx.apply_and_check(&we);
         ctx.shutdown();

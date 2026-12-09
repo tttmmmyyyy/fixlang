@@ -188,7 +188,11 @@ fn rename_edits(
                     occ.span.input.file_path.display()
                 )
             })?;
-            Ok(occurrence_edit(occ, &source[occ.span.start..occ.span.end], new_name))
+            Ok(occurrence_edit(
+                occ,
+                &source[occ.span.start..occ.span.end],
+                new_name,
+            ))
         })
         .collect::<Result<_, String>>()?;
     if let Symbol::Type(tc) = symbol {
@@ -268,15 +272,17 @@ fn check_rename_allowed(
                 .to_string());
         }
     }
-    let declared_in_project = occurrences_of(&index.occurrences, symbol)
-        .any(|occ| occ.declaration.is_some() && is_in_project(&diag.user_source_contents, &occ.span));
+    let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
+        occ.declaration.is_some() && is_in_project(&diag.user_source_contents, &occ.span)
+    });
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
     // A name outside the project's source files cannot refer to a symbol the project declares.
     let names = names_written_for(symbol);
     if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
-        names.contains(&unresolved.name) && is_in_project(&diag.user_source_contents, &unresolved.span)
+        names.contains(&unresolved.name)
+            && is_in_project(&diag.user_source_contents, &unresolved.span)
     }) {
         let span = &unresolved.span;
         let (line, col) = span.start_line_col();
@@ -391,7 +397,12 @@ fn check_meanings_kept(
         if !is_in_project(&diag.user_source_contents, span) || moves.is_in_rebuilt_import(span) {
             continue;
         }
-        let key = (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone());
+        let key = (
+            span.input.file_path.clone(),
+            span.start,
+            span.end,
+            occ.symbol.clone(),
+        );
         if !expected.contains_key(&key) {
             // A name that refers to something it did not refer to before.
             return Err(meaning_changed_message(span));
@@ -473,7 +484,10 @@ impl<'a> EditMoves<'a> {
             None => Some((start, start + span.end - span.start)),
             Some(edit) => {
                 let names = edit.name_ranges.as_ref()?;
-                assert!(edit.span == *span, "an edit renaming a name replaces the name whole");
+                assert!(
+                    edit.span == *span,
+                    "an edit renaming a name replaces the name whole"
+                );
                 let (_, range) = names.iter().find(|(role, _)| *role == shorthand)?;
                 Some((start + range.start, start + range.end))
             }
@@ -485,11 +499,15 @@ impl<'a> EditMoves<'a> {
     fn is_in_rebuilt_import(&self, span: &Span) -> bool {
         let file = &span.input.file_path;
         self.edits.get(file).map_or(false, |edits| {
-            edits.iter().filter(|edit| edit.name_ranges.is_none()).any(|edit| {
-                let start = (edit.span.start as isize + self.shift_before(file, edit.span.start))
-                    as usize;
-                start <= span.start && span.end <= start + edit.text.len()
-            })
+            edits
+                .iter()
+                .filter(|edit| edit.name_ranges.is_none())
+                .any(|edit| {
+                    let start = (edit.span.start as isize
+                        + self.shift_before(file, edit.span.start))
+                        as usize;
+                    start <= span.start && span.end <= start + edit.text.len()
+                })
         })
     }
 }
@@ -552,12 +570,18 @@ impl<'a> RenamedSymbols<'a> {
                 if name.namespace == tc.name.to_namespace()
                     && self.program.is_compiler_defined_method(name) =>
             {
-                Symbol::Global(FullName::new(&self.renamed_tycon(tc).name.to_namespace(), &name.name))
+                Symbol::Global(FullName::new(
+                    &self.renamed_tycon(tc).name.to_namespace(),
+                    &name.name,
+                ))
             }
             (Symbol::Trait(trait_id), Symbol::Global(name))
                 if name.namespace == trait_id.name.to_namespace() =>
             {
-                Symbol::Global(FullName::new(&self.renamed(&trait_id.name).to_namespace(), &name.name))
+                Symbol::Global(FullName::new(
+                    &self.renamed(&trait_id.name).to_namespace(),
+                    &name.name,
+                ))
             }
             (Symbol::Trait(trait_id), Symbol::AssocType(assoc_type))
                 if assoc_type.trait_id() == *trait_id =>
@@ -686,8 +710,20 @@ fn rebuild_mixed_imports_for_type(
                 continue;
             }
             let mut new_stmt: ImportStatement = stmt.clone();
-            rewrite_import_tree_for_type(program, &type_ns, new_name, &module_ns, &mut new_stmt.items);
-            rewrite_import_tree_for_type(program, &type_ns, new_name, &module_ns, &mut new_stmt.hiding);
+            rewrite_import_tree_for_type(
+                program,
+                &type_ns,
+                new_name,
+                &module_ns,
+                &mut new_stmt.items,
+            );
+            rewrite_import_tree_for_type(
+                program,
+                &type_ns,
+                new_name,
+                &module_ns,
+                &mut new_stmt.hiding,
+            );
             rebuilt.push(RenameEdit {
                 span: stmt_span.clone(),
                 text: new_stmt.stringify(),
@@ -856,4 +892,3 @@ fn check_buffer_in_sync(
     }
     Ok(())
 }
-

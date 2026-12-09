@@ -839,7 +839,11 @@ impl TypeCheckContext {
                 fields
                     .iter()
                     .map(|(name, field_src, sub)| {
-                        (name.clone(), field_src.clone(), self.resolve_variants_by_scope(sub))
+                        (
+                            name.clone(),
+                            field_src.clone(),
+                            self.resolve_variants_by_scope(sub),
+                        )
                     })
                     .collect(),
             ),

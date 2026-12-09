@@ -1,6 +1,7 @@
 //! The occurrence index: every place the program writes a name, with what the name refers to after
 //! name resolution.
 
+use crate::ast::equality::Equality;
 use crate::ast::expr::{Expr, ExprNode, FieldSrc};
 use crate::ast::import::{ImportOrigin, ImportTreeNode};
 use crate::ast::name::{FullName, Name, NameSpace, NameSrc};
@@ -9,7 +10,6 @@ use crate::ast::predicate::Predicate;
 use crate::ast::program::{Program, SymbolExpr};
 use crate::ast::qual_pred::QualPred;
 use crate::ast::qual_type::QualType;
-use crate::ast::equality::Equality;
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
 use crate::ast::types::{AssocType, TyCon, Type, TypeNode};
@@ -259,7 +259,11 @@ impl<'a> Collector<'a> {
                 TypeDeclValue::Struct(s) => {
                     for field in &s.fields {
                         if let Some(span) = &field.name_src {
-                            self.push(span, Symbol::Field(tc.clone(), field.name.clone()), Some(Declaration::Declares));
+                            self.push(
+                                span,
+                                Symbol::Field(tc.clone(), field.name.clone()),
+                                Some(Declaration::Declares),
+                            );
                         }
                         self.collect_type(&field.syn_ty);
                     }
@@ -278,7 +282,11 @@ impl<'a> Collector<'a> {
         }
         for (trait_id, trait_defn) in &program.trait_env.traits {
             if let Some(span) = &trait_defn.name_src {
-                self.push(span, Symbol::Trait(trait_id.clone()), Some(Declaration::Declares));
+                self.push(
+                    span,
+                    Symbol::Trait(trait_id.clone()),
+                    Some(Declaration::Declares),
+                );
             }
             for (name, assoc_defn) in &trait_defn.assoc_types {
                 if let Some(span) = &assoc_defn.name_src {
@@ -289,7 +297,11 @@ impl<'a> Collector<'a> {
         }
         for (alias_id, alias) in &program.trait_env.aliases.data {
             if let Some(span) = &alias.name_src {
-                self.push(span, Symbol::Trait(alias_id.clone()), Some(Declaration::Declares));
+                self.push(
+                    span,
+                    Symbol::Trait(alias_id.clone()),
+                    Some(Declaration::Declares),
+                );
             }
             for (trait_id, name_src) in &alias.value {
                 self.collect_trait_name(trait_id, name_src);
@@ -371,11 +383,20 @@ impl<'a> Collector<'a> {
     /// Where `name` is an accessor the compiler defines, records the field or the variant it
     /// accesses, written at `name_span`. The span writes the accessor's name, or, where
     /// `writes_field_alone` says so, the field's name alone.
-    fn collect_field_of_accessor(&mut self, name: &FullName, name_span: &Span, writes_field_alone: bool) {
+    fn collect_field_of_accessor(
+        &mut self,
+        name: &FullName,
+        name_span: &Span,
+        writes_field_alone: bool,
+    ) {
         let Some(accessed) = self.program.field_of_accessor(name) else {
             return;
         };
-        let prefix = if writes_field_alone { "" } else { accessed.prefix };
+        let prefix = if writes_field_alone {
+            ""
+        } else {
+            accessed.prefix
+        };
         let symbol = if accessed.is_variant {
             Symbol::Variant(accessed.tycon, accessed.field)
         } else {
@@ -401,7 +422,9 @@ impl<'a> Collector<'a> {
     /// or union of an accessor the compiler defines, or the trait of a trait member.
     fn owner_of_global_value(&self, name: &FullName) -> Option<Symbol> {
         if self.program.is_compiler_defined_method(name) {
-            return Some(Symbol::Type(TyCon::new(name.namespace.clone().to_fullname())));
+            return Some(Symbol::Type(TyCon::new(
+                name.namespace.clone().to_fullname(),
+            )));
         }
         let (trait_id, member) = TraitId::split_member_fullname(name)?;
         let trait_defn = self.program.trait_env.traits.get(&trait_id)?;
@@ -624,7 +647,11 @@ impl<'a> Collector<'a> {
                         var.name.to_string()
                     );
                     if let Some(span) = &pat.info.var_name_src {
-                        self.push(span, Symbol::Local(span.clone()), Some(Declaration::Declares));
+                        self.push(
+                            span,
+                            Symbol::Local(span.clone()),
+                            Some(Declaration::Declares),
+                        );
                         self.scope.push((var.name.clone(), span.clone()));
                     }
                 }
@@ -751,8 +778,7 @@ impl<'a> Collector<'a> {
             ImportTreeNode::Any(_) => true,
             ImportTreeNode::NameSpace(_, _, _) => false,
         };
-        (!children.is_empty() && children.iter().all(names_member))
-            .then(|| Symbol::Trait(trait_id))
+        (!children.is_empty() && children.iter().all(names_member)).then(|| Symbol::Trait(trait_id))
     }
 }
 

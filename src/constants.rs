@@ -132,7 +132,8 @@ pub const UNION_MOD_SYMBOL: &str = "mod_";
 /// What the name of each accessor the compiler defines for a union variant writes before the
 /// variant's name: the constructor `v`, written as the variant's name alone, and `as_v`, `is_v` and
 /// `mod_v` for the variant `v`.
-pub const UNION_ACCESSOR_PREFIXES: [&str; 4] = ["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL];
+pub const UNION_ACCESSOR_PREFIXES: [&str; 4] =
+    ["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL];
 
 // Names used by compiler.
 /// The name of the func type constructors, followed by the number of arguments: `#Func2` is the
