@@ -43,6 +43,7 @@ use lsp_types::{
     TextDocumentPositionParams, Uri,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -77,7 +78,7 @@ enum ResolveContext {
 
 impl ResolveData {
     /// The serialized payload to stash in `CompletionItem::data`.
-    fn to_value(&self) -> serde_json::Value {
+    fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap()
     }
 }
@@ -131,7 +132,7 @@ pub(super) fn handle_completion(
     // In dot-completion contexts, run the receiver-type extraction
     // pipeline so we can rank candidates by how well their receiver
     // position matches the typed receiver. On failure we silently fall
-    // back to the legacy alphabetical list; no client-visible error.
+    // back to the alphabetical list; no client-visible error.
     let dot_extract = if is_dot_function(&typing_text) {
         extract_receiver_type_and_program_for_dot_completion(
             text_document_position,
