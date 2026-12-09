@@ -1,8 +1,8 @@
 //! What the language server does between `shutdown` and `exit`.
 //!
-//! The client sends `exit` alone after `shutdown`. The server answers any other request with
-//! `InvalidRequest`, and sends nothing of its own accord: a pass that was running when `shutdown`
-//! arrived publishes what it found, and the server takes it no further.
+//! After `shutdown`, the client may send only `exit`. The server answers any other request with
+//! `InvalidRequest`. A pass that was running when `shutdown` arrived still publishes its
+//! diagnostics, and its result leads to no request from the server.
 
 #[cfg(test)]
 mod tests {

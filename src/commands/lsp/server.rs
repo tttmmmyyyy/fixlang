@@ -124,9 +124,9 @@ pub struct DiagnosticsResult {
     pub user_source_contents: Map<PathBuf, String>,
 }
 
-/// A request that waits for an analysis to yield a program, and is then answered from it. One the
-/// client cancels is answered `RequestCancelled`, and one still waiting at `shutdown` is answered
-/// `RequestFailed`.
+/// A request that waits for an analysis to yield a program, and is then answered from it. If the
+/// client cancels it, it is answered `RequestCancelled`; if it is still waiting at `shutdown`, it is
+/// answered `RequestFailed`.
 enum PendingRequest {
     /// A `textDocument/documentSymbol` request.
     DocumentSymbol {
@@ -799,9 +799,10 @@ fn handle_shutdown(
     send_response(id, response);
 }
 
-/// Serve the client after `shutdown` until it sends `exit` or closes the pipe: answer every
-/// other request `InvalidRequest`, and drop notifications and the results of passes, so that the
-/// server sends nothing of its own accord.
+/// Serve the client after `shutdown` until it sends `exit` or closes the pipe. A request the client
+/// cancelled before the server reached it is answered `RequestCancelled`, and every other request
+/// `InvalidRequest`. Notifications and the results of passes are dropped, so this loop sends the
+/// client nothing of its own accord.
 fn answer_until_exit(inbox: &mut Inbox) {
     while let Some(incoming) = inbox.next() {
         match incoming {
