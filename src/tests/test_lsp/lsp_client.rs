@@ -97,6 +97,22 @@ pub struct LspClient {
     next_id: u32,
 }
 
+/// The error code a response carries, or `None` for a response carrying a result.
+pub(super) fn error_code(response: &Value) -> Option<i64> {
+    response.get("error").map(|error| {
+        error["code"]
+            .as_i64()
+            .expect("an error carries its code as a number")
+    })
+}
+
+/// Whether `message` is the `$/progress` notification of the kind `kind` (`"begin"`, `"report"`
+/// or `"end"`). The server reports each diagnostics pass with one `begin` and one `end`.
+pub(super) fn is_progress(message: &Value, kind: &str) -> bool {
+    message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
+        && message["params"]["value"]["kind"].as_str() == Some(kind)
+}
+
 /// Whether `message` is a `textDocument/publishDiagnostics` notification.
 fn is_publish_diagnostics(message: &Value) -> bool {
     message.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
@@ -149,15 +165,7 @@ fn process_message(message: Value, shared: &SharedState) {
         }
     }
 
-    // Check if it's a $/progress end notification
-    if message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
-        && message
-            .get("params")
-            .and_then(|p| p.get("value"))
-            .and_then(|v| v.get("kind"))
-            .and_then(|k| k.as_str())
-            == Some("end")
-    {
+    if is_progress(&message, "end") {
         *shared.ended_pass_count.lock().unwrap() += 1;
     }
 
@@ -583,7 +591,20 @@ impl LspClient {
     pub fn shutdown(&mut self) -> Result<(), String> {
         let id = self.send_request("shutdown", json!(null))?;
         let _ = self.wait_for_response(id, Self::RESPONSE_TIMEOUT);
+        self.exit()
+    }
 
+    /// Send `shutdown`, which is expected to be answered, and return its id.
+    pub fn send_shutdown(&mut self) -> u32 {
+        let id = self
+            .send_request("shutdown", json!(null))
+            .expect("Failed to send shutdown");
+        self.expect_response(id);
+        id
+    }
+
+    /// Send `exit`, and wait up to `EXIT_TIMEOUT` for the server process to end.
+    pub fn exit(&mut self) -> Result<(), String> {
         self.send_notification("exit", json!(null))?;
         self.wait_for_exit(Self::EXIT_TIMEOUT)
     }

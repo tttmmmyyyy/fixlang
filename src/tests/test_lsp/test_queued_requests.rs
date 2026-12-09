@@ -1,14 +1,18 @@
-//! Requests that the client cancels, or follows with an edit, before the server reaches them.
+//! Requests that wait: for their turn behind other messages, or for an analysis to yield a program.
 //!
 //! The client goes on sending while the server works on a request. A cancellation of a request
 //! still waiting its turn is answered with `RequestCancelled`, without carrying the request out. A
 //! change to the document a waiting request asks about leaves the request to be carried out: the
 //! client decides whether an answer computed on the older text is of use, and cancels it if not.
+//!
+//! A `textDocument/documentSymbol` or `workspace/symbol` request that arrives before any analysis
+//! has yielded a program waits for one, and is answered when a pass yields it. It is answered
+//! `RequestCancelled` when the client cancels it, and `RequestFailed` when `shutdown` arrives first.
 
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::LspClient;
+    use super::super::lsp_client::{error_code, LspClient};
     use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
     use serde_json::{json, Value};
     use std::fs;
@@ -75,15 +79,6 @@ mod tests {
                 }),
             )
             .expect("Failed to send didChange");
-    }
-
-    /// The error code a response carries, or `None` for a response carrying a result.
-    fn error_code(response: &Value) -> Option<i64> {
-        response.get("error").map(|error| {
-            error["code"]
-                .as_i64()
-                .expect("an error carries its code as a number")
-        })
     }
 
     /// Send a semantic-tokens request for `main.fix`, and return its id.
@@ -373,10 +368,7 @@ mod tests {
             json!({ "query": "" }),
         );
 
-        let shutdown_id = client
-            .send_request("shutdown", json!(null))
-            .expect("Failed to send shutdown");
-        client.expect_response(shutdown_id);
+        client.send_shutdown();
         for (id, method) in [
             (symbols_id, "documentSymbol"),
             (workspace_id, "workspace/symbol"),
@@ -396,12 +388,7 @@ mod tests {
             );
         }
 
-        client
-            .send_notification("exit", json!(null))
-            .expect("Failed to send exit");
-        client
-            .wait_for_exit(LspClient::EXIT_TIMEOUT)
-            .expect("the server is expected to exit");
+        client.exit().expect("the server is expected to exit");
         client
             .verify_no_protocol_error()
             .expect("Reader thread should not have errors");

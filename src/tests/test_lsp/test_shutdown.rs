@@ -7,20 +7,12 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::{poll, LspClient};
+    use super::super::lsp_client::{error_code, is_progress, poll, LspClient};
+    use crate::commands::lsp::server::INVALID_REQUEST;
     use serde_json::{json, Value};
     use std::iter;
     use std::path::Path;
     use std::time::Duration;
-
-    /// The code JSON-RPC gives an invalid request.
-    const INVALID_REQUEST: i64 = -32600;
-
-    /// Whether `message` is the `$/progress` notification that begins a diagnostics pass.
-    fn is_pass_begin(message: &Value) -> bool {
-        message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
-            && message["params"]["value"]["kind"].as_str() == Some("begin")
-    }
 
     /// Send a hover request for `main.fix` and return its id.
     fn request_hover(client: &mut LspClient) -> u32 {
@@ -35,23 +27,9 @@ mod tests {
             .expect("Failed to send hover")
     }
 
-    /// Send `shutdown` and return its id once it is answered.
-    fn send_shutdown(client: &mut LspClient) -> u32 {
-        let shutdown_id = client
-            .send_request("shutdown", json!(null))
-            .expect("Failed to send shutdown");
-        client.expect_response(shutdown_id);
-        shutdown_id
-    }
-
-    /// Send `exit` and see the server exit.
-    fn send_exit(client: &mut LspClient) {
-        client
-            .send_notification("exit", json!(null))
-            .expect("Failed to send exit");
-        client
-            .wait_for_exit(LspClient::EXIT_TIMEOUT)
-            .expect("the server is expected to exit");
+    /// Send `exit`, see the server exit, and check that the session met no protocol error.
+    fn exit(client: &mut LspClient) {
+        client.exit().expect("the server is expected to exit");
         client
             .verify_no_protocol_error()
             .expect("Reader thread should not have errors");
@@ -70,15 +48,15 @@ mod tests {
             .expect("Failed to open main.fix");
         client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
-        send_shutdown(&mut client);
+        client.send_shutdown();
         let hover_id = request_hover(&mut client);
         assert_eq!(
-            client.expect_response(hover_id)["error"]["code"].as_i64(),
+            error_code(&client.expect_response(hover_id)),
             Some(INVALID_REQUEST),
             "a request sent after shutdown is expected to be answered InvalidRequest"
         );
 
-        send_exit(&mut client);
+        exit(&mut client);
     }
 
     /// A pass that is running when `shutdown` arrives leaves the server sending no
@@ -93,12 +71,12 @@ mod tests {
         // The `initialized` notification starts the first pass.
         poll(LspClient::PASS_TIMEOUT, || {
             iter::from_fn(|| client.pop_message())
-                .any(|message| is_pass_begin(&message))
+                .any(|message| is_progress(&message, "begin"))
                 .then_some(())
         })
         .expect("the pass `initialized` starts is expected to begin");
 
-        let shutdown_id = send_shutdown(&mut client);
+        let shutdown_id = client.send_shutdown();
         client
             .wait_for_ended_passes(1, LspClient::PASS_TIMEOUT)
             .expect("the pass running at shutdown is expected to end");
@@ -122,6 +100,6 @@ mod tests {
             refresh
         );
 
-        send_exit(&mut client);
+        exit(&mut client);
     }
 }
