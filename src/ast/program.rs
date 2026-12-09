@@ -739,7 +739,7 @@ impl Program {
 
     /// The trait `name` is a member of, where it is one: `Std::ToString` for
     /// `Std::ToString::to_string`.
-    pub fn trait_member_of(&self, name: &FullName) -> Option<TraitId> {
+    pub fn trait_of_member(&self, name: &FullName) -> Option<TraitId> {
         let (trait_id, member) = TraitId::split_member_fullname(name)?;
         self.trait_env
             .traits

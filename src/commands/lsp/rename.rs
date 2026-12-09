@@ -273,7 +273,7 @@ fn check_rename_allowed(
                         Rename the field or variant declaration instead."
                 .to_string());
         }
-        if let Some(runner) = runs_by_name(name) {
+        if let Some(runner) = runner_of(name) {
             return Err(format!(
                 "Cannot rename `{}`: {} by this name.",
                 name.to_string(),
@@ -314,7 +314,7 @@ fn check_rename_allowed(
 
 /// For a global value a `fix` command runs by its name, what runs it: `Main::main`, the entry
 /// point of a program, and `Test::test`, which `fix test` runs as a test.
-fn runs_by_name(name: &FullName) -> Option<&'static str> {
+fn runner_of(name: &FullName) -> Option<&'static str> {
     if *name == main_function_full_name() {
         Some("a program starts")
     } else if *name == test_function_full_name() {

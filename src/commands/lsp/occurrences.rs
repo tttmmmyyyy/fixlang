@@ -768,7 +768,7 @@ pub(super) fn owner_of_global_value(program: &Program, name: &FullName) -> Optio
             name.namespace.clone().to_fullname(),
         )));
     }
-    program.trait_member_of(name).map(Symbol::Trait)
+    program.trait_of_member(name).map(Symbol::Trait)
 }
 
 /// The associated type `name` of the trait `trait_id`.
