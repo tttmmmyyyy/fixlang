@@ -58,9 +58,9 @@ mod tests {
         let (_temp_dir, _project_dir, mut client) =
             open_analyzed_session("goto_local", Path::new("lib.fix"));
 
-        // The completion request elaborates the program, which holds the server long enough for
-        // `shutdown`, the hover request and its cancellation to arrive behind it; the server
-        // therefore reaches the hover request after `shutdown` with its cancellation taken in.
+        // The completion request keeps the server busy until `shutdown`, the hover request and its
+        // cancellation have all arrived, so the server reaches the hover request after `shutdown`
+        // and with its cancellation already received.
         request_a_completion_that_keeps_the_server_busy(&mut client);
         let shutdown_id = client
             .send_request("shutdown", json!(null))

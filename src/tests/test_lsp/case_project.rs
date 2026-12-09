@@ -48,9 +48,8 @@ pub fn open_analyzed_session(project_name: &str, file: &Path) -> (TempDir, PathB
 }
 
 /// Send a completion request in `lib.fix` of a session over the test project `goto_local`, and
-/// return its id. The request elaborates the program, which holds the server long enough for the
-/// messages the client sends right after it to arrive behind it, so the server reaches them with
-/// all of them queued.
+/// return its id. Answering it elaborates the program, which keeps the server busy until the
+/// messages the client sends right after it have all arrived.
 pub fn request_a_completion_that_keeps_the_server_busy(client: &mut LspClient) -> u32 {
     client
         .send_request(
