@@ -1490,9 +1490,9 @@ impl Program {
         }
     }
 
-    /// The body at `loc` as `check_body` type-checks it: the names of its types resolved and its
-    /// type aliases expanded. Answers with it the name resolution context the body was read in, and
-    /// `tc` set to check the body in its module.
+    /// The body at `loc` ready for its type check: the names of its types resolved and its type
+    /// aliases expanded. Answers with it the name resolution context the body was read in, and `tc`
+    /// set to check the body in its module.
     fn body_ready_for_type_check(
         &self,
         loc: &BodyLocation,
@@ -1510,10 +1510,10 @@ impl Program {
         Ok((te, nrctx, tc))
     }
 
-    /// The body at `loc` as far as resolving its names goes without type checking it: the body
-    /// `body_ready_for_type_check` gives, or the body as written where resolving the names of its
-    /// types or expanding its aliases fails, with each variable and union variant resolved that one
-    /// entity alone can stand for (`TypeCheckContext::resolve_names_by_scope`).
+    /// The body at `loc` with its names resolved as far as that goes without a type check. The
+    /// names of its types are resolved and its type aliases expanded, or, where either fails, the
+    /// body is kept as written. Then each variable and union variant that one entity alone in scope
+    /// can stand for is resolved to it.
     fn body_with_names_resolved(
         &self,
         loc: &BodyLocation,

@@ -106,8 +106,9 @@ pub(super) fn handle_call_hierarchy_incoming(
 }
 
 /// Answers a `callHierarchy/outgoingCalls` request with each global value the body of the item's
-/// global value names, and where the body names it. The implementations of a trait member are not
-/// searched: other languages do not search them, and they can give many results.
+/// global value names, and where the body names it. A trait member is answered with nothing: its
+/// implementations can give many results, and the language servers of other languages leave them
+/// out too.
 pub(super) fn handle_call_hierarchy_outgoing(
     id: u32,
     params: &CallHierarchyOutgoingCallsParams,
@@ -151,7 +152,8 @@ fn call_hierarchy_item_value(item: &CallHierarchyItem) -> Option<FullName> {
     FullName::parse(&name)
 }
 
-// Create a CallHierarchyItem for a global value.
+/// The call hierarchy item of the global value `full_name`, placed at its type signature and
+/// carrying the name in its `data`.
 fn create_call_hierarchy_item(
     full_name: &FullName,
     program: &Program,

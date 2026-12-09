@@ -1,5 +1,5 @@
 //! The occurrence index: every place the program writes a name, with what the name refers to after
-//! name resolution. Find references, rename and the binder of a local variable read it.
+//! name resolution.
 
 use crate::ast::expr::{Expr, ExprNode, FieldSrc};
 use crate::ast::import::{ImportOrigin, ImportTreeNode};
@@ -167,8 +167,12 @@ pub(super) fn occurrences_of<'a>(
 
 /// The walk that collects the occurrences.
 struct Collector<'a> {
+    /// The program the walk reads.
     program: &'a Program,
+    /// The occurrences found so far. A name the walk reaches twice is listed twice here, and
+    /// `occurrence_index` merges the two.
     occurrences: Vec<Occurrence>,
+    /// The names found so far that the compiler could not resolve.
     unresolved: Vec<UnresolvedName>,
     /// The global value whose body the walk is in.
     enclosing_value: Option<FullName>,
@@ -216,6 +220,8 @@ impl<'a> Collector<'a> {
         });
     }
 
+    /// Records every name the program writes: in global values and their bodies, type definitions,
+    /// traits, trait aliases, trait implementations, pragmas and import statements.
     fn collect_program(&mut self) {
         let program = self.program;
         for (name, gv) in &program.global_values {
@@ -412,6 +418,7 @@ impl<'a> Collector<'a> {
         self.collect_namespace(&trait_id.name, name_src, None);
     }
 
+    /// Records the names a type signature writes: its constraints and its type.
     fn collect_qual_type(&mut self, qual_ty: &QualType) {
         for pred in &qual_ty.preds {
             self.collect_predicate(pred);
@@ -422,6 +429,7 @@ impl<'a> Collector<'a> {
         self.collect_type(&qual_ty.ty);
     }
 
+    /// Records the names the head of a trait implementation writes, its constraints included.
     fn collect_qual_pred(&mut self, qual_pred: &QualPred) {
         for pred in &qual_pred.pred_constraints {
             self.collect_predicate(pred);
@@ -432,6 +440,7 @@ impl<'a> Collector<'a> {
         self.collect_predicate(&qual_pred.predicate);
     }
 
+    /// Records the names a trait constraint `ty : Trait` writes.
     fn collect_predicate(&mut self, pred: &Predicate) {
         if let Some(name_src) = &pred.trait_src {
             self.collect_trait_name(&pred.trait_id, name_src);
@@ -439,6 +448,7 @@ impl<'a> Collector<'a> {
         self.collect_type(&pred.ty);
     }
 
+    /// Records the names an equality constraint `Assoc ty = value` writes.
     fn collect_equality(&mut self, eq: &Equality) {
         self.collect_assoc_type_name(&eq.assoc_type);
         for arg in &eq.args {

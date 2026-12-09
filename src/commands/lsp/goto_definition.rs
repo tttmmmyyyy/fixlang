@@ -28,7 +28,7 @@ pub(super) fn handle_goto_definition(
     let index = occurrence_index(program);
     let def_src = occurrence_at(&index.occurrences, &pos).and_then(|target| match &target.symbol {
         Symbol::Local(binder) => Some(binder.clone()),
-        // The name a global value, a type or a trait is declared or defined under names no other
+        // At the place a global value, a type or a trait is declared or defined, there is no other
         // place to jump to.
         _ if target.declaration.is_some() => None,
         Symbol::Module(mod_name) => program

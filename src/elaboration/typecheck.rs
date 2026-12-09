@@ -3983,7 +3983,8 @@ impl From<UnificationErr> for UnifOrOtherErr {
     }
 }
 
-/// The walk of `TypeCheckContext::resolve_names_by_scope`.
+/// The walk that resolves each variable of a subtree to the one global value in scope it can stand
+/// for, and each variant of a union pattern to the one union in scope that declares it.
 struct ScopeNameResolver<'a> {
     /// The context the failed subtree was checked in, whose scope holds the local variables bound
     /// around the subtree and the global values.

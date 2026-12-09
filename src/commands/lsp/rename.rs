@@ -4,7 +4,9 @@
 //! cursor: a local variable, a global value, a type or a type alias, a trait or a trait alias, an
 //! associated type, a struct field or a union variant. Renaming a struct or a union also moves the
 //! namespace of the accessors the compiler defines for it. Rename is refused on a stale buffer, on a
-//! symbol declared outside the project, on an accessor the compiler defines, and on a module.
+//! module, on an accessor the compiler defines, on a symbol declared outside the project, where a
+//! name the compiler could not resolve may refer to the symbol, and where the edits would change
+//! what a name refers to or add an error.
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
@@ -41,9 +43,9 @@ use std::sync::Arc;
 /// - `ResponseError { message }` => the message verbatim, in a popup
 /// - `DefaultBehavior { true }` => proceed to the rename input box
 ///
-/// So we use `ResponseError` whenever there is a clear, actionable reason to refuse (stale buffer,
-/// external symbol, auto-method click). We keep `null` for a position that names nothing renameable
-/// in the first place.
+/// So a refusal with a reason the user can act on, such as a stale buffer, a symbol declared outside
+/// the project or an accessor the compiler defines, is answered with `ResponseError`, and a position
+/// that names nothing that can be renamed with `null`.
 pub(super) fn handle_prepare_rename(
     id: u32,
     params: &TextDocumentPositionParams,
@@ -159,9 +161,10 @@ struct RenameEdit {
     span: Span,
     /// The text the edit writes there.
     text: String,
-    /// Where in `text` the edit writes each name the span wrote, by the role the name's occurrences
-    /// have at a field written as its name alone (`None` at any other span). `None` for an edit
-    /// writing an import statement anew, whose names are not followed one by one.
+    /// Where in `text` the edit writes each name the span wrote, each with the role its occurrences
+    /// have at a field written as its name alone, or with `None` at any other span. `None` as a
+    /// whole for an edit that writes an import statement anew, whose names are not tracked one by
+    /// one.
     name_ranges: Option<Vec<(Option<ShorthandRole>, Range<usize>)>>,
 }
 
@@ -200,7 +203,7 @@ fn rename_edits(
 }
 
 /// The text of the project's source file `span` lies in, as `user_sources` holds it by absolute
-/// path. `None` for a span outside the project's source files.
+/// path.
 fn source_of<'a>(user_sources: &'a Map<PathBuf, String>, span: &Span) -> Option<&'a String> {
     user_sources.get(&to_absolute_path(&span.input.file_path).ok()?)
 }
@@ -250,8 +253,8 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// the compiler could not resolve may refer to. The error is the message the client shows the
 /// user.
 ///
-/// For an accessor, the user renames the field or the variant itself instead, where they don't
-/// have to think about whether the new name should include the `@`, `set_`, etc. prefix.
+/// An accessor is renamed through its field or its variant, whose new name carries no prefix such
+/// as `@` or `set_`.
 fn check_rename_allowed(
     diag: &DiagnosticsResult,
     index: &OccurrenceIndex,
@@ -403,7 +406,7 @@ fn check_meanings_kept(
 }
 
 /// The message refusing a rename after which the name written at `span` would refer to something
-/// else than it does now.
+/// else.
 fn meaning_changed_message(span: &Span) -> String {
     let (line, col) = span.start_line_col();
     format!(
@@ -421,7 +424,7 @@ struct EditMoves<'a> {
 }
 
 impl<'a> EditMoves<'a> {
-    /// The moves of `edits`, each of which has to lie in one of `user_sources`.
+    /// The moves of `edits`, each of which has to lie in a source file of the project.
     fn new(edits: &'a [RenameEdit]) -> Self {
         let mut by_file: Map<PathBuf, Vec<&RenameEdit>> = Map::default();
         for edit in edits {
@@ -505,11 +508,16 @@ fn binder_shorthand_roles(occurrences: &[Occurrence]) -> Map<Span, ShorthandRole
 
 /// What each symbol is after `target` is renamed to `new_name`.
 struct RenamedSymbols<'a> {
+    /// The program before the rename.
     program: &'a Program,
-    /// `binder_shorthand_roles` of the occurrences before the rename.
+    /// For each binder a struct pattern writes as a field's name alone, by the span of the binder
+    /// before the rename, the role the binder's occurrence has there.
     binder_roles: Map<Span, ShorthandRole>,
+    /// The symbol the rename renames.
     target: &'a Symbol,
+    /// The name `target` is renamed to.
     new_name: &'a Name,
+    /// Where the edits of the rename move the text.
     moves: &'a EditMoves<'a>,
 }
 
