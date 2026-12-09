@@ -1511,18 +1511,26 @@ impl Program {
     }
 
     /// The body at `loc` as far as resolving its names goes without type checking it: the body
-    /// `body_ready_for_type_check` gives, with each variable and union variant resolved that one
-    /// entity alone can stand for (`TypeCheckContext::resolve_names_by_scope`). `None` when
-    /// resolving the names of the types or expanding the aliases fails.
+    /// `body_ready_for_type_check` gives, or the body as written where resolving the names of its
+    /// types or expanding its aliases fails, with each variable and union variant resolved that one
+    /// entity alone can stand for (`TypeCheckContext::resolve_names_by_scope`).
     fn body_with_names_resolved(
         &self,
         loc: &BodyLocation,
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
-    ) -> Option<TypedExpr> {
-        let (mut te, _nrctx, tc) = self.body_ready_for_type_check(loc, nrenv, tc).ok()?;
+    ) -> TypedExpr {
+        let (mut te, tc) = match self.body_ready_for_type_check(loc, nrenv, tc) {
+            Ok((te, _nrctx, tc)) => (te, tc),
+            Err(_) => {
+                let (te, _req_scm, def_mod) = self.body_at(loc);
+                let mut tc = tc.clone();
+                tc.current_module = Some(self.find_mod(&def_mod).unwrap().clone());
+                (te.clone(), tc)
+            }
+        };
         te.expr = tc.resolve_names_by_scope(&te.expr);
-        Some(te)
+        te
     }
 
     /// Adds the concrete types the opaque type constructors of one body stand for to
@@ -1618,9 +1626,8 @@ impl Program {
                     // A body that fails its check keeps the names it writes resolved, so that the
                     // language server finds what they refer to.
                     let nrenv = nrenv.get_or_insert_with(|| self.create_name_resolution_env());
-                    if let Some(te) = self.body_with_names_resolved(&loc, nrenv, tc) {
-                        self.replace_body(&loc, te);
-                    }
+                    let te = self.body_with_names_resolved(&loc, nrenv, tc);
+                    self.replace_body(&loc, te);
                 }
             }
         }

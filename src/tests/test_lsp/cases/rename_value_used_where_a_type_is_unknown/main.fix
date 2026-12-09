@@ -1,0 +1,11 @@
+module Main;
+
+helper : I64 -> I64;
+helper = |x| x + 1;
+
+broken : I64 = (
+    let z : Unknown = 1;
+    helper(1)
+);
+
+main : IO () = println(helper(1).to_string);
