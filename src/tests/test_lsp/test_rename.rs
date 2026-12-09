@@ -2156,6 +2156,21 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// The rename of a field to a name a struct construction writes where the struct has no such
+    /// field is refused: the `z` of `Point { z : 1, y : 2 }` would come to name the renamed field.
+    #[test]
+    fn test_rename_reject_field_written_where_the_struct_has_no_such_field() {
+        let mut ctx = LspTestCtx::setup("rename_field_to_a_name_no_field_has", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 2, 22, "z");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("the name at main.fix:6:15 would refer to something else"),
+            "expected the rejection naming the `z` of `bad`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]
