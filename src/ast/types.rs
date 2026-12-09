@@ -1,6 +1,6 @@
 use crate::ast::equality::Equality;
 use crate::ast::kind_scope::{KindEnv, KindScope};
-use crate::ast::name::{FullName, Name, NameSpace};
+use crate::ast::name::{FullName, Name, NameSpace, NameSrc};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::qual_type::{scheme_parts_to_string, QualType};
@@ -102,9 +102,9 @@ impl TyVar {
 pub struct AssocType {
     /// The name the associated type is declared under, whose namespace is the trait declaring it.
     pub name: FullName,
-    /// Where the name was written, e.g. the span of `Item` in `Item iter`. Left out of
-    /// `PartialEq`, `Eq` and `Hash`.
-    pub src: Option<Span>,
+    /// Where the name was written, e.g. `Item` in `Item iter`. Left out of `PartialEq`, `Eq` and
+    /// `Hash`.
+    pub src: Option<NameSrc>,
 }
 
 impl PartialEq for AssocType {
@@ -617,7 +617,7 @@ impl TypeNode {
                 }
                 // If cursor is on the associated type name itself, return AssocType.
                 if let Some(src) = &ty_assoc.src {
-                    if src.includes_pos_lsp(pos) {
+                    if src.whole().includes_pos_lsp(pos) {
                         return Some(EndNode::AssocType(ty_assoc.clone()));
                     }
                 }
@@ -694,6 +694,13 @@ impl TypeNode {
     pub fn set_source(&self, src: Option<Span>) -> Arc<Self> {
         let mut ret = self.clone();
         ret.info.source = src;
+        Arc::new(ret)
+    }
+
+    /// A copy of this type constructor whose name is written at `name_src`.
+    pub fn set_name_src(&self, name_src: NameSrc) -> Arc<Self> {
+        let mut ret = self.clone();
+        ret.info.name_src = Some(Arc::new(name_src));
         Arc::new(ret)
     }
 
@@ -999,15 +1006,14 @@ impl TypeNode {
                                 ), &[&app_seq[0].info.source]));
                             }
                             let (assoc_ty_args, following_args) = args.split_at(arity);
-                            let assoc_ty_name_src = app_seq[0].get_source().clone();
                             let last_assoc_arg_src =
                                 assoc_ty_args.last().unwrap().get_source().clone();
                             let assoc_ty_span =
-                                Span::unite_both(&assoc_ty_name_src, &last_assoc_arg_src);
+                                Span::unite_both(app_seq[0].get_source(), &last_assoc_arg_src);
                             let mut assoc_ty = type_assocty(
                                 AssocType {
                                     name: assoc_ty_name,
-                                    src: assoc_ty_name_src,
+                                    src: app_seq[0].info.name_src.as_deref().cloned(),
                                 },
                                 assoc_ty_args.iter().cloned().collect(),
                             )
@@ -1377,7 +1383,11 @@ impl TypeNode {
                     let src = Span::unite_both(resolved.get_source(), arg.get_source());
                     resolved = type_tyapp(resolved, arg).set_source(src);
                 }
-                return resolved.resolve_type_aliases_internal(env, walk_path, entry_type_src);
+                let resolved =
+                    resolved.resolve_type_aliases_internal(env, walk_path, entry_type_src)?;
+                let mut resolved = resolved.as_ref().clone();
+                resolved.info.written = Some(self.clone());
+                return Ok(Arc::new(resolved));
             }
         }
         // Treat other cases.
@@ -2262,6 +2272,14 @@ pub struct TypeInfo {
     /// The span of the source text the type was written at. A type the compiler builds itself has
     /// none.
     source: Option<Span>,
+    /// For a type constructor written by its name: where the name is written. `None` for a type
+    /// constructor written as other syntax, such as a tuple or an arrow, and for one the compiler
+    /// builds itself.
+    pub name_src: Option<Arc<NameSrc>>,
+    /// For a type that expanding a type alias produced: the type as it was written, with its names
+    /// resolved and the alias standing in it. The language server finds the names written in a type
+    /// there.
+    pub written: Option<Arc<TypeNode>>,
 }
 
 impl TypeNode {
@@ -3079,7 +3097,7 @@ mod tests {
         kind_arrow, kind_star, make_tyvar, type_func, type_tyapp, type_tyvar_star, AssocType,
         TypeNode,
     };
-    use crate::ast::name::FullName;
+    use crate::ast::name::{FullName, NameSrc};
     use crate::constants::TYPE_WILDCARD_VAR_PREFIX;
     use crate::fixstd::builtin::{make_array_ty, make_bool_ty, make_i64_ty, make_tuple_ty};
     use crate::misc::Set;
@@ -3227,15 +3245,15 @@ mod tests {
         let item = FullName::from_strs(&["Std", "Iterator"], "Item");
         let here = AssocType {
             name: item.clone(),
-            src: span_at(0),
+            src: span_at(0).map(NameSrc::bare),
         };
         let further_down = AssocType {
             name: item,
-            src: span_at(7),
+            src: span_at(7).map(NameSrc::bare),
         };
         let other = AssocType {
             name: FullName::from_strs(&["Std", "Functor"], "Item"),
-            src: span_at(0),
+            src: span_at(0).map(NameSrc::bare),
         };
 
         assert!(

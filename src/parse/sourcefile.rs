@@ -472,6 +472,13 @@ impl Span {
         }
     }
 
+    /// Whether `other` lies in the same file within this span.
+    pub fn includes(&self, other: &Span) -> bool {
+        self.input.file_path == other.input.file_path
+            && self.start <= other.start
+            && other.end <= self.end
+    }
+
     /// The span of `self[start..end]`, where both are byte offsets from the beginning of this span.
     ///
     /// # Examples

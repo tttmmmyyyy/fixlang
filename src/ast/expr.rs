@@ -1,5 +1,5 @@
 use crate::ast::builtin_op::{BuiltinOp, BuiltinOpExpr};
-use crate::ast::name::{FullName, Name, NameSpace};
+use crate::ast::name::{FullName, Name, NameSpace, NameSrc};
 use crate::ast::pattern::PatternNode;
 use crate::ast::program::EndNode;
 use crate::ast::type_env::TypeEnv;
@@ -40,10 +40,12 @@ pub struct ExprNode {
     /// Where the expression is written in the source.
     pub source: Option<Span>,
     /// For lambda expressions: the source of the parameter.
-    /// For MakeStruct expressions: the source of the type constructor name.
-    /// For variable expressions written as a name: the source of the name alone, leaving out the
-    /// namespace written before it (`helper` in `::Lib::helper`).
     pub aux_src: Option<Span>,
+    /// Where the name this expression writes is written: the name of a variable expression
+    /// (`::Lib::helper`), or the type constructor name of a struct construction. `None` for a
+    /// variable the parser builds from other syntax, such as an operator, a field written as its
+    /// name alone, or a name it generates, and for a tuple.
+    pub name_src: Option<Arc<NameSrc>>,
     /// In an application expression, how the application is written.
     pub app_order: AppSourceCodeOrderType,
     /// Whether this is a name generated from index syntax for `act_{field}` functions.
@@ -61,6 +63,7 @@ impl ExprNode {
             free_vars: Arc::new(Mutex::new(None)),
             source: self.source.clone(),
             aux_src: self.aux_src.clone(),
+            name_src: self.name_src.clone(),
             app_order: self.app_order.clone(),
             struct_act_func_in_index_syntax: self.struct_act_func_in_index_syntax,
             type_: self.type_.clone(),
@@ -74,6 +77,7 @@ impl ExprNode {
             free_vars: self.free_vars.clone(),
             source: self.source.clone(),
             aux_src: self.aux_src.clone(),
+            name_src: self.name_src.clone(),
             app_order: self.app_order.clone(),
             struct_act_func_in_index_syntax: self.struct_act_func_in_index_syntax,
             type_: self.type_.clone(),
@@ -87,10 +91,10 @@ impl ExprNode {
         Arc::new(ret)
     }
 
-    /// This node with `aux_src` replaced by `src`.
-    pub fn set_aux_src(&self, src: Option<Span>) -> Arc<Self> {
+    /// This node with `name_src` replaced by `src`.
+    pub fn set_name_src(&self, src: NameSrc) -> Arc<Self> {
         let mut ret = self.clone_all();
-        ret.aux_src = src;
+        ret.name_src = Some(Arc::new(src));
         Arc::new(ret)
     }
 
@@ -1025,9 +1029,9 @@ impl ExprNode {
                 })
                 // The type is written only at the type constructor name; a tuple writes no name.
                 .or_else(|| {
-                    self.aux_src
+                    self.name_src
                         .as_ref()
-                        .filter(|tc_src| tc_src.includes_pos_lsp(pos))
+                        .filter(|tc_src| tc_src.whole().includes_pos_lsp(pos))
                         .map(|_| EndNode::Type(tc.as_ref().clone()))
                 }),
             Expr::ArrayLit(elems) => elems.iter().find_map(|elem| elem.find_node_at(pos)),
@@ -1054,7 +1058,10 @@ impl ExprNode {
     /// whole source.
     pub fn var_name_src(&self) -> Option<&Span> {
         assert!(matches!(&*self.expr, Expr::Var(_)));
-        self.aux_src.as_ref().or(self.source.as_ref())
+        match &self.name_src {
+            Some(name_src) => Some(&name_src.name),
+            None => self.source.as_ref(),
+        }
     }
 
     /// How many nodes this expression tree holds, this one included.
@@ -1445,7 +1452,7 @@ impl Expr {
     }
 
     /// This expression as a node of its own, written at `src`, with `aux_src` for the parameter of
-    /// a lambda or for the type constructor name of a struct construction.
+    /// a lambda.
     pub fn into_expr_node_with_aux_src(
         self: &Arc<Self>,
         src: Option<Span>,
@@ -1456,6 +1463,7 @@ impl Expr {
             free_vars: Default::default(),
             source: src,
             aux_src,
+            name_src: None,
             app_order: AppSourceCodeOrderType::FX,
             struct_act_func_in_index_syntax: false,
             type_: None,

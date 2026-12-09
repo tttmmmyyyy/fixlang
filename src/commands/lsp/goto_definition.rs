@@ -1,9 +1,10 @@
 // LSP "textDocument/definition" handler.
 
+use super::occurrences::{occurrence_at, occurrences, Symbol};
 use super::server::{send_response, LatestContent};
 use super::util::{
-    find_field_def_src, find_local_occurrences, find_trait_or_alias_def_src, find_tycon_def_src,
-    get_current_dir, resolve_source_pos, span_to_location,
+    find_field_def_src, find_trait_or_alias_def_src, find_tycon_def_src, get_current_dir,
+    resolve_source_pos, span_to_location,
 };
 use crate::ast::program::{EndNode, Program};
 use crate::ast::traits::TraitId;
@@ -38,7 +39,10 @@ pub(super) fn handle_goto_definition(
         EndNode::Expr(var, _) | EndNode::Pattern(var, _) => {
             let full_name = &var.name;
             if full_name.is_local() {
-                find_local_occurrences(program, &pos, full_name).map(|o| o.definition)
+                match occurrence_at(&occurrences(program), &pos).map(|occ| &occ.symbol) {
+                    Some(Symbol::Local(binder)) => Some(binder.clone()),
+                    _ => None,
+                }
             } else {
                 program
                     .global_values

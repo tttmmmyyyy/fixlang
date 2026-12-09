@@ -39,7 +39,7 @@ impl Equality {
         }
         // If cursor is on the associated type name itself, return AssocType.
         if let Some(src) = &self.assoc_type.src {
-            if src.includes_pos_lsp(pos) {
+            if src.whole().includes_pos_lsp(pos) {
                 return Some(EndNode::AssocType(self.assoc_type.clone()));
             }
         }

@@ -432,7 +432,7 @@ impl<'a> Overlay<'a> {
     /// Collect tokens for a predicate: the trait name and the constrained type.
     fn collect_pred(&mut self, p: &Predicate) {
         if let Some(s) = &p.trait_src {
-            self.push_type(s, T_INTERFACE);
+            self.push_type(&s.name, T_INTERFACE);
         }
         self.collect_type(&p.ty);
     }
@@ -447,7 +447,11 @@ impl<'a> Overlay<'a> {
                 }
             }
             Type::TyCon(tc) => {
-                if let Some(s) = ty.get_source() {
+                let name_span = match &ty.info.name_src {
+                    Some(name_src) => Some(&name_src.name),
+                    None => ty.get_source().as_ref(),
+                };
+                if let Some(s) = name_span {
                     let token_type = self.classify_tycon(tc);
                     self.push_type(s, token_type);
                 }
@@ -511,10 +515,9 @@ impl<'a> Overlay<'a> {
                 self.collect_type(ty);
             }
             Expr::MakeStruct(tc, fields) => {
-                // The struct type-constructor name is in `aux_src`.
-                if let Some(aux) = &expr.aux_src {
+                if let Some(tc_src) = &expr.name_src {
                     let token_type = self.classify_tycon(tc);
-                    self.push_type(aux, token_type);
+                    self.push_type(&tc_src.name, token_type);
                 }
                 for (_name, field_src, e) in fields {
                     self.push_field_name(field_src);
@@ -552,19 +555,18 @@ impl<'a> Overlay<'a> {
                 }
             }
             Pattern::Struct(tc, fields, _) => {
-                // The struct type-constructor name (`info.aux_src`).
-                if let Some(aux) = &pat.info.aux_src {
+                if let Some(tc_src) = &pat.info.name_src {
                     let token_type = self.classify_tycon(tc);
-                    self.push_type(aux, token_type);
+                    self.push_type(&tc_src.name, token_type);
                 }
                 for (_name, field_src, sub) in fields {
                     self.push_field_name(field_src);
                     self.collect_pattern(sub);
                 }
             }
-            Pattern::Union(_full, name_span, sub) => {
-                if let Some(s) = name_span {
-                    self.push_value(s, T_ENUM_MEMBER);
+            Pattern::Union(_full, variant_src, sub) => {
+                if let Some(s) = variant_src {
+                    self.push_value(&s.name, T_ENUM_MEMBER);
                 }
                 self.collect_pattern(sub);
             }

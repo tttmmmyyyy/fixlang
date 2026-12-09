@@ -2,6 +2,7 @@ use crate::constants::{
     BIND_RESULT_VAR_PREFIX, GENERATED_NAME_PREFIX, MODULE_SEPARATOR, NAMESPACE_SEPARATOR,
     PATTERN_WILDCARD_VAR_PREFIX,
 };
+use crate::parse::sourcefile::Span;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt::{self, Debug, Formatter};
@@ -587,5 +588,66 @@ mod tests {
             !name.is(&["Std", "Iterator"], "range"),
             "`::Std::Iterator::empty` is not `Std::Iterator::range`"
         );
+    }
+}
+
+/// Where a name, which may be qualified by a namespace, is written in a source file: `::Lib::Point`,
+/// `Point::@x` or `helper`.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct NameSrc {
+    /// The span of each name written in the namespace before the name, in the order written. A name
+    /// written without a namespace has none, and the leading `::` of an absolute name has no span of
+    /// its own.
+    pub namespace: Vec<Span>,
+    /// The span of the name itself, without its namespace.
+    pub name: Span,
+}
+
+impl NameSrc {
+    /// A name written at `name` without a namespace.
+    pub fn bare(name: Span) -> NameSrc {
+        NameSrc {
+            namespace: vec![],
+            name,
+        }
+    }
+
+    /// The span from the first written namespace name to the end of the name: `Lib::Point` of
+    /// `::Lib::Point`.
+    pub fn whole(&self) -> Span {
+        match self.namespace.first() {
+            Some(first) => first.unite(&self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The namespace each written namespace name stands for, paired with the span of that name,
+    /// in the order written.
+    ///
+    /// Name resolution takes a written namespace as a suffix of the full namespace of what the name
+    /// resolves to, so the `i`-th written name stands for the full namespace cut after the name it
+    /// matches there.
+    ///
+    /// # Arguments
+    /// * `full` — the namespace of the full name the written name resolved to.
+    ///
+    /// # Examples
+    /// For `Point::@x` resolved to `Lib::Point::@x`, the answer pairs `Lib::Point` with the span of
+    /// `Point`.
+    pub fn namespaces_written(&self, full: &NameSpace) -> Vec<(NameSpace, Span)> {
+        let written = self.namespace.len();
+        let total = full.names.len();
+        assert!(
+            written <= total,
+            "a written namespace is a suffix of the namespace it resolves to"
+        );
+        self.namespace
+            .iter()
+            .enumerate()
+            .map(|(i, span)| {
+                let names = full.names[..total - written + i + 1].to_vec();
+                (NameSpace::new(names), span.clone())
+            })
+            .collect()
     }
 }

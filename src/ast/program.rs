@@ -4,7 +4,7 @@ use crate::ast::export_statement::{ExportStatement, ExportedFunctionType, IOType
 use crate::ast::expr::{expr_var_typed, Expr, ExprNode, Var};
 use crate::ast::import::{ImportItem, ImportOrigin, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
-use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
+use crate::ast::name::{is_private_name, FullName, Name, NameSpace, NameSrc};
 use crate::ast::pattern::PatternNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::qual_type::QualType;
@@ -1450,13 +1450,34 @@ impl Program {
     pub fn install_checked_body(&mut self, loc: &BodyLocation, checked: CheckedBody) -> Errors {
         self.add_opaque_types(checked.opaque_types);
         self.merge_import_required(checked.import_required);
+        self.replace_body(loc, checked.te);
+        checked.diagnostics
+    }
+
+    /// Puts `te` in place of the body at `loc`.
+    fn replace_body(&mut self, loc: &BodyLocation, te: TypedExpr) {
         let gv = self.global_values.get_mut(&loc.val_name).unwrap();
         match (&mut gv.expr, loc.impl_idx) {
-            (SymbolExpr::Simple(e), None) => *e = checked.te,
-            (SymbolExpr::Method(impls), Some(i)) => impls[i].expr = checked.te,
+            (SymbolExpr::Simple(e), None) => *e = te,
+            (SymbolExpr::Method(impls), Some(i)) => impls[i].expr = te,
             _ => unreachable!(),
         }
-        checked.diagnostics
+    }
+
+    /// The body at `loc` with its names resolved and its type aliases expanded, which is the body
+    /// `check_body` type-checks. `None` when resolving the names or expanding the aliases fails.
+    fn body_with_names_resolved(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Option<TypedExpr> {
+        let (te, _req_scm, def_mod) = self.body_at(loc);
+        let mut nrctx = NameResolutionContext::new(def_mod, nrenv.clone());
+        let mut te = te.clone();
+        te.expr = te.expr.resolve_namespace(&mut nrctx).ok()?;
+        te.expr = te.expr.resolve_type_aliases(&tc.type_env).ok()?;
+        Some(te)
     }
 
     /// Adds the concrete types the opaque type constructors of one body stand for to
@@ -1530,6 +1551,7 @@ impl Program {
         // Check the rest, and store what passes.
         let locs = to_check.iter().map(|(loc, _)| loc.clone()).collect();
         let results = self.check_bodies(locs, tc);
+        let mut nrenv: Option<Arc<NameResolutionEnv>> = None;
         for ((loc, module_hash), (checked_loc, checked)) in to_check.into_iter().zip(results) {
             assert!(loc == checked_loc, "a check answered for another body");
             match checked {
@@ -1546,7 +1568,15 @@ impl Program {
                     // install the typed expression so the LSP can hover on its sub-expressions.
                     errors.append(self.install_checked_body(&loc, checked));
                 }
-                Err(e) => errors.append(e),
+                Err(e) => {
+                    errors.append(e);
+                    // A body that fails its check keeps the names it writes resolved, so that the
+                    // language server finds what they refer to.
+                    let nrenv = nrenv.get_or_insert_with(|| self.create_name_resolution_env());
+                    if let Some(te) = self.body_with_names_resolved(&loc, nrenv, tc) {
+                        self.replace_body(&loc, te);
+                    }
+                }
             }
         }
 
@@ -2755,9 +2785,9 @@ impl Program {
     }
 
     /// The global value each `FFI_EXPORT[...]`, `DEPRECATED[...]` and `TEST[...]` pragma names, with
-    /// the span of the last name of the path the pragma writes. A `DEPRECATED[...]` pragma naming a
-    /// trait member is listed with the name of the member.
-    pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &Span)> {
+    /// where the pragma writes its path. A `DEPRECATED[...]` pragma naming a trait member is listed
+    /// with the name of the member.
+    pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &NameSrc)> {
         let exports = self.export_statements.iter().map(|stmt| &stmt.target);
         let deprecations = self.deprecation_statements.iter().map(|stmt| &stmt.target);
         let tests = self.test_statements.iter().map(|stmt| &stmt.target);
@@ -3500,8 +3530,8 @@ impl Program {
             return node;
         }
         // Cursor on the name token of a pragma.
-        for (name, span) in self.pragma_value_names() {
-            if span.includes_pos_lsp(pos) {
+        for (name, name_src) in self.pragma_value_names() {
+            if name_src.whole().includes_pos_lsp(pos) {
                 return Some(EndNode::Expr(Var::create(name.clone()), None));
             }
         }

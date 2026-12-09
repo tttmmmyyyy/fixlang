@@ -543,21 +543,16 @@ mod tests {
             .map(|e| e.get("newText").and_then(|n| n.as_str()).unwrap())
             .collect();
         let at_count = new_texts.iter().filter(|s| **s == "@horiz").count();
-        let caret_count = new_texts.iter().filter(|s| **s == "^horiz").count();
         let bare_count = new_texts.iter().filter(|s| **s == "horiz").count();
         assert_eq!(
             at_count, 2,
             "expected 2 `@horiz` edits, got {}: {:?}",
             at_count, new_texts
         );
+        // The declaration, the field of the struct construction, and the `x` of `[^x]`.
         assert_eq!(
-            caret_count, 1,
-            "expected 1 `^horiz` edit (index syntax), got {}: {:?}",
-            caret_count, new_texts
-        );
-        assert_eq!(
-            bare_count, 2,
-            "expected 2 bare `horiz` edits, got {}: {:?}",
+            bare_count, 3,
+            "expected 3 bare `horiz` edits, got {}: {:?}",
             bare_count, new_texts
         );
         ctx.apply_and_check(&we);
@@ -723,8 +718,8 @@ mod tests {
     #[test]
     fn test_rename_reject_index_syntax() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
-        // `set_x_zero = |p| p[^x].iset(0);` — `^x` at line 18 col 19.
-        let resp = ctx.rename_raw("lib.fix", 18, 19, "horiz");
+        // `set_x_zero = |p| p[^x].iset(0);` — the `x` of `^x` at line 18 col 20.
+        let resp = ctx.rename_raw("lib.fix", 18, 20, "horiz");
         assert!(
             resp.get("error").is_some(),
             "expected rejection on index-syntax cursor, got: {:?}",

@@ -496,7 +496,7 @@ mod tests {
     fn test_refs_ty1_type_definition() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 3, 5, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -506,7 +506,7 @@ mod tests {
     fn test_refs_ty2_gv_type_sig() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 6, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -515,7 +515,7 @@ mod tests {
     fn test_refs_ty3_make_struct() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 7, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -524,7 +524,7 @@ mod tests {
     fn test_refs_ty4_struct_pattern() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 14, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -533,7 +533,7 @@ mod tests {
     fn test_refs_ty5_expr_annotation() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 18, 20, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -542,7 +542,7 @@ mod tests {
     fn test_refs_ty6_pattern_annotation() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 23, 12, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -551,7 +551,7 @@ mod tests {
     fn test_refs_ty7_type_def_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 28, 34, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -560,7 +560,7 @@ mod tests {
     fn test_refs_ty8_type_alias_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 31, 13, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -569,7 +569,7 @@ mod tests {
     fn test_refs_ty9_impl_declaration() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 39, 5, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -582,7 +582,7 @@ mod tests {
         //       0123456789012345678901234
         //  Vec2 starts at col 20
         let locs = ctx.find_refs("lib.fix", 36, 20, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -591,7 +591,7 @@ mod tests {
     fn test_refs_ty11_tm_impl_type_sig() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 41, 15, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -600,7 +600,7 @@ mod tests {
     fn test_refs_ty12_equality_constraint_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 52, 48, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -609,7 +609,7 @@ mod tests {
     fn test_refs_ty13_assoc_type_impl_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 59, 25, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -632,7 +632,7 @@ mod tests {
     fn test_refs_tr1_trait_definition() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 3, 10, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -642,7 +642,7 @@ mod tests {
     fn test_refs_tr2_gv_type_sig_constraint() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 12, 12, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -651,7 +651,7 @@ mod tests {
     fn test_refs_tr3_impl_declaration() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 7, 11, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -678,7 +678,7 @@ mod tests {
     fn test_refs_tr6_trait_alias_rhs() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 35, 29, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -918,24 +918,23 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// FV-4: an `[^x]` index-syntax span reports as a reference to field `x`.
+    /// FV-4: the `x` of an `[^x]` index syntax reports as a reference to field `x`.
     #[test]
     fn test_refs_fv4_index_syntax_in_field_refs() {
         let mut ctx = LspTestCtx::setup("refs_field_variant", &["lib.fix"]);
         let locs = ctx.find_refs("lib.fix", 4, 28, true);
-        let mut found_caret_x = false;
-        for loc in &locs {
+        let found_caret_x = locs.iter().any(|loc| {
             let uri = loc["uri"].as_str().unwrap();
             let file_path = PathBuf::from(uri.strip_prefix("file://").unwrap());
-            let text = read_text_at_range(&file_path, loc.get("range").unwrap());
-            if text == "^x" {
-                found_caret_x = true;
-                break;
-            }
-        }
+            let mut range = loc.get("range").unwrap().clone();
+            // Take in the character before the reference, which the index syntax writes as `^`.
+            let start = range["start"]["character"].as_u64().unwrap();
+            range["start"]["character"] = json!(start - 1);
+            read_text_at_range(&file_path, &range) == "^x"
+        });
         assert!(
             found_caret_x,
-            "Expected `^x` (index syntax span) among field refs, got: {:?}",
+            "Expected the `x` of `[^x]` among field refs, got: {:?}",
             locs
         );
         ctx.shutdown();

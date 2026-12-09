@@ -1,6 +1,6 @@
 //! The target of a pragma: the global value or the trait member the pragma names.
 
-use crate::ast::name::{FullName, NameSpace};
+use crate::ast::name::{FullName, NameSpace, NameSrc};
 use crate::error::Errors;
 use crate::parse::sourcefile::Span;
 
@@ -12,9 +12,9 @@ pub struct PragmaTarget {
     /// The name of the target: the path the pragma writes, joined under `origin_namespace`. A path
     /// written absolute keeps `namespace.is_absolute`, which `check_path_is_relative` rejects.
     pub name: FullName,
-    /// The span of the last name of the path (`bar` in `TEST[Foo::bar];`), which the language server
-    /// lists as a reference and renames. `None` for a pragma the compiler registers itself.
-    pub name_src: Option<Span>,
+    /// Where the path is written (`Foo::bar` in `TEST[Foo::bar];`). `None` for a pragma the
+    /// compiler registers itself.
+    pub name_src: Option<NameSrc>,
     /// The namespace the path is relative to. The body of a trait adds the name of the trait to the
     /// namespace the trait is declared in. Empty for a pragma the compiler registers itself, whose
     /// `name` is the full name.

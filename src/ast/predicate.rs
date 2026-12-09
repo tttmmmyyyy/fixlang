@@ -1,4 +1,5 @@
 use crate::ast::kind_scope::{KindEnv, KindScope};
+use crate::ast::name::NameSrc;
 use crate::ast::program::EndNode;
 use crate::ast::traits::{TraitAliasEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
@@ -20,8 +21,8 @@ pub struct Predicate {
     pub ty: Arc<TypeNode>,
     /// The span of the whole constraint in the source, such as `I64 : Describable`.
     pub src: Option<Span>,
-    /// The span of the trait name alone, such as `Describable` in `I64 : Describable`.
-    pub trait_src: Option<Span>,
+    /// Where the trait name is written, such as `Describable` in `I64 : Describable`.
+    pub trait_src: Option<NameSrc>,
     /// For a constraint that type checking has to deduce, the use of the global value whose type
     /// requires it. A constraint deduced on the way to another one is required by the same use.
     #[serde(skip)]
@@ -197,7 +198,7 @@ impl Predicate {
 #[cfg(test)]
 mod tests {
     use super::Predicate;
-    use crate::ast::name::FullName;
+    use crate::ast::name::{FullName, NameSrc};
     use crate::ast::traits::TraitId;
     use crate::fixstd::builtin::{make_bool_ty, make_i64_ty};
     use crate::misc::Set;
@@ -222,10 +223,16 @@ mod tests {
         let eq = TraitId::from_fullname(FullName::from_strs(&["Std"], "Eq"));
         let mut first = Predicate::make(eq.clone(), make_i64_ty());
         first.src = span(5, 13);
-        first.trait_src = span(11, 13);
+        first.trait_src = span(11, 13).map(|name| NameSrc {
+            namespace: vec![],
+            name,
+        });
         let mut second = Predicate::make(eq.clone(), make_i64_ty());
         second.src = span(15, 23);
-        second.trait_src = span(21, 23);
+        second.trait_src = span(21, 23).map(|name| NameSrc {
+            namespace: vec![],
+            name,
+        });
         let other_trait = Predicate::make(
             TraitId::from_fullname(FullName::from_strs(&["Std"], "ToString")),
             make_i64_ty(),
