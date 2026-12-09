@@ -242,6 +242,17 @@ mod tests {
         (temp_dir, project_dir, client)
     }
 
+    /// Repair the project file of the session `open_session_without_a_program` opened over
+    /// `project_dir`, so that the next analysis yields a program.
+    fn repair_project_file(project_dir: &Path) {
+        let project_file = project_dir.join("fixproj.toml");
+        let repaired =
+            fs::read_to_string(&project_file)
+                .unwrap()
+                .replacen("[general\n", "[general]\n", 1);
+        fs::write(&project_file, repaired).unwrap();
+    }
+
     /// Send the request `method` with `params` to a server that has no program, see the server
     /// hold it, and cancel it. Asserts that the server answers it `RequestCancelled`, and returns
     /// its id.
@@ -334,12 +345,7 @@ mod tests {
             "the documentSymbol request is expected to wait for a program"
         );
 
-        let project_file = project_dir.join("fixproj.toml");
-        let repaired =
-            fs::read_to_string(&project_file)
-                .unwrap()
-                .replacen("[general\n", "[general]\n", 1);
-        fs::write(&project_file, repaired).unwrap();
+        repair_project_file(&project_dir);
         client.save_and_wait_for_a_pass(main_fix);
         assert_eq!(
             error_code(&client.expect_response(symbols_id)),
@@ -368,12 +374,7 @@ mod tests {
             symbols_params.clone(),
         );
 
-        let project_file = project_dir.join("fixproj.toml");
-        let repaired =
-            fs::read_to_string(&project_file)
-                .unwrap()
-                .replacen("[general\n", "[general]\n", 1);
-        fs::write(&project_file, repaired).unwrap();
+        repair_project_file(&project_dir);
         client.save_and_wait_for_a_pass(main_fix);
         // A documentSymbol request is answered with a result only out of a program, so this one
         // shows that the program has arrived and the server has answered what it held.

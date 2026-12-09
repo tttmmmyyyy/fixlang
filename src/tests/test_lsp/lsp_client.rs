@@ -390,6 +390,10 @@ impl LspClient {
     /// has ended than had ended before it ran, so that the reports that pass publishes have
     /// arrived, and a request sent after the return is answered from the program the pass
     /// elaborated, when it elaborated one.
+    ///
+    /// The promise about the program holds because the server hands the program to its main loop
+    /// before it sends the end of the pass's progress (see `run_diagnostics_and_publish`), and
+    /// the main loop takes in a program ahead of the messages queued with it (see `Inbox::next`).
     pub fn wait_for_one_more_pass(&mut self, trigger: impl FnOnce(&mut Self)) {
         let passes_before = self.ended_pass_count();
         trigger(self);

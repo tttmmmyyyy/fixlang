@@ -11,7 +11,12 @@ mod tests {
     use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
     use crate::ast::name::FullName;
     use serde_json::{json, Value};
-    use std::{fs, path::Path, time::Duration};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+    use tempfile::TempDir;
 
     /// Test that associated types appear in completion candidates.
     /// The completion project defines various entities:
@@ -1683,13 +1688,12 @@ mod tests {
         let _ = client.shutdown();
     }
 
-    /// A completion outside a dot, asked while no diagnostics pass has produced a program — the
-    /// saved `main.fix` imports a module that does not exist, so every pass fails — is answered
-    /// with an empty list marked incomplete, so that the client asks again as the user types on.
-    /// Once a pass produces a program, the same request is answered with the candidates.
-    #[test]
-    fn test_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, project_dir) = setup_test_env("completion");
+    /// A session over the case project `case`, whose saved `main.fix` is given an import of a
+    /// module that does not exist, so every diagnostics pass fails and none produces a program.
+    /// `main.fix` is opened and the pass its save starts has ended. Returns the content `main.fix`
+    /// had before the broken import was added.
+    fn open_session_without_a_program(case: &str) -> (TempDir, PathBuf, String, LspClient) {
+        let (temp_dir, project_dir) = setup_test_env(case);
         let path = project_dir.join("main.fix");
         let original = fs::read_to_string(&path).unwrap();
         fs::write(
@@ -1705,12 +1709,14 @@ mod tests {
             .open_document(Path::new("main.fix"))
             .expect("Failed to open main.fix");
         client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        (temp_dir, project_dir, original, client)
+    }
 
-        // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
-        let uri = client.file_uri(Path::new("main.fix"));
-        let request = json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
+    /// Send the completion request with `params`, and assert that it is answered with an empty
+    /// list marked incomplete.
+    fn assert_completion_is_empty_and_incomplete(client: &mut LspClient, params: Value) {
         let id = client
-            .send_request("textDocument/completion", request.clone())
+            .send_request("textDocument/completion", params)
             .unwrap();
         let response = client
             .wait_for_response(id, Duration::from_secs(60))
@@ -1718,10 +1724,25 @@ mod tests {
         assert_eq!(
             response.get("result"),
             Some(&json!({"isIncomplete": true, "items": []})),
-            "a completion with no program to collect candidates from should be an empty list marked incomplete"
+            "a completion with no program to collect candidates from should be an empty list \
+             marked incomplete"
         );
+    }
 
-        fs::write(&path, &original).unwrap();
+    /// A completion outside a dot, asked while no diagnostics pass has produced a program — the
+    /// saved `main.fix` imports a module that does not exist, so every pass fails — is answered
+    /// with an empty list marked incomplete, so that the client asks again as the user types on.
+    /// Once a pass produces a program, the same request is answered with the candidates.
+    #[test]
+    fn test_completion_without_a_program_is_marked_incomplete() {
+        let (_temp_dir, project_dir, original, mut client) = open_session_without_a_program("completion");
+
+        // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
+        let uri = client.file_uri(Path::new("main.fix"));
+        let request = json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
+        assert_completion_is_empty_and_incomplete(&mut client, request.clone());
+
+        fs::write(project_dir.join("main.fix"), &original).unwrap();
         client.change_document(Path::new("main.fix")).unwrap();
         client.save_and_wait_for_a_pass(Path::new("main.fix"));
         let id = client
@@ -1740,50 +1761,24 @@ mod tests {
         let _ = client.shutdown();
     }
 
-
     /// A completion inside an `import` statement, asked while no diagnostics pass has produced a
     /// program — the saved `main.fix` imports a module that does not exist, so every pass fails —
     /// is answered with an empty list marked incomplete, so that the client asks again as the user
     /// types on.
     #[test]
     fn test_import_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, project_dir) = setup_test_env("completion");
-        let path = project_dir.join("main.fix");
-        let original = fs::read_to_string(&path).unwrap();
-        fs::write(
-            &path,
-            original.replace("module Main;\n", "module Main;\nimport Nowhere;\n"),
-        )
-        .unwrap();
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(5))
-            .expect("Failed to initialize LSP");
-        client
-            .open_document(Path::new("main.fix"))
-            .expect("Failed to open main.fix");
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        let (_temp_dir, _project_dir, _original, mut client) = open_session_without_a_program("completion");
 
         // Line 3 (0-indexed) is `import Lib;`; the cursor sits after `import `.
         let uri = client.file_uri(Path::new("main.fix"));
-        let id = client
-            .send_request(
-                "textDocument/completion",
-                json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 7}}),
-            )
-            .unwrap();
-        let response = client
-            .wait_for_response(id, Duration::from_secs(60))
-            .expect("completion should respond");
-        assert_eq!(
-            response.get("result"),
-            Some(&json!({"isIncomplete": true, "items": []})),
-            "an import completion with no program to collect candidates from should be an empty \
-             list marked incomplete"
+        assert_completion_is_empty_and_incomplete(
+            &mut client,
+            json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 7}}),
         );
 
         let _ = client.shutdown();
     }
+
     /// The accessors the compiler defines for a private field or variant of a dependency's type
     /// rank below every other candidate, as the private items of the dependency do: `@_x`,
     /// `set__x`, `mod__x` and `act__x` of `Lib::Pub`, and `as__v`, `is__v` and `mod__v` of

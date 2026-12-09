@@ -1023,6 +1023,9 @@ fn run_diagnostics_and_publish(
     let errs = match res {
         Ok(mut res) => {
             let errs = mem::replace(&mut res.program.deferred_errors, Errors::empty());
+            // The program reaches the main loop before `run_diagnostics_pass` sends the end of
+            // the progress, so a request the client sends after the end is answered from it.
+            // `LspClient::wait_for_one_more_pass` of the tests relies on this order.
             res_send.send(res);
             errs
         }
