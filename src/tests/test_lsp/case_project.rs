@@ -35,15 +35,29 @@ pub fn setup_test_env(project_name: &str) -> (TempDir, PathBuf) {
     (temp_dir, test_case_dst)
 }
 
-/// A session over a copy of the test project `project_name`, with `file` opened and analyzed once.
-pub fn open_analyzed_session(project_name: &str, file: &Path) -> (TempDir, PathBuf, LspClient) {
+/// A session over a copy of the test project `project_name`, with each of `files` opened in
+/// order and the last of them saved, returning once the diagnostics pass that save asks for has
+/// ended.
+///
+/// # Arguments
+/// * `files` - paths relative to the project root, at least one.
+pub fn open_analyzed_session(
+    project_name: &str,
+    files: &[impl AsRef<Path>],
+) -> (TempDir, PathBuf, LspClient) {
     let (temp_dir, project_dir) = setup_test_env(project_name);
     let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
     client
         .initialize(&project_dir, Duration::from_secs(10))
         .expect("Failed to initialize LSP");
-    client.open_document(file).expect("Failed to open document");
-    client.save_and_wait_for_a_pass(file);
+    for file in files {
+        let file = file.as_ref();
+        client
+            .open_document(file)
+            .unwrap_or_else(|_| panic!("Failed to open {}", file.display()));
+    }
+    let saved = files.last().expect("No file to open").as_ref();
+    client.save_and_wait_for_a_pass(saved);
     (temp_dir, project_dir, client)
 }
 

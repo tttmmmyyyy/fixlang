@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::{open_analyzed_session, setup_test_env};
     use super::super::completion_harness::{
         find_sort_text, wait_for_completion_items, LspCompletionCtx,
     };
@@ -395,20 +395,8 @@ mod tests {
     /// startup snapshot lacks the module.
     #[test]
     fn test_completion_dot_sort_stale_snapshot_after_dot_added() {
-        let (temp_dir, project_dir) = setup_test_env("completion-dot-sort-stale");
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(5))
-            .expect("Failed to initialize LSP");
-
-        // Open the parse-erroring file. didOpen sends the on-disk
-        // content; we don't save (which is what triggers diagnostics
-        // in this server) — the LSP startup `Start` message already
-        // ran diagnostics once before the open.
-        client
-            .open_document(Path::new("main.fix"))
-            .expect("open main.fix");
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        let (temp_dir, project_dir, mut client) =
+            open_analyzed_session("completion-dot-sort-stale", &["main.fix"]);
 
         // Replay: the user types `.` after `42`, turning the line
         // into `    42.`. didChange notifications carry the full text
@@ -1409,15 +1397,8 @@ mod tests {
     /// the protocol's UTF-16 column and the buffer's byte offset differ.
     #[test]
     fn test_completion_dot_sort_after_multibyte_text_on_the_line() {
-        let (_temp_dir, project_dir) = setup_test_env("completion-dot-sort-array");
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(5))
-            .expect("Failed to initialize LSP");
-        client
-            .open_document(Path::new("main.fix"))
-            .expect("open main.fix");
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        let (_temp_dir, project_dir, mut client) =
+            open_analyzed_session("completion-dot-sort-array", &["main.fix"]);
 
         let abs_path = project_dir.join("main.fix");
         let with_multibyte = fs::read_to_string(&abs_path)
