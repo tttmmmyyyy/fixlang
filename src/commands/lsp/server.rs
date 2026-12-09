@@ -122,7 +122,9 @@ pub struct DiagnosticsResult {
     /// values record the source as the AST saw it, so a comparison against
     /// the current editor buffer detects drift.
     pub user_source_contents: Map<PathBuf, String>,
-    /// How many diagnostics of error severity the run found.
+    /// How many diagnostics of error severity the run found. The diagnostics themselves leave
+    /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
+    /// here for a rename to compare with.
     pub error_count: usize,
 }
 

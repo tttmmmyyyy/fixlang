@@ -94,7 +94,7 @@ pub(super) fn handle_call_hierarchy_incoming(
     }
     let incoming_calls: Vec<CallHierarchyIncomingCall> = calls_by_caller
         .into_iter()
-        .filter(|(caller, _)| !caller.to_string().contains('#'))
+        .filter(|(caller, _)| !caller.is_generated())
         .filter_map(|(caller, spans)| {
             Some(CallHierarchyIncomingCall {
                 from: create_call_hierarchy_item(&caller, program)?,
@@ -133,7 +133,7 @@ pub(super) fn handle_call_hierarchy_outgoing(
     }
     let outgoing_calls: Vec<CallHierarchyOutgoingCall> = calls_by_callee
         .into_iter()
-        .filter(|(callee, _)| !callee.to_string().contains('#'))
+        .filter(|(callee, _)| !callee.is_generated())
         .filter_map(|(callee, spans)| {
             Some(CallHierarchyOutgoingCall {
                 to: create_call_hierarchy_item(&callee, program)?,

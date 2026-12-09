@@ -307,7 +307,7 @@ impl<'a> Collector<'a> {
             }
         }
         for (name, name_src) in program.pragma_value_names() {
-            self.collect_global_value_name(name, name_src);
+            self.collect_global_value_name(name, name_src, false);
         }
         for stmts in program.mod_to_import_stmts.values() {
             for stmt in stmts {
@@ -346,21 +346,29 @@ impl<'a> Collector<'a> {
 
     /// Records a reference to the global value `name` written at `name_src`, with the field an
     /// accessor's name embeds.
-    fn collect_global_value_name(&mut self, name: &FullName, name_src: &NameSrc) {
+    ///
+    /// # Arguments
+    /// * `writes_field_alone` — whether the name written is the name of the field an accessor
+    ///   accesses, as the `x` of the index syntax `[^x]` names the accessor `act_x`.
+    fn collect_global_value_name(
+        &mut self,
+        name: &FullName,
+        name_src: &NameSrc,
+        writes_field_alone: bool,
+    ) {
         self.push(&name_src.name, Symbol::Global(name.clone()), None);
         let owner = self.owner_of_global_value(name);
         self.collect_namespace(name, name_src, owner);
-        self.collect_field_of_accessor(name, &name_src.name);
+        self.collect_field_of_accessor(name, &name_src.name, writes_field_alone);
     }
 
     /// Where `name` is an accessor the compiler defines, records the field or the variant it
-    /// accesses, written at `name_span`. The span writes the accessor's name, or, in the `x` of
-    /// the index syntax `[^x]`, the field's name alone.
-    fn collect_field_of_accessor(&mut self, name: &FullName, name_span: &Span) {
+    /// accesses, written at `name_span`. The span writes the accessor's name, or, where
+    /// `writes_field_alone` says so, the field's name alone.
+    fn collect_field_of_accessor(&mut self, name: &FullName, name_span: &Span, writes_field_alone: bool) {
         let Some(accessed) = self.program.field_of_accessor(name) else {
             return;
         };
-        let writes_field_alone = name_span.end - name_span.start == accessed.field.len();
         let prefix = if writes_field_alone { "" } else { accessed.prefix };
         let symbol = if accessed.is_variant {
             Symbol::Variant(accessed.tycon, accessed.field)
@@ -511,11 +519,13 @@ impl<'a> Collector<'a> {
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
-                    self.collect_global_value_name(name, name_src);
+                    let writes_field_alone = expr.struct_act_func_in_index_syntax;
+                    self.collect_global_value_name(name, name_src, writes_field_alone);
                 } else if let Some(span) = &expr.source {
-                    // A variable built from other syntax: an operator, or a field written as its
-                    // name alone. Only the latter writes the name.
-                    self.collect_global_value_name(name, &NameSrc::bare(span.clone()));
+                    // A variable built from other syntax, which the walk takes as written at its
+                    // span: a field written as its name alone (`S { x }`), which writes the name,
+                    // and an operator (`+`), which stands for the global value it calls.
+                    self.collect_global_value_name(name, &NameSrc::bare(span.clone()), false);
                 }
             }
             Expr::Builtin(_) => {}
@@ -659,7 +669,7 @@ impl<'a> Collector<'a> {
                 let Some(span) = span else { return };
                 let full = FullName::new(path, name);
                 self.push(span, Symbol::Global(full.clone()), None);
-                self.collect_field_of_accessor(&full, span);
+                self.collect_field_of_accessor(&full, span, false);
             }
             ImportTreeNode::TypeOrTrait(name, span) => {
                 let Some(span) = span else { return };

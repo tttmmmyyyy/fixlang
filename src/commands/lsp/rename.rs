@@ -127,7 +127,19 @@ pub(super) fn handle_rename(
         return;
     }
 
-    let edits = rename_edits(program, &index.occurrences, symbol, new_name);
+    let edits = match rename_edits(
+        program,
+        &index.occurrences,
+        symbol,
+        new_name,
+        &diag.user_source_contents,
+    ) {
+        Ok(edits) => edits,
+        Err(msg) => {
+            send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+            return;
+        }
+    };
     if let Err(msg) = check_meanings_kept(diag, typecheck_cache, &index, symbol, new_name, &edits) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
@@ -155,16 +167,27 @@ struct RenameEdit {
 
 /// The edits that rename `symbol` to `new_name`: one per occurrence, and, for a struct or a union,
 /// the import statements rebuilt where they import the type's accessors together with other items
-/// of the namespace the type's name also names.
+/// of the namespace the type's name also names. Refused where an edit would lie outside the
+/// project's source files, which `user_sources` holds by absolute path.
 fn rename_edits(
     program: &Program,
     occurrences: &[Occurrence],
     symbol: &Symbol,
     new_name: &Name,
-) -> Vec<RenameEdit> {
+    user_sources: &Map<PathBuf, String>,
+) -> Result<Vec<RenameEdit>, String> {
     let mut edits: Vec<RenameEdit> = occurrences_of(occurrences, symbol)
-        .map(|occ| occurrence_edit(occ, new_name))
-        .collect();
+        .map(|occ| {
+            let source = source_of(user_sources, &occ.span).ok_or_else(|| {
+                format!(
+                    "Cannot rename: it would edit `{}`, which is not a source file of this \
+                     project.",
+                    occ.span.input.file_path.display()
+                )
+            })?;
+            Ok(occurrence_edit(occ, &source[occ.span.start..occ.span.end], new_name))
+        })
+        .collect::<Result<_, String>>()?;
     if let Symbol::Type(tc) = symbol {
         if program.is_struct_or_union(tc) {
             let rebuilt = rebuild_mixed_imports_for_type(program, tc, new_name);
@@ -173,13 +196,22 @@ fn rename_edits(
             edits.extend(rebuilt);
         }
     }
-    edits
+    Ok(edits)
+}
+
+/// The text of the project's source file `span` lies in, as `user_sources` holds it by absolute
+/// path. `None` for a span outside the project's source files.
+fn source_of<'a>(user_sources: &'a Map<PathBuf, String>, span: &Span) -> Option<&'a String> {
+    user_sources.get(&to_absolute_path(&span.input.file_path).ok()?)
 }
 
 /// The edit that renames what `occ` refers to to `new_name`. A field written as its name alone
 /// (`S { x }`) is written out with its value or its binder, so that the field and the variable
 /// each keep the name the rename leaves them.
-fn occurrence_edit(occ: &Occurrence, new_name: &Name) -> RenameEdit {
+///
+/// # Arguments
+/// * `old_text` — the text the source writes at `occ`.
+fn occurrence_edit(occ: &Occurrence, old_text: &str, new_name: &Name) -> RenameEdit {
     let new_text = format!("{}{}", occ.prefix, new_name);
     let Some(role) = occ.shorthand else {
         return RenameEdit {
@@ -188,12 +220,7 @@ fn occurrence_edit(occ: &Occurrence, new_name: &Name) -> RenameEdit {
             text: new_text,
         };
     };
-    let old_text = occ
-        .span
-        .input
-        .string()
-        .map(|content| content[occ.span.start..occ.span.end].to_string())
-        .unwrap_or_default();
+    let old_text = old_text.to_string();
     let (field, value) = match role {
         ShorthandRole::Field => (new_text, old_text),
         ShorthandRole::Value => (old_text, new_text),
@@ -308,7 +335,7 @@ fn check_meanings_kept(
     new_name: &Name,
     edits: &[RenameEdit],
 ) -> Result<(), String> {
-    let moves = EditMoves::new(edits, &diag.user_source_contents)?;
+    let moves = EditMoves::new(edits);
     let renamed = RenamedSymbols {
         program: &diag.program,
         binder_roles: binder_shorthand_roles(&index.occurrences),
@@ -395,22 +422,18 @@ struct EditMoves<'a> {
 
 impl<'a> EditMoves<'a> {
     /// The moves of `edits`, each of which has to lie in one of `user_sources`.
-    fn new(edits: &'a [RenameEdit], user_sources: &Map<PathBuf, String>) -> Result<Self, String> {
+    fn new(edits: &'a [RenameEdit]) -> Self {
         let mut by_file: Map<PathBuf, Vec<&RenameEdit>> = Map::default();
         for edit in edits {
-            let file = &edit.span.input.file_path;
-            if !is_in_project(user_sources, &edit.span) {
-                return Err(format!(
-                    "Cannot rename: it would edit `{}`, which is not a source file of this project.",
-                    file.display()
-                ));
-            }
-            by_file.entry(file.clone()).or_default().push(edit);
+            by_file
+                .entry(edit.span.input.file_path.clone())
+                .or_default()
+                .push(edit);
         }
         for edits in by_file.values_mut() {
             edits.sort_by_key(|edit| edit.span.start);
         }
-        Ok(EditMoves { edits: by_file })
+        EditMoves { edits: by_file }
     }
 
     /// The text of every source file of the project with the edits applied, by absolute path.
