@@ -1,7 +1,8 @@
 //! What the language server does between `shutdown` and `exit`.
 //!
 //! After `shutdown`, the client may send only `exit`. The server answers any other request with
-//! `InvalidRequest`. A pass that was running when `shutdown` arrived still publishes its
+//! `InvalidRequest`, or with `RequestCancelled` when the client cancels it before the server
+//! reaches it. A pass that was running when `shutdown` arrived still publishes its
 //! diagnostics, and its result leads to no request from the server.
 
 #[cfg(test)]

@@ -595,8 +595,7 @@ impl LspClient {
     /// Ask the server to shut down and exit, and wait up to `EXIT_TIMEOUT` for its process to end
     /// once the `exit` notification has been sent.
     pub fn shutdown(&mut self) -> Result<(), String> {
-        let id = self.send_request("shutdown", json!(null))?;
-        let _ = self.wait_for_response(id, Self::RESPONSE_TIMEOUT);
+        self.shutdown_without_exit();
         self.exit()
     }
 
