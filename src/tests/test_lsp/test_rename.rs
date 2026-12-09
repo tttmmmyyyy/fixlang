@@ -79,7 +79,8 @@ mod tests {
         }
 
         /// Send `textDocument/rename` and return the whole JSON-RPC response, an error
-        /// among its fields included.
+        /// among its fields included. A rename elaborates the renamed program to check it, as a
+        /// diagnostics pass does, so the answer is waited for as long as a pass is.
         fn rename_raw(&mut self, file: &str, line: u32, col: u32, new_name: &str) -> Value {
             let uri = self.file_uri(file);
             let id = self
@@ -93,7 +94,9 @@ mod tests {
                     }),
                 )
                 .expect("Failed to send rename request");
-            self.client.expect_response(id)
+            self.client
+                .wait_for_response(id, LspClient::PASS_TIMEOUT)
+                .unwrap_or_else(|| panic!("the rename request {} is expected to be answered", id))
         }
 
         /// Send `textDocument/rename` and return the `WorkspaceEdit` of its `result`,
