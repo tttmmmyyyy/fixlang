@@ -1722,11 +1722,13 @@ mod tests {
     /// Once a pass produces a program, the same request is answered with the candidates.
     #[test]
     fn test_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, project_dir, original, mut client) = open_session_without_a_program("completion");
+        let (_temp_dir, project_dir, original, mut client) =
+            open_session_without_a_program("completion");
 
         // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
         let uri = client.file_uri(Path::new("main.fix"));
-        let request = json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
+        let request =
+            json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
         assert_completion_is_empty_and_incomplete(&mut client, request.clone());
 
         fs::write(project_dir.join("main.fix"), &original).unwrap();
@@ -1754,7 +1756,8 @@ mod tests {
     /// types on.
     #[test]
     fn test_import_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, _project_dir, _original, mut client) = open_session_without_a_program("completion");
+        let (_temp_dir, _project_dir, _original, mut client) =
+            open_session_without_a_program("completion");
 
         // Line 3 (0-indexed) is `import Lib;`; the cursor sits after `import `.
         let uri = client.file_uri(Path::new("main.fix"));

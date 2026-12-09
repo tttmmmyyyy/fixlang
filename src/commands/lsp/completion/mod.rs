@@ -39,8 +39,8 @@ use crate::parse::parser::parse_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::write_log;
 use lsp_types::{
-    CompletionItem, CompletionList, CompletionParams, Documentation, InsertTextFormat, TextDocumentPositionParams,
-    Uri,
+    CompletionItem, CompletionList, CompletionParams, Documentation, InsertTextFormat,
+    TextDocumentPositionParams, Uri,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

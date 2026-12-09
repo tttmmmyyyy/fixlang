@@ -444,8 +444,7 @@ mod tests {
         ctx.client
             .change_document(Path::new("main.fix"))
             .expect("Failed to send didChange");
-        ctx.client
-            .save_and_wait_for_a_pass(Path::new("main.fix"));
+        ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         let diagnostics = ctx.client.get_diagnostics(Path::new("main.fix"));
         assert!(
@@ -515,8 +514,7 @@ mod tests {
             ctx.client
                 .change_document(Path::new("main.fix"))
                 .expect("Failed to send didChange");
-            ctx.client
-                .save_and_wait_for_a_pass(Path::new("main.fix"));
+            ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
             let diagnostics = ctx.client.get_diagnostics(Path::new("main.fix"));
             assert!(
                 diagnostics.is_empty(),
