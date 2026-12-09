@@ -1389,7 +1389,7 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<CheckedBody, Errors> {
-        let (te, req_scm, def_mod) = self.body_at(loc);
+        let (body, req_scm, def_mod) = self.body_at(loc);
         if let Some(impl_idx) = loc.impl_idx {
             let gv = &self.global_values[&loc.val_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
@@ -1408,13 +1408,13 @@ impl Program {
                 return Err(impl_signature_mismatch_error(
                     req_scm,
                     &impl_.scm_via_defn,
-                    &te.expr.source.as_ref().map(|s| s.to_head_character()),
+                    &body.expr.source.as_ref().map(|s| s.to_head_character()),
                     &gv.decl_src.as_ref().map(|s| s.to_head_character()),
                 ));
             }
         }
 
-        let (mut te, mut nrctx, mut tc) = self.resolve_body(te, &def_mod, nrenv, tc)?;
+        let (mut te, mut nrctx, mut tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
         let (typed_expr, diagnostics) = tc.check_type(te.expr.clone(), req_scm.clone())?;
         te.expr = typed_expr;
         // Fill in the concrete rhs for opaque type resolutions set up during desugaring.
@@ -1444,8 +1444,8 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<Arc<Scheme>, Errors> {
-        let (te, _req_scm, def_mod) = self.body_at(loc);
-        let (te, _nrctx, mut tc) = self.resolve_body(te, &def_mod, nrenv, tc)?;
+        let (body, _req_scm, def_mod) = self.body_at(loc);
+        let (te, _nrctx, mut tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
         let (_typed_expr, scheme) = tc.infer_scheme(te.expr)?;
         Ok(scheme)
     }
@@ -2044,8 +2044,7 @@ impl Program {
                         let scm = trait_impl.member_scheme(&member.name, trait_);
                         let scm_via_defn = trait_impl.member_scheme_by_defn(&member.name, trait_);
                         let expr = trait_impl.member_expr(&member.name);
-                        // An implementation the compiler builds rather than parses names its
-                        // members on no left-hand side.
+                        // An implementation the compiler builds records no entry.
                         let lhs_srcs = trait_impl
                             .member_lhs_srcs
                             .get(&member.name)
@@ -3618,8 +3617,8 @@ impl Program {
     }
 
     /// A type checker for this program: the trait, type and kind environments it declares, the
-    /// modules each module imports, the cache the settings name, and the declared type of every
-    /// global value.
+    /// modules each module imports, and the declared type of every global value. It runs on the
+    /// number of worker threads `config` names.
     ///
     /// The checker tolerates a type error where the `diagnostics` subcommand asks it to, so that an
     /// editor is given a typed expression for a file that does not check; every other subcommand

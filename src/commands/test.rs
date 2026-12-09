@@ -1,6 +1,6 @@
 use crate::ast::name::FullName;
 use crate::ast::program::Program;
-use crate::commands::run::{program_end_report, TemporaryExecutable};
+use crate::commands::run::{program_end_report, program_run_failure_report, TemporaryExecutable};
 use crate::configuration::{Configuration, UserSourceFiles};
 use crate::constants::TEST_INDEX_ENV_VAR;
 use crate::doc_test::{collect_examples, ExampleTask, FixExample};
@@ -499,7 +499,7 @@ fn run_command(
 /// `None` where it exited with status 0.
 fn run_failure(command: Command) -> Option<String> {
     match run_collecting_output(command) {
-        Err(e) => Some(format!("Failed to run the program: {}", e)),
+        Err(e) => Some(program_run_failure_report(&e)),
         Ok((status, _)) if status.success() => None,
         Ok((status, output)) => Some(format!(
             "{}\n{}",
