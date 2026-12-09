@@ -450,6 +450,11 @@ impl TyConInfo {
     pub fn get_document(&self) -> Option<String> {
         Span::document_of_declaration(&self.source, &self.document)
     }
+
+    /// Whether this is a union declaring the variant `name`.
+    pub fn declares_variant(&self, name: &Name) -> bool {
+        self.variant == TyConVariant::Union && self.fields.iter().any(|f| &f.name == name)
+    }
 }
 
 /// A declaration of a type alias: the type it stands for, and the parameters it takes.

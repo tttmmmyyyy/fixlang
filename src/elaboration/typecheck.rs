@@ -845,14 +845,21 @@ impl TypeCheckContext {
             ),
             Pattern::Union(variant, _, sub) => {
                 let mut unions = self.type_env.tycons().iter().filter(|(tc, ti)| {
-                    ti.variant == TyConVariant::Union
-                        && ti.fields.iter().any(|f| f.name == variant.name)
+                    ti.declares_variant(&variant.name)
                         && variant.namespace.is_suffix_of(&tc.name.to_namespace())
                         && import::is_accessible(self.imported_statements(), &tc.name)
                 });
                 let pat = pat.set_union_pat(self.resolve_variants_by_scope(sub));
                 match (unions.next(), unions.next()) {
-                    (Some((tc, ti)), None) => pat.validate_variant_name(tc, ti).unwrap_or(pat),
+                    (Some((tc, ti)), None) => {
+                        pat.validate_variant_name(tc, ti).unwrap_or_else(|_| {
+                            unreachable!(
+                                "`{}` declares the variant `{}`",
+                                tc.to_string(),
+                                variant.to_string()
+                            )
+                        })
+                    }
                     _ => pat,
                 }
             }

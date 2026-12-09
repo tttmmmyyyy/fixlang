@@ -311,7 +311,7 @@ fn check_meanings_kept(
     let moves = EditMoves::new(edits, &diag.user_source_contents)?;
     let renamed = RenamedSymbols {
         program: &diag.program,
-        occurrences: &index.occurrences,
+        binder_roles: binder_shorthand_roles(&index.occurrences),
         target: symbol,
         new_name,
         moves: &moves,
@@ -328,10 +328,15 @@ fn check_meanings_kept(
         )
     })?;
     if after.error_count > diag.error_count {
-        let first = after.program.deferred_errors.errors().next();
+        let first = after
+            .program
+            .deferred_errors
+            .errors()
+            .next()
+            .expect("`error_count` counts the errors `deferred_errors` holds");
         return Err(format!(
             "Cannot rename: the program would have more errors: {}.",
-            first.map_or(String::new(), |err| err.msg.trim_end_matches('.').to_string())
+            first.msg.trim_end_matches('.')
         ));
     }
 
@@ -463,10 +468,23 @@ impl<'a> EditMoves<'a> {
     }
 }
 
+/// The binder of each local variable that a struct pattern writes as a field's name alone
+/// (`S { x }`), by the span of the binder, with the role the binder's occurrence has there.
+fn binder_shorthand_roles(occurrences: &[Occurrence]) -> Map<Span, ShorthandRole> {
+    occurrences
+        .iter()
+        .filter_map(|occ| match (&occ.symbol, occ.declaration, occ.shorthand) {
+            (Symbol::Local(binder), Some(_), Some(role)) => Some((binder.clone(), role)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What each symbol is after `target` is renamed to `new_name`.
 struct RenamedSymbols<'a> {
     program: &'a Program,
-    occurrences: &'a [Occurrence],
+    /// `binder_shorthand_roles` of the occurrences before the rename.
+    binder_roles: Map<Span, ShorthandRole>,
     target: &'a Symbol,
     new_name: &'a Name,
     moves: &'a EditMoves<'a>,
@@ -478,11 +496,7 @@ impl<'a> RenamedSymbols<'a> {
     /// and a local variable identified by where its binder is written after the edits.
     fn symbol_after(&self, symbol: &Symbol) -> Symbol {
         if let Symbol::Local(binder) = symbol {
-            let role = self
-                .occurrences
-                .iter()
-                .find(|occ| occ.declaration.is_some() && &occ.symbol == symbol)
-                .and_then(|occ| occ.shorthand);
+            let role = self.binder_roles.get(binder).copied();
             return match self.moves.moved_span(binder, role) {
                 Some((start, end)) => {
                     let mut moved = binder.clone();

@@ -12,7 +12,7 @@ use crate::ast::qual_type::QualType;
 use crate::ast::equality::Equality;
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::types::{AssocType, TyCon, TyConVariant, Type, TypeNode};
+use crate::ast::types::{AssocType, TyCon, Type, TypeNode};
 use crate::misc::{Map, Set};
 use crate::parse::sourcefile::{SourcePos, Span};
 use std::sync::Arc;
@@ -641,9 +641,11 @@ impl<'a> Collector<'a> {
 
     /// Whether the union `tc` declares the variant `name`.
     fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
-        self.program.type_env.tycons().get(tc).is_some_and(|ti| {
-            ti.variant == TyConVariant::Union && ti.fields.iter().any(|f| &f.name == name)
-        })
+        self.program
+            .type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_variant(name))
     }
 
     /// Records the names an import tree node writes.
