@@ -362,7 +362,7 @@ mod tests {
         let params = json!({ "textDocument": { "uri": client.file_uri(Path::new("main.fix")) } });
         let symbols_id =
             send_a_request_the_server_holds(&mut client, "textDocument/documentSymbol", params);
-        let workspace_id = send_a_request_the_server_holds(
+        let workspace_symbols_id = send_a_request_the_server_holds(
             &mut client,
             "workspace/symbol",
             json!({ "query": "" }),
@@ -371,7 +371,7 @@ mod tests {
         client.send_shutdown();
         for (id, method) in [
             (symbols_id, "documentSymbol"),
-            (workspace_id, "workspace/symbol"),
+            (workspace_symbols_id, "workspace/symbol"),
         ] {
             let response = client.take_response(id).unwrap_or_else(|| {
                 panic!(
