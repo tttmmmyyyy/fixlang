@@ -51,14 +51,14 @@ pub(super) struct Occurrence {
     /// Whether the name is written where `symbol` is declared or defined, and which of the two.
     pub declaration: Option<Declaration>,
     /// The global value whose body writes the name, or `None` for a name written outside a body.
-    pub in_value: Option<FullName>,
+    pub enclosing_value: Option<FullName>,
     /// For a span writing a struct field as its name alone (`S { x }`), which writes the field and a
     /// variable at once: which of the two this occurrence is.
     pub shorthand: Option<ShorthandRole>,
     /// Whether a request at a position inside the span asks about this occurrence. The field an
     /// accessor's name embeds, and the field of a field written as its name alone, leave the
     /// position to the accessor and to the variable written at the same span.
-    pub at_cursor: bool,
+    pub is_cursor_target: bool,
 }
 
 /// How an occurrence written where its symbol comes into being takes part in that.
@@ -104,14 +104,14 @@ pub(super) struct OccurrenceIndex {
 pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     let mut collector = Collector {
         program,
-        out: vec![],
+        occurrences: vec![],
         unresolved: vec![],
-        in_value: None,
+        enclosing_value: None,
         scope: vec![],
     };
     collector.collect_program();
     let unresolved = collector.unresolved;
-    let mut occurrences = collector.out;
+    let mut occurrences = collector.occurrences;
     // A span writing a field as its name alone also writes a variable or a global value.
     let shorthand_spans: Set<Span> = occurrences
         .iter()
@@ -132,7 +132,7 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
         match merged.get_mut(&key) {
             Some(kept) => {
                 kept.declaration = kept.declaration.max(occ.declaration);
-                kept.at_cursor |= occ.at_cursor;
+                kept.is_cursor_target |= occ.is_cursor_target;
                 kept.shorthand = kept.shorthand.or(occ.shorthand);
             }
             None => {
@@ -153,7 +153,7 @@ pub(super) fn occurrence_at<'a>(
 ) -> Option<&'a Occurrence> {
     occurrences
         .iter()
-        .filter(|occ| occ.at_cursor && occ.span.includes_pos_lsp(pos))
+        .filter(|occ| occ.is_cursor_target && occ.span.includes_pos_lsp(pos))
         .min_by_key(|occ| occ.span.end - occ.span.start)
 }
 
@@ -168,10 +168,10 @@ pub(super) fn occurrences_of<'a>(
 /// The walk that collects the occurrences.
 struct Collector<'a> {
     program: &'a Program,
-    out: Vec<Occurrence>,
+    occurrences: Vec<Occurrence>,
     unresolved: Vec<UnresolvedName>,
     /// The global value whose body the walk is in.
-    in_value: Option<FullName>,
+    enclosing_value: Option<FullName>,
     /// The local variables in scope at the point of the walk, the innermost last, each with the
     /// span of the name its binder writes.
     scope: Vec<(FullName, Span)>,
@@ -205,14 +205,14 @@ impl<'a> Collector<'a> {
 
     /// Records an occurrence a request at its span asks about.
     fn push(&mut self, span: &Span, symbol: Symbol, declaration: Option<Declaration>) {
-        self.out.push(Occurrence {
+        self.occurrences.push(Occurrence {
             span: span.clone(),
             symbol,
             prefix: "",
             declaration,
-            in_value: self.in_value.clone(),
+            enclosing_value: self.enclosing_value.clone(),
             shorthand: None,
-            at_cursor: true,
+            is_cursor_target: true,
         });
     }
 
@@ -380,14 +380,14 @@ impl<'a> Collector<'a> {
 
     /// Records `symbol`, a field or a variant, written in the name at `name_span` after `prefix`.
     fn push_field_in_name(&mut self, name_span: &Span, prefix: &'static str, symbol: Symbol) {
-        self.out.push(Occurrence {
+        self.occurrences.push(Occurrence {
             span: name_span.clone(),
             symbol,
             prefix,
             declaration: None,
-            in_value: self.in_value.clone(),
+            enclosing_value: self.enclosing_value.clone(),
             shorthand: None,
-            at_cursor: false,
+            is_cursor_target: false,
         });
     }
 
@@ -458,7 +458,7 @@ impl<'a> Collector<'a> {
 
     /// Records the names a type writes. A type an alias expansion produced is read as written.
     fn collect_type(&mut self, ty: &Arc<TypeNode>) {
-        if let Some(written) = &ty.info.written {
+        if let Some(written) = &ty.info.as_written {
             return self.collect_type(written);
         }
         match &ty.ty {
@@ -483,9 +483,9 @@ impl<'a> Collector<'a> {
 
     /// Records the names the body `expr` of the global value `value` writes.
     fn collect_body(&mut self, value: &FullName, expr: &Arc<ExprNode>) {
-        self.in_value = Some(value.clone());
+        self.enclosing_value = Some(value.clone());
         self.collect_expr(expr);
-        self.in_value = None;
+        self.enclosing_value = None;
     }
 
     /// Records the names an expression writes. `self.scope` holds the local variables in scope.
@@ -591,14 +591,14 @@ impl<'a> Collector<'a> {
     /// or a struct pattern.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
-            self.out.push(Occurrence {
+            self.occurrences.push(Occurrence {
                 span: field_src.name_src.clone(),
                 symbol: Symbol::Field(tc.clone(), name.clone()),
                 prefix: "",
                 declaration: None,
-                in_value: self.in_value.clone(),
+                enclosing_value: self.enclosing_value.clone(),
                 shorthand: field_src.is_shorthand.then_some(ShorthandRole::Field),
-                at_cursor: !field_src.is_shorthand,
+                is_cursor_target: !field_src.is_shorthand,
             });
         }
     }
@@ -674,7 +674,7 @@ impl<'a> Collector<'a> {
             ImportTreeNode::TypeOrTrait(name, span) => {
                 let Some(span) = span else { return };
                 let full = FullName::new(path, name);
-                if let Some(symbol) = self.type_or_trait(&full) {
+                if let Some(symbol) = self.import_item_symbol(&full) {
                     self.push(span, symbol, None);
                 }
             }
@@ -696,7 +696,7 @@ impl<'a> Collector<'a> {
 
     /// What `full`, written as an item of an import statement, names: a type, a trait, or an
     /// associated type.
-    fn type_or_trait(&self, full: &FullName) -> Option<Symbol> {
+    fn import_item_symbol(&self, full: &FullName) -> Option<Symbol> {
         let program = self.program;
         let tc = TyCon::new(full.clone());
         if self.is_declared_type(&tc) {

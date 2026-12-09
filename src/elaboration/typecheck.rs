@@ -825,7 +825,7 @@ impl TypeCheckContext {
     /// of a union pattern that one union in scope declares. The language server reads what the
     /// names of the subtree refer to from the result.
     pub fn resolve_names_by_scope(&self, ei: &Arc<ExprNode>) -> Arc<ExprNode> {
-        NamesByScope { tc: self }
+        ScopeNameResolver { tc: self }
             .visit_expr(ei, &mut VisitState::default())
             .expr
     }
@@ -3984,13 +3984,13 @@ impl From<UnificationErr> for UnifOrOtherErr {
 }
 
 /// The walk of `TypeCheckContext::resolve_names_by_scope`.
-struct NamesByScope<'a> {
+struct ScopeNameResolver<'a> {
     /// The context the failed subtree was checked in, whose scope holds the local variables bound
     /// around the subtree and the global values.
     tc: &'a TypeCheckContext,
 }
 
-impl<'a> ExprVisitor for NamesByScope<'a> {
+impl<'a> ExprVisitor for ScopeNameResolver<'a> {
     fn start_visit_var(&mut self, ei: &Arc<ExprNode>, state: &mut VisitState) -> StartVisitResult {
         let Expr::Var(var) = &*ei.expr else {
             unreachable!()
@@ -4107,7 +4107,7 @@ mod tests {
                 ("a".to_string(), var_pat("a")),
                 (
                     "b".to_string(),
-                    PatternNode::make_union_with_span(
+                    PatternNode::make_union_with_src(
                         FullName::from_strs(&["Main"], "some"),
                         None,
                         var_pat("c"),

@@ -570,7 +570,7 @@ impl PatternNode {
     ///
     /// # Arguments
     /// * `variant_src` — where the variant name is written.
-    pub fn make_union_with_span(
+    pub fn make_union_with_src(
         variant: FullName,
         variant_src: Option<NameSrc>,
         subpat: Arc<PatternNode>,

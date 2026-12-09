@@ -598,7 +598,7 @@ pub struct NameSrc {
     /// The span of each name written in the namespace before the name, in the order written. A name
     /// written without a namespace has none, and the leading `::` of an absolute name has no span of
     /// its own.
-    pub namespace: Vec<Span>,
+    pub namespace_srcs: Vec<Span>,
     /// The span of the name itself, without its namespace.
     pub name: Span,
 }
@@ -607,7 +607,7 @@ impl NameSrc {
     /// A name written at `name` without a namespace.
     pub fn bare(name: Span) -> NameSrc {
         NameSrc {
-            namespace: vec![],
+            namespace_srcs: vec![],
             name,
         }
     }
@@ -615,7 +615,7 @@ impl NameSrc {
     /// The span from the first written namespace name to the end of the name: `Lib::Point` of
     /// `::Lib::Point`.
     pub fn whole(&self) -> Span {
-        match self.namespace.first() {
+        match self.namespace_srcs.first() {
             Some(first) => first.unite(&self.name),
             None => self.name.clone(),
         }
@@ -635,13 +635,13 @@ impl NameSrc {
     /// For `Point::@x` resolved to `Lib::Point::@x`, the answer pairs `Lib::Point` with the span of
     /// `Point`.
     pub fn namespaces_written(&self, full: &NameSpace) -> Vec<(NameSpace, Span)> {
-        let written = self.namespace.len();
+        let written = self.namespace_srcs.len();
         let total = full.names.len();
         assert!(
             written <= total,
             "a written namespace is a suffix of the namespace it resolves to"
         );
-        self.namespace
+        self.namespace_srcs
             .iter()
             .enumerate()
             .map(|(i, span)| {

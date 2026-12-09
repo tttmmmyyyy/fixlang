@@ -2714,7 +2714,7 @@ fn parse_fullname_or_capital_fullname(
             );
             fullname.name = pair.as_str().to_string();
             break NameSrc {
-                namespace: namespace_srcs,
+                namespace_srcs,
                 name: Span::from_pair(&ctx.source, &pair),
             };
         };
@@ -2722,7 +2722,7 @@ fn parse_fullname_or_capital_fullname(
     if fullname.is_absolute() && !fullname.namespace.names.is_empty() {
         // Each component of the path (module name, intermediate namespaces, leaf) carries the span
         // a written `import A::B::...::name;` would give it.
-        let mut path_spans = name_src.namespace.clone();
+        let mut path_spans = name_src.namespace_srcs.clone();
         path_spans.push(name_src.name.clone());
         ctx.abs_path_uses.push((fullname.clone(), path_spans));
     }
@@ -3575,7 +3575,7 @@ fn parse_pattern_union(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternN
     let pair = pairs.next().unwrap();
     assert_eq!(pair.as_rule(), Rule::type_field_name);
     let variant_src = NameSrc {
-        namespace: namespace_srcs,
+        namespace_srcs,
         name: Span::from_pair(&ctx.source, &pair),
     };
     let variant = FullName::new(&NameSpace::new(names), pair.as_str());
@@ -3584,7 +3584,7 @@ fn parse_pattern_union(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternN
     } else {
         PatternNode::make_struct(tycon(make_tuple_name_abs(0 as u32)), vec![])
     };
-    PatternNode::make_union_with_span(variant, Some(variant_src), pat).set_source(span)
+    PatternNode::make_union_with_src(variant, Some(variant_src), pat).set_source(span)
 }
 
 fn parse_import_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ImportStatement {

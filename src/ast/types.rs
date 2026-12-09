@@ -1391,7 +1391,7 @@ impl TypeNode {
                 let resolved =
                     resolved.resolve_type_aliases_internal(env, walk_path, entry_type_src)?;
                 let mut resolved = resolved.as_ref().clone();
-                resolved.info.written = Some(self.clone());
+                resolved.info.as_written = Some(self.clone());
                 return Ok(Arc::new(resolved));
             }
         }
@@ -2284,7 +2284,7 @@ pub struct TypeInfo {
     /// For a type that expanding a type alias produced: the type as it was written, with its names
     /// resolved and the alias standing in it. The language server finds the names written in a type
     /// there.
-    pub written: Option<Arc<TypeNode>>,
+    pub as_written: Option<Arc<TypeNode>>,
 }
 
 impl TypeNode {

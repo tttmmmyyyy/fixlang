@@ -85,7 +85,7 @@ pub(super) fn handle_call_hierarchy_incoming(
     let target = Symbol::Global(item_value);
     let mut calls_by_caller: Map<FullName, Vec<Span>> = Map::default();
     for occ in occurrences_of(&index.occurrences, &target) {
-        if let Some(caller) = &occ.in_value {
+        if let Some(caller) = &occ.enclosing_value {
             calls_by_caller
                 .entry(caller.clone())
                 .or_default()
@@ -122,7 +122,7 @@ pub(super) fn handle_call_hierarchy_outgoing(
     let index = occurrence_index(program);
     let mut calls_by_callee: Map<FullName, Vec<Span>> = Map::default();
     for occ in &index.occurrences {
-        if let (Symbol::Global(callee), Some(caller)) = (&occ.symbol, &occ.in_value) {
+        if let (Symbol::Global(callee), Some(caller)) = (&occ.symbol, &occ.enclosing_value) {
             if caller == &item_value {
                 calls_by_callee
                     .entry(callee.clone())

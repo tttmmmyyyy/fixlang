@@ -441,7 +441,7 @@ impl<'a> Overlay<'a> {
     /// constructors as type/struct/enum, type variables as typeParameter.
     fn collect_type(&mut self, ty: &Arc<TypeNode>) {
         // A type an alias expansion produced is read as written.
-        if let Some(written) = &ty.info.written {
+        if let Some(written) = &ty.info.as_written {
             return self.collect_type(written);
         }
         match &ty.ty {

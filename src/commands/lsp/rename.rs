@@ -162,7 +162,7 @@ struct RenameEdit {
     /// Where in `text` the edit writes each name the span wrote, by the role the name's occurrences
     /// have at a field written as its name alone (`None` at any other span). `None` for an edit
     /// writing an import statement anew, whose names are not followed one by one.
-    names: Option<Vec<(Option<ShorthandRole>, Range<usize>)>>,
+    name_ranges: Option<Vec<(Option<ShorthandRole>, Range<usize>)>>,
 }
 
 /// The edits that rename `symbol` to `new_name`: one per occurrence, and, for a struct or a union,
@@ -216,7 +216,7 @@ fn occurrence_edit(occ: &Occurrence, old_text: &str, new_name: &Name) -> RenameE
     let Some(role) = occ.shorthand else {
         return RenameEdit {
             span: occ.span.clone(),
-            names: Some(vec![(None, 0..new_text.len())]),
+            name_ranges: Some(vec![(None, 0..new_text.len())]),
             text: new_text,
         };
     };
@@ -229,7 +229,7 @@ fn occurrence_edit(occ: &Occurrence, old_text: &str, new_name: &Name) -> RenameE
     let value_start = text.len() - value.len();
     RenameEdit {
         span: occ.span.clone(),
-        names: Some(vec![
+        name_ranges: Some(vec![
             (Some(ShorthandRole::Field), 0..field.len()),
             (Some(ShorthandRole::Value), value_start..text.len()),
         ]),
@@ -376,7 +376,7 @@ fn check_meanings_kept(
         .filter(|occ| is_in_project(&diag.user_source_contents, &occ.span))
     {
         // A name in an import statement the rename writes anew is not followed.
-        if let Some((start, end)) = moves.moved_span(&occ.span, occ.shorthand) {
+        if let Some((start, end)) = moves.moved_range(&occ.span, occ.shorthand) {
             let path = occ.span.input.file_path.clone();
             let key = (path, start, end, renamed.symbol_after(&occ.symbol));
             expected.insert(key, &occ.span);
@@ -385,26 +385,26 @@ fn check_meanings_kept(
     let mut found: Set<Key> = Set::default();
     for occ in occurrence_index(&after.program).occurrences.iter() {
         let span = &occ.span;
-        if !is_in_project(&diag.user_source_contents, span) || moves.is_in_rewritten_statement(span) {
+        if !is_in_project(&diag.user_source_contents, span) || moves.is_in_rebuilt_import(span) {
             continue;
         }
         let key = (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone());
         if !expected.contains_key(&key) {
             // A name that refers to something it did not refer to before.
-            return Err(refers_to_something_else(span));
+            return Err(meaning_changed_message(span));
         }
         found.insert(key);
     }
     match expected.iter().find(|(key, _)| !found.contains(*key)) {
         // A name that no longer refers to what it referred to before.
-        Some((_, span)) => Err(refers_to_something_else(span)),
+        Some((_, span)) => Err(meaning_changed_message(span)),
         None => Ok(()),
     }
 }
 
 /// The message refusing a rename after which the name written at `span` would refer to something
 /// else than it does now.
-fn refers_to_something_else(span: &Span) -> String {
+fn meaning_changed_message(span: &Span) -> String {
     let (line, col) = span.start_line_col();
     format!(
         "Cannot rename: after the rename, the name at {}:{}:{} would refer to something else.",
@@ -462,14 +462,14 @@ impl<'a> EditMoves<'a> {
     /// The byte range `span` covers after the edits. A name an edit writes anew is found where the
     /// edit writes it: at a field written as its name alone, the field or the value as `shorthand`
     /// says. `None` for a span inside an import statement an edit writes anew.
-    fn moved_span(&self, span: &Span, shorthand: Option<ShorthandRole>) -> Option<(usize, usize)> {
+    fn moved_range(&self, span: &Span, shorthand: Option<ShorthandRole>) -> Option<(usize, usize)> {
         let file = &span.input.file_path;
         let start = (span.start as isize + self.shift_before(file, span.start)) as usize;
         let edits = self.edits.get(file).map_or(&[][..], Vec::as_slice);
         match edits.iter().find(|edit| edit.span.includes(span)) {
             None => Some((start, start + span.end - span.start)),
             Some(edit) => {
-                let names = edit.names.as_ref()?;
+                let names = edit.name_ranges.as_ref()?;
                 assert!(edit.span == *span, "an edit renaming a name replaces the name whole");
                 let (_, range) = names.iter().find(|(role, _)| *role == shorthand)?;
                 Some((start + range.start, start + range.end))
@@ -479,10 +479,10 @@ impl<'a> EditMoves<'a> {
 
     /// Whether `span`, a span of the program after the edits, lies in an import statement an edit
     /// writes anew.
-    fn is_in_rewritten_statement(&self, span: &Span) -> bool {
+    fn is_in_rebuilt_import(&self, span: &Span) -> bool {
         let file = &span.input.file_path;
         self.edits.get(file).map_or(false, |edits| {
-            edits.iter().filter(|edit| edit.names.is_none()).any(|edit| {
+            edits.iter().filter(|edit| edit.name_ranges.is_none()).any(|edit| {
                 let start = (edit.span.start as isize + self.shift_before(file, edit.span.start))
                     as usize;
                 start <= span.start && span.end <= start + edit.text.len()
@@ -520,7 +520,7 @@ impl<'a> RenamedSymbols<'a> {
     fn symbol_after(&self, symbol: &Symbol) -> Symbol {
         if let Symbol::Local(binder) = symbol {
             let role = self.binder_roles.get(binder).copied();
-            return match self.moves.moved_span(binder, role) {
+            return match self.moves.moved_range(binder, role) {
                 Some((start, end)) => {
                     let mut moved = binder.clone();
                     moved.start = start;
@@ -618,14 +618,14 @@ fn token_category_for(symbol: &Symbol) -> TokenCategory {
     }
 }
 
-/// Groups `(Span, new_text)` pairs by URI and produces a `WorkspaceEdit`. Spans whose paths cannot
-/// be converted to URIs are dropped.
+/// The `WorkspaceEdit` making `edits`, grouped by the URI of the file each changes. An edit whose
+/// path cannot be converted to a URI is dropped.
 fn build_workspace_edit(edits: Vec<RenameEdit>, cdir: &PathBuf) -> WorkspaceEdit {
     let mut by_uri: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     for RenameEdit {
         span,
         text: new_text,
-        names: _,
+        name_ranges: _,
     } in edits
     {
         let uri = match path_to_uri(&cdir.join(&span.input.file_path)) {
@@ -683,7 +683,7 @@ fn rebuild_mixed_imports_for_type(
             rebuilt.push(RenameEdit {
                 span: stmt_span.clone(),
                 text: new_stmt.stringify(),
-                names: None,
+                name_ranges: None,
             });
         }
     }

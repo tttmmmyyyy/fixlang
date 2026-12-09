@@ -246,7 +246,7 @@ mod tests {
 
     /// Every `TextEdit` of `workspace_edit` as the name of the file it changes, the
     /// `(line, character)` its range starts at, and the text it writes, sorted.
-    fn edits_by_file(workspace_edit: &Value) -> Vec<(String, (u64, u64), String)> {
+    fn sorted_edits(workspace_edit: &Value) -> Vec<(String, (u64, u64), String)> {
         let mut edits: Vec<(String, (u64, u64), String)> = changes_of(workspace_edit)
             .iter()
             .flat_map(|(uri, edits)| {
@@ -273,7 +273,7 @@ mod tests {
         edits
     }
 
-    /// `expected` written as `edits_by_file` answers: `(file, line, character, text)` each.
+    /// `expected` written as `sorted_edits` answers: `(file, line, character, text)` each.
     fn expected_edits(expected: &[(&str, u64, u64, &str)]) -> Vec<(String, (u64, u64), String)> {
         let mut edits: Vec<(String, (u64, u64), String)> = expected
             .iter()
@@ -1729,7 +1729,7 @@ mod tests {
         for (line, col, new_name, expected) in cases {
             let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
             let we = ctx.rename("lib.fix", line, col, new_name);
-            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -1769,7 +1769,7 @@ mod tests {
         ] {
             let mut ctx = LspTestCtx::setup("rename_trait_alias_rhs", &["main.fix"]);
             let we = ctx.rename("main.fix", line, col, new_name);
-            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -1784,7 +1784,7 @@ mod tests {
         {
             let mut ctx = LspTestCtx::setup("rename_types_in_assoc_type_impls", &["main.fix"]);
             let we = ctx.rename("main.fix", line, col, new_name);
-            let edits = edits_by_file(&we);
+            let edits = sorted_edits(&we);
             let in_impl = ("main.fix".to_string(), (impl_line, impl_col), new_name.to_string());
             assert!(edits.contains(&in_impl), "WorkspaceEdit: {:?}", we);
             ctx.apply_and_check(&we);
@@ -1798,7 +1798,7 @@ mod tests {
     fn test_rename_associated_type_rewrites_its_import() {
         let mut ctx = LspTestCtx::setup("rename_assoc_type_imported", &["lib.fix", "main.fix"]);
         let we = ctx.rename("lib.fix", 3, 9, "Kept");
-        let edits = edits_by_file(&we);
+        let edits = sorted_edits(&we);
         let in_import = ("main.fix".to_string(), (1, 29), "Kept".to_string());
         assert!(edits.contains(&in_import), "WorkspaceEdit: {:?}", we);
         ctx.apply_and_check(&we);
@@ -1815,7 +1815,7 @@ mod tests {
                 LspTestCtx::setup("rename_trait_written_as_namespace", &["lib.fix", "main.fix"]);
             let we = ctx.rename(file, line, col, "ToR");
             assert_eq!(
-                edits_by_file(&we),
+                sorted_edits(&we),
                 expected_edits(&[
                     ("lib.fix", 2, 10, "ToR"),
                     ("lib.fix", 6, 11, "ToR"),
@@ -1839,7 +1839,7 @@ mod tests {
     fn test_rename_type_alias_written_where_it_is_expanded() {
         let mut ctx = LspTestCtx::setup("rename_type_alias_uses", &["main.fix"]);
         let we = ctx.rename("main.fix", 3, 5, "Alias2");
-        assert_eq!(count_edits(&we), 14, "WorkspaceEdit: {:?}", edits_by_file(&we));
+        assert_eq!(count_edits(&we), 14, "WorkspaceEdit: {:?}", sorted_edits(&we));
         ctx.apply_and_check(&we);
         ctx.shutdown();
     }
@@ -1851,7 +1851,7 @@ mod tests {
         let mut ctx = LspTestCtx::setup("rename_assoc_type_of_two_traits", &["main.fix"]);
         let we = ctx.rename("main.fix", 5, 9, "Item2");
         assert_eq!(
-            edits_by_file(&we),
+            sorted_edits(&we),
             expected_edits(&[
                 ("main.fix", 5, 9, "Item2"),
                 ("main.fix", 6, 28, "Item2"),
@@ -1871,7 +1871,7 @@ mod tests {
         let mut ctx = LspTestCtx::setup("rename_inside_ill_typed_value", &["main.fix"]);
         let we = ctx.rename("main.fix", 6, 14, "c");
         assert_eq!(
-            edits_by_file(&we),
+            sorted_edits(&we),
             expected_edits(&[
                 ("main.fix", 2, 23, "c"),
                 ("main.fix", 5, 21, "c"),
@@ -1986,7 +1986,7 @@ mod tests {
     fn test_rename_value_used_in_a_body_naming_an_unknown_type() {
         let mut ctx = LspTestCtx::setup("rename_value_used_where_a_type_is_unknown", &["main.fix"]);
         let we = ctx.rename("main.fix", 2, 0, "boost");
-        let edits = edits_by_file(&we);
+        let edits = sorted_edits(&we);
         let in_broken = ("main.fix".to_string(), (7, 4), "boost".to_string());
         assert!(edits.contains(&in_broken), "WorkspaceEdit: {:?}", we);
         ctx.shutdown();
@@ -2006,7 +2006,7 @@ mod tests {
         for (col, expected) in [(5, outer), (71, outer), (38, arm), (44, arm)] {
             let mut ctx = LspTestCtx::setup("rename_match_arm_binder_scope", &["main.fix"]);
             let we = ctx.rename("main.fix", 3, col, "w");
-            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            assert_eq!(sorted_edits(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
@@ -2020,7 +2020,7 @@ mod tests {
             let mut ctx = LspTestCtx::setup("rename_lambda_parameter_shadowing", &["main.fix"]);
             let we = ctx.rename("main.fix", 3, col, "y");
             assert_eq!(
-                edits_by_file(&we),
+                sorted_edits(&we),
                 expected_edits(&[("main.fix", 3, 18, "y"), ("main.fix", 3, 21, "y")]),
                 "WorkspaceEdit: {:?}",
                 we
@@ -2035,7 +2035,7 @@ mod tests {
     fn test_rename_field_keeps_the_namespace_of_its_accessor() {
         let mut ctx = LspTestCtx::setup("rename_field_qualified_accessor", &["main.fix"]);
         let we = ctx.rename("main.fix", 2, 18, "y");
-        let edits = edits_by_file(&we);
+        let edits = sorted_edits(&we);
         let at_accessor = ("main.fix".to_string(), (5, 13), "@y".to_string());
         assert!(edits.contains(&at_accessor), "WorkspaceEdit: {:?}", we);
         ctx.apply_and_check(&we);
@@ -2058,7 +2058,7 @@ mod tests {
     fn test_rename_union_written_in_a_pattern() {
         let mut ctx = LspTestCtx::setup("rename_union_in_qualified_pattern", &["main.fix"]);
         let we = ctx.rename("main.fix", 2, 5, "V");
-        let edits = edits_by_file(&we);
+        let edits = sorted_edits(&we);
         let in_pattern = ("main.fix".to_string(), (5, 18), "V".to_string());
         assert!(edits.contains(&in_pattern), "WorkspaceEdit: {:?}", we);
         ctx.apply_and_check(&we);

@@ -1218,7 +1218,7 @@ impl<'a, 'e> Rewriter<'a, 'e> {
                     payload_ty.clone(),
                 );
                 let pat =
-                    PatternNode::make_union_with_span(Self::variant_name(&tycon, i), None, payload)
+                    PatternNode::make_union_with_src(Self::variant_name(&tycon, i), None, payload)
                         .set_type(func.type_.clone().unwrap());
                 let cap = expr_var_typed(FullName::local(LS_PAYLOAD_NAME), payload_ty);
                 let call = self.call_class(walk, *c, e, cap, arg.clone(), ty.clone());
