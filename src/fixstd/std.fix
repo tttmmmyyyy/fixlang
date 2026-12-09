@@ -483,8 +483,38 @@ namespace Array {
     // ```
     sort_by : ((a, a) -> Bool) -> Array a -> Array a;
     sort_by = |less_than, arr| (
-        let depth = loop((arr.@size, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
-        arr._introsort_by_internal(less_than, 0, arr.@size, depth)
+        let n = arr.@size;
+        if n <= 1 { arr };
+        // An array already in order, or in strictly reverse order, is finished by this one scan. On
+        // any other array the scan stops at the first element that breaks the run, which on an
+        // array in random order is one of the first few.
+        let descending = less_than((arr.@(1), arr.@(0)));
+        if _run_end_by(less_than, descending, 2, arr) == n {
+            if descending { arr.reverse } else { arr }
+        };
+        let depth = loop((n, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
+        arr._introsort_by_internal(less_than, 0, n, depth)
+    );
+
+    // Returns the index just past the run that starts at index 0 of `arr`, where the first `i`
+    // elements are known to be in the run. The run is strictly descending when `descending` holds,
+    // and nondescending otherwise.
+    //
+    // The caller must keep `1 <= i <= arr.@size`: elements are read without checking an index
+    // against the size.
+    //
+    // # Parameters
+    // - `less_than`: A function that takes two elements and returns true if the first is
+    //   less than the second.
+    // - `descending`: Whether the run is strictly descending.
+    // - `i`: The index of the next element to compare with the one before it.
+    // - `arr`: The array whose run is measured.
+    _run_end_by : ((a, a) -> Bool) -> Bool -> I64 -> Array a -> I64;
+    _run_end_by = |less_than, descending, i, arr| (
+        if i == arr.@size { i };
+        let falls = less_than((arr.unsafe_get_bounds_unchecked(i), arr.unsafe_get_bounds_unchecked(i - 1)));
+        if falls != descending { i };
+        _run_end_by(less_than, descending, i + 1, arr)
     );
 
     // Reverse an array.
