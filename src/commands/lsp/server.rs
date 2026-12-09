@@ -21,7 +21,7 @@ use crate::metafiles::project_file::ProjectFile;
 use crate::misc::{spawn_compiler_thread, to_absolute_path, Map, Set};
 use crate::parse::parser::{parse_str_import_statements, parse_str_module_defn};
 use crate::write_log;
-use lsp_types::error_codes::REQUEST_CANCELLED;
+use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     CallHierarchyServerCapability, CodeActionParams, CodeActionProviderCapability, CompletionItem,
@@ -124,7 +124,9 @@ pub struct DiagnosticsResult {
     pub user_source_contents: Map<PathBuf, String>,
 }
 
-/// A request that waits for an analysis to yield a program, and is then answered from it.
+/// A request that waits for an analysis to yield a program, and is then answered from it. If the
+/// client cancels it, it is answered `RequestCancelled`; if it is still waiting at `shutdown`, it is
+/// answered `RequestFailed`.
 enum PendingRequest {
     /// A `textDocument/documentSymbol` request.
     DocumentSymbol {
@@ -314,7 +316,9 @@ pub fn launch_language_server() {
                 if id.is_none() {
                     continue;
                 }
-                handle_shutdown(id.unwrap(), diag_req_send.clone());
+                handle_shutdown(id.unwrap(), &diag_req_send, &mut pending_requests);
+                answer_until_exit(&mut inbox);
+                break;
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
@@ -574,6 +578,9 @@ fn send_request<T: Serialize>(id: u32, method: String, params: Option<T>) {
     send_message(&msg);
 }
 
+/// The error code JSON-RPC reserves for an invalid request.
+pub(crate) const INVALID_REQUEST: i64 = -32600;
+
 /// The `error` of a response, in the shape the protocol gives it.
 #[derive(Serialize)]
 pub(super) struct ResponseError {
@@ -587,9 +594,17 @@ impl ResponseError {
     /// The request cannot be carried out as it was sent. The client may show `message` to the
     /// user.
     pub(super) fn invalid_request(message: impl Into<String>) -> Self {
-        // -32600 is the code JSON-RPC reserves for an invalid request.
         ResponseError {
-            code: -32600,
+            code: INVALID_REQUEST,
+            message: message.into(),
+        }
+    }
+
+    /// The request was valid, and the server could not carry it out. The client may show `message`
+    /// to the user.
+    pub(super) fn request_failed(message: impl Into<String>) -> Self {
+        ResponseError {
+            code: REQUEST_FAILED,
             message: message.into(),
         }
     }
@@ -764,14 +779,50 @@ fn handle_initialized(
     );
 }
 
-/// Answer the `shutdown` request: stop the diagnostics thread, then reply to the client.
-fn handle_shutdown(id: u32, diag_send: Sender<DiagnosticsMessage>) {
-    // Shutdown the diagnostics thread.
-    send_to_diagnostics_thread(&diag_send, DiagnosticsMessage::Stop);
+/// Answer the `shutdown` request: stop the diagnostics thread, answer `RequestFailed` to every
+/// request still waiting for a program, then reply to the client.
+fn handle_shutdown(
+    id: u32,
+    diag_send: &Sender<DiagnosticsMessage>,
+    pending_requests: &mut VecDeque<PendingRequest>,
+) {
+    send_to_diagnostics_thread(diag_send, DiagnosticsMessage::Stop);
+
+    for req in pending_requests.drain(..) {
+        let msg = "The server shut down before it had a program to answer from.";
+        send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
+    }
 
     // Respond to the client.
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
     send_response(id, response);
+}
+
+/// Serve the client after `shutdown` until it sends `exit` or closes the pipe. A request the client
+/// cancelled before the server reached it is answered `RequestCancelled`, and every other request
+/// `InvalidRequest`. Notifications and the results of passes are dropped, so this loop sends the
+/// client nothing of its own accord.
+fn answer_until_exit(inbox: &mut Inbox) {
+    while let Some(incoming) = inbox.next() {
+        match incoming {
+            Incoming::Message(message) => {
+                if message.method.as_deref() == Some("exit") {
+                    write_log!("Exiting the language server.");
+                    return;
+                }
+                if let (Some(method), Some(id)) = (&message.method, message.id) {
+                    let msg = format!("\"{}\" was sent after \"shutdown\".", method);
+                    send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+                }
+            }
+            Incoming::Cancelled(id) => {
+                send_response(id, Err::<(), _>(ResponseError::request_cancelled()));
+            }
+            // A cancellation of a request answered already, or the result of a pass that was
+            // running when `shutdown` arrived.
+            Incoming::LateCancellation(_) | Incoming::Diagnostics(_) => {}
+        }
+    }
 }
 
 /// Record the content of the buffer the editor opened, so that the features reading live buffers

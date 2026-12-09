@@ -6,12 +6,10 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::open_analyzed_session;
     use super::super::lsp_client::LspClient;
     use serde_json::json;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-    use tempfile::TempDir;
+    use std::path::Path;
 
     /// The delta-encoded semantic tokens the server answers for the buffer `uri` names.
     fn semantic_token_data(client: &mut LspClient, uri: &str) -> Vec<u64> {
@@ -50,18 +48,6 @@ mod tests {
             .collect()
     }
 
-    /// A session over the case project, with `file` opened and analyzed once.
-    fn open_session(project: &str, file: &Path) -> (TempDir, PathBuf, LspClient) {
-        let (temp_dir, project_dir) = setup_test_env(project);
-        let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-        client
-            .initialize(&project_dir, Duration::from_secs(10))
-            .expect("Failed to initialize LSP");
-        client.open_document(file).expect("Failed to open document");
-        client.save_and_wait_for_a_pass(file);
-        (temp_dir, project_dir, client)
-    }
-
     /// A URI naming a file whose name is not UTF-8 is answered, and leaves the server serving.
     ///
     /// A file name on Linux is any sequence of bytes, and an editor holding one percent-encodes it
@@ -71,7 +57,7 @@ mod tests {
     #[test]
     fn test_a_uri_whose_escapes_are_not_utf8_leaves_the_server_serving() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         let undecodable_uri = format!("file://{}/%FF.fix", project_dir.display());
         client
@@ -113,7 +99,7 @@ mod tests {
     #[test]
     fn test_a_uri_whose_escapes_are_not_utf8_records_no_buffer() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         // One escape per notification that records a buffer, each a byte that starts no UTF-8
         // sequence: a lone continuation byte, a three-byte sequence cut short, and a byte no
@@ -196,7 +182,7 @@ mod tests {
     #[test]
     fn test_document_symbol_answers_for_the_path_the_uri_decodes_to() {
         let lib_fix = Path::new("lib.fix");
-        let (_temp_dir, project_dir, mut client) = open_session("goto_local", lib_fix);
+        let (_temp_dir, project_dir, mut client) = open_analyzed_session("goto_local", lib_fix);
 
         // `%6C%69%62` is `lib` written escape by escape, which a client is free to send.
         let escaped = format!("file://{}/%6C%69%62.fix", project_dir.display());

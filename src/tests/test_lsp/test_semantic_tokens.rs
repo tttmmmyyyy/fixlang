@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::{poll, LspClient};
+    use super::super::lsp_client::{is_semantic_tokens_refresh, poll, LspClient};
     use serde_json::json;
     use std::{
         fs, iter,
@@ -329,10 +329,7 @@ mod tests {
 
         let saw_refresh = poll(LspClient::RESPONSE_TIMEOUT, || {
             iter::from_fn(|| client.pop_message())
-                .any(|msg| {
-                    msg.get("method").and_then(|m| m.as_str())
-                        == Some("workspace/semanticTokens/refresh")
-                })
+                .any(|msg| is_semantic_tokens_refresh(&msg))
                 .then_some(())
         });
         assert!(

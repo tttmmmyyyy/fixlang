@@ -97,6 +97,28 @@ pub struct LspClient {
     next_id: u32,
 }
 
+/// The error code a response carries, or `None` for a response carrying a result.
+pub(super) fn error_code(response: &Value) -> Option<i64> {
+    response.get("error").map(|error| {
+        error["code"]
+            .as_i64()
+            .expect("an error carries its code as a number")
+    })
+}
+
+/// Whether `message` is the `$/progress` notification of the kind `kind` (`"begin"`, `"report"`
+/// or `"end"`). The server reports each diagnostics pass with one `begin` and one `end`.
+pub(super) fn is_progress(message: &Value, kind: &str) -> bool {
+    message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
+        && message["params"]["value"]["kind"].as_str() == Some(kind)
+}
+
+/// Whether `message` is the `workspace/semanticTokens/refresh` request, which the server sends when
+/// a diagnostics pass yields a program.
+pub(super) fn is_semantic_tokens_refresh(message: &Value) -> bool {
+    message.get("method").and_then(|m| m.as_str()) == Some("workspace/semanticTokens/refresh")
+}
+
 /// Whether `message` is a `textDocument/publishDiagnostics` notification.
 fn is_publish_diagnostics(message: &Value) -> bool {
     message.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
@@ -149,15 +171,7 @@ fn process_message(message: Value, shared: &SharedState) {
         }
     }
 
-    // Check if it's a $/progress end notification
-    if message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
-        && message
-            .get("params")
-            .and_then(|p| p.get("value"))
-            .and_then(|v| v.get("kind"))
-            .and_then(|k| k.as_str())
-            == Some("end")
-    {
+    if is_progress(&message, "end") {
         *shared.ended_pass_count.lock().unwrap() += 1;
     }
 
@@ -585,11 +599,30 @@ impl LspClient {
     /// Ask the server to shut down and exit, and wait up to `EXIT_TIMEOUT` for its process to end
     /// once the `exit` notification has been sent.
     pub fn shutdown(&mut self) -> Result<(), String> {
-        let id = self.send_request("shutdown", json!(null))?;
-        let _ = self.wait_for_response(id, Self::RESPONSE_TIMEOUT);
+        self.shutdown_without_exit()?;
+        self.exit()
+    }
 
+    /// Send `shutdown` and return its id once it is answered, leaving the server waiting for `exit`.
+    pub fn shutdown_without_exit(&mut self) -> Result<u32, String> {
+        let id = self.send_request("shutdown", json!(null))?;
+        self.wait_for_response(id, Self::RESPONSE_TIMEOUT)
+            .ok_or_else(|| "shutdown is expected to be answered".to_string())?;
+        Ok(id)
+    }
+
+    /// Send `exit`, and wait up to `EXIT_TIMEOUT` for the server process to end.
+    pub fn exit(&mut self) -> Result<(), String> {
         self.send_notification("exit", json!(null))?;
         self.wait_for_exit(Self::EXIT_TIMEOUT)
+    }
+
+    /// Send `exit`, see the server process end, and check that the reader thread met no protocol
+    /// error.
+    pub fn exit_cleanly(&mut self) {
+        self.exit().expect("the server is expected to exit");
+        self.verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
     }
 
     /// Close the pipe to the server, which the server reads as the editor going away.
