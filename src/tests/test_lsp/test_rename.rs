@@ -2046,6 +2046,41 @@ mod tests {
         }
     }
 
+    /// Renaming a trait leaves a value of a namespace written with the trait's name where it is:
+    /// `Tr::helper` keeps its name when the trait `Tr` becomes `Tq`.
+    #[test]
+    fn test_rename_trait_beside_a_namespace_of_its_name() {
+        let mut ctx =
+            LspTestCtx::setup("rename_trait_beside_a_namespace_of_its_name", &["main.fix"]);
+        let we = ctx.rename("main.fix", 2, 10, "Tq");
+        assert_eq!(
+            sorted_edits(&we),
+            expected_edits(&[("main.fix", 2, 10, "Tq"), ("main.fix", 6, 11, "Tq")]),
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// The rename of a field is refused where a value whose body fails to resolve the names of its
+    /// types writes the field in a struct construction: the struct it constructs is left unresolved.
+    #[test]
+    fn test_rename_reject_field_of_an_unresolved_struct_construction() {
+        let mut ctx = LspTestCtx::setup(
+            "rename_field_in_a_body_naming_an_unknown_type",
+            &["main.fix"],
+        );
+        let resp = ctx.rename_raw("main.fix", 2, 22, "xx");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.starts_with("Cannot rename: `x` at ") && msg.contains("main.fix:6:38"),
+            "expected the rejection naming the `x` of `mk`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]

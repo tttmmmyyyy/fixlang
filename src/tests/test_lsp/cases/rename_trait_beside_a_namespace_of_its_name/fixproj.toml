@@ -1,0 +1,6 @@
+[general]
+name = "rename-trait-beside-a-namespace-of-its-name"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
