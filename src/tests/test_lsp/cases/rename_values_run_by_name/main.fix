@@ -1,0 +1,9 @@
+module Main;
+
+main : IO ();
+main = println("hi");
+
+namespace Sub {
+    main : IO ();
+    main = println("sub");
+}

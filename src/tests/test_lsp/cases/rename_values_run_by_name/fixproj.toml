@@ -1,0 +1,9 @@
+[general]
+name = "rename-values-run-by-name"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
+
+[build.test]
+files = ["test.fix"]

@@ -475,8 +475,13 @@ impl<'a> Overlay<'a> {
     /// Walk an expression tree, emitting a token per identifier occurrence and
     /// recursing into subexpressions.
     fn collect_expr(&mut self, expr: &Arc<ExprNode>) {
+        // The `x` of the index syntax `[^x]` names the accessor `act_x`, and the base layer colors
+        // `^x` as a field.
         if let Expr::Var(v) = &*expr.expr {
-            if let Some(span) = expr.var_name_src() {
+            let span = expr
+                .var_name_src()
+                .filter(|_| !expr.struct_act_func_in_index_syntax);
+            if let Some(span) = span {
                 let token_type = if v.name.is_local() {
                     T_VARIABLE
                 } else {

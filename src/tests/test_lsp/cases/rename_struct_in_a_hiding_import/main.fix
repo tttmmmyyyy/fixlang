@@ -1,0 +1,12 @@
+module Main;
+
+import Lib hiding S::{helper, set_x};
+
+helper : I64;
+helper = 5;
+
+set_x : I64;
+set_x = 7;
+
+main : IO ();
+main = println((helper + set_x + S { x : 1 }.@x).to_string);

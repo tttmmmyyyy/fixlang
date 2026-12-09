@@ -1,0 +1,9 @@
+module Test;
+
+test : IO ();
+test = println("TEST RAN");
+
+namespace Sub {
+    test : IO ();
+    test = println("sub");
+}

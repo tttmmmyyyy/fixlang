@@ -361,6 +361,16 @@ pub struct TraitDefn {
 }
 
 impl TraitDefn {
+    /// Whether this trait declares the member `name`.
+    pub fn declares_member(&self, name: &Name) -> bool {
+        self.members.iter().any(|m| &m.name == name)
+    }
+
+    /// Whether this trait declares the associated type `name`.
+    pub fn declares_assoc_type(&self, name: &Name) -> bool {
+        self.assoc_types.contains_key(name)
+    }
+
     /// Find the minimum node which includes the specified source code position.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         // Check if cursor is on the trait name itself (LHS of the trait definition).

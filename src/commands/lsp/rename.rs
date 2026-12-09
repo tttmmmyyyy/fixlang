@@ -10,7 +10,8 @@
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
-    NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole, Symbol,
+    owner_of_global_value, NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole,
+    Symbol,
 };
 use super::server::{
     run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
@@ -21,16 +22,19 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
 use crate::ast::types::{AssocType, TyCon};
+use crate::configuration::main_function_full_name;
 use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
 use crate::parse::sourcefile::Span;
+use crate::test_build::test_function_full_name;
 use lsp_types::{
     PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use std::collections::HashMap;
 use std::fs;
+use std::iter;
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -253,10 +257,14 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
     format!("{}: {}", field, value)
 }
 
-/// Refuses a rename of an accessor the compiler defines, of a symbol declared outside this
-/// project's source files (those `fixproj.toml`'s `files` section lists), and of a symbol a name
-/// the compiler could not resolve may refer to. The error is the message the client shows the
-/// user.
+/// Refuses a rename of:
+/// - an accessor the compiler defines;
+/// - `Main::main` and `Test::test`, which `fix` commands run by their names;
+/// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
+///   section lists);
+/// - a symbol that a name the compiler could not resolve may refer to.
+///
+/// The error is the message the client shows the user.
 ///
 /// An accessor is renamed through its field or its variant, whose new name carries no prefix such
 /// as `@` or `set_`.
@@ -266,11 +274,17 @@ fn check_rename_allowed(
     symbol: &Symbol,
 ) -> Result<(), String> {
     if let Symbol::Global(name) = symbol {
-        let is_accessor = diag.program.is_compiler_defined_method(name);
-        if is_accessor {
+        if diag.program.is_compiler_defined_method(name) {
             return Err("Cannot rename an auto-generated accessor. \
                         Rename the field or variant declaration instead."
                 .to_string());
+        }
+        if let Some(runner) = runner_of(name) {
+            return Err(format!(
+                "Cannot rename `{}`: {} by this name.",
+                name.to_string(),
+                runner
+            ));
         }
     }
     let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
@@ -280,23 +294,44 @@ fn check_rename_allowed(
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
     // A name outside the project's source files cannot refer to a symbol the project declares.
+    // A part of the namespace written before a name may refer to the symbol too: the `S` of
+    // `S::@x`.
     let names = names_written_for(symbol);
     if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
-        names.contains(&unresolved.name)
-            && is_in_project(&diag.user_source_contents, &unresolved.span)
+        let written = &unresolved.written;
+        let may_refer = iter::once(&written.name)
+            .chain(written.namespace.names.iter())
+            .any(|name| names.contains(name));
+        may_refer && is_in_project(&diag.user_source_contents, &unresolved.span)
     }) {
         let span = &unresolved.span;
         let (line, col) = span.start_line_col();
         return Err(format!(
             "Cannot rename: `{}` at {}:{}:{} may refer to this symbol, but the errors around it \
              keep the compiler from telling what it refers to. Fix those errors first.",
-            unresolved.name,
+            unresolved.written.to_string(),
             span.input.file_path.display(),
             line,
             col
         ));
     }
     Ok(())
+}
+
+/// What runs the global value `name` by its name, as a phrase for the message refusing its
+/// rename. `Main::main` and `Test::test` have one.
+///
+/// # Examples
+/// `runner_of(Main::main)` is `Some("a program starts")`, and `runner_of(Test::test)` is
+/// ``Some("`fix test` runs it")``.
+fn runner_of(name: &FullName) -> Option<&'static str> {
+    if *name == main_function_full_name() {
+        Some("a program starts")
+    } else if *name == test_function_full_name() {
+        Some("`fix test` runs it")
+    } else {
+        None
+    }
 }
 
 /// Whether `span` lies in one of the project's source files, which `user_sources` holds by absolute
@@ -567,20 +602,12 @@ impl<'a> RenamedSymbols<'a> {
             (Symbol::Type(tc), Symbol::Variant(owner, name)) if owner == tc => {
                 Symbol::Variant(self.renamed_tycon(tc), name.clone())
             }
-            (Symbol::Type(tc), Symbol::Global(name))
-                if name.namespace == tc.name.to_namespace()
-                    && self.program.is_compiler_defined_method(name) =>
-            {
+            (
+                Symbol::Type(TyCon { name: owner }) | Symbol::Trait(TraitId { name: owner }),
+                Symbol::Global(name),
+            ) if owner_of_global_value(self.program, name).as_ref() == Some(self.target) => {
                 Symbol::Global(FullName::new(
-                    &self.renamed_tycon(tc).name.to_namespace(),
-                    &name.name,
-                ))
-            }
-            (Symbol::Trait(trait_id), Symbol::Global(name))
-                if name.namespace == trait_id.name.to_namespace() =>
-            {
-                Symbol::Global(FullName::new(
-                    &self.renamed(&trait_id.name).to_namespace(),
+                    &self.renamed(owner).to_namespace(),
                     &name.name,
                 ))
             }

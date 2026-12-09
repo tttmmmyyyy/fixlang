@@ -61,6 +61,7 @@
 - #786, #1129: In the language server, renaming a trait member now renames its definition in each implementation of the trait, and find references lists those definitions. The implementations used to keep the old name, and the program no longer compiled.
 - #1105, #1129: In the language server, renaming a type alias, and finding its references, now reach its uses in the head of an implementation, the type signature of its member, an associated type implementation, a field, a variant, and a type annotation in a body.
 - #1113, #1129: In the language server, find references and rename of an associated type no longer reach the associated type of the same name of another trait, and now reach a type annotation in a body.
+- #1114, #1129: In the language server, go to definition on a type alias now jumps to the name the alias is declared under. It used to answer with no location, or with the type the alias stands for.
 - #1127, #1129: In the language server, rename now refuses a new name that would make a name refer to something else, add an error, or define a name twice, and says why.
 - #1129: In the language server, renaming a struct or a union imported together with its accessors, as in `import Lib::{Point::{@x, act_x}};`, now keeps the accessors in the import. It used to replace `Point::{@x, act_x}` with the new name.
 - #1129: In the language server, renaming a lambda's parameter that shadows an outer variable of the same name now renames the parameter. It used to rename the outer variable.
@@ -68,6 +69,8 @@
 - #1129: In the language server, renaming a struct now keeps the other items that `import Lib::{Point::*};` imports from its namespace.
 - #1129: In the language server, renaming a union now rewrites it in a pattern that writes it before a variant, as `U` in `U::v(n)`.
 - #1129: In the language server, renaming a trait started from an import item naming it now rewrites the trait where it is written as the namespace of its member, as `ToQ` in `ToQ::to_q`.
+- #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
+- #1129: In the language server, renaming `Main::main` or `Test::test` is now refused, since a program starts from `Main::main` and `fix test` runs `Test::test` by their names. The renamed program used to stop building or running its test.
 
 ## [1.6.1] - 2026-11-13
 

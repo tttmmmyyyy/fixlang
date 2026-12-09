@@ -1,0 +1,14 @@
+module Main;
+
+trait Shown = ToString;
+
+namespace Shown {
+    helper : I64;
+    helper = 3;
+}
+
+show : [a : Shown] a -> String;
+show = |x| x.to_string;
+
+main : IO ();
+main = println(show(Shown::helper));

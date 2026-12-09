@@ -86,9 +86,9 @@ pub(super) enum ShorthandRole {
 /// meaning of: a name more than one entity in scope can stand for, or one no entity stands for.
 #[derive(Clone)]
 pub(super) struct UnresolvedName {
-    /// The name, without the namespace written before it.
-    pub name: Name,
-    /// The span of the name.
+    /// The name as written, with the namespace written before it.
+    pub written: FullName,
+    /// The span of the name, without the namespace.
     pub span: Span,
 }
 
@@ -182,10 +182,11 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    /// Records the name `name` written at `span` as one the compiler could not resolve.
-    fn push_unresolved(&mut self, name: &Name, span: &Span) {
+    /// Records the name `written` as one the compiler could not resolve. `span` covers the name
+    /// alone, without the namespace written before it.
+    fn push_unresolved(&mut self, written: &FullName, span: &Span) {
         self.unresolved.push(UnresolvedName {
-            name: name.clone(),
+            written: written.clone(),
             span: span.clone(),
         });
     }
@@ -203,7 +204,7 @@ impl<'a> Collector<'a> {
             self.push(&name_src.name, Symbol::Type(tc.clone()), None);
             self.collect_namespace(&tc.name, name_src, None);
         } else {
-            self.push_unresolved(&tc.name.name, &name_src.name);
+            self.push_unresolved(&tc.name, &name_src.name);
         }
     }
 
@@ -375,7 +376,7 @@ impl<'a> Collector<'a> {
         writes_field_alone: bool,
     ) {
         self.push(&name_src.name, Symbol::Global(name.clone()), None);
-        let owner = self.owner_of_global_value(name);
+        let owner = owner_of_global_value(self.program, name);
         self.collect_namespace(name, name_src, owner);
         self.collect_field_of_accessor(name, &name_src.name, writes_field_alone);
     }
@@ -416,23 +417,6 @@ impl<'a> Collector<'a> {
             shorthand: None,
             is_cursor_target: false,
         });
-    }
-
-    /// What the namespace right before the name of the global value `name` stands for: the struct
-    /// or union of an accessor the compiler defines, or the trait of a trait member.
-    fn owner_of_global_value(&self, name: &FullName) -> Option<Symbol> {
-        if self.program.is_compiler_defined_method(name) {
-            return Some(Symbol::Type(TyCon::new(
-                name.namespace.clone().to_fullname(),
-            )));
-        }
-        let (trait_id, member) = TraitId::split_member_fullname(name)?;
-        let trait_defn = self.program.trait_env.traits.get(&trait_id)?;
-        trait_defn
-            .members
-            .iter()
-            .any(|m| m.name == member)
-            .then(|| Symbol::Trait(trait_id))
     }
 
     /// Records the trait `trait_id` written at `name_src`.
@@ -543,12 +527,12 @@ impl<'a> Collector<'a> {
                         Some(binder) => self.push(&name_span, Symbol::Local(binder), None),
                         // A name bound by no variable in scope names a global value that name
                         // resolution left unresolved.
-                        None => self.push_unresolved(&name.name, &name_span),
+                        None => self.push_unresolved(name, &name_span),
                     }
                     return;
                 }
                 if !self.program.global_values.contains_key(name) {
-                    self.push_unresolved(&name.name, &name_span);
+                    self.push_unresolved(name, &name_span);
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
@@ -621,9 +605,14 @@ impl<'a> Collector<'a> {
     }
 
     /// Records the field `name` of the struct `tc`, written at `field_src` in a struct construction
-    /// or a struct pattern.
+    /// or a struct pattern. When `tc` declares no field `name`, as when name resolution left the
+    /// struct unresolved, the name is recorded as unresolved.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
+            if !self.program.struct_declares_field(tc, name) {
+                self.push_unresolved(&FullName::local(name), &field_src.name_src);
+                return;
+            }
             self.occurrences.push(Occurrence {
                 span: field_src.name_src.clone(),
                 symbol: Symbol::Field(tc.clone(), name.clone()),
@@ -671,28 +660,19 @@ impl<'a> Collector<'a> {
             Pattern::Union(variant, variant_src, sub) => {
                 if let Some(variant_src) = variant_src {
                     match Pattern::variant_union_tycon(variant)
-                        .filter(|tc| self.declares_variant(tc, &variant.name))
+                        .filter(|tc| self.program.union_declares_variant(tc, &variant.name))
                     {
                         Some(tc) => {
                             let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
                             self.push(&variant_src.name, symbol, None);
                             self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
                         }
-                        None => self.push_unresolved(&variant.name, &variant_src.name),
+                        None => self.push_unresolved(variant, &variant_src.name),
                     }
                 }
                 self.collect_pattern(sub);
             }
         }
-    }
-
-    /// Whether the union `tc` declares the variant `name`.
-    fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
-        self.program
-            .type_env
-            .tycons()
-            .get(tc)
-            .is_some_and(|ti| ti.declares_variant(name))
     }
 
     /// Records the names an import tree node writes.
@@ -745,12 +725,8 @@ impl<'a> Collector<'a> {
         {
             return Some(Symbol::Trait(trait_id));
         }
-        let (owner, assoc_name) = TraitId::split_member_fullname(full)?;
-        let trait_defn = program.trait_env.traits.get(&owner)?;
-        trait_defn
-            .assoc_types
-            .contains_key(&assoc_name)
-            .then(|| Symbol::AssocType(assoc_type_of(&owner, &assoc_name)))
+        let owner = program.trait_of_assoc_type(full)?;
+        Some(Symbol::AssocType(assoc_type_of(&owner, &full.name)))
     }
 
     /// What the namespace `namespace` of an import statement, holding `children`, stands for: the
@@ -773,13 +749,26 @@ impl<'a> Collector<'a> {
         let trait_id = TraitId::from_fullname(full);
         let trait_defn = program.trait_env.traits.get(&trait_id)?;
         let names_member = |child: &ImportTreeNode| match child {
-            ImportTreeNode::Symbol(name, _) => trait_defn.members.iter().any(|m| &m.name == name),
-            ImportTreeNode::TypeOrTrait(name, _) => trait_defn.assoc_types.contains_key(name),
+            ImportTreeNode::Symbol(name, _) => trait_defn.declares_member(name),
+            ImportTreeNode::TypeOrTrait(name, _) => trait_defn.declares_assoc_type(name),
             ImportTreeNode::Any(_) => true,
             ImportTreeNode::NameSpace(_, _, _) => false,
         };
         (!children.is_empty() && children.iter().all(names_member)).then(|| Symbol::Trait(trait_id))
     }
+}
+
+/// What the namespace written right before the name of the global value `name` stands for: the
+/// struct or the union of an accessor the compiler defines, or the trait of a trait member. Any
+/// other value has no owner, even where its namespace is spelled like a type or a trait, as
+/// `Tr::helper` where `helper` is no member of the trait `Tr`.
+pub(super) fn owner_of_global_value(program: &Program, name: &FullName) -> Option<Symbol> {
+    if program.is_compiler_defined_method(name) {
+        return Some(Symbol::Type(TyCon::new(
+            name.namespace.clone().to_fullname(),
+        )));
+    }
+    program.trait_of_member(name).map(Symbol::Trait)
 }
 
 /// The associated type `name` of the trait `trait_id`.

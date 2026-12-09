@@ -1,0 +1,8 @@
+module Lib;
+
+type S = struct { x : I64 };
+
+namespace S {
+    helper : I64;
+    helper = 3;
+}

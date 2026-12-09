@@ -1,0 +1,9 @@
+module Main;
+
+type Point = struct { x : I64, y : I64 };
+
+bad : Point;
+bad = Point { z : 1, y : 2 };
+
+main : IO ();
+main = println(Point { x : 1, y : 2 }.@y.to_string);
