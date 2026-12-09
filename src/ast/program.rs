@@ -741,11 +741,10 @@ impl Program {
     /// `Std::ToString::to_string`.
     pub fn trait_member_of(&self, name: &FullName) -> Option<TraitId> {
         let (trait_id, member) = TraitId::split_member_fullname(name)?;
-        let trait_defn = self.trait_env.traits.get(&trait_id)?;
-        trait_defn
-            .members
-            .iter()
-            .any(|m| m.name == member)
+        self.trait_env
+            .traits
+            .get(&trait_id)?
+            .declares_member(&member)
             .then_some(trait_id)
     }
 

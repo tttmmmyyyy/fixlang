@@ -1484,6 +1484,11 @@ impl Configuration {
     }
 }
 
+/// The name of `Main::main`, the value of type `IO ()` a program starts from.
+pub fn main_function_full_name() -> FullName {
+    FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME)
+}
+
 /// The files of the user's own code, `Configuration.root_source_files`, as absolute paths. The
 /// diagnostics about what the user writes are scoped to these files.
 pub struct UserSourceFiles(Set<PathBuf>);
@@ -1921,9 +1926,4 @@ mod tests {
              it is the entry point, which `test_build` gives."
         );
     }
-}
-
-/// The name of `Main::main`, the value of type `IO ()` a program starts from.
-pub fn main_function_full_name() -> FullName {
-    FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME)
 }

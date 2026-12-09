@@ -609,13 +609,7 @@ impl<'a> Collector<'a> {
     /// struct name resolution left unresolved does, is recorded as an unresolved name.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
-            let names_a_field = self
-                .program
-                .type_env
-                .tycons()
-                .get(tc)
-                .is_some_and(|ti| ti.fields.iter().any(|f| &f.name == name));
-            if !names_a_field {
+            if !self.declares_field(tc, name) {
                 self.push_unresolved(&FullName::local(name), &field_src.name_src);
                 return;
             }
@@ -681,6 +675,15 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// Whether the struct `tc` declares the field `name`.
+    fn declares_field(&self, tc: &TyCon, name: &Name) -> bool {
+        self.program
+            .type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_field(name))
+    }
+
     /// Whether the union `tc` declares the variant `name`.
     fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
         self.program
@@ -743,8 +746,7 @@ impl<'a> Collector<'a> {
         let (owner, assoc_name) = TraitId::split_member_fullname(full)?;
         let trait_defn = program.trait_env.traits.get(&owner)?;
         trait_defn
-            .assoc_types
-            .contains_key(&assoc_name)
+            .declares_assoc_type(&assoc_name)
             .then(|| Symbol::AssocType(assoc_type_of(&owner, &assoc_name)))
     }
 
@@ -768,13 +770,8 @@ impl<'a> Collector<'a> {
         let trait_id = TraitId::from_fullname(full);
         let trait_defn = program.trait_env.traits.get(&trait_id)?;
         let names_member = |child: &ImportTreeNode| match child {
-            ImportTreeNode::Symbol(name, _) => {
-                program
-                    .trait_member_of(&FullName::new(namespace, name))
-                    .as_ref()
-                    == Some(&trait_id)
-            }
-            ImportTreeNode::TypeOrTrait(name, _) => trait_defn.assoc_types.contains_key(name),
+            ImportTreeNode::Symbol(name, _) => trait_defn.declares_member(name),
+            ImportTreeNode::TypeOrTrait(name, _) => trait_defn.declares_assoc_type(name),
             ImportTreeNode::Any(_) => true,
             ImportTreeNode::NameSpace(_, _, _) => false,
         };

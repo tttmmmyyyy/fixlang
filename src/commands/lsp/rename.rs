@@ -255,10 +255,10 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
     format!("{}: {}", field, value)
 }
 
-/// Refuses a rename of an accessor the compiler defines, of a symbol declared outside this
-/// project's source files (those `fixproj.toml`'s `files` section lists), and of a symbol a name
-/// the compiler could not resolve may refer to. The error is the message the client shows the
-/// user.
+/// Refuses a rename of an accessor the compiler defines, of `Main::main` and `Test::test`, which a
+/// `fix` command runs by their names, of a symbol declared outside this project's source files
+/// (those `fixproj.toml`'s `files` section lists), and of a symbol a name the compiler could not
+/// resolve may refer to. The error is the message the client shows the user.
 ///
 /// An accessor is renamed through its field or its variant, whose new name carries no prefix such
 /// as `@` or `set_`.
@@ -268,14 +268,11 @@ fn check_rename_allowed(
     symbol: &Symbol,
 ) -> Result<(), String> {
     if let Symbol::Global(name) = symbol {
-        let is_accessor = diag.program.is_compiler_defined_method(name);
-        if is_accessor {
+        if diag.program.is_compiler_defined_method(name) {
             return Err("Cannot rename an auto-generated accessor. \
                         Rename the field or variant declaration instead."
                 .to_string());
         }
-    }
-    if let Symbol::Global(name) = symbol {
         if let Some(runner) = runs_by_name(name) {
             return Err(format!(
                 "Cannot rename `{}`: {} by this name.",
