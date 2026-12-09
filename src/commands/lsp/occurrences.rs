@@ -13,10 +13,7 @@ use crate::ast::equality::Equality;
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
 use crate::ast::types::{AssocType, TyCon, Type, TypeNode};
-use crate::constants::{
-    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL, STRUCT_SETTER_SYMBOL,
-    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
-};
+use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::misc::{Map, Set};
 use crate::parse::sourcefile::{SourcePos, Span};
 use std::sync::Arc;
@@ -52,8 +49,10 @@ pub(super) struct Occurrence {
     /// The text the name writes before the name of `symbol`: the prefix of an accessor's name for
     /// the field or the variant it accesses (`@` of `@x`), and the empty string otherwise.
     pub prefix: &'static str,
-    /// Whether the name is written where `symbol` is declared or defined.
-    pub is_declaration: bool,
+    /// Whether the name is written where `symbol` is declared or defined, and which of the two.
+    pub declaration: Option<Declaration>,
+    /// The global value whose body writes the name, or `None` for a name written outside a body.
+    pub in_value: Option<FullName>,
     /// For a span writing a struct field as its name alone (`S { x }`), which writes the field and a
     /// variable at once: which of the two this occurrence is.
     pub shorthand: Option<ShorthandRole>,
@@ -61,6 +60,18 @@ pub(super) struct Occurrence {
     /// accessor's name embeds, and the field of a field written as its name alone, leave the
     /// position to the accessor and to the variable written at the same span.
     pub at_cursor: bool,
+}
+
+/// How an occurrence written where its symbol comes into being takes part in that.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Declaration {
+    /// Where the symbol is defined apart from its declaration: the left-hand side of a value's
+    /// definition written apart from its type signature, the member a trait implementation
+    /// defines, and the associated type it implements.
+    Defines,
+    /// Where the symbol is declared: a value's type signature, a type, a field, a variant, a trait,
+    /// a trait alias, an associated type, and the binder of a local variable.
+    Declares,
 }
 
 /// What an occurrence is at a span writing a struct field as its name alone (`S { x }`).
@@ -96,6 +107,7 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
         program,
         out: vec![],
         unresolved: vec![],
+        in_value: None,
         scope: vec![],
     };
     collector.collect_program();
@@ -120,7 +132,7 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
         let key = (occ.span.clone(), occ.symbol.clone(), occ.prefix);
         match merged.get_mut(&key) {
             Some(kept) => {
-                kept.is_declaration |= occ.is_declaration;
+                kept.declaration = kept.declaration.max(occ.declaration);
                 kept.at_cursor |= occ.at_cursor;
                 kept.shorthand = kept.shorthand.or(occ.shorthand);
             }
@@ -159,6 +171,8 @@ struct Collector<'a> {
     program: &'a Program,
     out: Vec<Occurrence>,
     unresolved: Vec<UnresolvedName>,
+    /// The global value whose body the walk is in.
+    in_value: Option<FullName>,
     /// The local variables in scope at the point of the walk, the innermost last, each with the
     /// span of the name its binder writes.
     scope: Vec<(FullName, Span)>,
@@ -183,7 +197,7 @@ impl<'a> Collector<'a> {
     /// or, where it names no declared type, an unresolved name.
     fn collect_type_name(&mut self, tc: &TyCon, name_src: &NameSrc) {
         if self.is_declared_type(tc) {
-            self.push(&name_src.name, Symbol::Type(tc.clone()), false);
+            self.push(&name_src.name, Symbol::Type(tc.clone()), None);
             self.collect_namespace(&tc.name, name_src, None);
         } else {
             self.push_unresolved(&tc.name.name, &name_src.name);
@@ -191,12 +205,13 @@ impl<'a> Collector<'a> {
     }
 
     /// Records an occurrence a request at its span asks about.
-    fn push(&mut self, span: &Span, symbol: Symbol, is_declaration: bool) {
+    fn push(&mut self, span: &Span, symbol: Symbol, declaration: Option<Declaration>) {
         self.out.push(Occurrence {
             span: span.clone(),
             symbol,
             prefix: "",
-            is_declaration,
+            declaration,
+            in_value: self.in_value.clone(),
             shorthand: None,
             at_cursor: true,
         });
@@ -210,32 +225,38 @@ impl<'a> Collector<'a> {
                 // the spans of the field it accesses.
                 continue;
             }
-            for span in gv.decl_src.iter().chain(gv.defn_src.iter()) {
-                self.push(span, Symbol::Global(name.clone()), true);
+            let symbol = Symbol::Global(name.clone());
+            if let Some(span) = &gv.decl_src {
+                self.push(span, symbol.clone(), Some(Declaration::Declares));
+            }
+            if let Some(span) = &gv.defn_src {
+                self.push(span, symbol.clone(), Some(Declaration::Defines));
             }
             self.collect_qual_type(&gv.syn_qual_ty);
+            self.in_value = Some(name.clone());
             match &gv.expr {
                 SymbolExpr::Simple(te) => self.collect_expr(&te.expr),
                 SymbolExpr::Method(impls) => {
                     for impl_ in impls {
                         for span in &impl_.lhs_srcs {
-                            self.push(span, Symbol::Global(name.clone()), true);
+                            self.push(span, symbol.clone(), Some(Declaration::Defines));
                         }
                         self.collect_expr(&impl_.expr.expr);
                     }
                 }
             }
+            self.in_value = None;
         }
         for td in &program.type_defns {
             let tc = td.tycon();
             if let Some(span) = &td.name_src {
-                self.push(span, Symbol::Type(tc.clone()), true);
+                self.push(span, Symbol::Type(tc.clone()), Some(Declaration::Declares));
             }
             match &td.value {
                 TypeDeclValue::Struct(s) => {
                     for field in &s.fields {
                         if let Some(span) = &field.name_src {
-                            self.push(span, Symbol::Field(tc.clone(), field.name.clone()), true);
+                            self.push(span, Symbol::Field(tc.clone(), field.name.clone()), Some(Declaration::Declares));
                         }
                         self.collect_type(&field.syn_ty);
                     }
@@ -244,7 +265,7 @@ impl<'a> Collector<'a> {
                     for field in &u.fields {
                         if let Some(span) = &field.name_src {
                             let symbol = Symbol::Variant(tc.clone(), field.name.clone());
-                            self.push(span, symbol, true);
+                            self.push(span, symbol, Some(Declaration::Declares));
                         }
                         self.collect_type(&field.syn_ty);
                     }
@@ -254,18 +275,18 @@ impl<'a> Collector<'a> {
         }
         for (trait_id, trait_defn) in &program.trait_env.traits {
             if let Some(span) = &trait_defn.name_src {
-                self.push(span, Symbol::Trait(trait_id.clone()), true);
+                self.push(span, Symbol::Trait(trait_id.clone()), Some(Declaration::Declares));
             }
             for (name, assoc_defn) in &trait_defn.assoc_types {
                 if let Some(span) = &assoc_defn.name_src {
                     let symbol = Symbol::AssocType(assoc_type_of(trait_id, name));
-                    self.push(span, symbol, true);
+                    self.push(span, symbol, Some(Declaration::Declares));
                 }
             }
         }
         for (alias_id, alias) in &program.trait_env.aliases.data {
             if let Some(span) = &alias.name_src {
-                self.push(span, Symbol::Trait(alias_id.clone()), true);
+                self.push(span, Symbol::Trait(alias_id.clone()), Some(Declaration::Declares));
             }
             for (trait_id, name_src) in &alias.value {
                 self.collect_trait_name(trait_id, name_src);
@@ -281,7 +302,7 @@ impl<'a> Collector<'a> {
                 for (name, assoc_impl) in &impl_.assoc_types {
                     if let Some(span) = &assoc_impl.name_src {
                         let symbol = Symbol::AssocType(assoc_type_of(trait_id, name));
-                        self.push(span, symbol, true);
+                        self.push(span, symbol, Some(Declaration::Defines));
                     }
                     self.collect_type(&assoc_impl.impl_type_as_written);
                     self.collect_type(&assoc_impl.value);
@@ -297,7 +318,7 @@ impl<'a> Collector<'a> {
                     continue;
                 }
                 if let Some(span) = &stmt.module_span {
-                    self.push(span, Symbol::Module(stmt.module_name.clone()), false);
+                    self.push(span, Symbol::Module(stmt.module_name.clone()), None);
                 }
                 let path = NameSpace::new(vec![stmt.module_name.clone()]);
                 for node in stmt.items.iter().chain(stmt.hiding.iter()) {
@@ -321,7 +342,7 @@ impl<'a> Collector<'a> {
                 None
             };
             if let Some(symbol) = symbol {
-                self.push(&span, symbol, false);
+                self.push(&span, symbol, None);
             }
         }
     }
@@ -329,7 +350,7 @@ impl<'a> Collector<'a> {
     /// Records a reference to the global value `name` written at `name_src`, with the field an
     /// accessor's name embeds.
     fn collect_global_value_name(&mut self, name: &FullName, name_src: &NameSrc) {
-        self.push(&name_src.name, Symbol::Global(name.clone()), false);
+        self.push(&name_src.name, Symbol::Global(name.clone()), None);
         let owner = self.owner_of_global_value(name);
         self.collect_namespace(name, name_src, owner);
         if let Some((symbol, prefix)) = self.field_of_accessor(name) {
@@ -343,7 +364,8 @@ impl<'a> Collector<'a> {
             span: name_span.clone(),
             symbol,
             prefix,
-            is_declaration: false,
+            declaration: None,
+            in_value: self.in_value.clone(),
             shorthand: None,
             at_cursor: false,
         });
@@ -381,20 +403,9 @@ impl<'a> Collector<'a> {
         }
         let tc = TyCon::new(name.namespace.clone().to_fullname());
         let td = self.program.type_defns.iter().find(|td| td.tycon() == tc)?;
-        let (prefixes, fields): (&[&'static str], _) = match &td.value {
-            TypeDeclValue::Struct(s) => (
-                &[
-                    STRUCT_GETTER_SYMBOL,
-                    STRUCT_SETTER_SYMBOL,
-                    STRUCT_MODIFIER_SYMBOL,
-                    STRUCT_ACT_SYMBOL,
-                ],
-                &s.fields,
-            ),
-            TypeDeclValue::Union(u) => (
-                &["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
-                &u.fields,
-            ),
+        let (prefixes, fields) = match &td.value {
+            TypeDeclValue::Struct(s) => (&STRUCT_ACCESSOR_PREFIXES, &s.fields),
+            TypeDeclValue::Union(u) => (&UNION_ACCESSOR_PREFIXES, &u.fields),
             TypeDeclValue::Alias(_) => return None,
         };
         let is_union = matches!(&td.value, TypeDeclValue::Union(_));
@@ -416,7 +427,7 @@ impl<'a> Collector<'a> {
 
     /// Records the trait `trait_id` written at `name_src`.
     fn collect_trait_name(&mut self, trait_id: &TraitId, name_src: &NameSrc) {
-        self.push(&name_src.name, Symbol::Trait(trait_id.clone()), false);
+        self.push(&name_src.name, Symbol::Trait(trait_id.clone()), None);
         self.collect_namespace(&trait_id.name, name_src, None);
     }
 
@@ -458,7 +469,7 @@ impl<'a> Collector<'a> {
     /// Records the associated type `assoc_type` where it is written.
     fn collect_assoc_type_name(&mut self, assoc_type: &AssocType) {
         if let Some(name_src) = &assoc_type.src {
-            self.push(&name_src.name, Symbol::AssocType(assoc_type.clone()), false);
+            self.push(&name_src.name, Symbol::AssocType(assoc_type.clone()), None);
             let owner = Some(Symbol::Trait(assoc_type.trait_id()));
             self.collect_namespace(&assoc_type.name, name_src, owner);
         }
@@ -508,7 +519,7 @@ impl<'a> Collector<'a> {
                         .find(|(bound, _)| bound == name)
                         .map(|(_, span)| span.clone());
                     match binder {
-                        Some(binder) => self.push(&name_span, Symbol::Local(binder), false),
+                        Some(binder) => self.push(&name_span, Symbol::Local(binder), None),
                         // A name bound by no variable in scope names a global value that name
                         // resolution left unresolved.
                         None => self.push_unresolved(&name.name, &name_span),
@@ -522,7 +533,7 @@ impl<'a> Collector<'a> {
                 if let Some(name_src) = &expr.name_src {
                     if expr.struct_act_func_in_index_syntax {
                         // `[^x]` writes the field alone, and names the accessor `act_x`.
-                        self.push(&name_src.name, Symbol::Global(name.clone()), false);
+                        self.push(&name_src.name, Symbol::Global(name.clone()), None);
                         let owner = self.owner_of_global_value(name);
                         self.collect_namespace(name, name_src, owner);
                         if let Some((symbol, _)) = self.field_of_accessor(name) {
@@ -604,7 +615,8 @@ impl<'a> Collector<'a> {
                 span: field_src.name_src.clone(),
                 symbol: Symbol::Field(tc.clone(), name.clone()),
                 prefix: "",
-                is_declaration: false,
+                declaration: None,
+                in_value: self.in_value.clone(),
                 shorthand: field_src.is_shorthand.then_some(ShorthandRole::Field),
                 at_cursor: !field_src.is_shorthand,
             });
@@ -617,7 +629,7 @@ impl<'a> Collector<'a> {
             Pattern::Var(var, ty) => {
                 if !var.name.is_generated() && !var.name.is_pattern_wildcard() {
                     if let Some(span) = &pat.info.aux_src {
-                        self.push(span, Symbol::Local(span.clone()), true);
+                        self.push(span, Symbol::Local(span.clone()), Some(Declaration::Declares));
                         self.scope.push((var.name.clone(), span.clone()));
                     }
                 }
@@ -641,7 +653,7 @@ impl<'a> Collector<'a> {
                     {
                         Some(tc) => {
                             let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
-                            self.push(&variant_src.name, symbol, false);
+                            self.push(&variant_src.name, symbol, None);
                             self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
                         }
                         None => self.push_unresolved(&variant.name, &variant_src.name),
@@ -670,7 +682,7 @@ impl<'a> Collector<'a> {
             ImportTreeNode::Symbol(name, span) => {
                 let Some(span) = span else { return };
                 let full = FullName::new(path, name);
-                self.push(span, Symbol::Global(full.clone()), false);
+                self.push(span, Symbol::Global(full.clone()), None);
                 if let Some((symbol, prefix)) = self.field_of_accessor(&full) {
                     self.push_field_in_name(span, prefix, symbol);
                 }
@@ -679,7 +691,7 @@ impl<'a> Collector<'a> {
                 let Some(span) = span else { return };
                 let full = FullName::new(path, name);
                 if let Some(symbol) = self.type_or_trait(&full) {
-                    self.push(span, symbol, false);
+                    self.push(span, symbol, None);
                 }
             }
             ImportTreeNode::NameSpace(name, children, span) => {
@@ -688,7 +700,7 @@ impl<'a> Collector<'a> {
                 let inner = NameSpace::new(names);
                 if let Some(span) = span {
                     if let Some(symbol) = self.import_namespace_owner(&inner, children) {
-                        self.push(span, symbol, false);
+                        self.push(span, symbol, None);
                     }
                 }
                 for child in children {

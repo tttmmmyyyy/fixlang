@@ -15,21 +15,14 @@ use super::server::{
 };
 use super::util::{get_current_dir, path_to_uri, resolve_source_pos, span_to_range};
 use crate::ast::import::{ImportOrigin, ImportStatement, ImportTreeNode};
-use crate::ast::name::{Name, NameSpace};
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
+use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
-use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::name::FullName;
 use crate::ast::traits::TraitId;
+use crate::ast::typedecl::TypeDeclValue;
 use crate::ast::types::{AssocType, TyCon};
+use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
-use crate::misc::Set;
-use crate::constants::{
-    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL, STRUCT_SETTER_SYMBOL,
-    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
-};
-use crate::misc::{to_absolute_path, Map};
+use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
 use crate::parse::sourcefile::Span;
 use lsp_types::{
@@ -37,7 +30,10 @@ use lsp_types::{
 };
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Answers a `textDocument/prepareRename` request: whether the symbol at the cursor can be renamed.
 ///
@@ -146,6 +142,18 @@ pub(super) fn handle_rename(
     send_response(id, Ok::<_, ()>(Some(workspace_edit)));
 }
 
+/// One edit of a rename.
+struct RenameEdit {
+    /// The span the edit replaces.
+    span: Span,
+    /// The text the edit writes there.
+    text: String,
+    /// Where in `text` the edit writes each name the span wrote, by the role the name's occurrences
+    /// have at a field written as its name alone (`None` at any other span). `None` for an edit
+    /// writing an import statement anew, whose names are not followed one by one.
+    names: Option<Vec<(Option<ShorthandRole>, Range<usize>)>>,
+}
+
 /// The edits that rename `symbol` to `new_name`: one per occurrence, and, for a struct or a union,
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
@@ -154,28 +162,32 @@ fn rename_edits(
     occurrences: &[Occurrence],
     symbol: &Symbol,
     new_name: &Name,
-) -> Vec<(Span, String)> {
-    let mut edits: Vec<(Span, String)> = occurrences_of(occurrences, symbol)
-        .map(|occ| (occ.span.clone(), occurrence_text(occ, new_name)))
+) -> Vec<RenameEdit> {
+    let mut edits: Vec<RenameEdit> = occurrences_of(occurrences, symbol)
+        .map(|occ| occurrence_edit(occ, new_name))
         .collect();
     if let Symbol::Type(tc) = symbol {
         if is_struct_or_union_type(program, tc) {
             let rebuilt = rebuild_mixed_imports_for_type(program, tc, new_name);
             // A rebuilt statement carries the edits inside it.
-            edits.retain(|(span, _)| !rebuilt.iter().any(|(stmt, _)| stmt.includes(span)));
+            edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
             edits.extend(rebuilt);
         }
     }
     edits
 }
 
-/// The text an edit writes over `occ` to rename what it refers to to `new_name`. A field written as
-/// its name alone (`S { x }`) is written out with its value or its binder, so that the field and
-/// the variable each keep the name the rename leaves them.
-fn occurrence_text(occ: &Occurrence, new_name: &Name) -> String {
+/// The edit that renames what `occ` refers to to `new_name`. A field written as its name alone
+/// (`S { x }`) is written out with its value or its binder, so that the field and the variable
+/// each keep the name the rename leaves them.
+fn occurrence_edit(occ: &Occurrence, new_name: &Name) -> RenameEdit {
     let new_text = format!("{}{}", occ.prefix, new_name);
     let Some(role) = occ.shorthand else {
-        return new_text;
+        return RenameEdit {
+            span: occ.span.clone(),
+            names: Some(vec![(None, 0..new_text.len())]),
+            text: new_text,
+        };
     };
     let old_text = occ
         .span
@@ -183,9 +195,19 @@ fn occurrence_text(occ: &Occurrence, new_name: &Name) -> String {
         .string()
         .map(|content| content[occ.span.start..occ.span.end].to_string())
         .unwrap_or_default();
-    match role {
-        ShorthandRole::Field => field_written_with_value(&new_text, &old_text),
-        ShorthandRole::Value => field_written_with_value(&old_text, &new_text),
+    let (field, value) = match role {
+        ShorthandRole::Field => (new_text, old_text),
+        ShorthandRole::Value => (old_text, new_text),
+    };
+    let text = field_written_with_value(&field, &value);
+    let value_start = text.len() - value.len();
+    RenameEdit {
+        span: occ.span.clone(),
+        names: Some(vec![
+            (Some(ShorthandRole::Field), 0..field.len()),
+            (Some(ShorthandRole::Value), value_start..text.len()),
+        ]),
+        text,
     }
 }
 
@@ -222,7 +244,7 @@ fn check_rename_allowed(
         }
     }
     let declared_in_project = occurrences_of(&index.occurrences, symbol)
-        .any(|occ| occ.is_declaration && is_in_project(diag, &occ.span));
+        .any(|occ| occ.declaration.is_some() && is_in_project(diag, &occ.span));
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
@@ -268,34 +290,28 @@ fn names_written_for(symbol: &Symbol) -> Vec<Name> {
         Symbol::Type(tc) => vec![tc.name.name.clone()],
         Symbol::Trait(trait_id) => vec![trait_id.name.name.clone()],
         Symbol::AssocType(assoc_type) => vec![assoc_type.name.name.clone()],
-        Symbol::Field(_, name) => with_prefixes(
-            name,
-            &[
-                "",
-                STRUCT_GETTER_SYMBOL,
-                STRUCT_SETTER_SYMBOL,
-                STRUCT_MODIFIER_SYMBOL,
-                STRUCT_ACT_SYMBOL,
-            ],
-        ),
-        Symbol::Variant(_, name) => with_prefixes(
-            name,
-            &["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
-        ),
+        Symbol::Field(_, name) => {
+            let mut names: Vec<Name> = with_prefixes(name, &STRUCT_ACCESSOR_PREFIXES);
+            names.push(name.clone());
+            names
+        }
+        Symbol::Variant(_, name) => with_prefixes(name, &UNION_ACCESSOR_PREFIXES),
     }
 }
 
 /// Refuses a rename whose edits would change what a name of the project refers to, or would add an
-/// error: the edits are applied to the project's sources, the result is elaborated as a diagnostics
-/// run does, and every name the project wrote before the rename has to refer, at the place the
-/// edits move it to, to what it referred to before, with `symbol` itself renamed to `new_name`.
+/// error. The edits are applied to the project's sources and the result is elaborated as a
+/// diagnostics run does. Then the names the project writes after the rename have to be the names
+/// it wrote before, each at the place the edits move it to and referring to what it referred to,
+/// with `symbol` under `new_name`: a name that refers to something else, one that stops referring
+/// to anything, and one that comes to refer to something are each refused.
 fn check_meanings_kept(
     diag: &DiagnosticsResult,
     typecheck_cache: SharedTypeCheckCache,
     index: &OccurrenceIndex,
     symbol: &Symbol,
     new_name: &Name,
-    edits: &[(Span, String)],
+    edits: &[RenameEdit],
 ) -> Result<(), String> {
     let moves = EditMoves::new(edits, &diag.user_source_contents)?;
     let renamed = RenamedSymbols {
@@ -323,131 +339,134 @@ fn check_meanings_kept(
             first.map_or(String::new(), |err| err.msg.trim_end_matches('.').to_string())
         ));
     }
-    let after_index = occurrence_index(&after.program);
-    let after_occurrences: Set<(PathBuf, usize, usize, Symbol)> = after_index
+
+    /// An occurrence as the comparison reads it: the file, the byte range and the symbol.
+    type Key = (PathBuf, usize, usize, Symbol);
+    let mut expected: Map<Key, &Span> = Map::default();
+    for occ in index
         .occurrences
         .iter()
-        .map(|occ| {
-            let span = &occ.span;
-            (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone())
-        })
-        .collect();
-    for occ in &index.occurrences {
-        if !is_in_project(diag, &occ.span) {
-            continue;
-        }
-        let Some((start, end)) = moves.moved_span(&occ.span, occ.shorthand) else {
-            // Written inside an import statement the rename writes anew.
-            continue;
-        };
-        let expected = (
-            occ.span.input.file_path.clone(),
-            start,
-            end,
-            renamed.symbol_after(&occ.symbol),
-        );
-        if !after_occurrences.contains(&expected) {
-            let (line, col) = occ.span.start_line_col();
-            return Err(format!(
-                "Cannot rename: after the rename, the name at {}:{}:{} would refer to something \
-                 else.",
-                occ.span.input.file_path.display(),
-                line,
-                col
-            ));
+        .filter(|occ| is_in_project(diag, &occ.span))
+    {
+        // A name in an import statement the rename writes anew is not followed.
+        if let Some((start, end)) = moves.moved_span(&occ.span, occ.shorthand) {
+            let path = occ.span.input.file_path.clone();
+            let key = (path, start, end, renamed.symbol_after(&occ.symbol));
+            expected.insert(key, &occ.span);
         }
     }
-    Ok(())
+    let mut found: Set<Key> = Set::default();
+    for occ in occurrence_index(&after.program).occurrences.iter() {
+        let span = &occ.span;
+        if !is_in_project(diag, span) || moves.is_in_rewritten_statement(span) {
+            continue;
+        }
+        let key = (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone());
+        if !expected.contains_key(&key) {
+            // A name that refers to something it did not refer to before.
+            return Err(refers_to_something_else(span));
+        }
+        found.insert(key);
+    }
+    match expected.iter().find(|(key, _)| !found.contains(*key)) {
+        // A name that no longer refers to what it referred to before.
+        Some((_, span)) => Err(refers_to_something_else(span)),
+        None => Ok(()),
+    }
+}
+
+/// The message refusing a rename after which the name written at `span` would refer to something
+/// else than it does now.
+fn refers_to_something_else(span: &Span) -> String {
+    let (line, col) = span.start_line_col();
+    format!(
+        "Cannot rename: after the rename, the name at {}:{}:{} would refer to something else.",
+        span.input.file_path.display(),
+        line,
+        col
+    )
 }
 
 /// Where the edits of a rename move the text of each source file of the project.
-struct EditMoves {
-    /// The edits of each file, as the byte range each replaces and the text it writes there,
-    /// ordered by position.
-    edits: Map<PathBuf, Vec<(usize, usize, String)>>,
-    /// The files the edits change, as their spans name them, by their absolute path.
-    paths: Map<PathBuf, PathBuf>,
+struct EditMoves<'a> {
+    /// The edits of each file, ordered by position.
+    edits: Map<PathBuf, Vec<&'a RenameEdit>>,
 }
 
-impl EditMoves {
+impl<'a> EditMoves<'a> {
     /// The moves of `edits`, each of which has to lie in one of `user_sources`.
-    fn new(edits: &[(Span, String)], user_sources: &Map<PathBuf, String>) -> Result<Self, String> {
-        let mut by_file: Map<PathBuf, Vec<(usize, usize, String)>> = Map::default();
-        let mut paths = Map::default();
-        for (span, text) in edits {
-            let path = to_absolute_path(&span.input.file_path)
-                .ok()
-                .filter(|path| user_sources.contains_key(path))
-                .ok_or_else(|| {
-                    format!(
-                        "Cannot rename: it would edit `{}`, which is not a source file of this \
-                         project.",
-                        span.input.file_path.display()
-                    )
-                })?;
-            paths.insert(span.input.file_path.clone(), path.clone());
-            by_file
-                .entry(path)
-                .or_default()
-                .push((span.start, span.end, text.clone()));
+    fn new(edits: &'a [RenameEdit], user_sources: &Map<PathBuf, String>) -> Result<Self, String> {
+        let mut by_file: Map<PathBuf, Vec<&RenameEdit>> = Map::default();
+        for edit in edits {
+            let file = &edit.span.input.file_path;
+            let in_project = to_absolute_path(file)
+                .map_or(false, |path| user_sources.contains_key(&path));
+            if !in_project {
+                return Err(format!(
+                    "Cannot rename: it would edit `{}`, which is not a source file of this project.",
+                    file.display()
+                ));
+            }
+            by_file.entry(file.clone()).or_default().push(edit);
         }
         for edits in by_file.values_mut() {
-            edits.sort();
+            edits.sort_by_key(|edit| edit.span.start);
         }
-        Ok(EditMoves {
-            edits: by_file,
-            paths,
-        })
+        Ok(EditMoves { edits: by_file })
     }
 
     /// The text of every source file of the project with the edits applied, by absolute path.
     fn edited_sources(&self, user_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
         let mut sources = user_sources.clone();
-        for (path, edits) in &self.edits {
-            let source = sources.get_mut(path).unwrap();
-            for (start, end, text) in edits.iter().rev() {
-                source.replace_range(*start..*end, text);
+        for (file, edits) in &self.edits {
+            let source = sources.get_mut(&to_absolute_path(file).unwrap()).unwrap();
+            for edit in edits.iter().rev() {
+                source.replace_range(edit.span.start..edit.span.end, &edit.text);
             }
         }
         sources
     }
 
-    /// The byte range `span` covers after the edits. An occurrence the edits rewrite is found in the
-    /// text the edit writes: for a field written as its name alone and written out as `field: value`,
-    /// the field or the value as `shorthand` says. `None` for a span inside, or partly inside, an
-    /// edit that it is not the whole of.
+    /// How far the edits of `file` written before byte `pos` move it.
+    fn shift_before(&self, file: &PathBuf, pos: usize) -> isize {
+        self.edits.get(file).map_or(0, |edits| {
+            edits
+                .iter()
+                .filter(|edit| edit.span.end <= pos && edit.span.start < pos)
+                .map(|edit| edit.text.len() as isize - (edit.span.end - edit.span.start) as isize)
+                .sum()
+        })
+    }
+
+    /// The byte range `span` covers after the edits. A name an edit writes anew is found where the
+    /// edit writes it: at a field written as its name alone, the field or the value as `shorthand`
+    /// says. `None` for a span inside an import statement an edit writes anew.
     fn moved_span(&self, span: &Span, shorthand: Option<ShorthandRole>) -> Option<(usize, usize)> {
-        let Some(edits) = self
-            .paths
-            .get(&span.input.file_path)
-            .and_then(|path| self.edits.get(path))
-        else {
-            return Some((span.start, span.end));
-        };
-        let mut shift: isize = 0;
-        for (start, end, text) in edits {
-            if *end <= span.start && (*start, *end) != (span.start, span.end) {
-                shift += text.len() as isize - (*end - *start) as isize;
-                continue;
+        let file = &span.input.file_path;
+        let start = (span.start as isize + self.shift_before(file, span.start)) as usize;
+        let edits = self.edits.get(file).map_or(&[][..], Vec::as_slice);
+        match edits.iter().find(|edit| edit.span.includes(span)) {
+            None => Some((start, start + span.end - span.start)),
+            Some(edit) => {
+                let names = edit.names.as_ref()?;
+                assert!(edit.span == *span, "an edit renaming a name replaces the name whole");
+                let (_, range) = names.iter().find(|(role, _)| *role == shorthand)?;
+                Some((start + range.start, start + range.end))
             }
-            if (*start, *end) == (span.start, span.end) {
-                let new_start = (*start as isize + shift) as usize;
-                let (offset, len) = match (shorthand, text.split_once(": ")) {
-                    (Some(ShorthandRole::Field), Some((field, _))) => (0, field.len()),
-                    (Some(ShorthandRole::Value), Some((field, value))) => {
-                        (field.len() + 2, value.len())
-                    }
-                    _ => (0, text.len()),
-                };
-                return Some((new_start + offset, new_start + offset + len));
-            }
-            if *start < span.end {
-                return None;
-            }
-            break;
         }
-        let new_start = (span.start as isize + shift) as usize;
-        Some((new_start, new_start + span.end - span.start))
+    }
+
+    /// Whether `span`, a span of the program after the edits, lies in an import statement an edit
+    /// writes anew.
+    fn is_in_rewritten_statement(&self, span: &Span) -> bool {
+        let file = &span.input.file_path;
+        self.edits.get(file).map_or(false, |edits| {
+            edits.iter().filter(|edit| edit.names.is_none()).any(|edit| {
+                let start = (edit.span.start as isize + self.shift_before(file, edit.span.start))
+                    as usize;
+                start <= span.start && span.end <= start + edit.text.len()
+            })
+        })
     }
 }
 
@@ -457,7 +476,7 @@ struct RenamedSymbols<'a> {
     occurrences: &'a [Occurrence],
     target: &'a Symbol,
     new_name: &'a Name,
-    moves: &'a EditMoves,
+    moves: &'a EditMoves<'a>,
 }
 
 impl<'a> RenamedSymbols<'a> {
@@ -469,7 +488,7 @@ impl<'a> RenamedSymbols<'a> {
             let role = self
                 .occurrences
                 .iter()
-                .find(|occ| occ.is_declaration && &occ.symbol == symbol)
+                .find(|occ| occ.declaration.is_some() && &occ.symbol == symbol)
                 .and_then(|occ| occ.shorthand);
             return match self.moves.moved_span(binder, role) {
                 Some((start, end)) => {
@@ -590,9 +609,14 @@ fn token_category_for(symbol: &Symbol) -> TokenCategory {
 
 /// Groups `(Span, new_text)` pairs by URI and produces a `WorkspaceEdit`. Spans whose paths cannot
 /// be converted to URIs are dropped.
-fn build_workspace_edit(edits: Vec<(Span, String)>, cdir: &PathBuf) -> WorkspaceEdit {
+fn build_workspace_edit(edits: Vec<RenameEdit>, cdir: &PathBuf) -> WorkspaceEdit {
     let mut by_uri: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
-    for (span, new_text) in edits {
+    for RenameEdit {
+        span,
+        text: new_text,
+        names: _,
+    } in edits
+    {
         let uri = match path_to_uri(&cdir.join(&span.input.file_path)) {
             Ok(u) => u,
             Err(_) => continue,
@@ -622,7 +646,7 @@ fn rebuild_mixed_imports_for_type(
     program: &Program,
     tc: &TyCon,
     new_name: &Name,
-) -> Vec<(Span, String)> {
+) -> Vec<RenameEdit> {
     let type_ns = tc.name.to_namespace();
     let mut rebuilt = vec![];
     for stmts in program.mod_to_import_stmts.values() {
@@ -645,7 +669,11 @@ fn rebuild_mixed_imports_for_type(
             let mut new_stmt: ImportStatement = stmt.clone();
             rewrite_import_tree_for_type(program, &type_ns, new_name, &module_ns, &mut new_stmt.items);
             rewrite_import_tree_for_type(program, &type_ns, new_name, &module_ns, &mut new_stmt.hiding);
-            rebuilt.push((stmt_span.clone(), new_stmt.stringify()));
+            rebuilt.push(RenameEdit {
+                span: stmt_span.clone(),
+                text: new_stmt.stringify(),
+                names: None,
+            });
         }
     }
     rebuilt

@@ -1925,6 +1925,21 @@ mod tests {
         }
     }
 
+    /// A rename is refused where the new name would give a meaning to a name that has none:
+    /// renaming `bar` to `foo` would make the unknown `foo` of `g` refer to it.
+    #[test]
+    fn test_rename_reject_new_name_taken_by_an_unknown_name() {
+        let mut ctx = LspTestCtx::setup("rename_new_name_resolving_an_unknown_name", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 2, 0, "foo");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("main.fix:5:14 would refer to something else"),
+            "expected a rejection naming the `foo` of `g`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]

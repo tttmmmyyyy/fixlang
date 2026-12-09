@@ -1,7 +1,7 @@
 //! Utility functions shared across LSP feature modules.
 
 use super::server::{get_file_content_at_previous_diagnostics, LatestContent};
-use crate::ast::name::{FullName, Name};
+use crate::ast::name::FullName;
 use crate::ast::program::{EndNode, Program};
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
@@ -495,45 +495,6 @@ pub(super) fn parameters_in_document(docs: &str) -> Option<Vec<String>> {
     }
 
     Some(params)
-}
-
-pub(super) fn find_trait_or_alias_def_src(program: &Program, trait_: TraitId) -> Option<Span> {
-    let mut def_src = program
-        .trait_env
-        .traits
-        .get(&trait_)
-        .and_then(|ti| ti.source.clone());
-    if def_src.is_none() {
-        def_src = program
-            .trait_env
-            .aliases
-            .data
-            .get(&trait_)
-            .and_then(|ta| ta.source.clone());
-    }
-    def_src
-}
-
-/// Find the source location where the type constructor is defined.
-pub(super) fn find_tycon_def_src(program: &Program, tycon: TyCon) -> Option<Span> {
-    program
-        .type_env
-        .tycons()
-        .get(&tycon)
-        .and_then(|ti| ti.source.clone())
-}
-
-/// Find the source location of a struct field or union variant declaration
-/// (the bare name span in the type definition).
-pub(super) fn find_field_def_src(program: &Program, tc: &TyCon, name: &Name) -> Option<Span> {
-    let td = program.type_defns.iter().find(|td| td.tycon() == *tc)?;
-    let fields = match &td.value {
-        TypeDeclValue::Struct(s) => &s.fields,
-        TypeDeclValue::Union(u) => &u.fields,
-        TypeDeclValue::Alias(_) => return None,
-    };
-    let field = fields.iter().find(|f| &f.name == name)?;
-    field.name_src.clone()
 }
 
 pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> MarkupContent {

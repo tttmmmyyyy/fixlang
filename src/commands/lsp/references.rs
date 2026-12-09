@@ -1,10 +1,10 @@
 //! This module implements "Find All References" and "Call Hierarchy" LSP features.
 
-use super::occurrences::{occurrence_at, occurrence_index, occurrences_of};
+use super::occurrences::{occurrence_at, occurrence_index, occurrences_of, Symbol};
 use super::server::{send_response, LatestContent};
 use super::util::{get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations};
 use crate::ast::name::FullName;
-use crate::ast::program::{EndNode, Program, SymbolExpr};
+use crate::ast::program::{Program, SymbolExpr};
 use crate::misc::Map;
 use crate::parse::sourcefile::Span;
 use lsp_types::{
@@ -33,7 +33,7 @@ pub(super) fn handle_references(
     };
     let include_declaration = params.context.include_declaration;
     let mut spans: Vec<Span> = occurrences_of(&occurrences, &target.symbol)
-        .filter(|occ| include_declaration || !occ.is_declaration)
+        .filter(|occ| include_declaration || occ.declaration.is_none())
         .map(|occ| occ.span.clone())
         .collect();
     spans.sort();
@@ -46,159 +46,113 @@ pub(super) fn handle_references(
     send_response(id, Ok::<_, ()>(spans_to_locations(spans, &cdir)));
 }
 
-/// The uses of the global value `target` in `expr`, each as the span of the name alone, leaving out
-/// the namespace written before it.
-fn collect_symbol_expr_var_refs(expr: &SymbolExpr, target: &FullName, refs: &mut Vec<Span>) {
-    expr.walk_var_uses(&mut |var, node| {
-        if &var.name == target {
-            if let Some(span) = node.var_name_src() {
-                refs.push(span.clone());
-            }
-        }
-    });
-}
-
-/// Handle "textDocument/prepareCallHierarchy" method.
+/// Answers a `textDocument/prepareCallHierarchy` request with the global value named at the cursor.
 pub(super) fn handle_call_hierarchy_prepare(
     id: u32,
     params: &CallHierarchyPrepareParams,
     program: &Program,
     uri_to_content: &Map<lsp_types::Uri, LatestContent>,
 ) {
-    // Resolve the cursor into a source position, then look up the AST node.
-    let Some(pos) = resolve_source_pos(
+    let item = resolve_source_pos(
         &params.text_document_position_params,
         program,
         uri_to_content,
-    ) else {
-        send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>));
-        return;
-    };
-    let Some(node) = program.find_node_at(&pos) else {
-        send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>));
-        return;
-    };
-
-    // Only support call hierarchy for global values (functions).
-    let full_name = match &node {
-        EndNode::Expr(var, _) if var.name.is_global() => var.name.clone(),
-        EndNode::ValueDecl(name) => name.clone(),
-        _ => {
-            send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>));
-            return;
+    )
+    .and_then(|pos| {
+        let index = occurrence_index(program);
+        match &occurrence_at(&index.occurrences, &pos)?.symbol {
+            Symbol::Global(name) => create_call_hierarchy_item(name, program),
+            _ => None,
         }
-    };
-
-    let item = create_call_hierarchy_item(&full_name, program);
+    });
     match item {
         Some(item) => send_response(id, Ok::<_, ()>(vec![item])),
         None => send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>)),
     }
 }
 
-/// Handle "callHierarchy/incomingCalls" method.
+/// Answers a `callHierarchy/incomingCalls` request with each global value whose body names the
+/// global value of the item, and where the body names it.
 pub(super) fn handle_call_hierarchy_incoming(
     id: u32,
     params: &CallHierarchyIncomingCallsParams,
     program: &Program,
 ) {
-    // Extract the target function name from the CallHierarchyItem data.
-    let target_name = match &params.item.data {
-        Some(data) => {
-            let name: Result<String, _> = serde_json::from_value(data.clone());
-            match name {
-                Ok(s) => FullName::parse(&s),
-                Err(_) => None,
-            }
-        }
-        None => None,
-    };
-
-    if target_name.is_none() {
+    let Some(target) = call_hierarchy_item_value(&params.item) else {
         send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyIncomingCall>>));
         return;
-    }
-    let target_name = target_name.unwrap();
-
-    let mut incoming_calls: Vec<CallHierarchyIncomingCall> = vec![];
-
-    // For each global value, check if its expression references the target.
-    for (caller_name, gv) in &program.global_values {
-        if caller_name.to_string().contains('#') {
-            continue;
-        }
-        let mut call_spans = vec![];
-        collect_symbol_expr_var_refs(&gv.expr, &target_name, &mut call_spans);
-        if !call_spans.is_empty() {
-            if let Some(caller_item) = create_call_hierarchy_item(caller_name, program) {
-                let from_ranges: Vec<lsp_types::Range> =
-                    call_spans.iter().map(|span| span_to_range(span)).collect();
-                incoming_calls.push(CallHierarchyIncomingCall {
-                    from: caller_item,
-                    from_ranges,
-                });
-            }
+    };
+    let index = occurrence_index(program);
+    let target = Symbol::Global(target);
+    let mut calls_by_caller: Map<FullName, Vec<Span>> = Map::default();
+    for occ in occurrences_of(&index.occurrences, &target) {
+        if let Some(caller) = &occ.in_value {
+            calls_by_caller
+                .entry(caller.clone())
+                .or_default()
+                .push(occ.span.clone());
         }
     }
-
+    let incoming_calls: Vec<CallHierarchyIncomingCall> = calls_by_caller
+        .into_iter()
+        .filter(|(caller, _)| !caller.to_string().contains('#'))
+        .filter_map(|(caller, spans)| {
+            Some(CallHierarchyIncomingCall {
+                from: create_call_hierarchy_item(&caller, program)?,
+                from_ranges: spans.iter().map(span_to_range).collect(),
+            })
+        })
+        .collect();
     send_response(id, Ok::<_, ()>(incoming_calls));
 }
 
-/// Handle "callHierarchy/outgoingCalls" method.
+/// Answers a `callHierarchy/outgoingCalls` request with each global value the body of the item's
+/// global value names, and where the body names it. The implementations of a trait member are not
+/// searched: other languages do not search them, and they can give many results.
 pub(super) fn handle_call_hierarchy_outgoing(
     id: u32,
     params: &CallHierarchyOutgoingCallsParams,
     program: &Program,
 ) {
-    // Extract the source function name from the CallHierarchyItem data.
-    let source_name = match &params.item.data {
-        Some(data) => {
-            let name: Result<String, _> = serde_json::from_value(data.clone());
-            match name {
-                Ok(s) => FullName::parse(&s),
-                Err(_) => None,
+    let source = call_hierarchy_item_value(&params.item)
+        .filter(|name| matches!(program.global_values.get(name), Some(gv) if matches!(gv.expr, SymbolExpr::Simple(_))));
+    let Some(source) = source else {
+        send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyOutgoingCall>>));
+        return;
+    };
+    let index = occurrence_index(program);
+    let mut calls_by_callee: Map<FullName, Vec<Span>> = Map::default();
+    for occ in &index.occurrences {
+        if let (Symbol::Global(callee), Some(caller)) = (&occ.symbol, &occ.in_value) {
+            if caller == &source {
+                calls_by_callee
+                    .entry(callee.clone())
+                    .or_default()
+                    .push(occ.span.clone());
             }
         }
-        None => None,
-    };
-
-    if source_name.is_none() {
-        send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyOutgoingCall>>));
-        return;
     }
-    let source_name = source_name.unwrap();
-
-    // Get the expression of the source function.
-    let gv = program.global_values.get(&source_name);
-    if gv.is_none() {
-        send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyOutgoingCall>>));
-        return;
-    }
-    let gv = gv.unwrap();
-
-    // Collect all global function calls from this function's expression.
-    let called_names = collect_symbol_expr_called_globals(&gv.expr);
-
-    let mut outgoing_calls: Vec<CallHierarchyOutgoingCall> = vec![];
-
-    for (callee_name, call_spans) in &called_names {
-        if callee_name.to_string().contains('#') {
-            continue;
-        }
-        if let Some(callee_item) = create_call_hierarchy_item(callee_name, program) {
-            let from_ranges: Vec<lsp_types::Range> =
-                call_spans.iter().map(|span| span_to_range(span)).collect();
-            outgoing_calls.push(CallHierarchyOutgoingCall {
-                to: callee_item,
-                from_ranges,
-            });
-        }
-    }
-
+    let outgoing_calls: Vec<CallHierarchyOutgoingCall> = calls_by_callee
+        .into_iter()
+        .filter(|(callee, _)| !callee.to_string().contains('#'))
+        .filter_map(|(callee, spans)| {
+            Some(CallHierarchyOutgoingCall {
+                to: create_call_hierarchy_item(&callee, program)?,
+                from_ranges: spans.iter().map(span_to_range).collect(),
+            })
+        })
+        .collect();
     send_response(id, Ok::<_, ()>(outgoing_calls));
 }
 
-/// Create a CallHierarchyItem for a global value.
+/// The global value a call hierarchy item stands for, which `create_call_hierarchy_item` writes into
+/// its `data`.
+fn call_hierarchy_item_value(item: &CallHierarchyItem) -> Option<FullName> {
+    let name: String = serde_json::from_value(item.data.clone()?).ok()?;
+    FullName::parse(&name)
+}
+
+// Create a CallHierarchyItem for a global value.
 fn create_call_hierarchy_item(
     full_name: &FullName,
     program: &Program,
@@ -222,32 +176,4 @@ fn create_call_hierarchy_item(
         selection_range: range,
         data: Some(serde_json::to_value(full_name.to_string()).unwrap()),
     })
-}
-
-/// Collect all global function names called from a SymbolExpr, with their call site spans.
-/// Note: for trait method implementations (SymbolExpr::Method), outgoing calls are intentionally
-/// not searched.
-/// Searching all known implementations is possible in Fix,
-/// but it is not standard in other languages and may produce too many results.
-fn collect_symbol_expr_called_globals(expr: &SymbolExpr) -> Map<FullName, Vec<Span>> {
-    let mut result: Map<FullName, Vec<Span>> = Map::default();
-    match expr {
-        SymbolExpr::Simple(typed_expr) => {
-            typed_expr.expr.walk_var_uses(&mut |var, node| {
-                if !var.name.is_global() {
-                    return;
-                }
-                if let Some(span) = node.var_name_src() {
-                    result
-                        .entry(var.name.clone())
-                        .or_default()
-                        .push(span.clone());
-                }
-            });
-        }
-        SymbolExpr::Method(_) => {
-            // Intentionally not supported. See the comment above.
-        }
-    }
-    result
 }

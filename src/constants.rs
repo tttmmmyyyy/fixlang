@@ -105,6 +105,14 @@ pub const STRUCT_GETTER_SYMBOL: &str = "@";
 pub const STRUCT_SETTER_SYMBOL: &str = "set_";
 pub const STRUCT_MODIFIER_SYMBOL: &str = "mod_";
 pub const STRUCT_ACT_SYMBOL: &str = "act_";
+/// What the name of each accessor the compiler defines for a struct field writes before the
+/// field's name: `@x`, `set_x`, `mod_x` and `act_x` for the field `x`.
+pub const STRUCT_ACCESSOR_PREFIXES: [&str; 4] = [
+    STRUCT_GETTER_SYMBOL,
+    STRUCT_SETTER_SYMBOL,
+    STRUCT_MODIFIER_SYMBOL,
+    STRUCT_ACT_SYMBOL,
+];
 
 // The spelling of a Fix name in an object file's symbol table.
 /// The character an object file's symbol table cannot hold. ELF reads it in a symbol name as the
@@ -121,6 +129,10 @@ pub const SYMBOL_VERSION_SEPARATOR_SUBSTITUTE: &str = "$";
 pub const UNION_AS_SYMBOL: &str = "as_";
 pub const UNION_IS_SYMBOL: &str = "is_";
 pub const UNION_MOD_SYMBOL: &str = "mod_";
+/// What the name of each accessor the compiler defines for a union variant writes before the
+/// variant's name: the constructor `v`, written as the variant's name alone, and `as_v`, `is_v` and
+/// `mod_v` for the variant `v`.
+pub const UNION_ACCESSOR_PREFIXES: [&str; 4] = ["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL];
 
 // Names used by compiler.
 /// The name of the func type constructors, followed by the number of arguments: `#Func2` is the

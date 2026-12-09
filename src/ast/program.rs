@@ -22,7 +22,7 @@ use crate::configuration::{
 use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
-    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
+    STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
     STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
     STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_AS_SYMBOL, UNION_IS_SYMBOL,
     UNION_MOD_SYMBOL,
@@ -720,13 +720,8 @@ impl Program {
             return false;
         };
         let accessor_prefixes: &[&str] = match ty_info.variant {
-            TyConVariant::Struct => &[
-                STRUCT_GETTER_SYMBOL,
-                STRUCT_SETTER_SYMBOL,
-                STRUCT_MODIFIER_SYMBOL,
-                STRUCT_ACT_SYMBOL,
-            ],
-            TyConVariant::Union => &[UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
+            TyConVariant::Struct => &STRUCT_ACCESSOR_PREFIXES,
+            TyConVariant::Union => &UNION_ACCESSOR_PREFIXES,
             TyConVariant::Primitive
             | TyConVariant::Arrow
             | TyConVariant::Array
@@ -1372,7 +1367,7 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<CheckedBody, Errors> {
-        let (te, req_scm, def_mod) = self.body_at(loc);
+        let (te, req_scm, _) = self.body_at(loc);
         if let Some(impl_idx) = loc.impl_idx {
             let gv = &self.global_values[&loc.val_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
@@ -1397,19 +1392,7 @@ impl Program {
             }
         }
 
-        let def_mod = self.find_mod(&def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
-        let mut te = te.clone();
-
-        // Perform namespace inference.
-        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
-
-        // Resolve type aliases in expression.
-        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
-
-        // Perform type-checking.
-        let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
+        let (mut te, mut nrctx, mut tc) = self.body_ready_for_type_check(loc, nrenv, tc)?;
         let (typed_expr, diagnostics) = tc.check_type(te.expr.clone(), req_scm.clone())?;
         te.expr = typed_expr;
         // Fill in the concrete rhs for opaque type resolutions set up during desugaring.
@@ -1464,25 +1447,37 @@ impl Program {
         }
     }
 
-    /// The body at `loc` as far as resolving its names goes without type checking it: the names
-    /// of its types resolved and its type aliases expanded, as `check_body` does before it
-    /// type-checks the body, and each variable and union variant resolved that one entity alone
-    /// can stand for (`TypeCheckContext::resolve_names_by_scope`). `None` when resolving the names
-    /// of the types or expanding the aliases fails.
+    /// The body at `loc` as `check_body` type-checks it: the names of its types resolved and its
+    /// type aliases expanded. Answers with it the name resolution context the body was read in, and
+    /// `tc` set to check the body in its module.
+    fn body_ready_for_type_check(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
+        let (te, _req_scm, def_mod) = self.body_at(loc);
+        let def_mod = self.find_mod(&def_mod).unwrap();
+        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
+        let mut te = te.clone();
+        te.expr = te.expr.resolve_namespace(&mut nrctx)?;
+        te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
+        let mut tc = tc.clone();
+        tc.current_module = Some(def_mod.clone());
+        Ok((te, nrctx, tc))
+    }
+
+    /// The body at `loc` as far as resolving its names goes without type checking it: the body
+    /// `body_ready_for_type_check` gives, with each variable and union variant resolved that one
+    /// entity alone can stand for (`TypeCheckContext::resolve_names_by_scope`). `None` when
+    /// resolving the names of the types or expanding the aliases fails.
     fn body_with_names_resolved(
         &self,
         loc: &BodyLocation,
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Option<TypedExpr> {
-        let (te, _req_scm, def_mod) = self.body_at(loc);
-        let def_mod = self.find_mod(&def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
-        let mut te = te.clone();
-        te.expr = te.expr.resolve_namespace(&mut nrctx).ok()?;
-        te.expr = te.expr.resolve_type_aliases(&tc.type_env).ok()?;
-        let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
+        let (mut te, _nrctx, tc) = self.body_ready_for_type_check(loc, nrenv, tc).ok()?;
         te.expr = tc.resolve_names_by_scope(&te.expr, &mut vec![]);
         Some(te)
     }
