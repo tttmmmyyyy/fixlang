@@ -800,9 +800,10 @@ impl TypeCheckContext {
     /// failed, and every later tree walk relies on each node carrying a type
     /// (see `fix_types`), so the substitute is typed throughout.
     fn set_fallback_types(&mut self, ei: &Arc<ExprNode>, ty: Arc<TypeNode>) -> Arc<ExprNode> {
+        let ei = self.resolve_names_by_scope(ei, &mut vec![]);
         let expr = self
             .map_types(
-                ei,
+                &ei,
                 &mut |tc, e| Ok(tc.fresh_ty_with_src(&e.source)),
                 &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)),
             )
@@ -813,8 +814,139 @@ impl TypeCheckContext {
     /// Pattern counterpart of `set_fallback_types`: a fresh type variable at
     /// the pattern and at each of its sub-patterns.
     fn set_fallback_types_for_pattern(&mut self, pat: &Arc<PatternNode>) -> Arc<PatternNode> {
-        self.map_types_for_pattern(pat, &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)))
+        let pat = self.resolve_variants_by_scope(pat);
+        self.map_types_for_pattern(&pat, &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)))
             .unwrap_or_else(|_| unreachable!("fresh-type callbacks cannot fail"))
+    }
+
+    /// `ei`, a subtree whose elaboration failed, with each name in it resolved that one entity
+    /// alone can stand for whatever the types are: a variable with one candidate, and the variant
+    /// of a union pattern that one union in scope declares. The language server reads what the
+    /// names of the subtree refer to from the result.
+    ///
+    /// # Arguments
+    /// * `bound` — the local variables the subtree binds around `ei`, which hide the globals of the
+    ///   same name.
+    pub fn resolve_names_by_scope(
+        &self,
+        ei: &Arc<ExprNode>,
+        bound: &mut Vec<Name>,
+    ) -> Arc<ExprNode> {
+        match &*ei.expr {
+            Expr::Var(var) => {
+                let name = &var.name;
+                let is_bound = name.is_local()
+                    && (bound.contains(&name.name) || self.scope.has_value(&name.name));
+                if is_bound || name.is_generated() {
+                    return ei.clone();
+                }
+                let mut candidates = self
+                    .scope
+                    .overloaded_candidates(name, self.imported_statements());
+                match candidates.pop() {
+                    Some((ns, _)) if candidates.is_empty() => ei.set_var_namespace(ns),
+                    _ => ei.clone(),
+                }
+            }
+            Expr::Builtin(_) => ei.clone(),
+            Expr::App(fun, args) => {
+                let args = args
+                    .iter()
+                    .map(|arg| self.resolve_names_by_scope(arg, bound))
+                    .collect();
+                ei.set_app_func(self.resolve_names_by_scope(fun, bound))
+                    .set_app_args(args)
+            }
+            Expr::Lam(params, body) => {
+                let depth = bound.len();
+                bound.extend(params.iter().map(|param| param.name.name.clone()));
+                let body = self.resolve_names_by_scope(body, bound);
+                bound.truncate(depth);
+                ei.set_lam_body(body)
+            }
+            Expr::Let(pat, value, body) => {
+                let value = self.resolve_names_by_scope(value, bound);
+                let pat = self.resolve_variants_by_scope(pat);
+                let depth = bound.len();
+                bound.extend(pat.pattern.vars().into_iter().map(|var| var.name));
+                let body = self.resolve_names_by_scope(body, bound);
+                bound.truncate(depth);
+                ei.set_let_pat(pat).set_let_bound(value).set_let_value(body)
+            }
+            Expr::If(cond, then_expr, else_expr) => ei
+                .set_if_cond(self.resolve_names_by_scope(cond, bound))
+                .set_if_then(self.resolve_names_by_scope(then_expr, bound))
+                .set_if_else(self.resolve_names_by_scope(else_expr, bound)),
+            Expr::Match(cond, arms) => {
+                let cond = self.resolve_names_by_scope(cond, bound);
+                let arms = arms
+                    .iter()
+                    .map(|(pat, val)| {
+                        let pat = self.resolve_variants_by_scope(pat);
+                        let depth = bound.len();
+                        bound.extend(pat.pattern.vars().into_iter().map(|var| var.name));
+                        let val = self.resolve_names_by_scope(val, bound);
+                        bound.truncate(depth);
+                        (pat, val)
+                    })
+                    .collect();
+                ei.set_match_cond(cond).set_match_pat_vals(arms)
+            }
+            Expr::TyAnno(e, _) => ei.set_tyanno_expr(self.resolve_names_by_scope(e, bound)),
+            Expr::MakeStruct(_, fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, field_src, val)| {
+                        let val = self.resolve_names_by_scope(val, bound);
+                        (name.clone(), field_src.clone(), val)
+                    })
+                    .collect();
+                ei.set_make_struct_fields(fields)
+            }
+            Expr::ArrayLit(elems) => ei.set_array_lit_elems(
+                elems
+                    .iter()
+                    .map(|elem| self.resolve_names_by_scope(elem, bound))
+                    .collect(),
+            ),
+            Expr::FFICall(_, _, _, _, args, _) => ei.set_ffi_call_args(
+                args.iter()
+                    .map(|arg| self.resolve_names_by_scope(arg, bound))
+                    .collect(),
+            ),
+            Expr::Eval(side, main) => ei
+                .set_eval_side(self.resolve_names_by_scope(side, bound))
+                .set_eval_main(self.resolve_names_by_scope(main, bound)),
+        }
+    }
+
+    /// `pat`, a pattern whose elaboration failed or was skipped, with each variant of a union
+    /// pattern in it resolved that one union in scope declares.
+    fn resolve_variants_by_scope(&self, pat: &Arc<PatternNode>) -> Arc<PatternNode> {
+        match &pat.pattern {
+            Pattern::Var(_, _) => pat.clone(),
+            Pattern::Struct(_, fields, _) => pat.set_struct_field_to_pat(
+                fields
+                    .iter()
+                    .map(|(name, field_src, sub)| {
+                        (name.clone(), field_src.clone(), self.resolve_variants_by_scope(sub))
+                    })
+                    .collect(),
+            ),
+            Pattern::Union(variant, _, sub) => {
+                let mut unions = self.type_env.tycons().iter().filter(|(tc, ti)| {
+                    ti.variant == TyConVariant::Union
+                        && ti.fields.iter().any(|f| f.name == variant.name)
+                        && variant.namespace.is_suffix_of(&tc.name.to_namespace())
+                        && import::is_accessible(self.imported_statements(), &tc.name)
+                });
+                let pat = pat.set_union_pat(self.resolve_variants_by_scope(sub));
+                match (unions.next(), unions.next()) {
+                    (Some((tc, ti)), None) => pat.validate_variant_name(tc, ti).unwrap_or(pat),
+                    _ => pat,
+                }
+            }
+        }
     }
 
     /// Resolve `tc`, the head of a struct literal or of a struct

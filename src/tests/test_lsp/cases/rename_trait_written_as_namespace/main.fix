@@ -1,0 +1,9 @@
+module Main;
+import Lib::ToQ::{to_q};
+import Lib::{ToQ};
+
+twice : [a : ToQ] a -> I64;
+twice = |x| ToQ::to_q(x) * 2;
+
+main : IO ();
+main = println((1.to_q + twice(2)).to_string);

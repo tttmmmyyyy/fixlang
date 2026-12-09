@@ -1,0 +1,7 @@
+module Main;
+
+f : I64 -> I64;
+f = |x| (let h = |x| x * 2; h(x) + x);
+
+main : IO ();
+main = println(f(1).to_string);

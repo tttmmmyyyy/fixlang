@@ -1,0 +1,7 @@
+module Lib;
+
+type Point = struct { x : I64 };
+
+namespace Point {
+    type Tag = struct { t : I64 };
+}

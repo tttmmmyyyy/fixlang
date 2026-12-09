@@ -7,16 +7,28 @@
 //! symbol declared outside the project, on an accessor the compiler defines, and on a module.
 
 use super::occurrences::{
-    classify_child, classify_namespace_children, occurrence_at, occurrences, occurrences_of,
-    NamespaceClassification, Occurrence, ShorthandRole, Symbol,
+    classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
+    NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole, Symbol,
 };
-use super::server::{send_response, DiagnosticsResult, LatestContent, ResponseError};
+use super::server::{
+    run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
+};
 use super::util::{get_current_dir, path_to_uri, resolve_source_pos, span_to_range};
 use crate::ast::import::{ImportOrigin, ImportStatement, ImportTreeNode};
 use crate::ast::name::{Name, NameSpace};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 use crate::ast::program::Program;
 use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::types::TyCon;
+use crate::ast::name::FullName;
+use crate::ast::traits::TraitId;
+use crate::ast::types::{AssocType, TyCon};
+use crate::elaboration::typecheckcache::SharedTypeCheckCache;
+use crate::misc::Set;
+use crate::constants::{
+    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL, STRUCT_SETTER_SYMBOL,
+    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
+};
 use crate::misc::{to_absolute_path, Map};
 use crate::parse::parser::{validate_token_str, TokenCategory};
 use crate::parse::sourcefile::Span;
@@ -56,8 +68,8 @@ pub(super) fn handle_prepare_rename(
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
-    let occurrences = occurrences(program);
-    let Some(target) = occurrence_at(&occurrences, &pos) else {
+    let index = occurrence_index(program);
+    let Some(target) = occurrence_at(&index.occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
@@ -65,7 +77,7 @@ pub(super) fn handle_prepare_rename(
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     }
-    if let Err(msg) = check_rename_allowed(diag, &occurrences, &target.symbol) {
+    if let Err(msg) = check_rename_allowed(diag, &index, &target.symbol) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -83,6 +95,7 @@ pub(super) fn handle_rename(
     params: &RenameParams,
     diag: &DiagnosticsResult,
     uri_to_content: &Map<Uri, LatestContent>,
+    typecheck_cache: SharedTypeCheckCache,
 ) {
     let program = &diag.program;
     let new_name = &params.new_name;
@@ -98,8 +111,8 @@ pub(super) fn handle_rename(
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
-    let occurrences = occurrences(program);
-    let Some(target) = occurrence_at(&occurrences, &pos) else {
+    let index = occurrence_index(program);
+    let Some(target) = occurrence_at(&index.occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
@@ -110,7 +123,7 @@ pub(super) fn handle_rename(
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
-    if let Err(msg) = check_rename_allowed(diag, &occurrences, symbol) {
+    if let Err(msg) = check_rename_allowed(diag, &index, symbol) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -119,7 +132,11 @@ pub(super) fn handle_rename(
         return;
     }
 
-    let edits = rename_edits(program, &occurrences, symbol, new_name);
+    let edits = rename_edits(program, &index.occurrences, symbol, new_name);
+    if let Err(msg) = check_meanings_kept(diag, typecheck_cache, &index, symbol, new_name, &edits) {
+        send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+        return;
+    }
 
     let Some(cdir) = get_current_dir() else {
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
@@ -180,17 +197,18 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
     format!("{}: {}", field, value)
 }
 
-/// Refuses a rename of an accessor the compiler defines, and of a symbol declared outside this
-/// project's source files (those `fixproj.toml`'s `files` section lists). The error is the message
-/// the client shows the user.
+/// Refuses a rename of an accessor the compiler defines, of a symbol declared outside this
+/// project's source files (those `fixproj.toml`'s `files` section lists), and of a symbol a name
+/// the compiler could not resolve may refer to. The error is the message the client shows the
+/// user.
 ///
 /// For an accessor, the user renames the field or the variant itself instead, where they don't
 /// have to think about whether the new name should include the `@`, `set_`, etc. prefix.
 fn check_rename_allowed(
     diag: &DiagnosticsResult,
-    occurrences: &[Occurrence],
+    index: &OccurrenceIndex,
     symbol: &Symbol,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if let Symbol::Global(name) = symbol {
         let is_accessor = diag
             .program
@@ -199,19 +217,352 @@ fn check_rename_allowed(
             .map_or(false, |gv| gv.compiler_defined_method);
         if is_accessor {
             return Err("Cannot rename an auto-generated accessor. \
-                        Rename the field or variant declaration instead.");
+                        Rename the field or variant declaration instead."
+                .to_string());
         }
     }
-    let declared_in_project = occurrences_of(occurrences, symbol)
-        .filter(|occ| occ.is_declaration)
-        .any(|occ| {
-            to_absolute_path(&occ.span.input.file_path)
-                .map_or(false, |path| diag.user_source_contents.contains_key(&path))
-        });
+    let declared_in_project = occurrences_of(&index.occurrences, symbol)
+        .any(|occ| occ.is_declaration && is_in_project(diag, &occ.span));
     if !declared_in_project {
-        return Err("Cannot rename a symbol defined outside this project.");
+        return Err("Cannot rename a symbol defined outside this project.".to_string());
+    }
+    // A name outside the project's source files cannot refer to a symbol the project declares.
+    let names = names_written_for(symbol);
+    if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
+        names.contains(&unresolved.name) && is_in_project(diag, &unresolved.span)
+    }) {
+        let span = &unresolved.span;
+        let (line, col) = span.start_line_col();
+        return Err(format!(
+            "Cannot rename: `{}` at {}:{}:{} may refer to this symbol, but the errors around it \
+             keep the compiler from telling what it refers to. Fix those errors first.",
+            unresolved.name,
+            span.input.file_path.display(),
+            line,
+            col
+        ));
     }
     Ok(())
+}
+
+/// Whether `span` lies in one of the project's source files.
+fn is_in_project(diag: &DiagnosticsResult, span: &Span) -> bool {
+    to_absolute_path(&span.input.file_path)
+        .map_or(false, |path| diag.user_source_contents.contains_key(&path))
+}
+
+/// The names a program writes to refer to `symbol`, each without the namespace written before it:
+/// the symbol's name, and for a field or a variant, the names of the accessors the compiler defines
+/// for it. A local variable has none to compare with an unresolved name, since a name a binder in
+/// scope binds is resolved.
+fn names_written_for(symbol: &Symbol) -> Vec<Name> {
+    let with_prefixes = |name: &Name, prefixes: &[&str]| {
+        prefixes
+            .iter()
+            .map(|prefix| format!("{}{}", prefix, name))
+            .collect()
+    };
+    match symbol {
+        Symbol::Local(_) | Symbol::Module(_) => vec![],
+        Symbol::Global(name) => vec![name.name.clone()],
+        Symbol::Type(tc) => vec![tc.name.name.clone()],
+        Symbol::Trait(trait_id) => vec![trait_id.name.name.clone()],
+        Symbol::AssocType(assoc_type) => vec![assoc_type.name.name.clone()],
+        Symbol::Field(_, name) => with_prefixes(
+            name,
+            &[
+                "",
+                STRUCT_GETTER_SYMBOL,
+                STRUCT_SETTER_SYMBOL,
+                STRUCT_MODIFIER_SYMBOL,
+                STRUCT_ACT_SYMBOL,
+            ],
+        ),
+        Symbol::Variant(_, name) => with_prefixes(
+            name,
+            &["", UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
+        ),
+    }
+}
+
+/// Refuses a rename whose edits would change what a name of the project refers to, or would add an
+/// error: the edits are applied to the project's sources, the result is elaborated as a diagnostics
+/// run does, and every name the project wrote before the rename has to refer, at the place the
+/// edits move it to, to what it referred to before, with `symbol` itself renamed to `new_name`.
+fn check_meanings_kept(
+    diag: &DiagnosticsResult,
+    typecheck_cache: SharedTypeCheckCache,
+    index: &OccurrenceIndex,
+    symbol: &Symbol,
+    new_name: &Name,
+    edits: &[(Span, String)],
+) -> Result<(), String> {
+    let moves = EditMoves::new(edits, &diag.user_source_contents)?;
+    let renamed = RenamedSymbols {
+        program: &diag.program,
+        occurrences: &index.occurrences,
+        target: symbol,
+        new_name,
+        moves: &moves,
+    };
+    let overrides = moves.edited_sources(&diag.user_source_contents);
+    let after = catch_unwind(AssertUnwindSafe(|| {
+        run_diagnostics(typecheck_cache, Arc::new(overrides))
+    }))
+    .map_err(|_| "Cannot rename: checking the program after the rename failed.".to_string())?;
+    let after = after.map_err(|errs| {
+        format!(
+            "Cannot rename: the program would no longer compile: {}.",
+            errs.messages()
+        )
+    })?;
+    if after.error_count > diag.error_count {
+        let first = after.program.deferred_errors.errors().next();
+        return Err(format!(
+            "Cannot rename: the program would have more errors: {}.",
+            first.map_or(String::new(), |err| err.msg.trim_end_matches('.').to_string())
+        ));
+    }
+    let after_index = occurrence_index(&after.program);
+    let after_occurrences: Set<(PathBuf, usize, usize, Symbol)> = after_index
+        .occurrences
+        .iter()
+        .map(|occ| {
+            let span = &occ.span;
+            (span.input.file_path.clone(), span.start, span.end, occ.symbol.clone())
+        })
+        .collect();
+    for occ in &index.occurrences {
+        if !is_in_project(diag, &occ.span) {
+            continue;
+        }
+        let Some((start, end)) = moves.moved_span(&occ.span, occ.shorthand) else {
+            // Written inside an import statement the rename writes anew.
+            continue;
+        };
+        let expected = (
+            occ.span.input.file_path.clone(),
+            start,
+            end,
+            renamed.symbol_after(&occ.symbol),
+        );
+        if !after_occurrences.contains(&expected) {
+            let (line, col) = occ.span.start_line_col();
+            return Err(format!(
+                "Cannot rename: after the rename, the name at {}:{}:{} would refer to something \
+                 else.",
+                occ.span.input.file_path.display(),
+                line,
+                col
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where the edits of a rename move the text of each source file of the project.
+struct EditMoves {
+    /// The edits of each file, as the byte range each replaces and the text it writes there,
+    /// ordered by position.
+    edits: Map<PathBuf, Vec<(usize, usize, String)>>,
+    /// The files the edits change, as their spans name them, by their absolute path.
+    paths: Map<PathBuf, PathBuf>,
+}
+
+impl EditMoves {
+    /// The moves of `edits`, each of which has to lie in one of `user_sources`.
+    fn new(edits: &[(Span, String)], user_sources: &Map<PathBuf, String>) -> Result<Self, String> {
+        let mut by_file: Map<PathBuf, Vec<(usize, usize, String)>> = Map::default();
+        let mut paths = Map::default();
+        for (span, text) in edits {
+            let path = to_absolute_path(&span.input.file_path)
+                .ok()
+                .filter(|path| user_sources.contains_key(path))
+                .ok_or_else(|| {
+                    format!(
+                        "Cannot rename: it would edit `{}`, which is not a source file of this \
+                         project.",
+                        span.input.file_path.display()
+                    )
+                })?;
+            paths.insert(span.input.file_path.clone(), path.clone());
+            by_file
+                .entry(path)
+                .or_default()
+                .push((span.start, span.end, text.clone()));
+        }
+        for edits in by_file.values_mut() {
+            edits.sort();
+        }
+        Ok(EditMoves {
+            edits: by_file,
+            paths,
+        })
+    }
+
+    /// The text of every source file of the project with the edits applied, by absolute path.
+    fn edited_sources(&self, user_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
+        let mut sources = user_sources.clone();
+        for (path, edits) in &self.edits {
+            let source = sources.get_mut(path).unwrap();
+            for (start, end, text) in edits.iter().rev() {
+                source.replace_range(*start..*end, text);
+            }
+        }
+        sources
+    }
+
+    /// The byte range `span` covers after the edits. An occurrence the edits rewrite is found in the
+    /// text the edit writes: for a field written as its name alone and written out as `field: value`,
+    /// the field or the value as `shorthand` says. `None` for a span inside, or partly inside, an
+    /// edit that it is not the whole of.
+    fn moved_span(&self, span: &Span, shorthand: Option<ShorthandRole>) -> Option<(usize, usize)> {
+        let Some(edits) = self
+            .paths
+            .get(&span.input.file_path)
+            .and_then(|path| self.edits.get(path))
+        else {
+            return Some((span.start, span.end));
+        };
+        let mut shift: isize = 0;
+        for (start, end, text) in edits {
+            if *end <= span.start && (*start, *end) != (span.start, span.end) {
+                shift += text.len() as isize - (*end - *start) as isize;
+                continue;
+            }
+            if (*start, *end) == (span.start, span.end) {
+                let new_start = (*start as isize + shift) as usize;
+                let (offset, len) = match (shorthand, text.split_once(": ")) {
+                    (Some(ShorthandRole::Field), Some((field, _))) => (0, field.len()),
+                    (Some(ShorthandRole::Value), Some((field, value))) => {
+                        (field.len() + 2, value.len())
+                    }
+                    _ => (0, text.len()),
+                };
+                return Some((new_start + offset, new_start + offset + len));
+            }
+            if *start < span.end {
+                return None;
+            }
+            break;
+        }
+        let new_start = (span.start as isize + shift) as usize;
+        Some((new_start, new_start + span.end - span.start))
+    }
+}
+
+/// What each symbol is after `target` is renamed to `new_name`.
+struct RenamedSymbols<'a> {
+    program: &'a Program,
+    occurrences: &'a [Occurrence],
+    target: &'a Symbol,
+    new_name: &'a Name,
+    moves: &'a EditMoves,
+}
+
+impl<'a> RenamedSymbols<'a> {
+    /// What `symbol` is after the rename: `target` itself under its new name, a field, an accessor,
+    /// a member or an associated type under the new name of the type or the trait it belongs to,
+    /// and a local variable identified by where its binder is written after the edits.
+    fn symbol_after(&self, symbol: &Symbol) -> Symbol {
+        if let Symbol::Local(binder) = symbol {
+            let role = self
+                .occurrences
+                .iter()
+                .find(|occ| occ.is_declaration && &occ.symbol == symbol)
+                .and_then(|occ| occ.shorthand);
+            return match self.moves.moved_span(binder, role) {
+                Some((start, end)) => {
+                    let mut moved = binder.clone();
+                    moved.start = start;
+                    moved.end = end;
+                    Symbol::Local(moved)
+                }
+                None => symbol.clone(),
+            };
+        }
+        if symbol == self.target {
+            return self.renamed_target();
+        }
+        match (self.target, symbol) {
+            (Symbol::Type(tc), Symbol::Field(owner, name)) if owner == tc => {
+                Symbol::Field(self.renamed_tycon(tc), name.clone())
+            }
+            (Symbol::Type(tc), Symbol::Variant(owner, name)) if owner == tc => {
+                Symbol::Variant(self.renamed_tycon(tc), name.clone())
+            }
+            (Symbol::Type(tc), Symbol::Global(name))
+                if name.namespace == tc.name.to_namespace() && self.is_accessor(name) =>
+            {
+                Symbol::Global(FullName::new(&self.renamed_tycon(tc).name.to_namespace(), &name.name))
+            }
+            (Symbol::Trait(trait_id), Symbol::Global(name))
+                if name.namespace == trait_id.name.to_namespace() =>
+            {
+                Symbol::Global(FullName::new(&self.renamed(&trait_id.name).to_namespace(), &name.name))
+            }
+            (Symbol::Trait(trait_id), Symbol::AssocType(assoc_type))
+                if assoc_type.trait_id() == *trait_id =>
+            {
+                Symbol::AssocType(AssocType {
+                    name: FullName::new(
+                        &self.renamed(&trait_id.name).to_namespace(),
+                        &assoc_type.name.name,
+                    ),
+                    src: None,
+                })
+            }
+            (Symbol::Field(tc, field) | Symbol::Variant(tc, field), Symbol::Global(name))
+                if name.namespace == tc.name.to_namespace() && self.is_accessor(name) =>
+            {
+                match name.name.strip_suffix(field.as_str()) {
+                    Some(prefix) => Symbol::Global(FullName::new(
+                        &name.namespace,
+                        &format!("{}{}", prefix, self.new_name),
+                    )),
+                    None => symbol.clone(),
+                }
+            }
+            _ => symbol.clone(),
+        }
+    }
+
+    /// `target` under its new name.
+    fn renamed_target(&self) -> Symbol {
+        match self.target {
+            Symbol::Local(_) => unreachable!("a local variable is renamed through its binder"),
+            Symbol::Global(name) => Symbol::Global(self.renamed(name)),
+            Symbol::Type(tc) => Symbol::Type(self.renamed_tycon(tc)),
+            Symbol::Trait(trait_id) => {
+                Symbol::Trait(TraitId::from_fullname(self.renamed(&trait_id.name)))
+            }
+            Symbol::AssocType(assoc_type) => Symbol::AssocType(AssocType {
+                name: self.renamed(&assoc_type.name),
+                src: None,
+            }),
+            Symbol::Field(tc, _) => Symbol::Field(tc.clone(), self.new_name.clone()),
+            Symbol::Variant(tc, _) => Symbol::Variant(tc.clone(), self.new_name.clone()),
+            Symbol::Module(_) => unreachable!("modules are not renamed"),
+        }
+    }
+
+    /// `name` with its last name replaced by the new name.
+    fn renamed(&self, name: &FullName) -> FullName {
+        FullName::new(&name.namespace, self.new_name)
+    }
+
+    /// The type constructor `tc` under the new name.
+    fn renamed_tycon(&self, tc: &TyCon) -> TyCon {
+        TyCon::new(self.renamed(&tc.name))
+    }
+
+    /// Whether `name` is an accessor the compiler defines.
+    fn is_accessor(&self, name: &FullName) -> bool {
+        self.program
+            .global_values
+            .get(name)
+            .map_or(false, |gv| gv.compiler_defined_method)
+    }
 }
 
 /// Whether `tc` is declared by a struct or a union definition, which gives it a namespace of

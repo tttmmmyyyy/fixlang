@@ -241,6 +241,45 @@ mod tests {
         edits
     }
 
+    /// Every `TextEdit` of `workspace_edit` as the name of the file it changes, the
+    /// `(line, character)` its range starts at, and the text it writes, sorted.
+    fn edits_by_file(workspace_edit: &Value) -> Vec<(String, (u64, u64), String)> {
+        let mut edits: Vec<(String, (u64, u64), String)> = changes_of(workspace_edit)
+            .iter()
+            .flat_map(|(uri, edits)| {
+                let file = uri.rsplit('/').next().unwrap().to_string();
+                edits
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |edit| {
+                        let start = &edit["range"]["start"];
+                        (
+                            file.clone(),
+                            (
+                                start["line"].as_u64().unwrap(),
+                                start["character"].as_u64().unwrap(),
+                            ),
+                            edit["newText"].as_str().unwrap().to_string(),
+                        )
+                    })
+            })
+            .collect();
+        edits.sort();
+        edits
+    }
+
+    /// `expected` written as `edits_by_file` answers: `(file, line, character, text)` each.
+    fn expected_edits(expected: &[(&str, u64, u64, &str)]) -> Vec<(String, (u64, u64), String)> {
+        let mut edits: Vec<(String, (u64, u64), String)> = expected
+            .iter()
+            .map(|(file, line, col, text)| (file.to_string(), (*line, *col), text.to_string()))
+            .collect();
+        edits.sort();
+        edits
+    }
+
     // =======================================================================
     // rename_basic fixture lines (0-indexed):
     //
@@ -1630,5 +1669,309 @@ mod tests {
             ctx.apply_and_check(&we);
             ctx.shutdown();
         }
+    }
+    /// Renaming a type, a trait or an associated type written with its namespace rewrites the
+    /// name alone and keeps the namespace: `::Lib::Point`, `::Lib::Marker`, `::Lib::Holder::Held`.
+    /// Renaming the trait also rewrites the trait written as the namespace of its member and of its
+    /// associated type (`::Lib::Holder::hold`, `::Lib::Holder::Held`).
+    #[test]
+    fn test_rename_qualified_type_trait_and_associated_type() {
+        let cases: [(u32, u32, &str, &[(&str, u64, u64, &str)]); 4] = [
+            (
+                2,
+                5,
+                "Pixel",
+                &[
+                    ("lib.fix", 2, 5, "Pixel"),
+                    ("main.fix", 2, 16, "Pixel"),
+                    ("main.fix", 3, 16, "Pixel"),
+                    ("main.fix", 12, 23, "Pixel"),
+                ],
+            ),
+            (
+                4,
+                10,
+                "Tagger",
+                &[
+                    ("lib.fix", 4, 10, "Tagger"),
+                    ("lib.fix", 8, 11, "Tagger"),
+                    ("main.fix", 5, 21, "Tagger"),
+                    ("main.fix", 6, 20, "Tagger"),
+                ],
+            ),
+            (
+                12,
+                10,
+                "Keeper",
+                &[
+                    ("lib.fix", 12, 10, "Keeper"),
+                    ("lib.fix", 14, 16, "Keeper"),
+                    ("lib.fix", 17, 11, "Keeper"),
+                    ("main.fix", 8, 14, "Keeper"),
+                    ("main.fix", 9, 14, "Keeper"),
+                ],
+            ),
+            (
+                13,
+                9,
+                "Kept",
+                &[
+                    ("lib.fix", 13, 9, "Kept"),
+                    ("lib.fix", 14, 24, "Kept"),
+                    ("lib.fix", 18, 9, "Kept"),
+                    ("main.fix", 8, 22, "Kept"),
+                ],
+            ),
+        ];
+        for (line, col, new_name, expected) in cases {
+            let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
+            let we = ctx.rename("lib.fix", line, col, new_name);
+            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    /// A rename started on the module name of a qualified name (`Lib` of `::Lib::Point`) is refused
+    /// as the rename of a module.
+    #[test]
+    fn test_rename_reject_module_name_of_a_qualified_name() {
+        let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 2, 11, "Library");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("Renaming modules is not supported."),
+            "expected the module rejection, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
+    /// Renaming a trait rewrites the trait named on the right-hand side of a trait alias, and
+    /// renaming a trait alias rewrites it on the right-hand side of another alias. The rename gives
+    /// the same edits started from the right-hand side.
+    #[test]
+    fn test_rename_trait_named_by_a_trait_alias() {
+        let describable: &[(&str, u64, u64, &str)] = &[
+            ("main.fix", 2, 10, "Describable2"),
+            ("main.fix", 6, 11, "Describable2"),
+            ("main.fix", 10, 29, "Describable2"),
+        ];
+        let both: &[(&str, u64, u64, &str)] = &[("main.fix", 20, 6, "Pair"), ("main.fix", 21, 16, "Pair")];
+        for (line, col, new_name, expected) in [
+            (2, 10, "Describable2", describable),
+            (10, 29, "Describable2", describable),
+            (20, 6, "Pair", both),
+            (21, 16, "Pair", both),
+        ] {
+            let mut ctx = LspTestCtx::setup("rename_trait_alias_rhs", &["main.fix"]);
+            let we = ctx.rename("main.fix", line, col, new_name);
+            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming a type rewrites it where an implementation of an associated type writes it: as the
+    /// value (`type Held I64 = MyVal;`) and as the type implemented for (`type Held MyType = I64;`).
+    #[test]
+    fn test_rename_type_written_in_an_associated_type_implementation() {
+        for (line, col, new_name, (impl_line, impl_col)) in
+            [(2, 5, "MyVal2", (11, 20)), (3, 5, "MyType2", (16, 14))]
+        {
+            let mut ctx = LspTestCtx::setup("rename_types_in_assoc_type_impls", &["main.fix"]);
+            let we = ctx.rename("main.fix", line, col, new_name);
+            let edits = edits_by_file(&we);
+            let in_impl = ("main.fix".to_string(), (impl_line, impl_col), new_name.to_string());
+            assert!(edits.contains(&in_impl), "WorkspaceEdit: {:?}", we);
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming an associated type rewrites the import statement item naming it
+    /// (`Holder::Held` of `import Lib::{Holder, Holder::Held, Holder::hold};`).
+    #[test]
+    fn test_rename_associated_type_rewrites_its_import() {
+        let mut ctx = LspTestCtx::setup("rename_assoc_type_imported", &["lib.fix", "main.fix"]);
+        let we = ctx.rename("lib.fix", 3, 9, "Kept");
+        let edits = edits_by_file(&we);
+        let in_import = ("main.fix".to_string(), (1, 29), "Kept".to_string());
+        assert!(edits.contains(&in_import), "WorkspaceEdit: {:?}", we);
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// Renaming a trait rewrites it where an import statement writes it as the namespace of its
+    /// member (`import Lib::ToQ::{to_q};`) and where a call writes it (`ToQ::to_q(x)`), whether
+    /// the rename starts at the declaration or at the import item naming the trait.
+    #[test]
+    fn test_rename_trait_written_as_a_namespace() {
+        for (file, line, col) in [("lib.fix", 2, 10), ("main.fix", 2, 13)] {
+            let mut ctx =
+                LspTestCtx::setup("rename_trait_written_as_namespace", &["lib.fix", "main.fix"]);
+            let we = ctx.rename(file, line, col, "ToR");
+            assert_eq!(
+                edits_by_file(&we),
+                expected_edits(&[
+                    ("lib.fix", 2, 10, "ToR"),
+                    ("lib.fix", 6, 11, "ToR"),
+                    ("main.fix", 1, 12, "ToR"),
+                    ("main.fix", 2, 13, "ToR"),
+                    ("main.fix", 4, 13, "ToR"),
+                    ("main.fix", 5, 12, "ToR"),
+                ]),
+                "WorkspaceEdit: {:?}",
+                we
+            );
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming a type alias rewrites every place that writes it, including those whose types the
+    /// compiler expands the alias in: an implementation's head, the type signature of its member,
+    /// an associated type implementation, a field, a variant, and a type annotation in a body.
+    #[test]
+    fn test_rename_type_alias_written_where_it_is_expanded() {
+        let mut ctx = LspTestCtx::setup("rename_type_alias_uses", &["main.fix"]);
+        let we = ctx.rename("main.fix", 3, 5, "Alias2");
+        assert_eq!(count_edits(&we), 14, "WorkspaceEdit: {:?}", edits_by_file(&we));
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// Renaming an associated type leaves the associated type of the same name of another trait,
+    /// and of `Std`, alone, and rewrites it where a type annotation in a body writes it.
+    #[test]
+    fn test_rename_associated_type_shared_by_name_with_another_trait() {
+        let mut ctx = LspTestCtx::setup("rename_assoc_type_of_two_traits", &["main.fix"]);
+        let we = ctx.rename("main.fix", 5, 9, "Item2");
+        assert_eq!(
+            edits_by_file(&we),
+            expected_edits(&[
+                ("main.fix", 5, 9, "Item2"),
+                ("main.fix", 6, 28, "Item2"),
+                ("main.fix", 15, 9, "Item2"),
+                ("main.fix", 25, 40, "Item2"),
+            ]),
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// Renaming a variant rewrites it inside a global value whose body fails its type check.
+    #[test]
+    fn test_rename_inside_a_value_that_fails_its_type_check() {
+        let mut ctx = LspTestCtx::setup("rename_inside_ill_typed_value", &["main.fix"]);
+        let we = ctx.rename("main.fix", 6, 14, "c");
+        assert_eq!(
+            edits_by_file(&we),
+            expected_edits(&[
+                ("main.fix", 2, 23, "c"),
+                ("main.fix", 5, 21, "c"),
+                ("main.fix", 6, 14, "c"),
+                ("main.fix", 10, 21, "c"),
+                ("main.fix", 12, 14, "c"),
+            ]),
+            "WorkspaceEdit: {:?}",
+            we
+        );
+        ctx.shutdown();
+    }
+
+    /// A rename is refused where a value whose body fails its type check writes the name in a way
+    /// the compiler cannot resolve: `helper(1)` may call `Main::helper` or `Main::Sub::helper`.
+    #[test]
+    fn test_rename_reject_name_left_unresolved_by_a_type_error() {
+        let mut ctx = LspTestCtx::setup("rename_ambiguous_name_in_ill_typed_value", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 2, 0, "boost");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.starts_with("Cannot rename: `helper` at ") && msg.contains("main.fix:13:5"),
+            "expected the rejection naming the unresolved `helper`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
+    /// A rename is refused where the new name would make a name refer to something else, would make
+    /// a type error, or would define a name twice: `b` to `a` captures the use of the outer `a`, `c`
+    /// to `helper` captures the call of the global `helper` and makes a type error, and `helper` to
+    /// `f` defines `f` twice.
+    #[test]
+    fn test_rename_reject_new_name_colliding_with_another() {
+        for (line, col, new_name, expected) in [
+            (6, 12, "a", "would refer to something else"),
+            (9, 5, "helper", "would have more errors"),
+            (2, 0, "f", "Duplicate definition for global value: `Main::f`."),
+        ] {
+            let mut ctx = LspTestCtx::setup("rename_name_collision", &["main.fix"]);
+            let resp = ctx.rename_raw("main.fix", line, col, new_name);
+            let msg = resp["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.starts_with("Cannot rename") && msg.contains(expected),
+                "renaming to `{}`: expected a rejection saying \"{}\", got: {:?}",
+                new_name,
+                expected,
+                resp
+            );
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
+    /// parameter or at its use, rewrites the inner parameter alone.
+    #[test]
+    fn test_rename_lambda_parameter_shadowing_an_outer_one() {
+        for col in [18, 21] {
+            let mut ctx = LspTestCtx::setup("rename_lambda_parameter_shadowing", &["main.fix"]);
+            let we = ctx.rename("main.fix", 3, col, "y");
+            assert_eq!(
+                edits_by_file(&we),
+                expected_edits(&[("main.fix", 3, 18, "y"), ("main.fix", 3, 21, "y")]),
+                "WorkspaceEdit: {:?}",
+                we
+            );
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming a field keeps the type written before its accessor (`A::@x` becomes `A::@y`).
+    #[test]
+    fn test_rename_field_keeps_the_namespace_of_its_accessor() {
+        let mut ctx = LspTestCtx::setup("rename_field_qualified_accessor", &["main.fix"]);
+        let we = ctx.rename("main.fix", 2, 18, "y");
+        let edits = edits_by_file(&we);
+        let at_accessor = ("main.fix".to_string(), (5, 13), "@y".to_string());
+        assert!(edits.contains(&at_accessor), "WorkspaceEdit: {:?}", we);
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// Renaming a struct whose namespace also holds a type the user declared keeps that type
+    /// imported by the `*` of `import Lib::{Point, Point::*};`.
+    #[test]
+    fn test_rename_struct_whose_namespace_holds_a_user_type() {
+        let mut ctx =
+            LspTestCtx::setup("rename_struct_with_namespace_items", &["lib.fix", "main.fix"]);
+        let we = ctx.rename("lib.fix", 2, 5, "Pixel");
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// Renaming a union rewrites it where a pattern writes it before a variant (`U::v(n)`).
+    #[test]
+    fn test_rename_union_written_in_a_pattern() {
+        let mut ctx = LspTestCtx::setup("rename_union_in_qualified_pattern", &["main.fix"]);
+        let we = ctx.rename("main.fix", 2, 5, "V");
+        let edits = edits_by_file(&we);
+        let in_pattern = ("main.fix".to_string(), (5, 18), "V".to_string());
+        assert!(edits.contains(&in_pattern), "WorkspaceEdit: {:?}", we);
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
     }
 }

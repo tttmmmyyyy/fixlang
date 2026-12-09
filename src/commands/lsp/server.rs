@@ -122,6 +122,8 @@ pub struct DiagnosticsResult {
     /// values record the source as the AST saw it, so a comparison against
     /// the current editor buffer detects drift.
     pub user_source_contents: Map<PathBuf, String>,
+    /// How many diagnostics of error severity the run found.
+    pub error_count: usize,
 }
 
 /// A request that waits for an analysis to yield a program, and is then answered from it.
@@ -482,7 +484,13 @@ pub fn launch_language_server() {
                 let Some((id, params)) = parse_request::<RenameParams>(&message, method) else {
                     continue;
                 };
-                rename::handle_rename(id, &params, diag, &uri_to_latest_content);
+                rename::handle_rename(
+                    id,
+                    &params,
+                    diag,
+                    &uri_to_latest_content,
+                    typecheck_cache.clone(),
+                );
             } else if method == "textDocument/prepareRename" {
                 if last_diag.is_none() {
                     continue;
@@ -1268,9 +1276,11 @@ pub fn run_diagnostics(
     // Build the file and get the errors.
     let program = elaborate_via_config(&config)?;
 
+    let error_count = program.deferred_errors.errors().count();
     Ok(DiagnosticsResult {
         program,
         user_source_contents,
+        error_count,
     })
 }
 

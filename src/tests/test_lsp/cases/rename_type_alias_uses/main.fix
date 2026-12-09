@@ -1,0 +1,30 @@
+module Main;
+
+type S = struct { x : I64 };
+type MyS = S;
+
+trait a : Foo {
+    type Out a;
+    foo : a -> MyS;
+}
+
+impl MyS : Foo {
+    type Out MyS = MyS;
+    foo : MyS -> MyS;
+    foo = |s| s;
+}
+
+impl [a : Eq, a : Boxed] Array a : Foo {
+    type Out (Array a) = MyS;
+    foo = |_| S { x : 0 };
+}
+
+type Pair = struct { p : MyS };
+type Choice = union { c : MyS };
+type Other = Array MyS;
+
+f : MyS -> S;
+f = |s| ( let t : MyS = s; (t : MyS) );
+
+main : IO ();
+main = println(foo(f(S { x : 1 })).@x.to_string);

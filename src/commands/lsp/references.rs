@@ -1,6 +1,6 @@
 //! This module implements "Find All References" and "Call Hierarchy" LSP features.
 
-use super::occurrences::{occurrence_at, occurrences, occurrences_of};
+use super::occurrences::{occurrence_at, occurrence_index, occurrences_of};
 use super::server::{send_response, LatestContent};
 use super::util::{get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations};
 use crate::ast::name::FullName;
@@ -26,7 +26,7 @@ pub(super) fn handle_references(
         send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
         return;
     };
-    let occurrences = occurrences(program);
+    let occurrences = occurrence_index(program).occurrences;
     let Some(target) = occurrence_at(&occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
         return;

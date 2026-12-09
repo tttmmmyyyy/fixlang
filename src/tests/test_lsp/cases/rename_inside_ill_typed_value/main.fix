@@ -1,0 +1,16 @@
+module Main;
+
+type MyUnion = union { a : I64, b : Bool };
+
+good : I64 = (
+    let u = MyUnion::a(1);
+    match u { a(v) => v, b(_) => 0 }
+);
+
+broken : I64 = (
+    let u = MyUnion::a(2);
+    let ill_typed : Bool = 42;
+    match u { a(v) => v, b(_) => 0 }
+);
+
+main : IO () = println((good + broken).to_string);

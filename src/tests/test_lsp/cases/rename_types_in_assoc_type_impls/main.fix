@@ -1,0 +1,25 @@
+module Main;
+
+type MyVal = unbox struct { v : I64 };
+type MyType = unbox struct { w : I64 };
+
+trait a : Holder {
+    type Held a;
+    hold : a -> I64;
+}
+
+impl I64 : Holder {
+    type Held I64 = MyVal;
+    hold = |x| x;
+}
+
+impl MyType : Holder {
+    type Held MyType = I64;
+    hold = |x| x.@w;
+}
+
+use_val : MyVal;
+use_val = MyVal { v : 1 };
+
+main : IO ();
+main = println((use_val.@v + MyType { w : 2 }.hold).to_string);

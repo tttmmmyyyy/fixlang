@@ -1,0 +1,5 @@
+module Main;
+import Lib::{Point, Point::*};
+
+main : IO ();
+main = println((Point { x : 1 }.@x + Tag { t : 2 }.@t).to_string);

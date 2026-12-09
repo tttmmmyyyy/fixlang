@@ -1,0 +1,9 @@
+module Main;
+
+type A = struct { x : I64 };
+
+get : A -> I64;
+get = |a| A::@x(a);
+
+main : IO ();
+main = println(get(A { x : 1 }).to_string);

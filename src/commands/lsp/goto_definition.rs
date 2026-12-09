@@ -1,6 +1,6 @@
 // LSP "textDocument/definition" handler.
 
-use super::occurrences::{occurrence_at, occurrences, Symbol};
+use super::occurrences::{occurrence_at, occurrence_index, Symbol};
 use super::server::{send_response, LatestContent};
 use super::util::{
     find_field_def_src, find_trait_or_alias_def_src, find_tycon_def_src, get_current_dir,
@@ -39,7 +39,8 @@ pub(super) fn handle_goto_definition(
         EndNode::Expr(var, _) | EndNode::Pattern(var, _) => {
             let full_name = &var.name;
             if full_name.is_local() {
-                match occurrence_at(&occurrences(program), &pos).map(|occ| &occ.symbol) {
+                let index = occurrence_index(program);
+                match occurrence_at(&index.occurrences, &pos).map(|occ| &occ.symbol) {
                     Some(Symbol::Local(binder)) => Some(binder.clone()),
                     _ => None,
                 }

@@ -1464,8 +1464,11 @@ impl Program {
         }
     }
 
-    /// The body at `loc` with its names resolved and its type aliases expanded, which is the body
-    /// `check_body` type-checks. `None` when resolving the names or expanding the aliases fails.
+    /// The body at `loc` as far as resolving its names goes without type checking it: the names
+    /// of its types resolved and its type aliases expanded, as `check_body` does before it
+    /// type-checks the body, and each variable and union variant resolved that one entity alone
+    /// can stand for (`TypeCheckContext::resolve_names_by_scope`). `None` when resolving the names
+    /// of the types or expanding the aliases fails.
     fn body_with_names_resolved(
         &self,
         loc: &BodyLocation,
@@ -1473,10 +1476,14 @@ impl Program {
         tc: &TypeCheckContext,
     ) -> Option<TypedExpr> {
         let (te, _req_scm, def_mod) = self.body_at(loc);
-        let mut nrctx = NameResolutionContext::new(def_mod, nrenv.clone());
+        let def_mod = self.find_mod(&def_mod).unwrap();
+        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
         let mut te = te.clone();
         te.expr = te.expr.resolve_namespace(&mut nrctx).ok()?;
         te.expr = te.expr.resolve_type_aliases(&tc.type_env).ok()?;
+        let mut tc = tc.clone();
+        tc.current_module = Some(def_mod.clone());
+        te.expr = tc.resolve_names_by_scope(&te.expr, &mut vec![]);
         Some(te)
     }
 

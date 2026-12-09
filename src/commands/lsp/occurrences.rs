@@ -71,14 +71,34 @@ pub(super) enum ShorthandRole {
     Value,
 }
 
-/// Every occurrence of a name the program writes, each once.
-pub(super) fn occurrences(program: &Program) -> Vec<Occurrence> {
+/// A name written in a body the type check failed on, which name resolution could not tell the
+/// meaning of: a name more than one entity in scope can stand for, or one no entity stands for.
+#[derive(Clone)]
+pub(super) struct UnresolvedName {
+    /// The name, without the namespace written before it.
+    pub name: Name,
+    /// The span of the name.
+    pub span: Span,
+}
+
+/// What the occurrence index holds.
+pub(super) struct OccurrenceIndex {
+    /// Every occurrence of a name the program writes, each once.
+    pub occurrences: Vec<Occurrence>,
+    /// Every name written where the compiler could not tell what it refers to.
+    pub unresolved: Vec<UnresolvedName>,
+}
+
+/// The occurrence index of `program`.
+pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     let mut collector = Collector {
         program,
         out: vec![],
+        unresolved: vec![],
         scope: vec![],
     };
     collector.collect_program();
+    let unresolved = collector.unresolved;
     let mut out = collector.out;
     // A span writing a field as its name alone also writes a variable or a global value.
     let shorthand_spans: crate::misc::Set<Span> = out
@@ -93,7 +113,10 @@ pub(super) fn occurrences(program: &Program) -> Vec<Occurrence> {
     }
     let mut seen = crate::misc::Set::default();
     out.retain(|occ| seen.insert(occ.clone()));
-    out
+    OccurrenceIndex {
+        occurrences: out,
+        unresolved,
+    }
 }
 
 /// The occurrence a request at `pos` asks about: the innermost one whose span covers `pos`.
@@ -119,12 +142,38 @@ pub(super) fn occurrences_of<'a>(
 struct Collector<'a> {
     program: &'a Program,
     out: Vec<Occurrence>,
+    unresolved: Vec<UnresolvedName>,
     /// The local variables in scope at the point of the walk, the innermost last, each with the
     /// span of the name its binder writes.
     scope: Vec<(FullName, Span)>,
 }
 
 impl<'a> Collector<'a> {
+    /// Records the name `name` written at `span` as one the compiler could not resolve.
+    fn push_unresolved(&mut self, name: &Name, span: &Span) {
+        self.unresolved.push(UnresolvedName {
+            name: name.clone(),
+            span: span.clone(),
+        });
+    }
+
+    /// Whether `tc` is a type constructor or a type alias the program declares.
+    fn is_declared_type(&self, tc: &TyCon) -> bool {
+        self.program.type_env.tycons().contains_key(tc)
+            || self.program.type_env.aliases.contains_key(tc)
+    }
+
+    /// Records a type constructor written at `name_src` in a body or a type: an occurrence of it,
+    /// or, where it names no declared type, an unresolved name.
+    fn collect_type_name(&mut self, tc: &TyCon, name_src: &NameSrc) {
+        if self.is_declared_type(tc) {
+            self.push(&name_src.name, Symbol::Type(tc.clone()), false);
+            self.collect_namespace(&tc.name, name_src, None);
+        } else {
+            self.push_unresolved(&tc.name.name, &name_src.name);
+        }
+    }
+
     /// Records an occurrence a request at its span asks about.
     fn push(&mut self, span: &Span, symbol: Symbol, is_declaration: bool) {
         self.out.push(Occurrence {
@@ -408,8 +457,7 @@ impl<'a> Collector<'a> {
             Type::TyVar(_) => {}
             Type::TyCon(tc) => {
                 if let Some(name_src) = &ty.info.name_src {
-                    self.push(&name_src.name, Symbol::Type(tc.as_ref().clone()), false);
-                    self.collect_namespace(&tc.name, name_src, None);
+                    self.collect_type_name(tc, name_src);
                 }
             }
             Type::TyApp(fun, arg) => {
@@ -433,6 +481,9 @@ impl<'a> Collector<'a> {
                 if name.is_generated() {
                     return;
                 }
+                let Some(name_span) = expr.var_name_src().cloned() else {
+                    return;
+                };
                 if name.is_local() {
                     let binder = self
                         .scope
@@ -440,9 +491,16 @@ impl<'a> Collector<'a> {
                         .rev()
                         .find(|(bound, _)| bound == name)
                         .map(|(_, span)| span.clone());
-                    if let (Some(binder), Some(span)) = (binder, expr.var_name_src()) {
-                        self.push(&span.clone(), Symbol::Local(binder), false);
+                    match binder {
+                        Some(binder) => self.push(&name_span, Symbol::Local(binder), false),
+                        // A name bound by no variable in scope names a global value that name
+                        // resolution left unresolved.
+                        None => self.push_unresolved(&name.name, &name_span),
                     }
+                    return;
+                }
+                if !self.program.global_values.contains_key(name) {
+                    self.push_unresolved(&name.name, &name_span);
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
@@ -498,8 +556,7 @@ impl<'a> Collector<'a> {
             }
             Expr::MakeStruct(tc, fields) => {
                 if let Some(name_src) = &expr.name_src {
-                    self.push(&name_src.name, Symbol::Type(tc.as_ref().clone()), false);
-                    self.collect_namespace(&tc.name, name_src, None);
+                    self.collect_type_name(tc, name_src);
                 }
                 for (name, field_src, val) in fields {
                     self.collect_field_name(tc, name, field_src);
@@ -554,8 +611,7 @@ impl<'a> Collector<'a> {
             }
             Pattern::Struct(tc, fields, _) => {
                 if let Some(name_src) = &pat.info.name_src {
-                    self.push(&name_src.name, Symbol::Type(tc.as_ref().clone()), false);
-                    self.collect_namespace(&tc.name, name_src, None);
+                    self.collect_type_name(tc, name_src);
                 }
                 for (name, field_src, sub) in fields {
                     self.collect_field_name(tc, name, field_src);
@@ -563,16 +619,29 @@ impl<'a> Collector<'a> {
                 }
             }
             Pattern::Union(variant, variant_src, sub) => {
-                if let (Some(variant_src), Some(tc)) =
-                    (variant_src, Pattern::variant_union_tycon(variant))
-                {
-                    let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
-                    self.push(&variant_src.name, symbol, false);
-                    self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
+                if let Some(variant_src) = variant_src {
+                    match Pattern::variant_union_tycon(variant)
+                        .filter(|tc| self.declares_variant(tc, &variant.name))
+                    {
+                        Some(tc) => {
+                            let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
+                            self.push(&variant_src.name, symbol, false);
+                            self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
+                        }
+                        None => self.push_unresolved(&variant.name, &variant_src.name),
+                    }
                 }
                 self.collect_pattern(sub);
             }
         }
+    }
+
+    /// Whether the union `tc` declares the variant `name`.
+    fn declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
+        self.program.type_defns.iter().any(|td| {
+            td.tycon() == *tc
+                && matches!(&td.value, TypeDeclValue::Union(u) if u.fields.iter().any(|f| &f.name == name))
+        })
     }
 
     /// Records the names an import tree node writes.

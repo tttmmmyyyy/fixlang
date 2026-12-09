@@ -1,0 +1,21 @@
+module Lib;
+
+type Point = struct { x : I64 };
+
+trait a : Marker {
+    mark : a -> I64;
+}
+
+impl I64 : Marker {
+    mark = |x| x;
+}
+
+trait a : Holder {
+    type Held a;
+    hold : a -> Holder::Held a;
+}
+
+impl I64 : Holder {
+    type Held I64 = Bool;
+    hold = |x| x == 0;
+}
