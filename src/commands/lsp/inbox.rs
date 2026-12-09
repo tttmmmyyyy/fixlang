@@ -11,9 +11,9 @@
 //! once lets the server keep up with the typing.
 //!
 //! The diagnostics thread sends each program it elaborates into the same channel, so the main
-//! loop wakes as soon as a pass ends. It answers the requests waiting for a program and asks the
-//! client to refresh the semantic tokens then, without waiting for the client to send something,
-//! and every message handled after that sees the new program.
+//! loop wakes as soon as a pass ends: it answers the requests waiting for a program and asks the
+//! client to refresh the semantic tokens at once, and every message handled after that sees the
+//! new program.
 
 use super::server::{parse_params, DiagnosticsResult, JSONRPCMessage};
 use crate::write_log;
@@ -52,7 +52,7 @@ enum Arrival {
 /// sent them, together with the newest result of a diagnostics pass the server has not taken in.
 pub(super) struct Inbox {
     /// The sending end of `recv`, cloned for the diagnostics thread. Holding it keeps `recv`
-    /// connected, so the end of the client's messages is told by `Arrival::StdinClosed`.
+    /// connected, so `Arrival::StdinClosed` is what marks the end of the client's messages.
     send: Sender<Arrival>,
     /// What the reader thread and the diagnostics thread have sent.
     recv: Receiver<Arrival>,
@@ -129,7 +129,8 @@ impl Inbox {
         }
     }
 
-    /// Take in `arrival`.
+    /// Queue a message, note that stdin has closed, or keep a result as the newest, according to
+    /// what `arrival` is.
     fn accept(&mut self, arrival: Arrival) {
         match arrival {
             Arrival::Message(message) => self.accept_message(message),

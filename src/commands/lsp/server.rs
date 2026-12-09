@@ -365,17 +365,8 @@ pub fn launch_language_server() {
                     &mut analyze_on_save,
                 );
             } else if method == "textDocument/completion" {
-                // Answered whether or not `last_diag` is set: the dot-context
-                // completion pipeline runs its own `error_tolerant`
-                // elaborate over the live buffer, so it can produce
-                // candidates even when the saved file fails to parse
-                // and the diagnostics thread therefore never sends a
-                // `DiagnosticsResult`. The client waits for an answer to
-                // every completion request, and an unanswered one looks
-                // like a crashed server. With `None` for the snapshot
-                // program, `handle_completion` falls back to the
-                // dot-extract program, or replies with an empty list marked
-                // incomplete.
+                // Answered whether or not `last_diag` is set; `handle_completion` states what it
+                // answers without a program.
                 let Some((id, params)) = parse_request::<CompletionParams>(&message, method) else {
                     continue;
                 };

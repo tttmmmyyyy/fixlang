@@ -141,16 +141,12 @@ pub(super) fn handle_completion(
     } else {
         None
     };
-    // The snapshot is missing until the first diagnostics run of the
-    // session finishes, and stays missing while the last-saved file
-    // fails to parse: `run_diagnostics` propagates that as `Err` and
-    // the diagnostics thread never publishes a `DiagnosticsResult`, so
-    // `last_diag` stays `None` in the server loop. In that state we
-    // still need to reply — silently dropping the request makes the
-    // client wait forever (looks like a server crash). The dot-context
-    // pipeline does its own `error_tolerant` elaborate over the live
-    // buffer, so it can still produce candidates; for non-dot contexts
-    // without a snapshot there are none to offer yet.
+    // `diag` is `None` until a diagnostics pass builds a program: before the first pass of the
+    // session ends, and while every pass fails, as when a saved file does not parse or imports a
+    // module that does not exist. The request is answered all the same, since the client waits
+    // for an answer to every completion request and an unanswered one looks like a crashed
+    // server. A dot context elaborates the live buffer on its own (`error_tolerant`), so it still
+    // has candidates; any other context has none until a pass builds a program.
     let active = match &dot_extract {
         Some(d) => Some((&d.program, d.root_files.clone())),
         None => diag.map(|diag| (&diag.program, diagnosed_root_files(diag))),
@@ -278,8 +274,8 @@ pub(super) fn handle_completion(
 }
 
 /// Answers completion request `id` while no program is available to collect candidates from: an
-/// empty list marked incomplete, so the client asks again as the user types on rather than
-/// filtering the empty list, and the candidates appear once a diagnostics run builds a program.
+/// empty list marked incomplete, which makes the client ask again as the user types on, so the
+/// candidates appear once a diagnostics pass builds a program.
 fn reply_empty_and_incomplete(id: u32) {
     send_response(
         id,
