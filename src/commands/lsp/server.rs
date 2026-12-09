@@ -793,7 +793,6 @@ fn handle_shutdown(
         send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
     }
 
-    // Respond to the client.
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
     send_response(id, response);
 }
