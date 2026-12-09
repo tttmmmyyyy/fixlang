@@ -4076,24 +4076,41 @@ mod tests {
     use crate::ast::kind_scope::KindEnv;
     use crate::ast::name::FullName;
     use crate::ast::pattern::PatternNode;
+    use crate::ast::program::ModuleInfo;
     use crate::ast::traits::TraitEnv;
     use crate::ast::type_env::TypeEnv;
     use crate::ast::types::TyCon;
     use crate::fixstd::builtin::make_bool_ty;
     use crate::misc::Map;
+    use crate::parse::sourcefile::{SourceFile, Span};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// Context over empty environments: the fallback typing reads only the
-    /// fresh-type-variable counter, so no program state is needed.
+    /// Context over empty environments, checking a body of the module `Main`, which imports nothing
+    /// and declares nothing: the fallback typing resolves the names of the subtree against what is
+    /// in scope, and finds no candidate for any of them.
     fn empty_context() -> TypeCheckContext {
-        TypeCheckContext::new(
+        let module = ModuleInfo {
+            name: "Main".to_string(),
+            source: Span {
+                input: SourceFile::from_file_path_and_content(
+                    PathBuf::from("main.fix"),
+                    "module Main;\n".to_string(),
+                ),
+                start: 0,
+                end: 12,
+            },
+        };
+        let mut tc = TypeCheckContext::new(
             TraitEnv::default(),
             TypeEnv::default(),
             KindEnv::default(),
-            Map::default(),
+            Map::from_iter([(module.name.clone(), vec![])]),
             1,
             true,
-        )
+        );
+        tc.current_module = Some(module);
+        tc
     }
 
     /// Unelaborated variable expression, as the parser would produce it.

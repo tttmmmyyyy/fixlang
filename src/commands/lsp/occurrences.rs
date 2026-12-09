@@ -17,6 +17,7 @@ use crate::constants::{
     STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL, STRUCT_SETTER_SYMBOL,
     UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
+use crate::misc::{Map, Set};
 use crate::parse::sourcefile::{SourcePos, Span};
 use std::sync::Arc;
 
@@ -101,7 +102,7 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     let unresolved = collector.unresolved;
     let mut out = collector.out;
     // A span writing a field as its name alone also writes a variable or a global value.
-    let shorthand_spans: crate::misc::Set<Span> = out
+    let shorthand_spans: Set<Span> = out
         .iter()
         .filter(|occ| occ.shorthand == Some(ShorthandRole::Field))
         .map(|occ| occ.span.clone())
@@ -111,10 +112,25 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
             occ.shorthand = Some(ShorthandRole::Value);
         }
     }
-    let mut seen = crate::misc::Set::default();
-    out.retain(|occ| seen.insert(occ.clone()));
+    // The walk reaches some names twice, as a declaration and as written in a type: a trait's
+    // name in the constraint of its member's type, for one. Each name is listed once, as a
+    // declaration where one of its records says so.
+    let mut merged: Map<(Span, Symbol, &'static str), Occurrence> = Map::default();
+    for occ in out {
+        let key = (occ.span.clone(), occ.symbol.clone(), occ.prefix);
+        match merged.get_mut(&key) {
+            Some(kept) => {
+                kept.is_declaration |= occ.is_declaration;
+                kept.at_cursor |= occ.at_cursor;
+                kept.shorthand = kept.shorthand.or(occ.shorthand);
+            }
+            None => {
+                merged.insert(key, occ);
+            }
+        }
+    }
     OccurrenceIndex {
-        occurrences: out,
+        occurrences: merged.into_values().collect(),
         unresolved,
     }
 }
