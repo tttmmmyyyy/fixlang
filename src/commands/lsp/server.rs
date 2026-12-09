@@ -534,14 +534,13 @@ pub fn launch_language_server() {
 
 /// Read the `params` of a message as `T`. A payload that does not read as `T` is logged.
 pub(super) fn parse_params<T: DeserializeOwned>(params: Value) -> Option<T> {
-    let params: Result<T, _> = serde_json::from_value(params);
-    if params.is_err() {
-        let mut msg = "Failed to parse the params: \n".to_string();
-        msg.push_str(&format!("{:?}", params.err().unwrap()));
-        write_log!("{}", msg);
-        return None;
+    match serde_json::from_value(params) {
+        Ok(params) => Some(params),
+        Err(e) => {
+            write_log!("Failed to parse the params: \n{:?}", e);
+            None
+        }
     }
-    params.ok()
 }
 
 /// The `id` of `message`. A message that carries none is logged under `method`, the method that
