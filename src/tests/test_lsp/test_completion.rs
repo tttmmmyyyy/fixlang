@@ -1728,7 +1728,10 @@ mod tests {
         // The blank line before `main : IO ();`, a non-dot context: line 4 (0-indexed) of the
         // broken `main.fix`, and line 3 once the line importing `Nowhere` is gone.
         let uri = client.file_uri(Path::new("main.fix"));
-        let request_at_line = |line: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 0}});
+        let request_at_line = |line: u32| {
+            let position = json!({"line": line, "character": 0});
+            json!({"textDocument": {"uri": uri}, "position": position})
+        };
         assert_completion_is_empty_and_incomplete(&mut client, request_at_line(4));
 
         fs::write(project_dir.join("main.fix"), &original).unwrap();
