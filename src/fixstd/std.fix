@@ -550,7 +550,7 @@ namespace Array {
         let pivot_i = (start + end) / 2;
         let pivot = arr.@(pivot_i);
 
-        // Move the pivot to the last, out of the range the partition rearranges.
+        // Move the pivot to the end, out of the range the partition rearranges.
         let arr = arr.unsafe_swap_bounds_unchecked(pivot_i, end - 1);
 
         let (arr, pivot_i) = arr._move_to_front_by_ranged(|elem| less_than((elem, pivot)), start, end - 1);
