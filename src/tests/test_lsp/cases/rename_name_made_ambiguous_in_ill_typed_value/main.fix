@@ -1,0 +1,16 @@
+module Main;
+
+helper : I64 -> I64;
+helper = |x| x + 1;
+
+namespace Sub {
+    other : Bool -> Bool;
+    other = |b| !b;
+}
+
+broken : I64 = (
+    let ill_typed : Bool = 42;
+    helper(1)
+);
+
+main : IO () = println((helper(1) + broken).to_string + Sub::other(true).to_string);

@@ -1940,6 +1940,78 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// A rename is refused where the new name would leave a name without the meaning it has:
+    /// renaming `Sub::other` to `helper` makes the `helper(1)` of the value `broken`, whose body
+    /// fails its type check, a name two values can stand for.
+    #[test]
+    fn test_rename_reject_new_name_making_a_name_ambiguous() {
+        let mut ctx =
+            LspTestCtx::setup("rename_name_made_ambiguous_in_ill_typed_value", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 6, 4, "helper");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("main.fix:13:5 would refer to something else"),
+            "expected a rejection naming the `helper` of `broken`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
+    /// The rename of a field or a variant is refused from `prepareRename` on, where a value whose
+    /// body fails its type check writes a name the compiler cannot resolve and that may refer to
+    /// it: the accessor `@x` of `s.@x`, which `A` and `B` both define, and the variant `v` of the
+    /// pattern `v(i)`, which `U` and `W` both declare.
+    #[test]
+    fn test_prepare_rename_reject_field_or_variant_left_unresolved_by_a_type_error() {
+        for (line, col, unresolved) in [(2, 18, "`@x` at "), (4, 17, "`v` at ")] {
+            let mut ctx = LspTestCtx::setup(
+                "rename_accessor_and_variant_unresolved_in_ill_typed_value",
+                &["main.fix"],
+            );
+            let resp = ctx.prepare_rename_raw("main.fix", line, col);
+            let msg = resp["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.starts_with(&format!("Cannot rename: {}", unresolved)),
+                "expected the rejection naming {}, got: {:?}",
+                unresolved,
+                resp
+            );
+            ctx.shutdown();
+        }
+    }
+
+    /// Renaming a global value rewrites its use in a value whose body writes a type no declaration
+    /// names: the body's other names are resolved even so.
+    #[test]
+    fn test_rename_value_used_in_a_body_naming_an_unknown_type() {
+        let mut ctx = LspTestCtx::setup("rename_value_used_where_a_type_is_unknown", &["main.fix"]);
+        let we = ctx.rename("main.fix", 2, 0, "boost");
+        let edits = edits_by_file(&we);
+        let in_broken = ("main.fix".to_string(), (7, 4), "boost".to_string());
+        assert!(edits.contains(&in_broken), "WorkspaceEdit: {:?}", we);
+        ctx.shutdown();
+    }
+
+    /// Renaming a lambda's parameter rewrites its uses after a `match` whose arm binds a variable
+    /// of the same name, and leaves the arm's variable alone; renaming the arm's variable rewrites
+    /// it within its arm alone.
+    #[test]
+    fn test_rename_variable_bound_by_a_match_arm_ends_with_the_arm() {
+        let outer: &[(&str, u64, u64, &str)] = &[
+            ("main.fix", 3, 5, "w"),
+            ("main.fix", 3, 28, "w"),
+            ("main.fix", 3, 71, "w"),
+        ];
+        let arm: &[(&str, u64, u64, &str)] = &[("main.fix", 3, 38, "w"), ("main.fix", 3, 44, "w")];
+        for (col, expected) in [(5, outer), (71, outer), (38, arm), (44, arm)] {
+            let mut ctx = LspTestCtx::setup("rename_match_arm_binder_scope", &["main.fix"]);
+            let we = ctx.rename("main.fix", 3, col, "w");
+            assert_eq!(edits_by_file(&we), expected_edits(expected), "WorkspaceEdit: {:?}", we);
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]
