@@ -9,7 +9,7 @@
 mod tests {
     use super::super::case_project::setup_test_env;
     use super::super::lsp_client::LspClient;
-    use lsp_types::error_codes::REQUEST_CANCELLED;
+    use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
     use serde_json::{json, Value};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -352,6 +352,56 @@ mod tests {
         );
 
         client.shutdown().expect("Failed to shutdown LSP");
+        client
+            .verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
+    }
+
+    /// The requests the server holds for a program are answered `RequestFailed` by the time the
+    /// server answers `shutdown`: no pass runs after `shutdown`, so no program arrives to answer
+    /// them later.
+    #[test]
+    fn test_waiting_requests_are_answered_request_failed_at_shutdown() {
+        let (_temp_dir, _project_dir, mut client) = open_session_without_a_program();
+
+        let params = json!({ "textDocument": { "uri": client.file_uri(Path::new("main.fix")) } });
+        let symbols_id =
+            send_a_request_the_server_holds(&mut client, "textDocument/documentSymbol", params);
+        let workspace_id = send_a_request_the_server_holds(
+            &mut client,
+            "workspace/symbol",
+            json!({ "query": "" }),
+        );
+
+        let shutdown_id = client
+            .send_request("shutdown", json!(null))
+            .expect("Failed to send shutdown");
+        client.expect_response(shutdown_id);
+        for (id, method) in [
+            (symbols_id, "documentSymbol"),
+            (workspace_id, "workspace/symbol"),
+        ] {
+            let response = client.take_response(id).unwrap_or_else(|| {
+                panic!(
+                    "the {} request the server was holding is expected to be answered by the \
+                     time shutdown is answered",
+                    method
+                )
+            });
+            assert_eq!(
+                error_code(&response),
+                Some(REQUEST_FAILED),
+                "the {} request the server was holding is expected to be answered RequestFailed",
+                method
+            );
+        }
+
+        client
+            .send_notification("exit", json!(null))
+            .expect("Failed to send exit");
+        client
+            .wait_for_exit(LspClient::EXIT_TIMEOUT)
+            .expect("the server is expected to exit");
         client
             .verify_no_protocol_error()
             .expect("Reader thread should not have errors");

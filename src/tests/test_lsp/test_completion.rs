@@ -1725,17 +1725,17 @@ mod tests {
         let (_temp_dir, project_dir, original, mut client) =
             open_session_without_a_program("completion");
 
-        // Line 2 (0-indexed) is the blank line after the broken import, a non-dot context.
+        // The blank line before `main : IO ();`, a non-dot context: line 4 (0-indexed) of the
+        // broken `main.fix`, and line 3 once the line importing `Nowhere` is gone.
         let uri = client.file_uri(Path::new("main.fix"));
-        let request =
-            json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 0}});
-        assert_completion_is_empty_and_incomplete(&mut client, request.clone());
+        let request_at_line = |line: u32| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 0}});
+        assert_completion_is_empty_and_incomplete(&mut client, request_at_line(4));
 
         fs::write(project_dir.join("main.fix"), &original).unwrap();
         client.change_document(Path::new("main.fix")).unwrap();
         client.save_and_wait_for_a_pass(Path::new("main.fix"));
         let id = client
-            .send_request("textDocument/completion", request)
+            .send_request("textDocument/completion", request_at_line(3))
             .unwrap();
         let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
             .expect("completion should respond");

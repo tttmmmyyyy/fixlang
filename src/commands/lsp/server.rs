@@ -21,7 +21,7 @@ use crate::metafiles::project_file::ProjectFile;
 use crate::misc::{spawn_compiler_thread, to_absolute_path, Map, Set};
 use crate::parse::parser::{parse_str_import_statements, parse_str_module_defn};
 use crate::write_log;
-use lsp_types::error_codes::REQUEST_CANCELLED;
+use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     CallHierarchyServerCapability, CodeActionParams, CodeActionProviderCapability, CompletionItem,
@@ -247,9 +247,16 @@ pub fn launch_language_server() {
     // The requests waiting for an analysis to yield a program, in the order they arrived.
     let mut pending_requests: VecDeque<PendingRequest> = VecDeque::new();
 
+    // Whether the client has sent `shutdown`. From then on this loop answers every request but
+    // `exit` with `InvalidRequest` and drops the results of passes, so it sends the client nothing
+    // of its own accord.
+    let mut shutdown_received = false;
+
     loop {
         let message = match inbox.next() {
             Some(Incoming::Message(message)) => message,
+            // A pass that was running when `shutdown` arrived.
+            Some(Incoming::Diagnostics(_)) if shutdown_received => continue,
             Some(Incoming::Diagnostics(diagnostics_result)) => {
                 let diag = last_diag.insert(diagnostics_result);
                 // A freshly elaborated program is now available. Ask the client to
@@ -287,6 +294,13 @@ pub fn launch_language_server() {
         // Depending on the method, handle the message.
         if let Some(method) = message.method.as_ref() {
             write_log!("Handling method: {}", method);
+            if shutdown_received && method != "exit" {
+                if let Some(id) = message.id {
+                    let msg = format!("\"{}\" was sent after \"shutdown\".", method);
+                    send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+                }
+                continue;
+            }
             if method == "initialize" {
                 let Some((id, params)) = parse_request::<InitializeParams>(&message, method) else {
                     continue;
@@ -315,7 +329,8 @@ pub fn launch_language_server() {
                 if id.is_none() {
                     continue;
                 }
-                handle_shutdown(id.unwrap(), diag_req_send.clone());
+                handle_shutdown(id.unwrap(), diag_req_send.clone(), &mut pending_requests);
+                shutdown_received = true;
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
@@ -595,6 +610,15 @@ impl ResponseError {
         }
     }
 
+    /// The request was valid, and the server could not carry it out. The client may show `message`
+    /// to the user.
+    pub(super) fn request_failed(message: impl Into<String>) -> Self {
+        ResponseError {
+            code: REQUEST_FAILED,
+            message: message.into(),
+        }
+    }
+
     /// The client cancelled the request before the server carried it out.
     pub(super) fn request_cancelled() -> Self {
         ResponseError {
@@ -765,10 +789,19 @@ fn handle_initialized(
     );
 }
 
-/// Answer the `shutdown` request: stop the diagnostics thread, then reply to the client.
-fn handle_shutdown(id: u32, diag_send: Sender<DiagnosticsMessage>) {
-    // Shutdown the diagnostics thread.
+/// Answer the `shutdown` request: stop the diagnostics thread, answer `RequestFailed` to every
+/// request still waiting for a program, then reply to the client.
+fn handle_shutdown(
+    id: u32,
+    diag_send: Sender<DiagnosticsMessage>,
+    pending_requests: &mut VecDeque<PendingRequest>,
+) {
     send_to_diagnostics_thread(&diag_send, DiagnosticsMessage::Stop);
+
+    for req in pending_requests.drain(..) {
+        let msg = "The server shut down before it had a program to answer from.";
+        send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
+    }
 
     // Respond to the client.
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
