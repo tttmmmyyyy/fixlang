@@ -3473,7 +3473,7 @@ Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text 
 Each input is one of the following, written as in a source file.
 
 - An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString` and is not `()`. `let` bindings in an expression hold for that expression alone.
-- A global value definition `name : type = expression;`. The value can be used by the inputs that follow. In the expression, the name stands for the definition itself, so a function may call itself. Defining a name again hides the earlier definition, and the definitions typed before keep using the earlier one. Each input holds one definition, so functions that call each other are written in the project the REPL loads.
+- A global value definition `name : type = expression;`. The value can be used by the inputs that follow.
 - An import statement `import Module;`.
 
 Each input builds and runs the program anew, so a global value is evaluated again for each input. To process the content of a file in several inputs, define it as a global value with `IO::unsafe_perform`. Do this only with an `IO` action that gives the same result each time it runs, such as reading a file:
