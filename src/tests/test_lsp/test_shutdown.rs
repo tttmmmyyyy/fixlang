@@ -7,7 +7,9 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::{open_analyzed_session, setup_test_env};
+    use super::super::case_project::{
+        open_analyzed_session, request_a_completion_that_holds_the_server, setup_test_env,
+    };
     use super::super::lsp_client::{
         error_code, is_progress, is_semantic_tokens_refresh, poll, LspClient,
     };
@@ -37,7 +39,7 @@ mod tests {
         let (_temp_dir, _project_dir, mut client) =
             open_analyzed_session("goto_local", Path::new("main.fix"));
 
-        client.shutdown_without_exit();
+        client.shutdown_without_exit().expect("Failed to shut down");
         let hover_id = request_hover(&mut client);
         assert_eq!(
             error_code(&client.expect_response(hover_id)),
@@ -59,15 +61,7 @@ mod tests {
         // The completion request elaborates the program, which holds the server long enough for
         // `shutdown`, the hover request and its cancellation to arrive behind it; the server
         // therefore reaches the hover request after `shutdown` with its cancellation taken in.
-        client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": client.file_uri(Path::new("lib.fix")) },
-                    "position": { "line": 9, "character": 5 }
-                }),
-            )
-            .expect("Failed to send completion");
+        request_a_completion_that_holds_the_server(&mut client);
         let shutdown_id = client
             .send_request("shutdown", json!(null))
             .expect("Failed to send shutdown");
@@ -104,7 +98,7 @@ mod tests {
         })
         .expect("the pass `initialized` starts is expected to begin");
 
-        let shutdown_id = client.shutdown_without_exit();
+        let shutdown_id = client.shutdown_without_exit().expect("Failed to shut down");
         client
             .wait_for_ended_passes(1, LspClient::PASS_TIMEOUT)
             .expect("the pass running at shutdown is expected to end");

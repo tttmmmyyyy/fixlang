@@ -2,6 +2,7 @@
 
 use super::lsp_client::LspClient;
 use crate::tests::test_util::copy_dir_recursive;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -44,4 +45,20 @@ pub fn open_analyzed_session(project_name: &str, file: &Path) -> (TempDir, PathB
     client.open_document(file).expect("Failed to open document");
     client.save_and_wait_for_a_pass(file);
     (temp_dir, project_dir, client)
+}
+
+/// Send a completion request in `lib.fix` of a session over the test project `goto_local`, and
+/// return its id. The request elaborates the program, which holds the server long enough for the
+/// messages the client sends right after it to arrive behind it, so the server reaches them with
+/// all of them queued.
+pub fn request_a_completion_that_holds_the_server(client: &mut LspClient) -> u32 {
+    client
+        .send_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": client.file_uri(Path::new("lib.fix")) },
+                "position": { "line": 9, "character": 5 }
+            }),
+        )
+        .expect("Failed to send completion")
 }
