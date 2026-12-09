@@ -2171,6 +2171,43 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// The rename of a union is refused where a value whose body fails its type check writes the
+    /// union before a variant in a pattern the compiler cannot resolve: the `U` of `U::v(i)`, where
+    /// three unions named `U` declare `v`.
+    #[test]
+    fn test_rename_reject_union_written_in_an_unresolved_pattern() {
+        let mut ctx = LspTestCtx::setup(
+            "rename_union_written_in_an_unresolved_pattern",
+            &["main.fix"],
+        );
+        let resp = ctx.rename_raw("main.fix", 2, 5, "V");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.starts_with("Cannot rename: `U::v` at ") && msg.contains("main.fix:15:18"),
+            "expected the rejection naming the `U::v` of `broken`, got: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
+    /// A value named `main` or `test` in a namespace other than `Main` or `Test` is renamed:
+    /// `Main::Sub::main` and `Test::Sub::test` are not run by their names.
+    #[test]
+    fn test_rename_value_named_main_or_test_in_another_namespace() {
+        for file in ["main.fix", "test.fix"] {
+            let mut ctx = LspTestCtx::setup("rename_values_run_by_name", &["main.fix", "test.fix"]);
+            let we = ctx.rename(file, 6, 4, "start");
+            assert_eq!(
+                sorted_edits(&we),
+                expected_edits(&[(file, 6, 4, "start"), (file, 7, 4, "start")]),
+                "WorkspaceEdit: {:?}",
+                we
+            );
+            ctx.apply_and_check(&we);
+            ctx.shutdown();
+        }
+    }
+
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the
     /// parameter or at its use, rewrites the inner parameter alone.
     #[test]
