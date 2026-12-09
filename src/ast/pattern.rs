@@ -602,7 +602,7 @@ impl PatternNode {
             Pattern::Union(variant, variant_src, subpat) => {
                 // Check the variant name.
                 let is_ns_ok = variant.namespace.is_suffix_of(&union_namespace);
-                let is_name_ok = cond_ti.fields.iter().any(|f| &f.name == &variant.name);
+                let is_name_ok = cond_ti.declares_variant(&variant.name);
                 if !is_ns_ok || !is_name_ok {
                     return Err(Errors::from_msg_srcs(
                         format!(
