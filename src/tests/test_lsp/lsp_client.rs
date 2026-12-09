@@ -394,6 +394,10 @@ impl LspClient {
     /// The promise about the program holds because the server hands the program to its main loop
     /// before it sends the end of the pass's progress (see `run_diagnostics_and_publish`), and
     /// the main loop takes in a program ahead of the messages queued with it (see `Inbox::next`).
+    ///
+    /// The pass waited for is the first to end after `trigger` runs, so the caller runs it with no
+    /// other pass under way: a pass already running when `trigger` runs ends first, and the wait
+    /// returns before the pass `trigger` asks for.
     pub fn wait_for_one_more_pass(&mut self, trigger: impl FnOnce(&mut Self)) {
         let passes_before = self.ended_pass_count();
         trigger(self);
