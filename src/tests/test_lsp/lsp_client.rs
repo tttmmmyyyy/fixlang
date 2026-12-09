@@ -608,7 +608,8 @@ impl LspClient {
         self.exit()
     }
 
-    /// Send `shutdown` and return its id once it is answered, leaving the server waiting for `exit`.
+    /// Send `shutdown` and return its id once it is answered, leaving the server waiting for
+    /// `exit`.
     pub fn shutdown_without_exit(&mut self) -> Result<u32, String> {
         let id = self.send_request("shutdown", json!(null))?;
         self.wait_for_response(id, Self::RESPONSE_TIMEOUT)
