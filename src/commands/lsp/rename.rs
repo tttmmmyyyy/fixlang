@@ -97,7 +97,8 @@ pub(super) fn handle_rename(
     let program = &diag.program;
     let new_name = &params.new_name;
 
-    // Stale-buffer check first (see handle_prepare_rename for reasoning).
+    // Stale-buffer check first: if the editor buffer has drifted from the AST the program was built
+    // against, the position can land on the wrong name, and the edits on the wrong text.
     if let Err(msg) = check_buffer_in_sync(&diag.user_source_contents, uri_to_content) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
@@ -840,22 +841,19 @@ fn split_children_auto_user(
     (auto_children, user_children)
 }
 
-/// Compares each user source file's current content (from the editor buffer
-/// if open, otherwise from disk) against the content recorded at
-/// elaboration time. If any mismatch is found, returns an error message
-/// suitable for surfacing to the user.
+/// Compares the current content of each source file of the project, from the editor buffer where
+/// the file is open and from disk otherwise, with the content the program was elaborated from. A
+/// mismatch is answered with the message the client shows the user.
 ///
-/// The check covers the whole project because rename touches AST spans in
-/// every file, and any drift between the AST and a buffer can produce
-/// silently corrupt edits.
+/// The check covers the whole project because rename edits spans in every file, and a buffer that
+/// has drifted from the AST would receive corrupt edits.
 fn check_buffer_in_sync(
     user_source_contents: &Map<PathBuf, String>,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> Result<(), String> {
     if user_source_contents.is_empty() {
-        // The diagnostics thread didn't (or couldn't) record source
-        // contents; treat that as "we don't know" and refuse rather than
-        // produce edits we can't validate.
+        // With no recorded content, no edit can be checked against the buffers, so the rename is
+        // refused.
         return Err(
             "Cannot rename: source contents from the last build are not available. \
              Save the file and wait for diagnostics to refresh."
@@ -863,8 +861,7 @@ fn check_buffer_in_sync(
         );
     }
 
-    // Collect (absolute path -> current buffer content) from `uri_to_content`
-    // so we can look up by path below.
+    // The current content of each open buffer, by absolute path.
     let mut buffer_by_path: Map<PathBuf, String> = Map::default();
     for lc in uri_to_content.values() {
         if let Ok(abs) = to_absolute_path(&lc.path) {
