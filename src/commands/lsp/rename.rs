@@ -130,13 +130,7 @@ pub(super) fn handle_rename(
         return;
     }
 
-    let edits = rename_edits(
-        program,
-        &index.occurrences,
-        symbol,
-        new_name,
-        &diag.user_source_contents,
-    );
+    let edits = rename_edits(diag, &index.occurrences, symbol, new_name);
     if let Err(msg) = check_meanings_kept(diag, typecheck_cache, &index, symbol, new_name, &edits) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
@@ -167,18 +161,17 @@ struct RenameEdit {
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
 ///
-/// Every occurrence of `symbol` must lie in the project's source files, which `user_sources` holds
-/// by absolute path. `check_rename_allowed` refuses any other rename.
+/// Every occurrence of `symbol` must lie in the project's source files. `check_rename_allowed`
+/// refuses any other rename.
 fn rename_edits(
-    program: &Program,
+    diag: &DiagnosticsResult,
     occurrences: &[Occurrence],
     symbol: &Symbol,
     new_name: &Name,
-    user_sources: &Map<PathBuf, String>,
 ) -> Vec<RenameEdit> {
     let mut edits: Vec<RenameEdit> = occurrences_of(occurrences, symbol)
         .map(|occ| {
-            let source = source_of(user_sources, &occ.span).unwrap_or_else(|| {
+            let source = diag.project_source_of(&occ.span).unwrap_or_else(|| {
                 panic!(
                     "an occurrence of the renamed symbol lies in `{}`, outside the project's \
                      source files",
@@ -189,20 +182,14 @@ fn rename_edits(
         })
         .collect();
     if let Symbol::Type(tc) = symbol {
-        if program.is_struct_or_union(tc) {
-            let rebuilt = rebuild_mixed_imports_for_type(program, tc, new_name);
+        if diag.program.is_struct_or_union(tc) {
+            let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
             // A rebuilt statement carries the edits inside it.
             edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
             edits.extend(rebuilt);
         }
     }
     edits
-}
-
-/// The text of the project's source file `span` lies in, as `user_sources` holds it by absolute
-/// path.
-fn source_of<'a>(user_sources: &'a Map<PathBuf, String>, span: &Span) -> Option<&'a String> {
-    user_sources.get(&to_absolute_path(&span.input.file_path).ok()?)
 }
 
 /// The edit that renames what `occ` refers to to `new_name`. A field written as its name alone
@@ -270,15 +257,13 @@ fn check_rename_allowed(
     }
     // Only a declaration makes the symbol the project's. An implementation of a Std trait in the
     // project defines the trait's member, which Std declares.
-    let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
-        occ.declaration == Some(Declaration::Declares)
-            && is_in_project(&diag.user_source_contents, &occ.span)
-    });
+    let declared_in_project = occurrences_of(&index.occurrences, symbol)
+        .any(|occ| occ.declaration == Some(Declaration::Declares) && diag.is_in_project(&occ.span));
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    if let Some(occ) = occurrences_of(&index.occurrences, symbol)
-        .find(|occ| !is_in_project(&diag.user_source_contents, &occ.span))
+    if let Some(occ) =
+        occurrences_of(&index.occurrences, symbol).find(|occ| !diag.is_in_project(&occ.span))
     {
         return Err(format!(
             "Cannot rename: `{}`, outside this project, refers to this symbol.",
@@ -286,12 +271,6 @@ fn check_rename_allowed(
         ));
     }
     Ok(())
-}
-
-/// Whether `span` lies in one of the project's source files, which `user_sources` holds by absolute
-/// path.
-fn is_in_project(user_sources: &Map<PathBuf, String>, span: &Span) -> bool {
-    to_absolute_path(&span.input.file_path).is_ok_and(|path| user_sources.contains_key(&path))
 }
 
 /// Refuses a rename whose edits would change what a name of the project refers to, or would add an
@@ -346,7 +325,7 @@ fn check_meanings_kept(
     for occ in index
         .occurrences
         .iter()
-        .filter(|occ| is_in_project(&diag.user_source_contents, &occ.span))
+        .filter(|occ| diag.is_in_project(&occ.span))
     {
         // A name in an import statement the rename writes anew is not followed.
         if let Some((start, end)) = moves.moved_range(&occ.span, occ.shorthand) {
@@ -358,7 +337,7 @@ fn check_meanings_kept(
     let mut found: Set<Key> = Set::default();
     for occ in occurrence_index(&after.program).occurrences.iter() {
         let span = &occ.span;
-        if !is_in_project(&diag.user_source_contents, span) || moves.is_in_rebuilt_import(span) {
+        if !diag.is_in_project(span) || moves.is_in_rebuilt_import(span) {
             continue;
         }
         let key = (
