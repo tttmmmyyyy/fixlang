@@ -4,9 +4,9 @@
 //! cursor: a local variable, a global value, a type or a type alias, a trait or a trait alias, an
 //! associated type, a struct field or a union variant. Renaming a struct or a union also moves the
 //! namespace of the accessors the compiler defines for it. Rename is refused on a stale buffer, on a
-//! module, on an accessor the compiler defines, on a symbol declared outside the project, where a
-//! name the compiler could not resolve may refer to the symbol, and where the edits would change
-//! what a name refers to or add an error.
+//! module, on an accessor the compiler defines, on a symbol declared outside the project or
+//! referred to from outside it, and where the edits would change what a name refers to or add an
+//! error.
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
@@ -167,8 +167,8 @@ struct RenameEdit {
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
 ///
-/// `symbol` has to be declared in the project, whose source files `user_sources` holds by absolute
-/// path: the code outside the project cannot refer to it, so every occurrence lies in those files.
+/// Every occurrence of `symbol` has to lie in the project's source files, which `user_sources`
+/// holds by absolute path, as `check_rename_allowed` requires.
 fn rename_edits(
     program: &Program,
     occurrences: &[Occurrence],
@@ -180,8 +180,8 @@ fn rename_edits(
         .map(|occ| {
             let source = source_of(user_sources, &occ.span).unwrap_or_else(|| {
                 panic!(
-                    "an occurrence of a symbol declared in the project lies in `{}`, outside the \
-                     project's source files",
+                    "an occurrence of the renamed symbol lies in `{}`, outside the project's \
+                     source files",
                     occ.span.input.file_path.display()
                 )
             });
@@ -248,7 +248,9 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// Refuses a rename of:
 /// - an accessor the compiler defines;
 /// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
-///   section lists).
+///   section lists);
+/// - a symbol that code outside those files refers to, as a dependency that imports a module of the
+///   project does.
 ///
 /// The error is the message the client shows the user.
 ///
@@ -274,6 +276,14 @@ fn check_rename_allowed(
     });
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
+    }
+    if let Some(occ) = occurrences_of(&index.occurrences, symbol)
+        .find(|occ| !is_in_project(&diag.user_source_contents, &occ.span))
+    {
+        return Err(format!(
+            "Cannot rename: `{}`, outside this project, refers to this symbol.",
+            occ.span.input.file_path.display()
+        ));
     }
     Ok(())
 }

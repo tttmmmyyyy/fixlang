@@ -1,0 +1,10 @@
+[general]
+name = "rename-value-used-by-a-dependency"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
+
+[[dependencies]]
+name = "rename-value-used-by-a-dependency-lib"
+path = "lib"
