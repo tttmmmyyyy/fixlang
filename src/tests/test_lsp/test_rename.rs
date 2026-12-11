@@ -2029,6 +2029,53 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// A rename leaves alone a name that a body failing its type check writes without a meaning,
+    /// and that still has none after the rename: the `x` of `Point { x : n, y : 0 }` in a body
+    /// whose annotation names the unknown type `Nope`, the `S` of `S::@x`, which `N::S` and `M::S`
+    /// define as well, and the `U` of the pattern `U::v(i)`, which `N::U` and `M::U` declare as
+    /// well.
+    #[test]
+    fn test_rename_keeps_a_name_unresolved_before_and_after() {
+        for (project, line, col, new_name, expected) in [
+            (
+                "rename_field_in_a_body_naming_an_unknown_type",
+                2,
+                22,
+                "xx",
+                &[
+                    ("main.fix", 2, 22, "xx"),
+                    ("main.fix", 8, 23, "xx"),
+                    ("main.fix", 8, 38, "@xx"),
+                ][..],
+            ),
+            (
+                "rename_type_written_in_an_ambiguous_name",
+                2,
+                5,
+                "T",
+                &[("main.fix", 2, 5, "T")][..],
+            ),
+            (
+                "rename_union_written_in_an_unresolved_pattern",
+                2,
+                5,
+                "V",
+                &[("main.fix", 2, 5, "V"), ("main.fix", 12, 15, "V")][..],
+            ),
+        ] {
+            let mut ctx = LspTestCtx::setup(project, &["main.fix"]);
+            let we = ctx.rename("main.fix", line, col, new_name);
+            assert_eq!(
+                sorted_edits(&we),
+                expected_edits(expected),
+                "{}: WorkspaceEdit: {:?}",
+                project,
+                we
+            );
+            ctx.shutdown();
+        }
+    }
+
     /// Renaming a lambda's parameter rewrites its uses after a `match` whose arm binds a variable
     /// of the same name, and leaves the arm's variable alone; renaming the arm's variable rewrites
     /// it within its arm alone.
