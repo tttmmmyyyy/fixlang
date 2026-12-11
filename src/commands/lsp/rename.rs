@@ -167,8 +167,8 @@ struct RenameEdit {
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
 ///
-/// Every occurrence of `symbol` has to lie in the project's source files, which `user_sources`
-/// holds by absolute path, as `check_rename_allowed` requires.
+/// Every occurrence of `symbol` must lie in the project's source files, which `user_sources` holds
+/// by absolute path. `check_rename_allowed` refuses any other rename.
 fn rename_edits(
     program: &Program,
     occurrences: &[Occurrence],
@@ -249,8 +249,8 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// - an accessor the compiler defines;
 /// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
 ///   section lists);
-/// - a symbol that code outside those files refers to, as a dependency that imports a module of the
-///   project does.
+/// - a symbol that code outside those files refers to, such as a dependency that imports a module
+///   of the project.
 ///
 /// The error is the message the client shows the user.
 ///
@@ -268,8 +268,8 @@ fn check_rename_allowed(
                 .to_string());
         }
     }
-    // A definition in the project does not make the symbol the project's: an implementation of a
-    // Std trait defines the trait's member.
+    // Only a declaration makes the symbol the project's. An implementation of a Std trait in the
+    // project defines the trait's member, which Std declares.
     let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
         occ.declaration == Some(Declaration::Declares)
             && is_in_project(&diag.user_source_contents, &occ.span)

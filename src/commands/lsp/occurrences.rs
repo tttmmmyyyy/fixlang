@@ -171,8 +171,8 @@ impl<'a> Collector<'a> {
             || self.program.type_env.aliases.contains_key(tc)
     }
 
-    /// Records a type constructor written at `name_src` in a body or a type, where it names a
-    /// declared type: a body the type check failed on can write a name no type has.
+    /// Records a type constructor written at `name_src` in a body or a type, if it names a
+    /// declared type. A body that failed its type check can write a name that no type has.
     fn collect_type_name(&mut self, tc: &TyCon, name_src: &NameSrc) {
         if self.is_declared_type(tc) {
             self.push(&name_src.name, Symbol::Type(tc.clone()), None);
@@ -495,8 +495,8 @@ impl<'a> Collector<'a> {
                         .rev()
                         .find(|(bound, _)| bound == name)
                         .map(|(_, span)| span.clone());
-                    // A name bound by no variable in scope names a global value that name
-                    // resolution left unresolved: it refers to nothing.
+                    // A name that no variable in scope binds is a global value that name
+                    // resolution left unresolved, and it refers to nothing.
                     if let Some(binder) = binder {
                         self.push(&name_span, Symbol::Local(binder), None);
                     }
@@ -575,8 +575,8 @@ impl<'a> Collector<'a> {
     }
 
     /// Records the field `name` of the struct `tc`, written at `field_src` in a struct construction
-    /// or a struct pattern, where `tc` declares it: it declares none when name resolution left the
-    /// struct unresolved.
+    /// or a struct pattern, if `tc` declares that field. It declares none when name resolution left
+    /// the struct unresolved.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
             if !self.program.struct_declares_field(tc, name) {
@@ -627,7 +627,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Pattern::Union(variant, variant_src, sub) => {
-                // A pattern whose union name resolution left unresolved records no variant.
+                // The variant is recorded only where name resolution resolved its union.
                 let resolved = variant_src.as_ref().zip(
                     Pattern::variant_union_tycon(variant)
                         .filter(|tc| self.program.union_declares_variant(tc, &variant.name)),

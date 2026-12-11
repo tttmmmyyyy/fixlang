@@ -1937,9 +1937,9 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A rename is refused where it would give a meaning to a name a body that fails its type check
-    /// writes without one: `helper(1)` may call `Main::helper` or `Main::Sub::helper`, and renaming
-    /// `Main::helper` leaves `Main::Sub::helper` as the one value it can call.
+    /// A rename is refused where it would give a meaning to a name that had none: in a body that
+    /// fails its type check, `helper(1)` may call `Main::helper` or `Main::Sub::helper`, and after
+    /// `Main::helper` is renamed, `Main::Sub::helper` is the only value it can call.
     #[test]
     fn test_rename_reject_name_resolved_by_the_rename_in_an_ill_typed_value() {
         let mut ctx = LspTestCtx::setup("rename_ambiguous_name_in_ill_typed_value", &["main.fix"]);
@@ -2029,8 +2029,8 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A rename leaves alone a name that a body failing its type check writes without a meaning,
-    /// and that still has none after the rename: the `x` of `Point { x : n, y : 0 }` in a body
+    /// A rename leaves alone a name in a body that fails its type check, where the name has no
+    /// meaning before or after the rename: the `x` of `Point { x : n, y : 0 }` in a body
     /// whose annotation names the unknown type `Nope`, the `S` of `S::@x`, which `N::S` and `M::S`
     /// define as well, and the `U` of the pattern `U::v(i)`, which `N::U` and `M::U` declare as
     /// well.
