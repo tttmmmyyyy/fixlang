@@ -495,11 +495,10 @@ impl<'a> Collector<'a> {
                         .rev()
                         .find(|(bound, _)| bound == name)
                         .map(|(_, span)| span.clone());
-                    match binder {
-                        Some(binder) => self.push(&name_span, Symbol::Local(binder), None),
-                        // A name bound by no variable in scope names a global value that name
-                        // resolution left unresolved: it refers to nothing.
-                        None => {}
+                    // A name bound by no variable in scope names a global value that name
+                    // resolution left unresolved: it refers to nothing.
+                    if let Some(binder) = binder {
+                        self.push(&name_span, Symbol::Local(binder), None);
                     }
                     return;
                 }
