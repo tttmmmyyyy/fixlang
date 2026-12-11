@@ -502,6 +502,8 @@ impl<'a> Collector<'a> {
                     }
                     return;
                 }
+                // A body that failed its type check can name a global value that name resolution
+                // left unresolved, and that refers to nothing.
                 if !self.program.global_values.contains_key(name) {
                     return;
                 }
