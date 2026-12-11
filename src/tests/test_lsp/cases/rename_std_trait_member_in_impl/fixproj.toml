@@ -1,0 +1,7 @@
+[general]
+name = "rename-std-trait-member-in-impl"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
+

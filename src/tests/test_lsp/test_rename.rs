@@ -829,6 +829,21 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// A member of a Std trait is defined outside the project even where the project implements
+    /// it: renaming `to_string` in `impl Point : ToString` is refused as such.
+    #[test]
+    fn test_rename_reject_std_trait_member_in_project_impl() {
+        let mut ctx = LspTestCtx::setup("rename_std_trait_member_in_impl", &["main.fix"]);
+        let resp = ctx.rename_raw("main.fix", 5, 4, "to_text");
+        assert_eq!(
+            resp["error"]["message"].as_str(),
+            Some("Cannot rename a symbol defined outside this project."),
+            "response: {:?}",
+            resp
+        );
+        ctx.shutdown();
+    }
+
     /// Rename rejected after the buffer drifts from the AST.
     /// We send a didChange with modified text but don't trigger a rebuild,
     /// so the recorded `user_source_contents[lib.fix]` is now out of sync.

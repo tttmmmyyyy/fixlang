@@ -10,8 +10,8 @@
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
-    owner_of_global_value, NamespaceClassification, Occurrence, OccurrenceIndex, ShorthandRole,
-    Symbol,
+    owner_of_global_value, Declaration, NamespaceClassification, Occurrence, OccurrenceIndex,
+    ShorthandRole, Symbol,
 };
 use super::server::{
     run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
@@ -132,19 +132,13 @@ pub(super) fn handle_rename(
         return;
     }
 
-    let edits = match rename_edits(
+    let edits = rename_edits(
         program,
         &index.occurrences,
         symbol,
         new_name,
         &diag.user_source_contents,
-    ) {
-        Ok(edits) => edits,
-        Err(msg) => {
-            send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
-            return;
-        }
-    };
+    );
     if let Err(msg) = check_meanings_kept(diag, typecheck_cache, &index, symbol, new_name, &edits) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
@@ -173,31 +167,29 @@ struct RenameEdit {
 
 /// The edits that rename `symbol` to `new_name`: one per occurrence, and, for a struct or a union,
 /// the import statements rebuilt where they import the type's accessors together with other items
-/// of the namespace the type's name also names. Refused where an edit would lie outside the
-/// project's source files, which `user_sources` holds by absolute path.
+/// of the namespace the type's name also names.
+///
+/// `symbol` has to be declared in the project, whose source files `user_sources` holds by absolute
+/// path: the code outside the project cannot refer to it, so every occurrence lies in those files.
 fn rename_edits(
     program: &Program,
     occurrences: &[Occurrence],
     symbol: &Symbol,
     new_name: &Name,
     user_sources: &Map<PathBuf, String>,
-) -> Result<Vec<RenameEdit>, String> {
+) -> Vec<RenameEdit> {
     let mut edits: Vec<RenameEdit> = occurrences_of(occurrences, symbol)
         .map(|occ| {
-            let source = source_of(user_sources, &occ.span).ok_or_else(|| {
-                format!(
-                    "Cannot rename: it would edit `{}`, which is not a source file of this \
-                     project.",
+            let source = source_of(user_sources, &occ.span).unwrap_or_else(|| {
+                panic!(
+                    "an occurrence of a symbol declared in the project lies in `{}`, outside the \
+                     project's source files",
                     occ.span.input.file_path.display()
                 )
-            })?;
-            Ok(occurrence_edit(
-                occ,
-                &source[occ.span.start..occ.span.end],
-                new_name,
-            ))
+            });
+            occurrence_edit(occ, &source[occ.span.start..occ.span.end], new_name)
         })
-        .collect::<Result<_, String>>()?;
+        .collect();
     if let Symbol::Type(tc) = symbol {
         if program.is_struct_or_union(tc) {
             let rebuilt = rebuild_mixed_imports_for_type(program, tc, new_name);
@@ -206,7 +198,7 @@ fn rename_edits(
             edits.extend(rebuilt);
         }
     }
-    Ok(edits)
+    edits
 }
 
 /// The text of the project's source file `span` lies in, as `user_sources` holds it by absolute
@@ -277,8 +269,11 @@ fn check_rename_allowed(
                 .to_string());
         }
     }
+    // A definition in the project does not make the symbol the project's: an implementation of a
+    // Std trait defines the trait's member.
     let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
-        occ.declaration.is_some() && is_in_project(&diag.user_source_contents, &occ.span)
+        occ.declaration == Some(Declaration::Declares)
+            && is_in_project(&diag.user_source_contents, &occ.span)
     });
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
