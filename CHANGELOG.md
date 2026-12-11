@@ -70,7 +70,6 @@
 - #1129: In the language server, renaming a union now rewrites it in a pattern that writes it before a variant, as `U` in `U::v(n)`.
 - #1129: In the language server, renaming a trait started from an import item naming it now rewrites the trait where it is written as the namespace of its member, as `ToQ` in `ToQ::to_q`.
 - #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
-- #1129: In the language server, renaming `Main::main` or `Test::test` is now refused, since a program starts from `Main::main` and `fix test` runs `Test::test` by their names. The renamed program used to stop building or running its test.
 
 ## [1.6.1] - 2026-11-13
 

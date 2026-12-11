@@ -1915,7 +1915,8 @@ mod tests {
         let resp = ctx.rename_raw("main.fix", 2, 0, "boost");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
-            msg.starts_with("Cannot rename: `helper` at ") && msg.contains("main.fix:13:5"),
+            msg.starts_with("Cannot rename: fix the errors around `helper` at ")
+                && msg.contains("main.fix:13:5"),
             "expected the rejection naming the unresolved `helper`, got: {:?}",
             resp
         );
@@ -2000,7 +2001,10 @@ mod tests {
             let resp = ctx.prepare_rename_raw("main.fix", line, col);
             let msg = resp["error"]["message"].as_str().unwrap_or("");
             assert!(
-                msg.starts_with(&format!("Cannot rename: {}", unresolved)),
+                msg.starts_with(&format!(
+                    "Cannot rename: fix the errors around {}",
+                    unresolved
+                )),
                 "expected the rejection naming {}, got: {:?}",
                 unresolved,
                 resp
@@ -2074,7 +2078,8 @@ mod tests {
         let resp = ctx.rename_raw("main.fix", 2, 22, "xx");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
-            msg.starts_with("Cannot rename: `x` at ") && msg.contains("main.fix:6:38"),
+            msg.starts_with("Cannot rename: fix the errors around `x` at ")
+                && msg.contains("main.fix:6:38"),
             "expected the rejection naming the `x` of `mk`, got: {:?}",
             resp
         );
@@ -2090,7 +2095,8 @@ mod tests {
         let resp = ctx.rename_raw("main.fix", 2, 5, "T");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
-            msg.starts_with("Cannot rename: `S::@x` at ") && msg.contains("main.fix:14:10"),
+            msg.starts_with("Cannot rename: fix the errors around `S::@x` at ")
+                && msg.contains("main.fix:14:10"),
             "expected the rejection naming `S::@x`, got: {:?}",
             resp
         );
@@ -2119,28 +2125,21 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// The rename of `Main::main` and of `Test::test` is refused: a program starts from
-    /// `Main::main`, and `fix test` runs `Test::test`, by their names.
+    /// `Main::main` and `Test::test` are renamed like any other global value, so that the user can
+    /// move the body to a new name and write a new `main` or `test` that calls it.
     #[test]
-    fn test_rename_reject_value_run_by_its_name() {
-        for (file, expected) in [
-            (
-                "main.fix",
-                "Cannot rename `Main::main`: a program starts by this name.",
-            ),
-            (
-                "test.fix",
-                "Cannot rename `Test::test`: `fix test` runs it by this name.",
-            ),
-        ] {
-            let mut ctx = LspTestCtx::setup("rename_values_run_by_name", &["main.fix", "test.fix"]);
-            let resp = ctx.rename_raw(file, 2, 0, "start");
+    fn test_rename_main_and_test_values() {
+        for (file, new_name) in [("main.fix", "main_inner"), ("test.fix", "test_inner")] {
+            let mut ctx =
+                LspTestCtx::setup("rename_main_and_test_values", &["main.fix", "test.fix"]);
+            let we = ctx.rename(file, 2, 0, new_name);
             assert_eq!(
-                resp["error"]["message"].as_str(),
-                Some(expected),
-                "response: {:?}",
-                resp
+                sorted_edits(&we),
+                expected_edits(&[(file, 2, 0, new_name), (file, 3, 0, new_name)]),
+                "WorkspaceEdit: {:?}",
+                we
             );
+            ctx.apply_and_check(&we);
             ctx.shutdown();
         }
     }
@@ -2183,29 +2182,12 @@ mod tests {
         let resp = ctx.rename_raw("main.fix", 2, 5, "V");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
-            msg.starts_with("Cannot rename: `U::v` at ") && msg.contains("main.fix:15:18"),
+            msg.starts_with("Cannot rename: fix the errors around `U::v` at ")
+                && msg.contains("main.fix:15:18"),
             "expected the rejection naming the `U::v` of `broken`, got: {:?}",
             resp
         );
         ctx.shutdown();
-    }
-
-    /// A value named `main` or `test` in a namespace other than `Main` or `Test` is renamed:
-    /// `Main::Sub::main` and `Test::Sub::test` are not run by their names.
-    #[test]
-    fn test_rename_value_named_main_or_test_in_another_namespace() {
-        for file in ["main.fix", "test.fix"] {
-            let mut ctx = LspTestCtx::setup("rename_values_run_by_name", &["main.fix", "test.fix"]);
-            let we = ctx.rename(file, 6, 4, "start");
-            assert_eq!(
-                sorted_edits(&we),
-                expected_edits(&[(file, 6, 4, "start"), (file, 7, 4, "start")]),
-                "WorkspaceEdit: {:?}",
-                we
-            );
-            ctx.apply_and_check(&we);
-            ctx.shutdown();
-        }
     }
 
     /// Renaming a lambda's parameter that shadows the parameter of an outer lambda, started at the

@@ -22,13 +22,11 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
 use crate::ast::types::{AssocType, TyCon};
-use crate::configuration::main_function_full_name;
 use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
 use crate::parse::sourcefile::Span;
-use crate::test_build::test_function_full_name;
 use lsp_types::{
     PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
@@ -259,7 +257,6 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 
 /// Refuses a rename of:
 /// - an accessor the compiler defines;
-/// - `Main::main` and `Test::test`, which `fix` commands run by their names;
 /// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
 ///   section lists);
 /// - a symbol that a name the compiler could not resolve may refer to.
@@ -278,13 +275,6 @@ fn check_rename_allowed(
             return Err("Cannot rename an auto-generated accessor. \
                         Rename the field or variant declaration instead."
                 .to_string());
-        }
-        if let Some(runner) = runner_of(name) {
-            return Err(format!(
-                "Cannot rename `{}`: {} by this name.",
-                name.to_string(),
-                runner
-            ));
         }
     }
     let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
@@ -307,8 +297,7 @@ fn check_rename_allowed(
         let span = &unresolved.span;
         let (line, col) = span.start_line_col();
         return Err(format!(
-            "Cannot rename: `{}` at {}:{}:{} may refer to this symbol, but the errors around it \
-             keep the compiler from telling what it refers to. Fix those errors first.",
+            "Cannot rename: fix the errors around `{}` at {}:{}:{} first.",
             unresolved.written.to_string(),
             span.input.file_path.display(),
             line,
@@ -316,22 +305,6 @@ fn check_rename_allowed(
         ));
     }
     Ok(())
-}
-
-/// What runs the global value `name` by its name, as a phrase for the message refusing its
-/// rename. `Main::main` and `Test::test` have one.
-///
-/// # Examples
-/// `runner_of(Main::main)` is `Some("a program starts")`, and `runner_of(Test::test)` is
-/// ``Some("`fix test` runs it")``.
-fn runner_of(name: &FullName) -> Option<&'static str> {
-    if *name == main_function_full_name() {
-        Some("a program starts")
-    } else if *name == test_function_full_name() {
-        Some("`fix test` runs it")
-    } else {
-        None
-    }
 }
 
 /// Whether `span` lies in one of the project's source files, which `user_sources` holds by absolute
