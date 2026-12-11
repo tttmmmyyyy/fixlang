@@ -1,6 +1,0 @@
-[general]
-name = "rename-type-written-in-an-ambiguous-name"
-version = "0.1.0"
-
-[build]
-files = ["main.fix"]

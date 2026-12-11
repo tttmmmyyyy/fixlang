@@ -82,22 +82,10 @@ pub(super) enum ShorthandRole {
     Value,
 }
 
-/// A name written in a body the type check failed on, which name resolution could not tell the
-/// meaning of: a name more than one entity in scope can stand for, or one no entity stands for.
-#[derive(Clone)]
-pub(super) struct UnresolvedName {
-    /// The name as written, with the namespace written before it.
-    pub written: FullName,
-    /// The span of the name, without the namespace.
-    pub span: Span,
-}
-
 /// What the occurrence index holds.
 pub(super) struct OccurrenceIndex {
     /// Every occurrence of a name the program writes, each once.
     pub occurrences: Vec<Occurrence>,
-    /// Every name written where the compiler could not tell what it refers to.
-    pub unresolved: Vec<UnresolvedName>,
 }
 
 /// The occurrence index of `program`.
@@ -105,12 +93,10 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     let mut collector = Collector {
         program,
         occurrences: vec![],
-        unresolved: vec![],
         enclosing_value: None,
         scope: vec![],
     };
     collector.collect_program();
-    let unresolved = collector.unresolved;
     let mut occurrences = collector.occurrences;
     // A span writing a field as its name alone also writes a variable or a global value.
     let shorthand_spans: Set<Span> = occurrences
@@ -142,7 +128,6 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     }
     OccurrenceIndex {
         occurrences: merged.into_values().collect(),
-        unresolved,
     }
 }
 
@@ -172,8 +157,6 @@ struct Collector<'a> {
     /// The occurrences found so far. A name the walk reaches twice is listed twice here, and
     /// `occurrence_index` merges the two.
     occurrences: Vec<Occurrence>,
-    /// The names found so far that the compiler could not resolve.
-    unresolved: Vec<UnresolvedName>,
     /// The global value whose body the walk is in.
     enclosing_value: Option<FullName>,
     /// The local variables in scope at the point of the walk, the innermost last, each with the
@@ -182,29 +165,18 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    /// Records the name `written` as one the compiler could not resolve. `span` covers the name
-    /// alone, without the namespace written before it.
-    fn push_unresolved(&mut self, written: &FullName, span: &Span) {
-        self.unresolved.push(UnresolvedName {
-            written: written.clone(),
-            span: span.clone(),
-        });
-    }
-
     /// Whether `tc` is a type constructor or a type alias the program declares.
     fn is_declared_type(&self, tc: &TyCon) -> bool {
         self.program.type_env.tycons().contains_key(tc)
             || self.program.type_env.aliases.contains_key(tc)
     }
 
-    /// Records a type constructor written at `name_src` in a body or a type: an occurrence of it,
-    /// or, where it names no declared type, an unresolved name.
+    /// Records a type constructor written at `name_src` in a body or a type, where it names a
+    /// declared type: a body the type check failed on can write a name no type has.
     fn collect_type_name(&mut self, tc: &TyCon, name_src: &NameSrc) {
         if self.is_declared_type(tc) {
             self.push(&name_src.name, Symbol::Type(tc.clone()), None);
             self.collect_namespace(&tc.name, name_src, None);
-        } else {
-            self.push_unresolved(&tc.name, &name_src.name);
         }
     }
 
@@ -523,16 +495,14 @@ impl<'a> Collector<'a> {
                         .rev()
                         .find(|(bound, _)| bound == name)
                         .map(|(_, span)| span.clone());
-                    match binder {
-                        Some(binder) => self.push(&name_span, Symbol::Local(binder), None),
-                        // A name bound by no variable in scope names a global value that name
-                        // resolution left unresolved.
-                        None => self.push_unresolved(name, &name_span),
+                    // A name bound by no variable in scope names a global value that name
+                    // resolution left unresolved.
+                    if let Some(binder) = binder {
+                        self.push(&name_span, Symbol::Local(binder), None);
                     }
                     return;
                 }
                 if !self.program.global_values.contains_key(name) {
-                    self.push_unresolved(name, &name_span);
                     return;
                 }
                 if let Some(name_src) = &expr.name_src {
@@ -605,12 +575,11 @@ impl<'a> Collector<'a> {
     }
 
     /// Records the field `name` of the struct `tc`, written at `field_src` in a struct construction
-    /// or a struct pattern. When `tc` declares no field `name`, as when name resolution left the
-    /// struct unresolved, the name is recorded as unresolved.
+    /// or a struct pattern, where `tc` declares it: it declares none when name resolution left the
+    /// struct unresolved.
     fn collect_field_name(&mut self, tc: &TyCon, name: &Name, field_src: &Option<FieldSrc>) {
         if let Some(field_src) = field_src {
             if !self.program.struct_declares_field(tc, name) {
-                self.push_unresolved(&FullName::local(name), &field_src.name_src);
                 return;
             }
             self.occurrences.push(Occurrence {
@@ -658,17 +627,15 @@ impl<'a> Collector<'a> {
                 }
             }
             Pattern::Union(variant, variant_src, sub) => {
-                if let Some(variant_src) = variant_src {
-                    match Pattern::variant_union_tycon(variant)
-                        .filter(|tc| self.program.union_declares_variant(tc, &variant.name))
-                    {
-                        Some(tc) => {
-                            let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
-                            self.push(&variant_src.name, symbol, None);
-                            self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
-                        }
-                        None => self.push_unresolved(variant, &variant_src.name),
-                    }
+                // A pattern whose union name resolution left unresolved records no variant.
+                let resolved = variant_src.as_ref().zip(
+                    Pattern::variant_union_tycon(variant)
+                        .filter(|tc| self.program.union_declares_variant(tc, &variant.name)),
+                );
+                if let Some((variant_src, tc)) = resolved {
+                    let symbol = Symbol::Variant(tc.clone(), variant.name.clone());
+                    self.push(&variant_src.name, symbol, None);
+                    self.collect_namespace(variant, variant_src, Some(Symbol::Type(tc)));
                 }
                 self.collect_pattern(sub);
             }

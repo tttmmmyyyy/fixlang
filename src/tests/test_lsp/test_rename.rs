@@ -1922,17 +1922,17 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A rename is refused where a value whose body fails its type check writes the name in a way
-    /// the compiler cannot resolve: `helper(1)` may call `Main::helper` or `Main::Sub::helper`.
+    /// A rename is refused where it would give a meaning to a name a body that fails its type check
+    /// writes without one: `helper(1)` may call `Main::helper` or `Main::Sub::helper`, and renaming
+    /// `Main::helper` leaves `Main::Sub::helper` as the one value it can call.
     #[test]
-    fn test_rename_reject_name_left_unresolved_by_a_type_error() {
+    fn test_rename_reject_name_resolved_by_the_rename_in_an_ill_typed_value() {
         let mut ctx = LspTestCtx::setup("rename_ambiguous_name_in_ill_typed_value", &["main.fix"]);
         let resp = ctx.rename_raw("main.fix", 2, 0, "boost");
         let msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(
-            msg.starts_with("Cannot rename: fix the errors around `helper` at ")
-                && msg.contains("main.fix:13:5"),
-            "expected the rejection naming the unresolved `helper`, got: {:?}",
+            msg.contains("main.fix:13:5 would refer to something else"),
+            "expected a rejection naming the `helper` of `broken`, got: {:?}",
             resp
         );
         ctx.shutdown();
@@ -2002,32 +2002,6 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// The rename of a field or a variant is refused from `prepareRename` on, where a value whose
-    /// body fails its type check writes a name the compiler cannot resolve and that may refer to
-    /// it: the accessor `@x` of `s.@x`, which `A` and `B` both define, and the variant `v` of the
-    /// pattern `v(i)`, which `U` and `W` both declare.
-    #[test]
-    fn test_prepare_rename_reject_field_or_variant_left_unresolved_by_a_type_error() {
-        for (line, col, unresolved) in [(2, 18, "`@x` at "), (4, 17, "`v` at ")] {
-            let mut ctx = LspTestCtx::setup(
-                "rename_accessor_and_variant_unresolved_in_ill_typed_value",
-                &["main.fix"],
-            );
-            let resp = ctx.prepare_rename_raw("main.fix", line, col);
-            let msg = resp["error"]["message"].as_str().unwrap_or("");
-            assert!(
-                msg.starts_with(&format!(
-                    "Cannot rename: fix the errors around {}",
-                    unresolved
-                )),
-                "expected the rejection naming {}, got: {:?}",
-                unresolved,
-                resp
-            );
-            ctx.shutdown();
-        }
-    }
-
     /// Renaming a global value rewrites its use in a value whose body writes a type no declaration
     /// names: the body's other names are resolved even so.
     #[test]
@@ -2079,42 +2053,6 @@ mod tests {
             we
         );
         ctx.apply_and_check(&we);
-        ctx.shutdown();
-    }
-
-    /// Renaming a field is refused where a struct construction writes the field in a body whose
-    /// type names fail to resolve: the struct it constructs is left unresolved.
-    #[test]
-    fn test_rename_reject_field_of_an_unresolved_struct_construction() {
-        let mut ctx = LspTestCtx::setup(
-            "rename_field_in_a_body_naming_an_unknown_type",
-            &["main.fix"],
-        );
-        let resp = ctx.rename_raw("main.fix", 2, 22, "xx");
-        let msg = resp["error"]["message"].as_str().unwrap_or("");
-        assert!(
-            msg.starts_with("Cannot rename: fix the errors around `x` at ")
-                && msg.contains("main.fix:6:38"),
-            "expected the rejection naming the `x` of `mk`, got: {:?}",
-            resp
-        );
-        ctx.shutdown();
-    }
-
-    /// The rename of a type is refused where a value whose body fails its type check writes the
-    /// type as the namespace of a name the compiler cannot resolve: the `S` of `S::@x`, where
-    /// three structs named `S` define `@x`.
-    #[test]
-    fn test_rename_reject_type_written_in_an_unresolved_name() {
-        let mut ctx = LspTestCtx::setup("rename_type_written_in_an_ambiguous_name", &["main.fix"]);
-        let resp = ctx.rename_raw("main.fix", 2, 5, "T");
-        let msg = resp["error"]["message"].as_str().unwrap_or("");
-        assert!(
-            msg.starts_with("Cannot rename: fix the errors around `S::@x` at ")
-                && msg.contains("main.fix:14:10"),
-            "expected the rejection naming `S::@x`, got: {:?}",
-            resp
-        );
         ctx.shutdown();
     }
 
@@ -2180,26 +2118,6 @@ mod tests {
         assert!(
             msg.contains("the name at main.fix:6:15 would refer to something else"),
             "expected the rejection naming the `z` of `bad`, got: {:?}",
-            resp
-        );
-        ctx.shutdown();
-    }
-
-    /// The rename of a union is refused where a value whose body fails its type check writes the
-    /// union before a variant in a pattern the compiler cannot resolve: the `U` of `U::v(i)`, where
-    /// three unions named `U` declare `v`.
-    #[test]
-    fn test_rename_reject_union_written_in_an_unresolved_pattern() {
-        let mut ctx = LspTestCtx::setup(
-            "rename_union_written_in_an_unresolved_pattern",
-            &["main.fix"],
-        );
-        let resp = ctx.rename_raw("main.fix", 2, 5, "V");
-        let msg = resp["error"]["message"].as_str().unwrap_or("");
-        assert!(
-            msg.starts_with("Cannot rename: fix the errors around `U::v` at ")
-                && msg.contains("main.fix:15:18"),
-            "expected the rejection naming the `U::v` of `broken`, got: {:?}",
             resp
         );
         ctx.shutdown();

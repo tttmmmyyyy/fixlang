@@ -22,7 +22,6 @@ use crate::ast::name::{FullName, Name, NameSpace};
 use crate::ast::program::Program;
 use crate::ast::traits::TraitId;
 use crate::ast::types::{AssocType, TyCon};
-use crate::constants::{STRUCT_ACCESSOR_PREFIXES, UNION_ACCESSOR_PREFIXES};
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::misc::{to_absolute_path, Map, Set};
 use crate::parse::parser::{validate_token_str, TokenCategory};
@@ -32,7 +31,6 @@ use lsp_types::{
 };
 use std::collections::HashMap;
 use std::fs;
-use std::iter;
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -250,8 +248,7 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// Refuses a rename of:
 /// - an accessor the compiler defines;
 /// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
-///   section lists);
-/// - a symbol that a name the compiler could not resolve may refer to.
+///   section lists).
 ///
 /// The error is the message the client shows the user.
 ///
@@ -278,27 +275,6 @@ fn check_rename_allowed(
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    // A name outside the project's source files cannot refer to a symbol the project declares.
-    // A part of the namespace written before a name may refer to the symbol too: the `S` of
-    // `S::@x`.
-    let names = names_written_for(symbol);
-    if let Some(unresolved) = index.unresolved.iter().find(|unresolved| {
-        let written = &unresolved.written;
-        let may_refer = iter::once(&written.name)
-            .chain(written.namespace.names.iter())
-            .any(|name| names.contains(name));
-        may_refer && is_in_project(&diag.user_source_contents, &unresolved.span)
-    }) {
-        let span = &unresolved.span;
-        let (line, col) = span.start_line_col();
-        return Err(format!(
-            "Cannot rename: fix the errors around `{}` at {}:{}:{} first.",
-            unresolved.written.to_string(),
-            span.input.file_path.display(),
-            line,
-            col
-        ));
-    }
     Ok(())
 }
 
@@ -306,32 +282,6 @@ fn check_rename_allowed(
 /// path.
 fn is_in_project(user_sources: &Map<PathBuf, String>, span: &Span) -> bool {
     to_absolute_path(&span.input.file_path).is_ok_and(|path| user_sources.contains_key(&path))
-}
-
-/// The names a program writes to refer to `symbol`, each without the namespace written before it:
-/// the symbol's name, and for a field or a variant, the names of the accessors the compiler defines
-/// for it. A local variable has none to compare with an unresolved name, since a name a binder in
-/// scope binds is resolved.
-fn names_written_for(symbol: &Symbol) -> Vec<Name> {
-    let with_prefixes = |name: &Name, prefixes: &[&str]| {
-        prefixes
-            .iter()
-            .map(|prefix| format!("{}{}", prefix, name))
-            .collect()
-    };
-    match symbol {
-        Symbol::Local(_) | Symbol::Module(_) => vec![],
-        Symbol::Global(name) => vec![name.name.clone()],
-        Symbol::Type(tc) => vec![tc.name.name.clone()],
-        Symbol::Trait(trait_id) => vec![trait_id.name.name.clone()],
-        Symbol::AssocType(assoc_type) => vec![assoc_type.name.name.clone()],
-        Symbol::Field(_, name) => {
-            let mut names: Vec<Name> = with_prefixes(name, &STRUCT_ACCESSOR_PREFIXES);
-            names.push(name.clone());
-            names
-        }
-        Symbol::Variant(_, name) => with_prefixes(name, &UNION_ACCESSOR_PREFIXES),
-    }
 }
 
 /// Refuses a rename whose edits would change what a name of the project refers to, or would add an

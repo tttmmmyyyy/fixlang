@@ -1,6 +1,0 @@
-[general]
-name = "rename-field-in-a-body-naming-an-unknown-type"
-version = "0.1.0"
-
-[build]
-files = ["main.fix"]

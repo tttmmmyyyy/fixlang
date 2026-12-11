@@ -54,7 +54,7 @@
 #### Tool
 
 - #1028: In the language server, renaming a name written after `*` in a field of a struct literal, such as `local` in `S { a : *local }`, now renames that name. It used to rename the struct `S`, and hover and go to definition there answered `S`.
-- #362, #1129: In the language server, rename and find references now see the names inside a global value whose type check fails. Where such a value writes a name that the compiler cannot resolve and that may refer to what is renamed, rename refuses with a message naming the place.
+- #362, #1129: In the language server, rename and find references now see the names inside a global value whose type check fails.
 - #363, #1129: In the language server, renaming a variable whose binder carries a type annotation, such as `y` in `let y : I64 = 10;`, now keeps the annotation. It used to rewrite `y : I64` as a whole, leaving `let w = 10;`.
 - #443, #1129: In the language server, renaming a value, a type, a trait or an associated type written with its namespace, such as `::Lib::helper` or `Holder::Held`, now rewrites the name and keeps the namespace. It used to replace the whole of `::Lib::helper` with the new name.
 - #444, #1129: In the language server, rename and find references now reach a trait named on the right-hand side of a trait alias, a type written in an associated type implementation (`type Held I64 = MyVal;`), an associated type in an import statement, and a trait written as the namespace of its member in an import statement (`import Lib::ToQ::{to_q};`).
