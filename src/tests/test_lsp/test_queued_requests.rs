@@ -1,15 +1,21 @@
-//! Requests that the client cancels, or follows with an edit, before the server reaches them.
+//! Requests that wait: for their turn behind other messages, or for an analysis to yield a program.
 //!
 //! The client goes on sending while the server works on a request. A cancellation of a request
 //! still waiting its turn is answered with `RequestCancelled`, without carrying the request out. A
 //! change to the document a waiting request asks about leaves the request to be carried out: the
 //! client decides whether an answer computed on the older text is of use, and cancels it if not.
+//!
+//! A `textDocument/documentSymbol` or `workspace/symbol` request that arrives before any analysis
+//! has yielded a program waits for one, and is answered when a pass yields it. It is answered
+//! `RequestCancelled` when the client cancels it, and `RequestFailed` when `shutdown` arrives first.
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
-    use super::super::lsp_client::LspClient;
-    use lsp_types::error_codes::REQUEST_CANCELLED;
+    use super::super::case_project::{
+        request_a_completion_that_keeps_the_server_busy, setup_test_env,
+    };
+    use super::super::lsp_client::{error_code, LspClient};
+    use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
     use serde_json::{json, Value};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -31,7 +37,7 @@ mod tests {
         client
             .open_document(Path::new("lib.fix"))
             .expect("Failed to open lib.fix");
-        client.save_and_wait_for_the_program(Path::new("main.fix"));
+        client.save_and_wait_for_a_pass(Path::new("main.fix"));
         (temp_dir, project_dir, client)
     }
 
@@ -45,15 +51,7 @@ mod tests {
         client: &mut LspClient,
         follow: impl FnOnce(&mut LspClient, u32),
     ) -> (u32, u32) {
-        let completion_id = client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": client.file_uri(Path::new("lib.fix")) },
-                    "position": { "line": 9, "character": 5 }
-                }),
-            )
-            .expect("Failed to send completion");
+        let completion_id = request_a_completion_that_keeps_the_server_busy(client);
         let tokens_id = client
             .send_request(
                 "textDocument/semanticTokens/full",
@@ -75,15 +73,6 @@ mod tests {
                 }),
             )
             .expect("Failed to send didChange");
-    }
-
-    /// The error code a response carries, or `None` for a response carrying a result.
-    fn error_code(response: &Value) -> Option<i64> {
-        response.get("error").map(|error| {
-            error["code"]
-                .as_i64()
-                .expect("an error carries its code as a number")
-        })
     }
 
     /// Send a semantic-tokens request for `main.fix`, and return its id.
@@ -194,15 +183,7 @@ mod tests {
     fn test_a_cancellation_passes_over_a_response_carrying_the_same_id() {
         let (_temp_dir, _project_dir, mut client) = open_session();
 
-        let completion_id = client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": client.file_uri(Path::new("lib.fix")) },
-                    "position": { "line": 9, "character": 5 }
-                }),
-            )
-            .expect("Failed to send completion");
+        let completion_id = request_a_completion_that_keeps_the_server_busy(&mut client);
         // The client numbers its requests in order, so the next request carries
         // `completion_id + 1`.
         client
@@ -242,14 +223,20 @@ mod tests {
         (temp_dir, project_dir, client)
     }
 
-    /// Send the request `method` with `params` to a server that has no program, see the server
-    /// hold it, and cancel it. Asserts that the server answers it `RequestCancelled`, and returns
-    /// its id.
-    fn cancel_a_request_waiting_for_the_program(
-        client: &mut LspClient,
-        method: &str,
-        params: Value,
-    ) -> u32 {
+    /// Repair the project file of the session `open_session_without_a_program` opened over
+    /// `project_dir`, so that the next analysis yields a program.
+    fn repair_project_file(project_dir: &Path) {
+        let project_file = project_dir.join("fixproj.toml");
+        let repaired =
+            fs::read_to_string(&project_file)
+                .unwrap()
+                .replacen("[general\n", "[general]\n", 1);
+        fs::write(&project_file, repaired).unwrap();
+    }
+
+    /// Send the request `method` with `params` to a server that has no program, and see the server
+    /// hold it. Returns its id.
+    fn send_a_request_the_server_holds(client: &mut LspClient, method: &str, params: Value) -> u32 {
         let id = client
             .send_request(method, params)
             .unwrap_or_else(|e| panic!("Failed to send {}: {}", method, e));
@@ -261,6 +248,18 @@ mod tests {
             "the {} request is expected to wait for a program",
             method
         );
+        id
+    }
+
+    /// Send the request `method` with `params` to a server that has no program, see the server
+    /// hold it, and cancel it. Asserts that the server answers it `RequestCancelled`, and returns
+    /// its id.
+    fn cancel_a_request_waiting_for_the_program(
+        client: &mut LspClient,
+        method: &str,
+        params: Value,
+    ) -> u32 {
+        let id = send_a_request_the_server_holds(client, method, params);
         client
             .send_notification("$/cancelRequest", json!({ "id": id }))
             .expect("Failed to send cancelRequest");
@@ -313,6 +312,71 @@ mod tests {
             .expect("Reader thread should not have errors");
     }
 
+    /// A documentSymbol request the server holds, waiting for a program, is answered once a pass
+    /// yields one, with no further message from the client.
+    #[test]
+    fn test_a_waiting_request_is_answered_when_the_program_arrives() {
+        let (_temp_dir, project_dir, mut client) = open_session_without_a_program();
+        let main_fix = Path::new("main.fix");
+
+        let params = json!({ "textDocument": { "uri": client.file_uri(main_fix) } });
+        let symbols_id =
+            send_a_request_the_server_holds(&mut client, "textDocument/documentSymbol", params);
+
+        repair_project_file(&project_dir);
+        client.save_and_wait_for_a_pass(main_fix);
+        assert_eq!(
+            error_code(&client.expect_response(symbols_id)),
+            None,
+            "the pass over the repaired project yields a program, which answers the documentSymbol \
+             request the server was holding"
+        );
+
+        client.shutdown().expect("Failed to shutdown LSP");
+        client
+            .verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
+    }
+
+    /// The requests the server holds for a program are answered `RequestFailed` by the time the
+    /// server answers `shutdown`: no pass runs after `shutdown`, so no program arrives to answer
+    /// them later.
+    #[test]
+    fn test_waiting_requests_are_answered_request_failed_at_shutdown() {
+        let (_temp_dir, _project_dir, mut client) = open_session_without_a_program();
+
+        let params = json!({ "textDocument": { "uri": client.file_uri(Path::new("main.fix")) } });
+        let symbols_id =
+            send_a_request_the_server_holds(&mut client, "textDocument/documentSymbol", params);
+        let workspace_symbols_id = send_a_request_the_server_holds(
+            &mut client,
+            "workspace/symbol",
+            json!({ "query": "" }),
+        );
+
+        client.shutdown_without_exit().expect("Failed to shut down");
+        for (id, method) in [
+            (symbols_id, "textDocument/documentSymbol"),
+            (workspace_symbols_id, "workspace/symbol"),
+        ] {
+            let response = client.take_response(id).unwrap_or_else(|| {
+                panic!(
+                    "the {} request the server was holding is expected to be answered by the \
+                     time shutdown is answered",
+                    method
+                )
+            });
+            assert_eq!(
+                error_code(&response),
+                Some(REQUEST_FAILED),
+                "the {} request the server was holding is expected to be answered RequestFailed",
+                method
+            );
+        }
+
+        client.exit_cleanly();
+    }
+
     /// A request the server held for a program and answered `RequestCancelled` is not answered a
     /// second time when a program arrives.
     #[test]
@@ -327,13 +391,8 @@ mod tests {
             symbols_params.clone(),
         );
 
-        let project_file = project_dir.join("fixproj.toml");
-        let repaired =
-            fs::read_to_string(&project_file)
-                .unwrap()
-                .replacen("[general\n", "[general]\n", 1);
-        fs::write(&project_file, repaired).unwrap();
-        client.save_and_wait_for_the_program(main_fix);
+        repair_project_file(&project_dir);
+        client.save_and_wait_for_a_pass(main_fix);
         // A documentSymbol request is answered with a result only out of a program, so this one
         // shows that the program has arrived and the server has answered what it held.
         let after_id = client

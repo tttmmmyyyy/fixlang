@@ -39,10 +39,11 @@ use crate::parse::parser::parse_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::write_log;
 use lsp_types::{
-    CompletionItem, CompletionParams, Documentation, InsertTextFormat, TextDocumentPositionParams,
-    Uri,
+    CompletionItem, CompletionList, CompletionParams, Documentation, InsertTextFormat,
+    TextDocumentPositionParams, Uri,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -77,7 +78,7 @@ enum ResolveContext {
 
 impl ResolveData {
     /// The serialized payload to stash in `CompletionItem::data`.
-    fn to_value(&self) -> serde_json::Value {
+    fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap()
     }
 }
@@ -111,19 +112,18 @@ pub(super) fn handle_completion(
         let cursor_byte = position_to_bytes(&latest.content, text_document_position.position);
         if let Some(import_ctx) = import_context_at(&latest.content, cursor_byte) {
             // Without a diagnostics snapshot there is nothing to
-            // enumerate modules or entities from; reply empty and let
-            // the next diagnostics run restore the candidates.
-            let items = diag
-                .map(|diag| {
-                    import_completion_items(
-                        &import_ctx,
-                        &diag.program,
-                        &root_project_modules(&diag.program, &diagnosed_root_files(diag)),
-                        &latest.path,
-                        text_document_position,
-                    )
-                })
-                .unwrap_or_default();
+            // enumerate modules or entities from.
+            let Some(diag) = diag else {
+                reply_empty_and_incomplete(id);
+                return;
+            };
+            let items = import_completion_items(
+                &import_ctx,
+                &diag.program,
+                &root_project_modules(&diag.program, &diagnosed_root_files(diag)),
+                &latest.path,
+                text_document_position,
+            );
             send_response(id, Ok::<_, ()>(items));
             return;
         }
@@ -132,7 +132,7 @@ pub(super) fn handle_completion(
     // In dot-completion contexts, run the receiver-type extraction
     // pipeline so we can rank candidates by how well their receiver
     // position matches the typed receiver. On failure we silently fall
-    // back to the legacy alphabetical list; no client-visible error.
+    // back to the alphabetical list; no client-visible error.
     let dot_extract = if is_dot_function(&typing_text) {
         extract_receiver_type_and_program_for_dot_completion(
             text_document_position,
@@ -142,22 +142,18 @@ pub(super) fn handle_completion(
     } else {
         None
     };
-    // The snapshot can be missing entirely when the last-saved file
-    // failed to parse: `run_diagnostics` propagates that as `Err` and
-    // the diagnostics thread never publishes a `DiagnosticsResult`, so
-    // `last_diag` stays `None` in the server loop. In that state we
-    // still need to reply — silently dropping the request makes the
-    // client wait forever (looks like a server crash). The dot-context
-    // pipeline does its own `error_tolerant` elaborate over the live
-    // buffer, so it can still produce candidates; for non-dot contexts
-    // without a snapshot we reply with an empty list and let the next
-    // diagnostics run restore the full list.
+    // `diag` is `None` until a diagnostics pass builds a program: before the first pass of the
+    // session ends, and while every pass fails, as when a saved file does not parse or imports a
+    // module that does not exist. The request is answered all the same, since the client waits
+    // for an answer to every completion request and an unanswered one looks like a crashed
+    // server. A dot context elaborates the live buffer on its own (`error_tolerant`), so it still
+    // has candidates; any other context has none until a pass builds a program.
     let active = match &dot_extract {
         Some(d) => Some((&d.program, d.root_files.clone())),
         None => diag.map(|diag| (&diag.program, diagnosed_root_files(diag))),
     };
     let Some((active_program, root_files)) = active else {
-        send_response(id, Ok::<_, ()>(Vec::<CompletionItem>::new()));
+        reply_empty_and_incomplete(id);
         return;
     };
     let dot_ranking = dot_extract.as_ref().map(|d| {
@@ -276,6 +272,19 @@ pub(super) fn handle_completion(
         items.push(expression_item(symbol, sort_text));
     }
     send_response(id, Ok::<_, ()>(items));
+}
+
+/// Answers completion request `id` while no program is available to collect candidates from: an
+/// empty list marked incomplete, which makes the client ask again as the user types on, so the
+/// candidates appear once a diagnostics pass builds a program.
+fn reply_empty_and_incomplete(id: u32) {
+    send_response(
+        id,
+        Ok::<_, ()>(CompletionList {
+            is_incomplete: true,
+            items: vec![],
+        }),
+    );
 }
 
 /// Compute the dot-completion `Tier` for each candidate name, spreading

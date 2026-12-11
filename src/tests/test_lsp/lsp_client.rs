@@ -97,9 +97,36 @@ pub struct LspClient {
     next_id: u32,
 }
 
+/// The method `message` names, or `None` for a response.
+fn method_of(message: &Value) -> Option<&str> {
+    message.get("method").and_then(|m| m.as_str())
+}
+
+/// The error code a response carries, or `None` for a response carrying a result.
+pub(super) fn error_code(response: &Value) -> Option<i64> {
+    response.get("error").map(|error| {
+        error["code"]
+            .as_i64()
+            .expect("an error carries its code as a number")
+    })
+}
+
+/// Whether `message` is the `$/progress` notification of the kind `kind` (`"begin"`, `"report"`
+/// or `"end"`). The server reports each diagnostics pass with one `begin` and one `end`.
+pub(super) fn is_progress(message: &Value, kind: &str) -> bool {
+    method_of(message) == Some("$/progress")
+        && message["params"]["value"]["kind"].as_str() == Some(kind)
+}
+
+/// Whether `message` is the `workspace/semanticTokens/refresh` request, which the server sends when
+/// a diagnostics pass yields a program.
+pub(super) fn is_semantic_tokens_refresh(message: &Value) -> bool {
+    method_of(message) == Some("workspace/semanticTokens/refresh")
+}
+
 /// Whether `message` is a `textDocument/publishDiagnostics` notification.
 fn is_publish_diagnostics(message: &Value) -> bool {
-    message.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
+    method_of(message) == Some("textDocument/publishDiagnostics")
 }
 
 /// Take `message` into `shared`: the response to a request under the request's id, the end of a
@@ -149,15 +176,7 @@ fn process_message(message: Value, shared: &SharedState) {
         }
     }
 
-    // Check if it's a $/progress end notification
-    if message.get("method").and_then(|m| m.as_str()) == Some("$/progress")
-        && message
-            .get("params")
-            .and_then(|p| p.get("value"))
-            .and_then(|v| v.get("kind"))
-            .and_then(|k| k.as_str())
-            == Some("end")
-    {
+    if is_progress(&message, "end") {
         *shared.ended_pass_count.lock().unwrap() += 1;
     }
 
@@ -388,7 +407,16 @@ impl LspClient {
 
     /// Run `trigger`, which asks the server for a diagnostics pass, and return once one more pass
     /// has ended than had ended before it ran, so that the reports that pass publishes have
-    /// arrived.
+    /// arrived, and a request sent after the return is answered from the program the pass
+    /// elaborated, when it elaborated one.
+    ///
+    /// The promise about the program holds because the server hands the program to its main loop
+    /// before it sends the end of the pass's progress (see `run_diagnostics_and_publish`), and
+    /// the main loop takes in a program ahead of the messages queued with it (see `Inbox::next`).
+    ///
+    /// The pass waited for is the first to end after `trigger` runs, so the caller runs it with no
+    /// other pass under way: a pass already running when `trigger` runs ends first, and the wait
+    /// returns before the pass `trigger` asks for.
     pub fn wait_for_one_more_pass(&mut self, trigger: impl FnOnce(&mut Self)) {
         let passes_before = self.ended_pass_count();
         trigger(self);
@@ -397,38 +425,12 @@ impl LspClient {
     }
 
     /// Save `file` and return once the pass it triggers has ended, so that the reports the pass
-    /// publishes have arrived.
+    /// publishes have arrived, and a request sent after the return is answered from the program
+    /// the pass elaborated, when it elaborated one.
     pub fn save_and_wait_for_a_pass(&mut self, file: &Path) {
         self.wait_for_one_more_pass(|client| {
             client.save_document(file).expect("Failed to save document")
         });
-    }
-
-    /// Save `file` and return once the server's main loop holds what the pass it triggers
-    /// produced, so that a request answered out of the elaborated program sees this pass's
-    /// program.
-    ///
-    /// The main loop takes a pass's result in at the top of an iteration, before it blocks
-    /// reading the next message, so the result of a pass that has just ended reaches it only once
-    /// it has read one more message. The wait therefore ends the pass, sends a notification the
-    /// loop reads and ignores, and then waits out one request: the notification is what the loop
-    /// reads before it takes the result in, and the answer to the request is what says it has.
-    ///
-    /// The request is `textDocument/semanticTokens/full` because it is the one the server answers
-    /// whether or not it holds a program — which is what a project whose source fails to
-    /// elaborate needs.
-    pub fn save_and_wait_for_the_program(&mut self, file: &Path) {
-        self.save_and_wait_for_a_pass(file);
-        self.send_notification("$/ping", json!(null))
-            .expect("Failed to send the notification the main loop reads before the result");
-        let id = self
-            .send_request(
-                "textDocument/semanticTokens/full",
-                json!({ "textDocument": { "uri": self.file_uri(file) } }),
-            )
-            .expect("Failed to send the request that waits the main loop out");
-        self.wait_for_response(id, Self::RESPONSE_TIMEOUT)
-            .expect("the request that waits the main loop out is expected to be answered");
     }
 
     /// The `file://` URI the server knows `file` by, `file` being taken as relative to the
@@ -602,11 +604,31 @@ impl LspClient {
     /// Ask the server to shut down and exit, and wait up to `EXIT_TIMEOUT` for its process to end
     /// once the `exit` notification has been sent.
     pub fn shutdown(&mut self) -> Result<(), String> {
-        let id = self.send_request("shutdown", json!(null))?;
-        let _ = self.wait_for_response(id, Self::RESPONSE_TIMEOUT);
+        self.shutdown_without_exit()?;
+        self.exit()
+    }
 
+    /// Send `shutdown` and return its id once it is answered, leaving the server waiting for
+    /// `exit`.
+    pub fn shutdown_without_exit(&mut self) -> Result<u32, String> {
+        let id = self.send_request("shutdown", json!(null))?;
+        self.wait_for_response(id, Self::RESPONSE_TIMEOUT)
+            .ok_or_else(|| "shutdown is expected to be answered".to_string())?;
+        Ok(id)
+    }
+
+    /// Send `exit`, and wait up to `EXIT_TIMEOUT` for the server process to end.
+    pub fn exit(&mut self) -> Result<(), String> {
         self.send_notification("exit", json!(null))?;
         self.wait_for_exit(Self::EXIT_TIMEOUT)
+    }
+
+    /// Send `exit`, see the server process end, and check that the reader thread met no protocol
+    /// error.
+    pub fn exit_cleanly(&mut self) {
+        self.exit().expect("the server is expected to exit");
+        self.verify_no_protocol_error()
+            .expect("Reader thread should not have errors");
     }
 
     /// Close the pipe to the server, which the server reads as the editor going away.
