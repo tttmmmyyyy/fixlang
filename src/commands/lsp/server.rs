@@ -789,7 +789,8 @@ fn handle_shutdown(
     send_to_diagnostics_thread(diag_send, DiagnosticsMessage::Stop);
 
     for req in pending_requests.drain(..) {
-        let msg = "The server shut down before it had a program to answer from.";
+        let msg = "The server shut down before the project built successfully, \
+                   so it had no symbols to answer with.";
         send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
     }
 
