@@ -178,6 +178,18 @@ it from the siblings — the other arms of the same table, walk or match say wha
 and they outvote one comment. Answering it backwards turns a one-character fix into a program-wide
 change in the wrong direction.
 
+#### Start one request from each place it can begin, and diff the answers
+
+An operation a user can start from several places -- a rename from the declaration, a use, an
+import item or a pattern; a lookup from a name or from its alias; a command from a file or from a
+directory -- reaches its core through a dispatch on where it started, and each arm resolves the
+target its own way. The arms agree on the start the author tested from and drift on the others: one
+arm skips a step another takes, or resolves the start to a neighbouring entity. Put every kind of
+starting place on one fixture, run the operation from each, and diff the answers. Any difference is
+a bug in one arm, and the arms that agree with each other are usually the right ones. Look first at
+a start the compiler synthesizes beside the user's text -- a desugared parameter, a generated
+binder -- since it is the one most often resolved against the wrong scope.
+
 #### Exploit a path no test reaches
 
 Untested code is where a latent bug survives, because a tested path carrying a bug would already have failed — so a gap in the suite is a map to where the bugs are. Enumerate the cases the target handles — the match arms, the error branches, the boundaries (empty, one element, the degenerate shape), the opt-level and config combinations — and cross off the ones a test exercises; a coverage tool (`cargo-llvm-cov`) mechanizes the same census. Craft the input that drives execution into what is left, run it, and read the result with a detector. This is the `test-sufficiency` review lens turned offensive: that aspect flags the gap for the author, a hunt shoots into it.
