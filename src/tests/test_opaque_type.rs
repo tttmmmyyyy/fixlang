@@ -2988,6 +2988,27 @@ pub fn test_opaque_type_in_a_predicate_alone_is_reported_at_the_declaration() {
     );
 }
 
+/// A trait member whose declared type has an opaque type in a predicate alone is reported at the
+/// declaration while the trait has no implementation, since no implementation could fix it.
+#[test]
+pub fn test_opaque_type_in_a_predicate_alone_is_reported_without_an_implementation() {
+    let source = r#"
+        module Main;
+
+        trait a : Foo {
+            foo : [?it : Iterator] a -> I64;
+        }
+
+        main : IO ();
+        main = println("ok");
+    "#;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Type variable `?it` is not fixed by this type signature",
+    );
+}
+
 /// A type variable that stands as an argument of an equality on an opaque type besides the opaque
 /// type, as `b` in `Rebuild ?r b = Array b`, belongs to that equality, and a trait member whose
 /// declaration has one compiles and runs.
