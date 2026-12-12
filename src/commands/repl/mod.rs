@@ -214,7 +214,10 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
     match input {
         Input::Blank => {}
         Input::Expression(text) => session.evaluate(&text)?,
-        Input::Definition { name, ty, text } => session.define(&name, ty.as_deref(), &text)?,
+        Input::Definition { name, ty, text } => {
+            let ty = session.define(&name, ty.as_deref(), &text)?;
+            eprintln!("{} : {}", name, ty);
+        }
         Input::Import(text) => session.import(&text)?,
         Input::TypeSignature => {
             return Err(Errors::from_msg(
@@ -235,7 +238,7 @@ fn run_repl_command(session: &mut Session, name: &str, argument: &str) -> Result
                 "`:type` takes an expression: `:type <expr>`.".to_string(),
             ))
         }
-        "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
+        "type" => println!("{}", session.type_to_print(argument)?),
         "show" | "reset" | "help" | "quit" | "q" if !argument.is_empty() => {
             return Err(Errors::from_msg(format!(
                 "`:{}` takes no argument.",

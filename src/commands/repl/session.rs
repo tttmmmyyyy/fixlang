@@ -348,12 +348,24 @@ impl Session {
     }
 
     /// The scheme of the expression `text`, with every type variable it leaves generalized.
-    pub fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
+    fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        self.infer_entry(&assembled, Program::infer_body_scheme)
+        let (_program, scheme) = self.infer_entry(&assembled, Program::infer_body_scheme)?;
+        Ok(scheme)
     }
 
-    /// The scheme `infer` infers of the body of the entry of `assembled`.
+    /// The type `:type` prints of the expression `text`: its scheme, with every type variable it
+    /// leaves generalized, and with the opaque types of other values standing in it written as a
+    /// declaration writes them (see `Program::opaque_tycons_to_tyvars`), where one can.
+    pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
+        let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
+        let (program, scheme) = self.infer_entry(&assembled, Program::infer_body_scheme)?;
+        let scheme = program.opaque_tycons_to_tyvars(&scheme).unwrap_or(scheme);
+        Ok(scheme.to_string_normalize())
+    }
+
+    /// The scheme `infer` infers of the body of the entry of `assembled`, and the program it is
+    /// inferred in.
     fn infer_entry(
         &self,
         assembled: &Arc<Assembled>,
@@ -363,7 +375,7 @@ impl Session {
             &Arc<NameResolutionEnv>,
             &TypeCheckContext,
         ) -> Result<Arc<Scheme>, Errors>,
-    ) -> Result<Arc<Scheme>, Errors> {
+    ) -> Result<(Program, Arc<Scheme>), Errors> {
         // The inference ignores the declared type of the entry, so the program is elaborated with
         // no body checked.
         let program = self.elaborate(assembled, vec![])?;
@@ -372,22 +384,24 @@ impl Session {
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        infer(
+        let scheme = infer(
             &program,
             &entry_loc,
             &program.create_name_resolution_env(),
             &typechecker,
-        )
+        )?;
+        Ok((program, scheme))
     }
 
     /// Checks the definition `text` of `name` and adds it to the session, where it hides any
-    /// definition of `name` typed before it. `ty` is the type `text` writes, if it writes one.
-    /// Where it writes none, the definition takes the type `:type` gives its body, as
-    /// `Session::definition_scheme` infers it.
+    /// definition of `name` typed before it, and answers with the type of the definition as
+    /// `:show` prints it. `ty` is the type `text` writes, if it writes one. Where it writes none,
+    /// the definition takes the type `:type` gives its body, as `Session::definition_scheme`
+    /// infers it.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
-    pub fn define(&mut self, name: &Name, ty: Option<&str>, text: &str) -> Result<(), Errors> {
+    pub fn define(&mut self, name: &Name, ty: Option<&str>, text: &str) -> Result<String, Errors> {
         let (shown_ty, inferred_ty) = match ty {
             Some(ty) => (ty.to_string(), None),
             None => {
@@ -417,15 +431,17 @@ impl Session {
         self.check_reporting_warnings(&assembled)?;
         self.definitions.push(Definition {
             name: name.clone(),
-            ty: shown_ty,
+            ty: shown_ty.clone(),
             assembled,
         });
-        Ok(())
+        Ok(shown_ty)
     }
 
     /// The scheme of the definition `text` of `name`, written without its type: the scheme of its
-    /// body, with every type variable it leaves generalized. While the scheme is inferred, `name`
-    /// in the body has one type, the type of the body, as in a recursive `let` of ML.
+    /// body, with every type variable it leaves generalized, and with the opaque types of other
+    /// values standing in it written as a declaration writes them (see
+    /// `Program::opaque_tycons_to_tyvars`). While the scheme is inferred, `name` in the body has
+    /// one type, the type of the body, as in a recursive `let` of ML.
     fn definition_scheme(&mut self, name: &Name, text: &str) -> Result<Arc<Scheme>, Errors> {
         let module = self.new_module_name();
         let scope = self.scope(Some(name));
@@ -438,7 +454,16 @@ impl Session {
         let src = defn.expr.source.clone();
         let of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
         let assembled = assemble_running(program, source, entry_name(text), of_itself)?;
-        self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)
+        let (program, scheme) =
+            self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)?;
+        program.opaque_tycons_to_tyvars(&scheme).ok_or_else(|| {
+            Errors::from_msg(format!(
+                "The type of `{}`, `{}`, takes an opaque type as an argument, so a definition \
+                 cannot declare it.",
+                name,
+                scheme.to_string_normalize()
+            ))
+        })
     }
 
     /// Checks the import statement `text` and adds it to the session.

@@ -1075,6 +1075,102 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a definition is answered with its type, the type written where the definition
+    /// writes one and the inferred type where it does not.
+    #[test]
+    fn test_repl_prints_the_type_of_a_definition() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "x : I64 = 1;\nsq = |n| n * n;\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("\nx : I64\n"), "{}", stderr);
+        assert!(stderr.contains("\nsq : [a : Std::Mul] a -> a\n"), "{}", stderr);
+    }
+
+    /// Verifies that the opaque types of other values in the type inferred for a definition are
+    /// declared as opaque type variables carrying their constraints, the associated types of an
+    /// opaque type reduced and an opaque type brought in by a constraint declared as well, and that
+    /// `:type` writes them in the same way.
+    #[test]
+    fn test_repl_declares_the_opaque_types_in_the_type_of_a_definition() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "xs = range(0, 4).map(|i| i * i);\n\
+             zs = range(0, 2).zip(range(5, 7));\n\
+             nn = range(0, 2).map(|_| range(0, 2));\n\
+             :show\n\
+             xs.to_array\n\
+             zs.to_array\n\
+             nn.map(|it| it.to_array).to_array\n\
+             :type range(0, 3)\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "xs : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a\n\
+             zs : [?a : Std::Iterator, Std::Iterator::Item ?a = (Std::I64, Std::I64)] ?a\n\
+             nn : [?a : Std::Iterator, ?b : Std::Iterator, Std::Iterator::Item ?a = ?b, \
+             Std::Iterator::Item ?b = Std::I64] ?a\n\
+             [0, 1, 4, 9]\n\
+             [(0, 5), (1, 6)]\n\
+             [[0, 1], [0, 1]]\n\
+             [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that an opaque type of a kind other than `*` in the type inferred for a definition
+    /// is declared as an opaque type variable of that kind.
+    #[test]
+    fn test_repl_declares_an_opaque_type_of_a_higher_kind() {
+        let env = setup_test_env();
+        let app = env.path().join("app");
+        let output = run_repl(
+            &app,
+            env.path(),
+            &[],
+            "import Main;\nhalf = |x| safe_div(x, 2);\nlet _ = half(8); 3\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("half : [?a : Std::Monad] Std::I64 -> ?a Std::I64"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type takes an opaque
+    /// type of another value as an argument, is reported, and defines nothing.
+    #[test]
+    fn test_repl_reports_a_definition_taking_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "k = |h| h(range(0, 3));\nk\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "The type of `k`, `(Std::Iterator::range::?it -> a) -> a`, takes an opaque type as \
+                 an argument, so a definition cannot declare it."
+            ),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `k`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
     /// Verifies that `:` followed by a name that is not a command is reported with a pointer to
     /// `:help`, and that the session goes on.
     #[test]
