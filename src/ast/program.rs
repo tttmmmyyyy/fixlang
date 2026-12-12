@@ -1434,36 +1434,19 @@ impl Program {
     }
 
     /// The scheme the body at `loc` has, inferred with no regard to the type the value is declared
-    /// with (see `TypeCheckContext::infer_scheme`).
+    /// with, as the body of `itself` where it is given (see `TypeCheckContext::infer_scheme`).
     ///
     /// # Arguments
     /// * `nrenv` — the environment `create_name_resolution_env` gives.
     pub fn infer_body_scheme(
         &self,
         loc: &BodyLocation,
+        itself: Option<&FullName>,
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<Arc<Scheme>, Errors> {
         let (body, mut tc) = self.body_to_infer(loc, nrenv, tc)?;
-        let (_typed_expr, scheme) = tc.infer_scheme(body)?;
-        Ok(scheme)
-    }
-
-    /// The scheme of the body at `loc` as the body of the global value `itself`, which the program
-    /// does not declare, inferred with no regard to the type the value at `loc` is declared with
-    /// (see `TypeCheckContext::infer_fixed_point_scheme`).
-    ///
-    /// # Arguments
-    /// * `nrenv` — the environment `create_name_resolution_env` gives.
-    pub fn infer_body_fixed_point_scheme(
-        &self,
-        loc: &BodyLocation,
-        itself: &FullName,
-        nrenv: &Arc<NameResolutionEnv>,
-        tc: &TypeCheckContext,
-    ) -> Result<Arc<Scheme>, Errors> {
-        let (body, mut tc) = self.body_to_infer(loc, nrenv, tc)?;
-        let (_typed_expr, scheme) = tc.infer_fixed_point_scheme(body, itself)?;
+        let (_typed_expr, scheme) = tc.infer_scheme(body, itself)?;
         Ok(scheme)
     }
 

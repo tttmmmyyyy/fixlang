@@ -21,8 +21,6 @@ use crate::configuration::{
 };
 use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
 use crate::elaboration::desugar_opaque::SchemeToDeclare;
-use crate::elaboration::name_resolution::NameResolutionEnv;
-use crate::elaboration::typecheck::TypeCheckContext;
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
@@ -357,7 +355,7 @@ impl Session {
     /// program it is inferred in.
     fn type_of(&mut self, text: &str) -> Result<(Program, Arc<Scheme>), Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        self.infer_entry(&assembled, Program::infer_body_scheme)
+        self.infer_entry(&assembled, None)
     }
 
     /// The type `:type` prints of the expression `text` (see `scheme_to_print`).
@@ -366,17 +364,12 @@ impl Session {
         Ok(scheme_to_print(&program, scheme).to_string_normalize())
     }
 
-    /// The scheme `infer` infers of the body of the entry of `assembled`, and the program it is
-    /// inferred in.
+    /// The scheme of the body of the entry of `assembled`, inferred as the body of `itself` where it
+    /// is given (see `Program::infer_body_scheme`), and the program it is inferred in.
     fn infer_entry(
         &self,
         assembled: &Arc<Assembled>,
-        infer: impl FnOnce(
-            &Program,
-            &BodyLocation,
-            &Arc<NameResolutionEnv>,
-            &TypeCheckContext,
-        ) -> Result<Arc<Scheme>, Errors>,
+        itself: Option<&FullName>,
     ) -> Result<(Program, Arc<Scheme>), Errors> {
         // The inference ignores the declared type of the entry, so the program is elaborated with
         // no body checked.
@@ -386,9 +379,9 @@ impl Session {
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        let scheme = infer(
-            &program,
+        let scheme = program.infer_body_scheme(
             &entry_loc,
+            itself,
             &program.create_name_resolution_env(),
             &typechecker,
         )?;
@@ -458,9 +451,7 @@ impl Session {
         let (program, defn) =
             parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
-        let (program, scheme) = self.infer_entry(&assembled, |program, loc, nrenv, tc| {
-            program.infer_body_fixed_point_scheme(loc, &defn.name, nrenv, tc)
-        })?;
+        let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let msg = match program.scheme_to_declare(&scheme) {
             SchemeToDeclare::Writable(scheme) => {
                 match scheme.validate_constraints(&program.trait_env) {

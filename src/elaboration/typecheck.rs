@@ -2086,9 +2086,6 @@ impl TypeCheckContext {
     /// `[?iter : Iterator, Item ?iter = f] Src -> ?iter`, the answer is
     /// `{c -> Src, ?it -> ?iter, e -> f}`.
     ///
-    /// An opaque type variable that `general` writes in its predicates alone is given no type by
-    /// either, and the answer leaves it out, so that it stands for itself.
-    ///
     /// # Returns
     /// `None` where `instance` is not `general` with its type variables given types.
     pub fn instance_substitution(
@@ -2129,10 +2126,14 @@ impl TypeCheckContext {
                 .iter()
                 .all(|fv| instance_vars.contains(fv));
             if !given_a_type {
-                if !is_opaque_tyvar(&tv.name) {
-                    return None;
-                }
-                continue;
+                // `Scheme::validate_constraints` has every opaque type variable of a signature
+                // stand outside of associated type applications, where `instance` gives it a type.
+                assert!(
+                    !is_opaque_tyvar(&tv.name),
+                    "the opaque type variable `{}` of a signature is given no type",
+                    tv.name
+                );
+                return None;
             }
             assert!(general_to_instance.merge(&Substitution::single(&tv.name, ty)));
         }
@@ -2297,41 +2298,31 @@ impl TypeCheckContext {
     /// but not in the type of `expr`, which no use of `expr` can determine; and a constraint on
     /// anything other than the type variables of that type.
     ///
+    /// # Arguments
+    /// * `itself` — the global value `expr` is the body of, which the program does not declare,
+    ///   if any. While `expr` is inferred, `itself` is a global value of one type, the type of
+    ///   `expr`, which is generalized only after the whole of `expr` is inferred, as in a recursive
+    ///   `let` of ML. A name in `expr` is resolved among `itself` and the other global values as in
+    ///   a body whose type is declared, so a name that `itself` and another value both fit is
+    ///   ambiguous.
+    ///
     /// # Examples
-    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`.
+    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`. With `itself` named
+    /// `fact`, `|n| if n == 0 { 1 } else { n * fact(n - 1) }` is given `Std::I64 -> Std::I64`.
     pub fn infer_scheme(
         &mut self,
         expr: Arc<ExprNode>,
-    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
-        self.assert_freshness();
-        let src = expr.source.clone();
-        let ty = self.fresh_ty_with_src(&src);
-        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
-        self.generalize_inferred(expr, ty, &src)
-    }
-
-    /// `expr`, the body of the global value `itself`, annotated with the types inferred on every
-    /// subnode, and the scheme `infer_scheme` gives `expr` where `itself` stands for `expr`: while
-    /// `expr` is inferred, `itself` is a global value of one type, the type of `expr`, which is
-    /// generalized only after the whole of `expr` is inferred, as in a recursive `let` of ML.
-    /// A name in `expr` is resolved among `itself` and the other global values as in a body whose
-    /// type is declared, so a name that `itself` and another value both fit is ambiguous.
-    ///
-    /// # Examples
-    /// For `itself` named `fact`, `|n| if n == 0 { 1 } else { n * fact(n - 1) }` is given
-    /// `Std::I64 -> Std::I64`.
-    pub fn infer_fixed_point_scheme(
-        &mut self,
-        expr: Arc<ExprNode>,
-        itself: &FullName,
+        itself: Option<&FullName>,
     ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
         self.assert_freshness();
         let src = expr.source.clone();
         let ty = self.fresh_ty_with_src(&src);
         let globals = self.scope.global.clone();
-        let mut with_itself = (*globals).clone();
-        with_itself.push((itself.clone(), Scheme::from_type(ty.clone())));
-        self.scope.set_globals(with_itself);
+        if let Some(itself) = itself {
+            let mut with_itself = (*globals).clone();
+            with_itself.push((itself.clone(), Scheme::from_type(ty.clone())));
+            self.scope.set_globals(with_itself);
+        }
         let expr = self.unify_type_of_expr(&expr, ty.clone());
         self.scope.global = globals;
         self.generalize_inferred(expr?, ty, &src)
