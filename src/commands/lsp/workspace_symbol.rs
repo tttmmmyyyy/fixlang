@@ -1,9 +1,7 @@
-// LSP "workspace/symbol" handler.
-//
-// Returns symbols defined in the user's project files (entries in
-// `DiagnosticsResult::user_source_contents`). Symbols from the standard
-// library and from dependencies are excluded so the picker stays useful
-// in a real project.
+//! LSP "workspace/symbol" handler.
+//!
+//! Returns the symbols defined in the project's source files, the ones
+//! `DiagnosticsResult::is_in_project` accepts.
 
 use super::server::{send_response, DiagnosticsResult};
 use super::util::{get_current_dir, span_to_location};
