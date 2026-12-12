@@ -243,6 +243,10 @@ class Env:
 class Gen:
     def __init__(self, seed):
         self.r = random.Random(seed)
+        # Half of the programs are dense: their statements mostly read a part out of a container,
+        # update the container and use the part read, and their expressions mostly use variables
+        # again. The other half spread over the shapes the language has.
+        self.dense = self.chance(0.5)
         self.counter = 0
         self.probe_counter = 0
         self.decls = []  # the declared types
@@ -418,6 +422,11 @@ class Gen:
             if vs and self.chance(0.7):
                 return self.choice(vs)
             return self.literal(ty)
+        # A variable is used again often: a value with several uses is where reference counting
+        # retains it, and where an optimization may lengthen its life.
+        vs = env.of(ty)
+        if vs and self.chance(0.6 if self.dense else 0.35):
+            return self.choice(vs)
         makers = [self.e_var, self.e_build, self.e_project, self.e_project, self.e_update,
                   self.e_update, self.e_call, self.e_apply, self.e_if, self.e_match, self.e_let]
         if ty == INT:
@@ -643,6 +652,8 @@ class Gen:
     def statement(self, env, lines, ind, depth):
         kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2 + ['exchange', 'destructure'] * 2
                  + ['call', 'partial'])
+        if self.dense:
+            kinds += ['read_update_use'] * 8 + ['update'] * 4
         if depth < 2:
             kinds += ['loop', 'fold', 'fix', 'match']
         getattr(self, 's_' + self.choice(kinds))(env, lines, ind, depth)
