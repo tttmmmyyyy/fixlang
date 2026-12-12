@@ -3569,6 +3569,7 @@ fix> 1 + 2 * 3
 fix> let x = 10; x * x
 100
 fix> sq = |n| n * n;
+sq : [a : Std::Mul] a -> a
 fix> sq(12)
 144
 fix> println("hello")

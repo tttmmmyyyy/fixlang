@@ -1152,7 +1152,9 @@ mod integration_tests {
     }
 
     /// Verifies that a definition written without its type, whose inferred type takes an opaque
-    /// type of another value as an argument, is reported, and defines nothing.
+    /// type of another value where a value flows in, is reported, and defines nothing, that
+    /// `:type` prints such a type as it is inferred, and that an opaque type in the argument of an
+    /// argument, where a value flows out, is declared.
     #[test]
     fn test_repl_reports_a_definition_taking_an_opaque_type() {
         let env = setup_test_env();
@@ -1160,19 +1162,88 @@ mod integration_tests {
             env.path(),
             env.path(),
             &["--no-project"],
-            "k = |h| h(range(0, 3));\nk\n1\n",
+            "h = |x| [x, range(0, 3)].get_size;\n\
+             :type |x| [x, range(0, 3)].get_size\n\
+             k = |f| f(range(0, 3));\n\
+             k(|it| it.to_array)\n\
+             h\n",
         );
         let stderr = stderr_of(&output);
         assert!(
             stderr.contains(
-                "The type of `k`, `(Std::Iterator::range::?it -> a) -> a`, takes an opaque type as \
+                "The type of `h`, `Std::Iterator::range::?it -> Std::I64`, takes an opaque type as \
                  an argument, so a definition cannot declare it."
             ),
             "{}",
             stderr
         );
-        assert!(stderr.contains("Unknown name `k`."), "{}", stderr);
-        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+        assert!(stderr.contains("Unknown name `h`."), "{}", stderr);
+        assert_eq!(
+            stdout_of(&output),
+            "Std::Iterator::range::?it -> Std::I64\n[0, 1, 2]\n",
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that a definition written without its type that calls itself, and whose inferred
+    /// type holds an opaque type of another value, is reported, and defines nothing.
+    #[test]
+    fn test_repl_reports_a_definition_calling_itself_with_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "g = |n| if n == 0 { range(0, 2) } else { g(n - 1) };\ng\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "`g` calls itself, and its type, `Std::I64 -> Std::Iterator::range::?it`, holds an \
+                 opaque type of another value, so a definition cannot declare it."
+            ),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `g`."), "{}", stderr);
+    }
+
+    /// Verifies that a trait constraint on an associated type in the type inferred for a
+    /// definition is declared on a type variable the associated type is equal to.
+    #[test]
+    fn test_repl_declares_a_constraint_on_an_associated_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "s = |it| it.advance.map(|(_, x)| x.to_string);\n:show\ns(range(4, 9)).as_some\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "s : [a : Std::Iterator, b : Std::ToString, Std::Iterator::Item a = b] a -> \
+             Std::Option Std::String\n4\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that the error for a value that cannot be evaluated writes its type as `:type`
+    /// prints it.
+    #[test]
+    fn test_repl_reports_an_iterator_it_cannot_evaluate_by_the_type_type_prints() {
+        let env = setup_test_env();
+        let output = run_repl(env.path(), env.path(), &["--no-project"], "range(0, 3)\n");
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "A value of type `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a` \
+                 cannot be evaluated."
+            ),
+            "{}",
+            stderr
+        );
     }
 
     /// Verifies that an input defining a second global value after a definition written without

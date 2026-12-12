@@ -215,8 +215,8 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
         Input::Blank => {}
         Input::Expression(text) => session.evaluate(&text)?,
         Input::Definition { name, ty, text } => {
-            let ty = session.define(&name, ty.as_deref(), &text)?;
-            eprintln!("{} : {}", name, ty);
+            let line = session.define(&name, ty.as_deref(), &text)?;
+            eprintln!("{}", line);
         }
         Input::Import(text) => session.import(&text)?,
         Input::TypeSignature => {

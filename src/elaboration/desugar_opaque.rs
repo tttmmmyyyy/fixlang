@@ -352,17 +352,18 @@ impl Program {
         }
     }
 
-    /// `scheme`, a scheme inferred in this program, with each opaque TyCon that stands in it
-    /// applied to its arguments replaced by an opaque type variable, named `?a`, `?b`, ... in the
-    /// order the applications are met, and carrying the constraints the TyCon carries. An opaque
-    /// TyCon those constraints bring in is replaced in the same way, and an associated type of an
-    /// opaque TyCon application is replaced by the type those constraints give it. The answer is a scheme a
-    /// declaration can write, where an opaque TyCon stands in a result alone; it is `None` where an
-    /// opaque TyCon stands in the argument of an arrow type, which no declaration can write.
+    /// `scheme`, a scheme inferred in this program, written as a type signature writes it.
+    ///
+    /// Each opaque TyCon of another value that stands in it applied to its arguments is replaced by
+    /// an opaque type variable, named `?a`, `?b`, ... in the order the applications are met, and
+    /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
+    /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
+    /// by the type those constraints give it. A trait constraint on an associated type is then put
+    /// on a type variable (see `Scheme::with_assoc_type_constraints_on_tyvars`).
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.
-    pub fn opaque_tycons_to_tyvars(&self, scheme: &Scheme) -> Option<Arc<Scheme>> {
+    pub fn scheme_to_declare(&self, scheme: &Scheme) -> SchemeToDeclare {
         let mut replacement = OpaqueReplacement {
             program: self,
             replaced: vec![],
@@ -409,16 +410,20 @@ impl Program {
                 equalities.push(eq);
             }
         }
-        if replacement.replaced.len() > 0 && takes_opaque_tyvar(&ty) {
-            return None;
+        if takes_opaque_tyvar(&ty) {
+            return SchemeToDeclare::TakesOpaqueType;
         }
-        Some(Scheme::new_arc(
+        let scheme = Scheme::new_arc(
             scheme.gen_vars.clone(),
             scheme.kind_signs.clone(),
             predicates,
             equalities,
             ty,
-        ))
+        );
+        SchemeToDeclare::Writable {
+            scheme: scheme.with_assoc_type_constraints_on_tyvars(),
+            opaque_tycons_replaced: !replacement.replaced.is_empty(),
+        }
     }
 
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.
@@ -1276,6 +1281,20 @@ pub fn resolve_opaque_tycon_in_expr(
     }
 }
 
+/// A scheme inferred in a program, as `Program::scheme_to_declare` writes it for a type signature.
+pub enum SchemeToDeclare {
+    /// The scheme a type signature writes.
+    Writable {
+        /// The scheme.
+        scheme: Arc<Scheme>,
+        /// Whether opaque TyCons of other values were replaced by opaque type variables.
+        opaque_tycons_replaced: bool,
+    },
+    /// An opaque TyCon stands in the scheme where a value flows in (see `takes_opaque_tyvar`),
+    /// which no type signature can write.
+    TakesOpaqueType,
+}
+
 /// A replacement of the opaque TyCons applied to their arguments in a scheme by opaque type
 /// variables.
 struct OpaqueReplacement<'a> {
@@ -1310,7 +1329,9 @@ impl OpaqueReplacement<'_> {
     /// The type the constraints of an opaque TyCon give `assoc_type` applied to `args`, where an
     /// opaque TyCon applied to its arguments is the first of `args`. An opaque type variable
     /// replacing that application would stand under an associated type alone, from which no use
-    /// determines it, so the application is reduced instead.
+    /// determines it, so the application is reduced instead. Where the constraints give the
+    /// application no type, the answer is `None`, and the opaque TyCon in it is replaced as any
+    /// other is.
     ///
     /// # Examples
     /// `Std::Iterator::Item (Std::Iterator::range::?it)` gives `Std::I64`.
@@ -1347,21 +1368,7 @@ impl OpaqueReplacement<'_> {
         &self,
         ty: &Arc<TypeNode>,
     ) -> Option<(Arc<TypeNode>, Vec<Arc<TypeNode>>)> {
-        let tycon = ty.toplevel_tycon()?;
-        let info = self
-            .program
-            .type_env
-            .tycons()
-            .get(&tycon)
-            .unwrap_or_else(|| {
-                panic!(
-                    "`{}` stands in a scheme inferred in the program, which declares it",
-                    tycon.to_string()
-                )
-            });
-        if info.variant != TyConVariant::Opaque {
-            return None;
-        }
+        let (tycon, info) = self.program.type_env.opaque_tycon_heading(ty)?;
         let mut args = ty.collect_type_arguments();
         let rest = args.split_off(info.tyvars.len());
         Some((apply_type_args(type_tycon(&tycon), &args), rest))
@@ -1389,21 +1396,29 @@ impl OpaqueReplacement<'_> {
     }
 }
 
-/// Whether an opaque type variable stands in the argument of an arrow type within `ty`.
+/// Whether an opaque type variable stands in `ty` where a value flows in rather than out: in the
+/// argument of an arrow type, each enclosing argument turning the direction around. The body of a
+/// declaration resolves an opaque type by a value it gives out, so an opaque type a value flows in
+/// by is one no body resolves.
+///
+/// # Examples
+/// `?a` flows in by `?a -> I64`, and flows out by `(?a -> b) -> b`.
 fn takes_opaque_tyvar(ty: &Arc<TypeNode>) -> bool {
-    /// Whether an opaque type variable stands anywhere in `ty`.
-    fn holds_opaque_tyvar(ty: &Arc<TypeNode>) -> bool {
-        ty.free_vars_vec()
-            .iter()
-            .any(|var| is_opaque_tyvar(&var.name))
-    }
-    match &ty.ty {
-        Type::TyVar(_) | Type::TyCon(_) => false,
-        _ if ty.is_arrow() => {
-            ty.get_lambda_srcs().iter().any(holds_opaque_tyvar)
-                || takes_opaque_tyvar(&ty.get_lambda_dst())
+    /// Whether an opaque type variable stands in `ty` where a value flows in, `flows_in` telling
+    /// the direction in which values pass `ty` itself.
+    fn takes_at(ty: &Arc<TypeNode>, flows_in: bool) -> bool {
+        match &ty.ty {
+            Type::TyVar(var) => flows_in && is_opaque_tyvar(&var.name),
+            Type::TyCon(_) => false,
+            _ if ty.is_arrow() => {
+                ty.get_lambda_srcs()
+                    .iter()
+                    .any(|src| takes_at(src, !flows_in))
+                    || takes_at(&ty.get_lambda_dst(), flows_in)
+            }
+            Type::TyApp(fun, arg) => takes_at(fun, flows_in) || takes_at(arg, flows_in),
+            Type::AssocTy(_, args) => args.iter().any(|arg| takes_at(arg, flows_in)),
         }
-        Type::TyApp(fun, arg) => takes_opaque_tyvar(fun) || takes_opaque_tyvar(arg),
-        Type::AssocTy(_, args) => args.iter().any(takes_opaque_tyvar),
     }
+    takes_at(ty, false)
 }

@@ -20,6 +20,7 @@ use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
 use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
+use crate::elaboration::desugar_opaque::SchemeToDeclare;
 use crate::elaboration::name_resolution::NameResolutionEnv;
 use crate::elaboration::typecheck::TypeCheckContext;
 use crate::elaboration::{elaborate_via_config, parse_source_files};
@@ -92,10 +93,17 @@ impl ReplBuild {
 struct Definition {
     /// The name it defines.
     name: Name,
-    /// Its type as the user typed it.
+    /// Its type: the type the user wrote, or the type inferred for it where the user wrote none.
     ty: String,
     /// The module it is compiled in.
     assembled: Arc<Assembled>,
+}
+
+impl Definition {
+    /// The line `:show` lists the definition by, `name : type`.
+    fn line(&self) -> String {
+        format!("{} : {}", self.name, self.ty)
+    }
 }
 
 /// An import statement the user typed.
@@ -295,7 +303,7 @@ impl Session {
                         scope.definitions.get(&definition.name)
                             == Some(definition.assembled.module())
                     })
-                    .map(|definition| format!("{} : {}", definition.name, definition.ty)),
+                    .map(Definition::line),
             )
             .collect::<Vec<_>>()
             .join("\n")
@@ -315,7 +323,7 @@ impl Session {
             Ok(()) => return Ok(()),
             Err(errors) => errors,
         };
-        let (_program, scheme) = self.type_of(text)?;
+        let (program, scheme) = self.type_of(text)?;
         if scheme.ty.is_io() {
             let result_ty = scheme.ty.collect_type_arguments().pop().unwrap();
             if result_ty.is_unit() || result_ty.is_tyvar() {
@@ -341,7 +349,7 @@ impl Session {
         Err(Errors::from_msg(format!(
             "A value of type `{}` cannot be evaluated. Only an `IO` action or a value whose type \
              implements `ToString` can be evaluated.",
-            scheme.to_string_normalize()
+            scheme_to_print(&program, scheme).to_string_normalize()
         )))
     }
 
@@ -352,14 +360,10 @@ impl Session {
         self.infer_entry(&assembled, Program::infer_body_scheme)
     }
 
-    /// The type `:type` prints of the expression `text`: its scheme, with every type variable it
-    /// leaves generalized, and with the opaque types of other values standing in it written as a
-    /// declaration writes them where a declaration can write the scheme (see
-    /// `Program::opaque_tycons_to_tyvars`).
+    /// The type `:type` prints of the expression `text` (see `scheme_to_print`).
     pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
         let (program, scheme) = self.type_of(text)?;
-        let scheme = program.opaque_tycons_to_tyvars(&scheme).unwrap_or(scheme);
-        Ok(scheme.to_string_normalize())
+        Ok(scheme_to_print(&program, scheme).to_string_normalize())
     }
 
     /// The scheme `infer` infers of the body of the entry of `assembled`, and the program it is
@@ -392,8 +396,7 @@ impl Session {
     }
 
     /// Checks the definition `text` of `name` and adds it to the session, where it hides any
-    /// definition of `name` typed before it. Answers with the type of the definition as `:show`
-    /// prints it.
+    /// definition of `name` typed before it. Answers with the line `:show` lists the definition by.
     ///
     /// # Arguments
     /// * `ty` — the type `text` writes, or `None` where `text` is written without its type. The
@@ -430,19 +433,20 @@ impl Session {
         check_defines_one_value(&program)?;
         let assembled = assemble_without_entry(program, source);
         self.check_reporting_warnings(&assembled)?;
-        self.definitions.push(Definition {
+        let definition = Definition {
             name: name.clone(),
-            ty: shown_ty.clone(),
+            ty: shown_ty,
             assembled,
-        });
-        Ok(shown_ty)
+        };
+        let line = definition.line();
+        self.definitions.push(definition);
+        Ok(line)
     }
 
     /// The scheme of the definition `text` of `name`, written without its type: the scheme of its
-    /// body, with every type variable it leaves generalized, and with the opaque types of other
-    /// values standing in it written as a declaration writes them (see
-    /// `Program::opaque_tycons_to_tyvars`). While the scheme is inferred, `name` in the body has
-    /// one type, the type of the body, as in a recursive `let` of ML.
+    /// body, with every type variable it leaves generalized, written as a type signature writes it
+    /// (see `Program::scheme_to_declare`). While the scheme is inferred, `name` in the body has one
+    /// type, the type of the body, as in a recursive `let` of ML.
     fn definition_scheme(&mut self, name: &Name, text: &str) -> Result<Arc<Scheme>, Errors> {
         let module = self.new_module_name();
         let scope = self.scope(Some(name));
@@ -452,19 +456,30 @@ impl Session {
             scope.module(&module),
             &self.base_config,
         )?;
+        let calls_itself = refers_to(&defn.expr, name);
         let src = defn.expr.source.clone();
         let body_of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
         let assembled = assemble_running(program, source, entry_name(text), body_of_itself)?;
         let (program, scheme) =
             self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)?;
-        program.opaque_tycons_to_tyvars(&scheme).ok_or_else(|| {
-            Errors::from_msg(format!(
+        let inferred = scheme.to_string_normalize();
+        let msg = match program.scheme_to_declare(&scheme) {
+            SchemeToDeclare::Writable {
+                opaque_tycons_replaced: true,
+                ..
+            } if calls_itself => format!(
+                "`{}` calls itself, and its type, `{}`, holds an opaque type of another value, so a \
+                 definition cannot declare it.",
+                name, inferred
+            ),
+            SchemeToDeclare::Writable { scheme, .. } => return Ok(scheme),
+            SchemeToDeclare::TakesOpaqueType => format!(
                 "The type of `{}`, `{}`, takes an opaque type as an argument, so a definition \
                  cannot declare it.",
-                name,
-                scheme.to_string_normalize()
-            ))
-        })
+                name, inferred
+            ),
+        };
+        Err(Errors::from_msg(msg))
     }
 
     /// Checks the import statement `text` and adds it to the session.
@@ -807,6 +822,25 @@ fn declared_type(scheme: &Scheme) -> QualType {
     };
     normalizing_substitution(&scheme.gen_vars).substitute_qualtype(&mut qual_type);
     qual_type.global_to_absolute()
+}
+
+/// `scheme`, inferred in `program`, written as a type signature writes it where one can (see
+/// `Program::scheme_to_declare`), so that the type the REPL prints of an expression is the type a
+/// definition of it takes.
+fn scheme_to_print(program: &Program, scheme: Arc<Scheme>) -> Arc<Scheme> {
+    match program.scheme_to_declare(&scheme) {
+        SchemeToDeclare::Writable {
+            scheme: declared, ..
+        } => declared,
+        SchemeToDeclare::TakesOpaqueType => scheme,
+    }
+}
+
+/// Whether `expr` refers to `name`, a name written without a namespace.
+fn refers_to(expr: &Arc<ExprNode>, name: &Name) -> bool {
+    expr.free_vars()
+        .iter()
+        .any(|var| var.namespace.names.is_empty() && &var.name == name)
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.

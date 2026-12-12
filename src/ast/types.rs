@@ -2712,6 +2712,59 @@ impl Scheme {
         Ok(())
     }
 
+    /// This scheme with each trait constraint on an associated type application, such as
+    /// `Item a : ToString`, put on a type variable as a type signature writes it: on the type an
+    /// equality of the scheme gives the application, or else on a new generalized variable a new
+    /// equality gives it. A constraint the equality puts on a type with no type variable holds
+    /// already, since the scheme was inferred under it, and is dropped.
+    ///
+    /// # Examples
+    /// `[Item a : ToString, a : Iterator] a -> Option String` gives
+    /// `[b : ToString, a : Iterator, Item a = b] a -> Option String`.
+    pub fn with_assoc_type_constraints_on_tyvars(&self) -> Arc<Scheme> {
+        let mut gen_vars = self.gen_vars.clone();
+        let mut equalities = self.equalities.clone();
+        let mut predicates = vec![];
+        for pred in &self.predicates {
+            let Type::AssocTy(assoc_type, args) = &pred.ty.ty else {
+                predicates.push(pred.clone());
+                continue;
+            };
+            let value = match equalities.iter().find(|eq| eq.lhs() == pred.ty) {
+                Some(eq) => eq.value.clone(),
+                None => {
+                    let name = (gen_vars.len()..)
+                        .map(|number| format!("#{}", number_to_varname(number)))
+                        .find(|name| gen_vars.iter().all(|var| &var.name != name))
+                        .unwrap();
+                    let var = make_tyvar(&name, &kind_star());
+                    gen_vars.push(var.clone());
+                    let value = type_from_tyvar(var);
+                    equalities.push(Equality {
+                        assoc_type: assoc_type.clone(),
+                        args: args.clone(),
+                        value: value.clone(),
+                        src: None,
+                    });
+                    value
+                }
+            };
+            if value.free_vars_vec().is_empty() {
+                continue;
+            }
+            let mut pred = pred.clone();
+            pred.ty = value;
+            predicates.push(pred);
+        }
+        Scheme::new_arc(
+            gen_vars,
+            self.kind_signs.clone(),
+            predicates,
+            equalities,
+            self.ty.clone(),
+        )
+    }
+
     /// The scheme written out with its generalized variables renamed `a`, `b`, ... in the order
     /// `gen_vars` lists them, so that the names the source happened to use stay out of the text.
     ///
