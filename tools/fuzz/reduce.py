@@ -21,10 +21,20 @@ from concurrent.futures import ThreadPoolExecutor
 from common import DEFAULT_SUPPRESSIONS, KINDS, LEVELS, examine, resolve_compiler
 
 
+def levels_judging(kind, level):
+    """The levels a candidate is built at to judge a failure of the kind `kind` at `level`: the
+    uniqueness judgment compares with the first level."""
+    if level is None:
+        return LEVELS
+    if kind == 'unique':
+        return [LEVELS[0], level]
+    return [level]
+
+
 def interesting(fix, ref, supp, work, text, kind, level, args):
     d = tempfile.mkdtemp(dir=work)
     try:
-        r = examine(fix, ref, supp, text, d, [args])
+        r = examine(fix, ref, supp, text, d, [args], levels_judging(kind, level))
         return any(p['kind'] == kind and level in (None, p['level']) for p in r.get('problems', []))
     finally:
         shutil.rmtree(d, ignore_errors=True)

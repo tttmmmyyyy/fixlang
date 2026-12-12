@@ -76,10 +76,10 @@ def uniqueness_losses(base, other):
     return sorted(pid for pid, us in base.items() if us == {'1'} and '0' in other.get(pid, set()))
 
 
-def examine(fix, ref, supp, text, d, arg_sets):
-    """Builds `text` in subdirectories of `d` with the compiler under test at each of `LEVELS` and
-    with the reference compiler at `max`, runs each program with each argument list in `arg_sets`,
-    and judges the runs. Returns a dict whose `status` is `pass`, `FINDING`, `ref_build_fail` or
+def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
+    """Builds `text` in subdirectories of `d` with the compiler under test at each of `levels` (a
+    sublist of `LEVELS`) and with the reference compiler at `max`, runs each program with each
+    argument list in `arg_sets`, and judges the runs. Returns a dict whose `status` is `pass`, `FINDING`, `ref_build_fail` or
     `timeout`; a finding lists its `problems`, each with a `kind` from `KINDS`."""
     res = {}
     ok_r, log_r = build(ref, os.path.join(d, 'ref'), text, 'max')
@@ -89,7 +89,7 @@ def examine(fix, ref, supp, text, d, arg_sets):
         return res
     problems = []
     built = []
-    for level in LEVELS:
+    for level in levels:
         ok, log = build(fix, os.path.join(d, level), text, level)
         if ok:
             built.append(level)
