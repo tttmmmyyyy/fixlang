@@ -1171,6 +1171,86 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
     }
 
+    /// Verifies that an input defining a second global value after a definition written without
+    /// its type is reported and left out of the session.
+    #[test]
+    fn test_repl_reports_an_input_defining_a_value_after_one_written_without_its_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "a = 0; b : I64 = 41;\n:show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
+        assert!(
+            stderr.contains("An input defines one global value."),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the name a definition written without its type calls in its body has one type
+    /// while the type is inferred, so that a call of it at `I64` fixes the type of the definition.
+    #[test]
+    fn test_repl_gives_a_definition_without_its_type_one_type_in_its_body() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "p = |x| if true { x } else { p(1) };\n:show\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "p : Std::I64 -> Std::I64\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that an opaque type standing twice in the type inferred for a definition is
+    /// declared as one opaque type variable, so that the two values of that type remain of one
+    /// type.
+    #[test]
+    fn test_repl_declares_an_opaque_type_standing_twice_as_one_variable() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "ps = (range(0, 2), range(3, 5));\n:show\n[ps.@0, ps.@1].map(to_array)\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "ps : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] (?a, ?a)\n\
+             [[0, 1], [3, 4]]\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a definition written without its type declares the equalities its type
+    /// variables have to satisfy.
+    #[test]
+    fn test_repl_infers_the_equalities_of_the_type_of_a_definition() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "h = |it| it.advance.map(|(_, x)| (x : I64));\n:show\nh(range(4, 9)).as_some\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "h : [a : Std::Iterator, Std::Iterator::Item a = Std::I64] a -> Std::Option Std::I64\n\
+             4\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
     /// Verifies that `:` followed by a name that is not a command is reported with a pointer to
     /// `:help`, and that the session goes on.
     #[test]
