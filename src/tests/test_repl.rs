@@ -1217,9 +1217,35 @@ Input1::sum(4)
     }
 
     /// Verifies that a definition written without its type that calls itself, and whose inferred
-    /// type holds an opaque type of another value, is reported, and defines nothing.
+    /// type holds an opaque type of another value, declares that type where the call takes no
+    /// value of the opaque type from itself.
     #[test]
-    fn test_repl_reports_a_definition_calling_itself_with_an_opaque_type() {
+    fn test_repl_lets_a_definition_calling_itself_hold_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "f = |n| if n == 0 { (0, range(0, 1)) } else { (f(n - 1).@0 + 1, range(0, n)) };\n\
+             f(3).@1.to_array\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "f : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] Std::I64 -> \
+                 (Std::I64, ?a)"
+            ),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "[0, 1, 2]\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type that gives out, as the opaque type of
+    /// its inferred type, a value it takes from itself is reported as the same definition with its
+    /// type written is, and defines nothing.
+    #[test]
+    fn test_repl_reports_a_definition_giving_out_its_own_opaque_type() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
@@ -1229,14 +1255,56 @@ Input1::sum(4)
         );
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains(
-                "`g` calls itself, and its type, `Std::I64 -> Std::Iterator::range::?it`, holds an \
-                 opaque type of another value, so a definition cannot declare it."
-            ),
+            stderr.contains("`Repl.Input1::g::?a` and `Std::Iterator::range::?it` do not match."),
             "{}",
             stderr
         );
         assert!(stderr.contains("Unknown name `g`."), "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type breaks a rule of
+    /// type signatures, is reported with the rule, and defines nothing: an opaque type variable
+    /// standing only in an associated type, and an equality naming an opaque type variable on a
+    /// type other than one.
+    #[test]
+    fn test_repl_reports_a_definition_whose_type_no_signature_can_declare() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "mk : [?it : Iterator] I64 -> ?it = |n| range(0, n);\n\
+             y = mk(3).advance.as_some.@1;\n\
+             h = |it| let x = it.advance.as_some.@1; let _ = if true { x } else { range(0, 1) }; x;\n\
+             :show\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "A type signature cannot declare the type of `y`, \
+                 `[?a : Std::Iterator] Std::Iterator::Item ?a`: Type variable `?a` is not fixed \
+                 by this type signature, which makes it ambiguous. NOTE: `?a` must appear outside \
+                 of any associated type application."
+            ),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains(
+                "A type signature cannot declare the type of `h`, `[?a : Std::Iterator, \
+                 a : Std::Iterator, Std::Iterator::Item ?a = Std::I64, Std::Iterator::Item a = ?a] \
+                 a -> Std::Iterator::Item a`: The first argument of the left side of an equality \
+                 constraint involving an opaque type should be an opaque type."
+            ),
+            "{}",
+            stderr
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "mk : [?it : Iterator] I64 -> ?it\n",
+            "{}",
+            stderr
+        );
     }
 
     /// Verifies that a trait constraint on an associated type in the type inferred for a

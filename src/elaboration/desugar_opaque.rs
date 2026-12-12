@@ -420,10 +420,7 @@ impl Program {
             equalities,
             ty,
         );
-        SchemeToDeclare::Writable {
-            scheme: scheme.with_assoc_type_constraints_on_tyvars(),
-            opaque_tycons_replaced: !replacement.replaced.is_empty(),
-        }
+        SchemeToDeclare::Writable(scheme.with_assoc_type_constraints_on_tyvars())
     }
 
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.
@@ -1284,12 +1281,7 @@ pub fn resolve_opaque_tycon_in_expr(
 /// A scheme inferred in a program, as `Program::scheme_to_declare` writes it for a type signature.
 pub enum SchemeToDeclare {
     /// The scheme a type signature writes.
-    Writable {
-        /// The scheme.
-        scheme: Arc<Scheme>,
-        /// Whether opaque TyCons of other values were replaced by opaque type variables.
-        opaque_tycons_replaced: bool,
-    },
+    Writable(Arc<Scheme>),
     /// An opaque TyCon stands in the scheme where a value flows in (see `takes_opaque_tyvar`),
     /// which no type signature can write.
     TakesOpaqueType,

@@ -457,26 +457,27 @@ impl Session {
         let source = save_input(text, module, &scope, "definition type")?;
         let (program, defn) =
             parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
-        let calls_itself = refers_to(&defn.expr, name);
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
         let (program, scheme) = self.infer_entry(&assembled, |program, loc, nrenv, tc| {
             program.infer_body_fixed_point_scheme(loc, &defn.name, nrenv, tc)
         })?;
-        let inferred = scheme.to_string_normalize();
         let msg = match program.scheme_to_declare(&scheme) {
-            SchemeToDeclare::Writable {
-                opaque_tycons_replaced: true,
-                ..
-            } if calls_itself => format!(
-                "`{}` calls itself, and its type, `{}`, holds an opaque type of another value, so a \
-                 definition cannot declare it.",
-                name, inferred
-            ),
-            SchemeToDeclare::Writable { scheme, .. } => return Ok(scheme),
+            SchemeToDeclare::Writable(scheme) => {
+                match scheme.validate_constraints(&program.trait_env) {
+                    Ok(()) => return Ok(scheme),
+                    Err(e) => format!(
+                        "A type signature cannot declare the type of `{}`, `{}`: {}.",
+                        name,
+                        scheme.to_string_normalize(),
+                        e.messages()
+                    ),
+                }
+            }
             SchemeToDeclare::TakesOpaqueType => format!(
                 "The type of `{}`, `{}`, takes an opaque type as an argument, so a definition \
                  cannot declare it.",
-                name, inferred
+                name,
+                scheme.to_string_normalize()
             ),
         };
         Err(Errors::from_msg(msg))
@@ -829,18 +830,9 @@ fn declared_type(scheme: &Scheme) -> QualType {
 /// definition of it takes.
 fn scheme_to_print(program: &Program, scheme: Arc<Scheme>) -> Arc<Scheme> {
     match program.scheme_to_declare(&scheme) {
-        SchemeToDeclare::Writable {
-            scheme: declared, ..
-        } => declared,
+        SchemeToDeclare::Writable(declared) => declared,
         SchemeToDeclare::TakesOpaqueType => scheme,
     }
-}
-
-/// Whether `expr` refers to `name`, a name written without a namespace.
-fn refers_to(expr: &Arc<ExprNode>, name: &Name) -> bool {
-    expr.free_vars()
-        .iter()
-        .any(|var| var.namespace.names.is_empty() && &var.name == name)
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.

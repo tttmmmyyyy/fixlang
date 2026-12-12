@@ -2687,23 +2687,28 @@ impl Scheme {
             }
         }
 
-        // Each generalized type variable must be "fixed" in the sense of `Fixv` from the section
-        // "Well-formed programs" of "Associated Type Synonyms". A variable is fixed iff it appears
-        // outside of any associated type application, either in the main type or on the
-        // right-hand side of an equality constraint. A variable that only appears under an
-        // associated type application (or only in a class predicate) would not be determined by
-        // unification at a use site, which would make the scheme ambiguous.
+        // Each generalized type variable and each opaque type variable must be "fixed" in the
+        // sense of `Fixv` from the section "Well-formed programs" of "Associated Type Synonyms". A
+        // variable is fixed iff it appears outside of any associated type application, either in
+        // the main type or on the right-hand side of an equality constraint. A generalized variable
+        // that only appears under an associated type application (or only in a class predicate)
+        // would not be determined by unification at a use site, which would make the scheme
+        // ambiguous; an opaque one would not be determined by the body, which gives out a value of
+        // the type it hides at the positions it is fixed at.
         let fixed_vars = self.fixed_vars();
         // First occurrence wins, which gives a useful span pointing at the
         // offending position.
         let occurrences = self.all_tyvar_occurrences_with_span();
-        for gen_var in &self.gen_vars {
-            if fixed_vars.contains(&gen_var.name) {
+        for var in self.gen_vars.iter().chain(&self.opaque_vars()) {
+            if fixed_vars.contains(&var.name) {
                 continue;
             }
-            let (_, span) = occurrences.iter().find(|(tv, _)| tv == gen_var).unwrap();
+            let (_, span) = occurrences
+                .iter()
+                .find(|(tv, _)| tv.name == var.name)
+                .unwrap();
             return Err(unfixed_type_variable_error(
-                &gen_var.name,
+                &var.name,
                 "outside of any associated type application",
                 span,
             ));
