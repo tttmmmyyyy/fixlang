@@ -359,9 +359,10 @@ reason, and a hunt that leaves it reachable changes what every later build costs
 
 Leaks, double frees, and use-after-free produce correct output on a good day, so comparing outputs finds none of them. Memcheck does. Interpret its report against a baseline: a glibc thread-local pattern or a third-party library's internal allocation shows up identically on unmodified code.
 
-For the reference-counting optimizations, `tools/rc-fuzz/` generates programs that read values out
-of containers, update the containers, and use the values read, runs each under memcheck and against
-a reference compiler's output, and reduces a failing one; its README gives the commands.
+For the optimizations, `tools/fuzz/` generates well-typed programs over random types, builds each
+at every optimization level, runs them under memcheck and against a reference compiler's output,
+checks that no optimization makes a value shared that is unique at `-O none`, and reduces a failing
+one; its README gives the commands.
 
 **It is blind to a stack array, and a compiler's own runtime is where that matters.** A tool that
 ships source it compiles for the user — a C runtime, a generated prelude, an injected shim — never
