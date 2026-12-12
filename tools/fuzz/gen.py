@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Generates a deterministic, well-typed Fix program from a seed.
 
-The program declares random struct and union types, boxed and unboxed, nested in one another and in
-arrays, tuples and function types. Its functions and `main` build values of those types, read
-values out of them, update them in place or after a copy, branch, match, loop, fold, call global
-and generic functions, and apply closures. `main` prints one checksum of the values alive at its
-end.
+The program declares random struct and union types, boxed and unboxed: some take a type parameter,
+some unions are recursive, and some structs have a single field. The types nest in one another and
+in arrays, tuples and function types. The functions and `main` of the program build values of those
+types, read parts out of them, update them in place or after a copy (also through index syntax),
+branch, match, loop, fold, recurse through `Std::fix`, call global and generic functions, apply
+global functions partially, and apply closures. `main` prints one checksum of the values alive at
+its end.
 
 Before some updates of a container, the program checks whether the container is unique and writes
 `probe <id> <0 or 1>` to the standard error. `run.py` compares these lines across optimization
@@ -25,10 +27,13 @@ NUM_TYPES = (2, 5)
 NUM_FUNCS = (1, 4)
 NUM_GLOBALS = (0, 2)
 
+# How deep a value of a recursive union may nest before only its non-recursive variants are chosen.
+MAX_RECURSION = 2
+
 
 class Ty:
     """A Fix type. `key` names the type in the names of helper functions: it is unique per type and
-    made of letters and digits only."""
+    made of letters, digits and underscores only."""
 
     def __init__(self, fix, key):
         self.fix = fix
@@ -52,6 +57,11 @@ class Ty:
         """Whether a probe can ask if a value of this type is unique."""
         return False
 
+    def subst(self, arg, self_ty):
+        """This type with the type parameter replaced by `arg` and the declaration's own type by
+        `self_ty`. Only the member types of a declaration contain either."""
+        return self
+
 
 class Prim(Ty):
     pass
@@ -60,6 +70,18 @@ class Prim(Ty):
 INT = Prim('I64', 'I')
 BOOL = Prim('Bool', 'B')
 UNIT = Prim('()', 'U')
+
+
+class Param(Ty):
+    """The type parameter `a` of a declaration, or (`SELF`) the declared type itself, in the member
+    types of a declaration."""
+
+    def subst(self, arg, self_ty):
+        return arg if self is PARAM else self_ty
+
+
+PARAM = Param('a', 'a')
+SELF = Param('<self>', 'S')
 
 
 class Arr(Ty):
@@ -73,6 +95,9 @@ class Arr(Ty):
     def is_probeable(self):
         return True
 
+    def subst(self, arg, self_ty):
+        return Arr(self.elem.subst(arg, self_ty))
+
 
 class Tup(Ty):
     def __init__(self, a, b):
@@ -82,6 +107,9 @@ class Tup(Ty):
     def children(self):
         return list(self.items)
 
+    def subst(self, arg, self_ty):
+        return Tup(self.items[0].subst(arg, self_ty), self.items[1].subst(arg, self_ty))
+
 
 class Fn(Ty):
     def __init__(self, arg, ret):
@@ -89,28 +117,69 @@ class Fn(Ty):
         self.arg = arg
         self.ret = ret
 
+    def subst(self, arg, self_ty):
+        return Fn(self.arg.subst(arg, self_ty), self.ret.subst(arg, self_ty))
 
-class Named(Ty):
-    """A declared struct (`members` are its fields) or union (`members` are its variants)."""
 
-    def __init__(self, index, is_union, boxed):
-        name = 'T%d' % index
-        super().__init__(name, name)
+def mentions(ty, p):
+    """Whether the member type `ty` contains the parameter `p`."""
+    if ty is p:
+        return True
+    if isinstance(ty, Arr):
+        return mentions(ty.elem, p)
+    if isinstance(ty, Tup):
+        return any(mentions(t, p) for t in ty.items)
+    if isinstance(ty, Fn):
+        return mentions(ty.arg, p) or mentions(ty.ret, p)
+    return False
+
+
+class Decl:
+    """A declared struct (`members` are its fields) or union (`members` are its variants). A generic
+    declaration takes the type parameter `a`; a recursive one, always a boxed union, has variants
+    holding the declared type itself."""
+
+    def __init__(self, index, is_union, boxed, generic):
+        self.name = 'T%d' % index
         self.index = index
         self.is_union = is_union
         self.boxed = boxed
-        self.members = []  # (name, type)
+        self.generic = generic
+        self.members = []  # (name, member type), PARAM and SELF standing for `a` and the type
+
+    def declaration(self):
+        kind = 'union' if self.is_union else 'struct'
+        head = self.name + (' a' if self.generic else '')
+        self_fix = self.name + (' a' if self.generic else '')
+        members = ', '.join('%s : %s' % (m, t.subst(PARAM, Prim(self_fix, 'X')).fix) for m, t in self.members)
+        return 'type %s = %s%s { %s };' % (head, 'box ' if self.boxed else '', kind, members)
+
+
+class Named(Ty):
+    """A declared type, instantiated at `arg` when the declaration is generic."""
+
+    def __init__(self, decl, arg=None):
+        if decl.generic:
+            super().__init__('%s %s' % (decl.name, arg.nested()), 'G%d_%s' % (decl.index, arg.key))
+        else:
+            super().__init__(decl.name, decl.name)
+        self.decl = decl
+        self.arg = arg
+        self.is_union = decl.is_union
+        self.boxed = decl.boxed
+
+    @property
+    def members(self):
+        return [(m, t.subst(self.arg, self)) for m, t in self.decl.members]
+
+    def recursive_member(self, m):
+        return any(mentions(t, SELF) for m2, t in self.decl.members if m2 == m)
 
     def children(self):
         return [t for _, t in self.members if t != UNIT]
 
     def is_probeable(self):
         return self.boxed
-
-    def declaration(self):
-        kind = 'union' if self.is_union else 'struct'
-        members = ', '.join('%s : %s' % (m, t.fix) for m, t in self.members)
-        return 'type %s = %s%s { %s };' % (self.fix, 'box ' if self.boxed else '', kind, members)
 
 
 PRELUDE = r'''module Main;
@@ -176,7 +245,7 @@ class Gen:
         self.r = random.Random(seed)
         self.counter = 0
         self.probe_counter = 0
-        self.types = []  # the declared types
+        self.decls = []  # the declared types
         self.used = {}  # key -> type, every type whose checksum the program computes
         self.funcs = []  # (name, has_depth, param types, result type)
         self.globals = []  # (name, type)
@@ -201,8 +270,10 @@ class Gen:
 
     def random_type(self, depth=0):
         """A type built from the primitives, the declared types, and the type constructors."""
-        named = list(self.types)
-        options = [INT] * 3 + [BOOL] + named * 2
+        # A generic declaration is instantiated at a type built in turn, so it is left out from a
+        # depth on, where the nesting has to end.
+        decls = self.decls if depth < 3 else [d for d in self.decls if not d.generic]
+        options = [INT] * 3 + [BOOL] + decls * 2
         if depth < 2:
             options += ['arr'] * 3 + ['tup', 'fn']
         o = self.choice(options)
@@ -211,24 +282,38 @@ class Gen:
         if o == 'tup':
             return Tup(self.random_type(depth + 1), self.random_type(depth + 1))
         if o == 'fn':
-            return Fn(self.choice([INT] + named), self.random_type(depth + 1))
+            return Fn(self.choice([INT] + [self.instance(d, depth + 1) for d in self.decls]),
+                      self.random_type(depth + 1))
+        if isinstance(o, Decl):
+            return self.instance(o, depth)
         return o
 
+    def instance(self, decl, depth):
+        return Named(decl, self.random_type(depth + 1) if decl.generic else None)
+
     def declare_types(self):
+        letters = 'abcdefgh'
         for i in range(self.r.randint(*NUM_TYPES)):
-            t = Named(i, self.chance(0.45), self.chance(0.6))
-            letters = 'abcdefgh'
-            for k in range(self.r.randint(2, 4)):
-                member = 'f%d%s' % (i, letters[k]) if not t.is_union else 'v%d%s' % (i, letters[k])
-                if t.is_union and k > 0 and self.chance(0.2):
+            is_union = self.chance(0.45)
+            boxed = self.chance(0.6)
+            d = Decl(i, is_union, boxed, self.chance(0.3))
+            recursive = is_union and boxed and self.chance(0.4)
+            for k in range(self.r.randint(1, 4)):
+                member = ('v%d%s' if is_union else 'f%d%s') % (i, letters[k])
+                if is_union and k > 0 and self.chance(0.2):
                     mty = UNIT
+                elif recursive and k > 0 and self.chance(0.6):
+                    mty = self.choice([SELF, Tup(INT, SELF), Tup(SELF, PARAM if d.generic else BOOL),
+                                       Fn(INT, SELF)])
+                elif d.generic and (k == 0 or self.chance(0.3)):
+                    mty = self.choice([PARAM, Arr(PARAM), Tup(PARAM, INT)])
                 else:
                     mty = self.random_type(1)
-                t.members.append((member, mty))
-            self.types.append(t)
-        for t in self.types:
-            if self.chance(0.5):
-                self.weighed.append(t)
+                d.members.append((member, mty))
+            self.decls.append(d)
+        for d in self.decls:
+            if not d.generic and self.chance(0.5):
+                self.weighed.append(Named(d))
 
     # ---- checksums ------------------------------------------------------------------------------
 
@@ -293,14 +378,21 @@ class Gen:
         if isinstance(ty, Fn):
             p = self.fresh('p')
             return '|%s : %s| %s' % (p, ty.arg.nested(), self.literal(ty.ret, depth + 1))
-        return self.construct(ty, lambda mty: self.literal(mty, depth + 1))
+        return self.construct(ty, lambda mty: self.literal(mty, depth + 1), depth)
 
-    def construct(self, ty, sub):
-        """A value of the declared type `ty`, whose parts `sub(member type)` builds."""
+    def construct(self, ty, sub, depth):
+        """A value of the declared type `ty`, whose parts `sub(member type)` builds. Past
+        `MAX_RECURSION`, a recursive union takes only a variant that does not hold the union."""
         if ty.is_union:
-            m, mty = self.choice(ty.members)
-            return '%s::%s(%s)' % (ty.fix, m, '' if mty == UNIT else sub(mty))
-        return '%s { %s }' % (ty.fix, ', '.join('%s : %s' % (m, sub(mty)) for m, mty in ty.members))
+            ms = ty.members
+            if depth > MAX_RECURSION:
+                ms = [(m, mty) for m, mty in ms if not ty.recursive_member(m)]
+            m, mty = self.choice(ms)
+            e = '%s::%s(%s)' % (ty.decl.name, m, '' if mty == UNIT else sub(mty))
+        else:
+            e = '%s { %s }' % (ty.decl.name, ', '.join('%s : %s' % (m, sub(mty)) for m, mty in ty.members))
+        # The type parameter of a generic type may appear in no part this value is built from.
+        return '((%s) : %s)' % (e, ty.fix) if ty.decl.generic else e
 
     # ---- expressions ----------------------------------------------------------------------------
 
@@ -337,6 +429,8 @@ class Gen:
         for _ in range(8):
             e = self.choice(makers)(ty, env, depth)
             if e is not None:
+                if self.chance(0.05):
+                    return '((%s) : %s)' % (e, ty.fix)
                 return e
         return self.literal(ty)
 
@@ -360,7 +454,7 @@ class Gen:
             return '(%s, %s)' % (sub(ty.items[0]), sub(ty.items[1]))
         if isinstance(ty, Fn):
             return self.lambda_(ty, env, depth)
-        return self.construct(ty, sub)
+        return self.construct(ty, sub, depth)
 
     def lambda_(self, ty, env, depth):
         p = self.fresh('p')
@@ -373,7 +467,7 @@ class Gen:
         cands = []
         for v, t in env.alive.items():
             if isinstance(t, Arr) and t.elem == ty:
-                cands.append('%s.@(%s)' % (v, self.index(env, v)))
+                cands.append(self.choice(['%s.@(%s)' % (v, self.index(env, v)), '%s[0].iget' % v]))
             elif isinstance(t, Tup):
                 for k, it in enumerate(t.items):
                     if it == ty:
@@ -381,7 +475,7 @@ class Gen:
             elif isinstance(t, Named) and not t.is_union:
                 for m, mty in t.members:
                     if mty == ty:
-                        cands.append('%s.@%s' % (v, m))
+                        cands.append(self.choice(['%s.@%s', '%s[^%s].iget']) % (v, m))
             elif isinstance(t, Named) and t.is_union and any(mty == ty for _, mty in t.members):
                 cands.append(('union', v, t))
         if not cands:
@@ -427,6 +521,7 @@ class Gen:
                 '%s.set(%s, %s)' % (v, self.index(env, v), sub(et)),
                 '%s.push_back(%s)' % (v, sub(et)),
                 '%s.mod(%s, %s)' % (v, self.index(env, v), self.lambda_(Fn(et, et), env, depth)),
+                '%s[0].imod(%s)' % (v, self.lambda_(Fn(et, et), env, depth)),
             ])
         if isinstance(ty, Tup):
             k = self.r.randint(0, 1)
@@ -439,9 +534,11 @@ class Gen:
                 return '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth))
             if isinstance(mty, Arr) and self.chance(0.3):
                 return '%s[^%s][0].iset(%s)' % (v, m, sub(mty.elem))
-            if self.chance(0.5):
-                return '%s.set_%s(%s)' % (v, m, sub(mty))
-            return '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth))
+            return self.choice([
+                '%s.set_%s(%s)' % (v, m, sub(mty)),
+                '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+                '%s[^%s].imod(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+            ])
         return None
 
     def e_call(self, ty, env, depth):
@@ -465,10 +562,35 @@ class Gen:
 
     def e_match(self, ty, env, depth):
         us = [(v, t) for v, t in env.alive.items() if isinstance(t, Named) and t.is_union]
-        if not us:
-            return None
-        v, t = self.choice(us)
-        return 'match %s { %s }' % (v, ', '.join(self.match_arm(m, mty, ty, env, depth) for m, mty in t.members))
+        if us and self.chance(0.7):
+            scrutinee, t = self.choice(us)
+        else:
+            unions = [d for d in self.decls if d.is_union]
+            if not unions:
+                return None
+            t = self.instance(self.choice(unions), 1)
+            scrutinee = self.e_build(t, env, depth + 1)
+        arms = [self.match_arm(m, mty, ty, env, depth) for m, mty in self.arms_written(t)]
+        if len(arms) < len(t.members):
+            arms.append(self.default_arm(t, ty, env, depth))
+        return 'match %s { %s }' % (scrutinee, ', '.join(arms))
+
+    def arms_written(self, t):
+        """The variants a match on the union `t` writes an arm for, in order: all of them, or at
+        times a prefix, the rest falling to a catch-all arm."""
+        if len(t.members) > 1 and self.chance(0.3):
+            return t.members[:self.r.randint(1, len(t.members) - 1)]
+        return t.members
+
+    def default_arm(self, t, ty, env, depth):
+        """A catch-all arm of a match on the union `t`: a wildcard, or a variable binding the whole
+        value."""
+        if self.chance(0.5):
+            return '_ => %s' % self.expr(ty, env.copy(), depth + 1)
+        w = self.fresh('w')
+        benv = env.copy()
+        benv.bind(w, t)
+        return '%s => %s' % (w, self.expr(ty, benv, depth + 1))
 
     def e_let(self, ty, env, depth):
         xt = self.random_type(1)
@@ -519,9 +641,10 @@ class Gen:
     # ---- statements -----------------------------------------------------------------------------
 
     def statement(self, env, lines, ind, depth):
-        kinds = ['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2 + ['destructure'] * 2 + ['call']
+        kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2 + ['exchange', 'destructure'] * 2
+                 + ['call', 'partial'])
         if depth < 2:
-            kinds += ['loop', 'fold', 'match']
+            kinds += ['loop', 'fold', 'fix', 'match']
         getattr(self, 's_' + self.choice(kinds))(env, lines, ind, depth)
 
     def bind(self, env, ty, rhs, lines, ind):
@@ -555,6 +678,25 @@ class Gen:
         self.probe(c, ct, lines, ind)
         lines.append('%slet %s = %s;' % (ind, c, upd))
 
+    def s_exchange(self, env, lines, ind, depth):
+        """Takes a field or an element out of a container by `ixchg`, leaving another value in its
+        place, and then uses what was taken out."""
+        cands = [(v, t) for v, t in env.alive.items()
+                 if isinstance(t, Arr) or (isinstance(t, Named) and not t.is_union)]
+        if not cands:
+            return self.s_value(env, lines, ind, depth)
+        c, ct = self.choice(cands)
+        if isinstance(ct, Arr):
+            store, pty = '%s[0]' % c, ct.elem
+        else:
+            m, pty = self.choice(ct.members)
+            store = '%s[^%s]' % (c, m)
+        x = self.fresh('x')
+        self.probe(c, ct, lines, ind)
+        lines.append('%slet (%s, %s) = %s.ixchg(%s);' % (ind, c, x, store, self.literal(pty)))
+        env.bind(c, ct)
+        env.bind(x, pty)
+
     def s_read_update_use(self, env, lines, ind, depth):
         """Reads a part out of a container, updates the container, then uses the part read. The
         container is shadowed by the update, so that the update can run in place, and it is probed
@@ -585,13 +727,13 @@ class Gen:
     def e_project_of(self, c, ct, env):
         """A read of a part of `c`: the expression and its type."""
         if isinstance(ct, Arr):
-            return '%s.@(%s)' % (c, self.index(env, c)), ct.elem
+            return self.choice(['%s.@(%s)' % (c, self.index(env, c)), '%s[0].iget' % c]), ct.elem
         if isinstance(ct, Tup):
             k = self.r.randint(0, 1)
             return '%s.@%d' % (c, k), ct.items[k]
         if not ct.is_union:
             m, mty = self.choice(ct.members)
-            return '%s.@%s' % (c, m), mty
+            return self.choice(['%s.@%s', '%s[^%s].iget']) % (c, m), mty
         ms = [(m, mty) for m, mty in ct.members if mty != UNIT]
         if not ms:
             return None
@@ -620,16 +762,13 @@ class Gen:
                 binds = [(m, self.fresh(), mty)]
             rest = ', _' if len(binds) < len(t.members) else ''
             lines.append('%slet %s { %s%s } = %s;' % (
-                ind, t.fix, ', '.join('%s : %s' % (m, n) for m, n, _ in binds), rest, v))
+                ind, t.decl.name, ', '.join('%s : %s' % (m, n) for m, n, _ in binds), rest, v))
             for _, n, mty in binds:
                 env.bind(n, mty)
         self.consume(env, v, 0.5)
 
-    def s_call(self, env, lines, ind, depth):
-        if not self.funcs:
-            return self.s_value(env, lines, ind, depth)
-        name, has_d, ptys, rty = self.choice(self.funcs)
-        args = ['%s %% 2' % self.int_atom(env)] if has_d else []
+    def call_args(self, env, ptys, depth):
+        args = []
         for t in ptys:
             vs = env.of(t)
             if vs and self.chance(0.7):
@@ -638,7 +777,28 @@ class Gen:
                 self.consume(env, v, 0.5)
             else:
                 args.append(self.expr(t, env, depth + 1))
+        return args
+
+    def s_call(self, env, lines, ind, depth):
+        if not self.funcs:
+            return self.s_value(env, lines, ind, depth)
+        name, has_d, ptys, rty = self.choice(self.funcs)
+        args = (['%s %% 2' % self.int_atom(env)] if has_d else []) + self.call_args(env, ptys, depth)
         self.bind(env, rty, '%s(%s)' % (name, ', '.join(args)), lines, ind)
+
+    def s_partial(self, env, lines, ind, depth):
+        """Applies a global function to all its arguments but the last, binding the function that
+        remains; later expressions apply it."""
+        fs = [f for f in self.funcs if len(f[2]) + f[1] >= 2]
+        if not fs:
+            return self.s_call(env, lines, ind, depth)
+        name, has_d, ptys, rty = self.choice(fs)
+        args = (['%s %% 2' % self.int_atom(env)] if has_d else []) + self.call_args(env, ptys[:-1], depth)
+        f = self.fresh('h')
+        lines.append('%slet %s = %s(%s);' % (ind, f, name, ', '.join(args)))
+        env.bind(f, Fn(ptys[-1], rty))
+        if self.chance(0.6):
+            self.bind(env, rty, '%s(%s)' % (f, self.expr(ptys[-1], env, depth + 1)), lines, ind)
 
     def block(self, env, ind, depth, ty, n):
         """The lines of a block ending in an expression of type `ty`, in a copy of `env`."""
@@ -659,19 +819,28 @@ class Gen:
         cands = [(v, t) for v, t in env.alive.items() if t != INT]
         return self.choice(cands) if cands else None
 
-    def s_loop(self, env, lines, ind, depth):
+    def iteration(self, env, ind, depth):
+        """The state, the counter and the state variable of an iteration, and its body: a block
+        that computes the next state."""
         st = self.state_var(env)
         if st is None:
-            return self.s_value(env, lines, ind, depth)
+            return None
         s0, ty = st
         i, x = self.fresh('i'), self.fresh('x')
         benv = env.copy()
         benv.drop(s0)
         benv.bind(i, INT)
         benv.bind(x, ty)
-        i2, i3 = ind + '    ', ind + '    ' * 2
-        body = self.block(benv, i3, depth + 1, ty, self.r.randint(1, 3))
+        body = self.block(benv, ind, depth + 1, ty, self.r.randint(1, 3))
         self.consume(env, s0)
+        return s0, ty, i, x, body
+
+    def s_loop(self, env, lines, ind, depth):
+        it = self.iteration(env, ind + '    ' * 2, depth)
+        if it is None:
+            return self.s_value(env, lines, ind, depth)
+        s0, ty, i, x, body = it
+        i2 = ind + '    '
         r = self.fresh()
         lines.append('%slet (_, %s) = loop((0, %s), |(%s, %s)|' % (ind, r, s0, i, x))
         lines.append('%sif %s >= %s %% 3 + 1 { break $ (%s, %s) };' % (i2, i, self.int_atom(env), i, x))
@@ -682,19 +851,29 @@ class Gen:
         lines.append('%s);' % ind)
         env.bind(r, ty)
 
-    def s_fold(self, env, lines, ind, depth):
-        st = self.state_var(env)
-        if st is None:
+    def s_fix(self, env, lines, ind, depth):
+        """Iterates by a recursive function that `Std::fix` makes."""
+        it = self.iteration(env, ind + '    ' * 2, depth)
+        if it is None:
             return self.s_value(env, lines, ind, depth)
-        s0, ty = st
-        j, x = self.fresh('j'), self.fresh('x')
-        benv = env.copy()
-        benv.drop(s0)
-        benv.bind(j, INT)
-        benv.bind(x, ty)
+        s0, ty, i, x, body = it
         i2 = ind + '    '
-        body = self.block(benv, i2, depth + 1, ty, self.r.randint(1, 3))
-        self.consume(env, s0)
+        r, go = self.fresh(), self.fresh('go')
+        # The state's type is annotated: `fix` meets the initial state only after its body.
+        lines.append('%slet %s = fix(|%s, (%s : I64, %s : %s)| (' % (ind, r, go, i, x, ty.nested()))
+        lines.append('%sif %s >= %s %% 3 + 1 { %s };' % (i2, i, self.int_atom(env), x))
+        lines.append('%slet %s = (' % (i2, x))
+        lines.extend(body)
+        lines.append('%s);' % i2)
+        lines.append('%s%s((%s + 1, %s))' % (i2, go, i, x))
+        lines.append('%s))((0, %s));' % (ind, s0))
+        env.bind(r, ty)
+
+    def s_fold(self, env, lines, ind, depth):
+        it = self.iteration(env, ind + '    ', depth)
+        if it is None:
+            return self.s_value(env, lines, ind, depth)
+        s0, ty, j, x, body = it
         r = self.fresh()
         lines.append('%slet %s = Iterator::range(0, %s %% 3 + 1).fold(%s, |%s, %s| (' % (
             ind, r, self.int_atom(env), s0, j, x))
@@ -711,7 +890,8 @@ class Gen:
         i2, i3 = ind + '    ', ind + '    ' * 2
         name = self.fresh()
         out = ['%slet %s = match %s {' % (ind, name, v)]
-        for m, mty in t.members:
+        written = self.arms_written(t)
+        for m, mty in written:
             benv = env.copy()
             if mty == UNIT:
                 head = '%s%s() => (' % (i2, m)
@@ -719,6 +899,17 @@ class Gen:
                 x = self.fresh('x')
                 benv.bind(x, mty)
                 head = '%s%s(%s) => (' % (i2, m, x)
+            out.append(head)
+            out.extend(self.block(benv, i3, depth + 1, rty, self.r.randint(0, 2)))
+            out.append('%s),' % i2)
+        if len(written) < len(t.members):
+            benv = env.copy()
+            if self.chance(0.5):
+                head = '%s_ => (' % i2
+            else:
+                w = self.fresh('w')
+                benv.bind(w, t)
+                head = '%s%s => (' % (i2, w)
             out.append(head)
             out.extend(self.block(benv, i3, depth + 1, rty, self.r.randint(0, 2)))
             out.append('%s),' % i2)
@@ -763,7 +954,7 @@ class Gen:
         ty = self.random_type()
         name = 'gv%d' % idx
         self.globals.append((name, ty))
-        return '%s : %s = %s;' % (name, ty.fix, self.literal(ty))
+        return '%s : %s = %s;' % (name, ty.fix, self.expr(ty, Env(), 1))
 
     def main(self):
         env = Env()
@@ -771,7 +962,8 @@ class Gen:
             env.bind(g, gty)
         env.bind('n', INT)
         lines = ['    let n = (*get_args).@size;']
-        for ty in self.r.sample(self.types, min(len(self.types), self.r.randint(1, 3))):
+        for d in self.r.sample(self.decls, min(len(self.decls), self.r.randint(1, 3))):
+            ty = self.instance(d, 0)
             self.bind(env, ty, self.expr(ty, env, 1), lines, '    ')
         for _ in range(self.r.randint(4, 10)):
             self.statement(env, lines, '    ', 0)
@@ -786,7 +978,7 @@ class Gen:
 
     def program(self):
         self.declare_types()
-        parts = [PRELUDE, '\n'.join(t.declaration() for t in self.types)]
+        parts = [PRELUDE, '\n'.join(d.declaration() for d in self.decls)]
         for t in self.weighed[1:]:
             parts.append('impl %s : Weigh {\n    weigh = |v| %s %% 97;\n}' % (t.fix, self.ck(t, 'v')))
         for i in range(self.r.randint(*NUM_GLOBALS)):
