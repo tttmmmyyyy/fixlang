@@ -44,19 +44,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
+use std::io::{stdout, Write};
 use std::mem;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
-use std::{
-    io::{stdout, Write},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc,
-    },
-};
 
 /// A message of the JSON-RPC protocol the client and the server speak. One shape carries every
 /// kind of message: a request names a `method` and carries an `id`, a notification names a
@@ -117,12 +112,11 @@ enum DiagnosticsMessage {
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
-    /// Absolute paths of the source files that belong to this project (i.e.
-    /// listed in `fixproj.toml`'s `files` section, excluding dependencies),
-    /// mapped to their exact textual content as captured when `program` was
-    /// elaborated. The keys identify which symbols are user-defined; the
-    /// values record the source as the AST saw it, so a comparison against
-    /// the current editor buffer detects drift.
+    /// The source files of the project, mapped from their absolute paths to their text as
+    /// `program` was elaborated from it. The project's source files are the ones the `files`
+    /// section of the project's `fixproj.toml` lists. The keys tell which symbols the project
+    /// defines, and the values let a request compare the source the program was elaborated from
+    /// with the current editor buffer.
     pub user_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
