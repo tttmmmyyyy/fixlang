@@ -451,8 +451,8 @@ impl Session {
             &self.base_config,
         )?;
         let src = defn.expr.source.clone();
-        let of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
-        let assembled = assemble_running(program, source, entry_name(text), of_itself)?;
+        let body_of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
+        let assembled = assemble_running(program, source, entry_name(text), body_of_itself)?;
         let (program, scheme) =
             self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)?;
         program.opaque_tycons_to_tyvars(&scheme).ok_or_else(|| {
