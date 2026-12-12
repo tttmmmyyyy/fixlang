@@ -9,8 +9,8 @@
 //! error.
 
 use super::occurrences::{
-    classify_child, classify_namespace_children, occurrence_at, occurrences_of,
-    owner_of_global_value, Declaration, NamespaceClassification, Occurrence, ShorthandRole, Symbol,
+    classify_child, classify_namespace_children, owner_of_global_value, Declaration,
+    NamespaceClassification, Occurrence, ShorthandRole, Symbol,
 };
 use super::server::{
     run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
@@ -64,7 +64,7 @@ pub(super) fn handle_prepare_rename(
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
-    let Some(target) = occurrence_at(&diag.index.occurrences, &pos) else {
+    let Some(target) = diag.index.occurrence_at(&pos) else {
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
@@ -107,7 +107,7 @@ pub(super) fn handle_rename(
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
-    let Some(target) = occurrence_at(&diag.index.occurrences, &pos) else {
+    let Some(target) = diag.index.occurrence_at(&pos) else {
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
@@ -161,7 +161,9 @@ struct RenameEdit {
 /// Every occurrence of `symbol` must lie in the project's source files. `check_rename_allowed`
 /// refuses any other rename.
 fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> Vec<RenameEdit> {
-    let mut edits: Vec<RenameEdit> = occurrences_of(&diag.index.occurrences, symbol)
+    let mut edits: Vec<RenameEdit> = diag
+        .index
+        .occurrences_of(symbol)
         .map(|occ| {
             let source = diag.project_source_of(&occ.span).unwrap_or_else(|| {
                 panic!(
@@ -245,13 +247,17 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
     }
     // Only a declaration makes the symbol the project's. An implementation of a Std trait in the
     // project defines the trait's member, which Std declares.
-    let declared_in_project = occurrences_of(&diag.index.occurrences, symbol)
+    let declared_in_project = diag
+        .index
+        .occurrences_of(symbol)
         .any(|occ| occ.declaration == Some(Declaration::Declares) && diag.is_in_project(&occ.span));
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    if let Some(occ) =
-        occurrences_of(&diag.index.occurrences, symbol).find(|occ| !diag.is_in_project(&occ.span))
+    if let Some(occ) = diag
+        .index
+        .occurrences_of(symbol)
+        .find(|occ| !diag.is_in_project(&occ.span))
     {
         return Err(format!(
             "Cannot rename: `{}`, outside this project, refers to this symbol.",
