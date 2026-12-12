@@ -744,8 +744,9 @@ impl Span {
         // A symbol therefore also answers a Ctrl-click made with the cursor just past its last
         // character, as it does in Rust-analyzer.
         //
-        // The offsets are compared before the files, whose comparison reads the file system:
-        // `occurrence_at` passes every occurrence of the program through this function.
+        // The offsets are compared first. Comparing the files reads the file system, and looking up
+        // the position the client sends passes every occurrence of the program through this
+        // function.
         if !self.includes_byte(pos.pos) {
             return false;
         }

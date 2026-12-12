@@ -113,7 +113,7 @@ enum DiagnosticsMessage {
     Stop,
 }
 
-/// The result of one diagnostics run, which the requests about the program are answered from.
+/// The result of one diagnostics run. The LSP requests about the program are answered from it.
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
@@ -128,8 +128,8 @@ pub struct DiagnosticsResult {
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
     /// here for a rename to compare with.
     pub error_count: usize,
-    /// The occurrence index of `program`. Building it walks the whole program, Std and the
-    /// dependencies included, so it is built once per run and the requests read it.
+    /// The occurrence index of `program`, built once per run: building it walks the whole program,
+    /// Std and the dependencies included.
     pub(super) index: OccurrenceIndex,
 }
 
