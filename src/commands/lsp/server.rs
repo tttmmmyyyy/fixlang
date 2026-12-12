@@ -45,7 +45,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::Duration;
 use std::{
@@ -113,8 +113,8 @@ enum DiagnosticsMessage {
     Stop,
 }
 
-/// The project as one diagnostics run elaborates it.
-pub struct ElaboratedProject {
+/// The result of one diagnostics run, which the requests about the program are answered from.
+pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
     /// Absolute paths of the source files that belong to this project (i.e.
@@ -124,35 +124,13 @@ pub struct ElaboratedProject {
     /// values record the source as the AST saw it, so a comparison against
     /// the current editor buffer detects drift.
     pub user_source_contents: Map<PathBuf, String>,
-}
-
-/// The result of one diagnostics run, which the requests about the program are answered from.
-pub struct DiagnosticsResult {
-    /// The elaborated program.
-    pub program: Program,
-    /// The source files of the project, as `ElaboratedProject::user_source_contents` describes.
-    pub user_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
     /// here for a rename to compare with.
     pub error_count: usize,
     /// The occurrence index of `program`. Building it walks the whole program, Std and the
-    /// dependencies included, so it is built once per run, on the diagnostics thread, and the
-    /// requests read it.
+    /// dependencies included, so it is built once per run and the requests read it.
     pub(super) index: OccurrenceIndex,
-}
-
-impl DiagnosticsResult {
-    /// The result of a run that elaborated `project` and found `error_count` errors.
-    fn new(project: ElaboratedProject, error_count: usize) -> Self {
-        let index = occurrence_index(&project.program);
-        DiagnosticsResult {
-            program: project.program,
-            user_source_contents: project.user_source_contents,
-            error_count,
-            index,
-        }
-    }
 }
 
 impl DiagnosticsResult {
@@ -1076,29 +1054,18 @@ fn run_diagnostics_and_publish(
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     // Run diagnostics against the coalesced live overrides.
-    let mut project = match run_diagnostics(typecheck_cache.clone(), overrides) {
-        Ok(project) => project,
-        Err(errs) => {
-            *prev_err_paths = send_diagnostics_notification(errs, prev_err_paths.clone());
-            return;
-        }
-    };
-    let errs = mem::replace(&mut project.program.deferred_errors, Errors::empty());
-    let error_count = errs.errors().count();
+    let res = run_diagnostics(typecheck_cache.clone(), overrides);
 
-    // The diagnostics go out before the occurrence index is built, so that they reach the screen
-    // without waiting for it. The program reaches the main thread even where publishing panics,
-    // and the panic then goes on to `run_diagnostics_pass`.
-    let published = catch_unwind(AssertUnwindSafe(|| {
-        send_diagnostics_notification(errs, prev_err_paths.clone())
-    }));
-    res_send
-        .send(DiagnosticsResult::new(project, error_count))
-        .unwrap();
-    match published {
-        Ok(err_paths) => *prev_err_paths = err_paths,
-        Err(payload) => resume_unwind(payload),
-    }
+    // Send the result to the main thread and language client.
+    let errs = match res {
+        Ok(mut res) => {
+            let errs = mem::replace(&mut res.program.deferred_errors, Errors::empty());
+            res_send.send(res).unwrap();
+            errs
+        }
+        Err(errs) => errs,
+    };
+    *prev_err_paths = send_diagnostics_notification(errs, prev_err_paths.clone());
 }
 
 /// Publish `errs` to the client as the diagnostics of the files they name, and clear the
@@ -1264,7 +1231,7 @@ pub(super) fn get_file_content_at_previous_diagnostics(
 pub fn run_diagnostics(
     typecheck_cache: SharedTypeCheckCache,
     live_overrides: Arc<Map<PathBuf, String>>,
-) -> Result<ElaboratedProject, Errors> {
+) -> Result<DiagnosticsResult, Errors> {
     // Every call elaborates the whole project, and the shared `MemoryCache` is what keeps that
     // cheap. It keys results by `(name, scheme, module_dependency_hash)`, and the dependency hash
     // folds in the source hash of every transitive dependency, so an edited file invalidates the
@@ -1325,9 +1292,13 @@ pub fn run_diagnostics(
     // Build the file and get the errors.
     let program = elaborate_via_config(&config)?;
 
-    Ok(ElaboratedProject {
+    let error_count = program.deferred_errors.errors().count();
+    let index = occurrence_index(&program);
+    Ok(DiagnosticsResult {
         program,
         user_source_contents,
+        error_count,
+        index,
     })
 }
 

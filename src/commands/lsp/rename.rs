@@ -9,7 +9,7 @@
 //! error.
 
 use super::occurrences::{
-    classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
+    classify_child, classify_namespace_children, occurrence_at, occurrences_of,
     owner_of_global_value, Declaration, NamespaceClassification, Occurrence, ShorthandRole, Symbol,
 };
 use super::server::{
@@ -293,7 +293,7 @@ fn check_meanings_kept(
             errs.messages()
         )
     })?;
-    if after.program.deferred_errors.errors().count() > diag.error_count {
+    if after.error_count > diag.error_count {
         let first = after
             .program
             .deferred_errors
@@ -323,7 +323,7 @@ fn check_meanings_kept(
         }
     }
     let mut found: Set<Key> = Set::default();
-    for occ in occurrence_index(&after.program).occurrences.iter() {
+    for occ in after.index.occurrences.iter() {
         let span = &occ.span;
         if !diag.is_in_project(span) || moves.is_in_rebuilt_import(span) {
             continue;
