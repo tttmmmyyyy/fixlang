@@ -3461,7 +3461,7 @@ fix> 1 + 2 * 3
 7
 fix> let x = 10; x * x
 100
-fix> sq : I64 -> I64 = |n| n * n;
+fix> sq = |n| n * n;
 fix> sq(12)
 144
 fix> println("hello")
@@ -3473,7 +3473,7 @@ Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text 
 Each input is one of the following, written as in a source file.
 
 - An expression. Its value is printed when its type implements `ToString`. When it is an `IO` action, it is run, and its result is printed when the type of the result implements `ToString`. `let` bindings in an expression hold for that expression alone.
-- A global value definition `name : type = expression;`. The value can be used by the inputs that follow.
+- A global value definition `name = expression;` or `name : type = expression;`. The value can be used by the inputs that follow.
 - An import statement `import Module;`.
 
 A program runs in the directory the REPL was started in. When it exits with a status other than 0, the REPL prints the status. Pressing Ctrl+C while it runs stops it, and pressing Ctrl+C while typing an input discards the input. Ctrl+D quits.

@@ -10,22 +10,28 @@
 use crate::ast::expr::{expr_abs, expr_app, expr_var, var_local, ExprNode};
 use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
-use crate::ast::program::{BodyLocation, ModuleInfo, Program};
+use crate::ast::program::{BodyLocation, GlobalValueDefn, ModuleInfo, Program};
 use crate::ast::qual_type::QualType;
-use crate::ast::types::Scheme;
+use crate::ast::traits::KindSignature;
+use crate::ast::types::{kind_star, normalizing_substitution, Scheme};
 use crate::commands::repl::check_has_project;
 use crate::commands::run::{program_end_report, program_run_failure_report, TemporaryExecutable};
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
-use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
+use crate::constants::{
+    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME,
+};
+use crate::elaboration::name_resolution::NameResolutionEnv;
+use crate::elaboration::typecheck::TypeCheckContext;
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
 use crate::hash::HashSource;
-use crate::misc::{save_assembled_source, save_temporary_source, Map, Set};
+use crate::misc::{number_to_varname, save_assembled_source, save_temporary_source, Map};
 use crate::parse::parser::{
-    parse_repl_definition, parse_repl_expression, parse_repl_import, ReplModule,
+    parse_repl_definition, parse_repl_expression, parse_repl_import,
+    parse_repl_untyped_definition, ReplModule,
 };
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin, Span};
 use std::iter;
@@ -344,41 +350,95 @@ impl Session {
     /// The scheme of the expression `text`, with every type variable it leaves generalized.
     pub fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        // The inference ignores the declared type of the entry, whose body is the expression, so
-        // the program is elaborated with no body checked.
-        let program = self.elaborate(&assembled, vec![])?;
+        self.infer_entry(&assembled, Program::infer_body_scheme)
+    }
+
+    /// The scheme `infer` infers of the body of the entry of `assembled`.
+    fn infer_entry(
+        &self,
+        assembled: &Arc<Assembled>,
+        infer: impl FnOnce(
+            &Program,
+            &BodyLocation,
+            &Arc<NameResolutionEnv>,
+            &TypeCheckContext,
+        ) -> Result<Arc<Scheme>, Errors>,
+    ) -> Result<Arc<Scheme>, Errors> {
+        // The inference ignores the declared type of the entry, so the program is elaborated with
+        // no body checked.
+        let program = self.elaborate(assembled, vec![])?;
         let entry_loc = BodyLocation {
             val_name: assembled.entry.clone().unwrap(),
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        program.infer_body_scheme(
+        infer(
+            &program,
             &entry_loc,
             &program.create_name_resolution_env(),
             &typechecker,
         )
     }
 
-    /// Checks the definition `text` of `name` of type `ty` and adds it to the session, where it
-    /// hides any definition of `name` typed before it.
+    /// Checks the definition `text` of `name` and adds it to the session, where it hides any
+    /// definition of `name` typed before it. `ty` is the type `text` writes, if it writes one.
+    /// Where it writes none, the definition takes the type `:type` gives its body, as
+    /// `Session::definition_scheme` infers it.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
-    pub fn define(&mut self, name: &Name, ty: &str, text: &str) -> Result<(), Errors> {
+    pub fn define(&mut self, name: &Name, ty: Option<&str>, text: &str) -> Result<(), Errors> {
+        let (shown_ty, inferred_ty) = match ty {
+            Some(ty) => (ty.to_string(), None),
+            None => {
+                let scheme = self.definition_scheme(name, text)?;
+                (scheme.to_string_normalize(), Some(declared_type(&scheme)))
+            }
+        };
         let module = self.new_module_name();
         let scope = self.scope(Some(name));
         let source = save_input(text, &module, &scope, "definition")?;
-        let program =
-            parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?;
+        let program = match inferred_ty {
+            None => {
+                parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?
+            }
+            Some(ty) => {
+                let (mut program, defn) = parse_repl_untyped_definition(
+                    source.clone(),
+                    scope.module(&module),
+                    &self.base_config,
+                )?;
+                add_value_of_type(&mut program, defn, ty)?;
+                program
+            }
+        };
         check_defines_one_value(&program)?;
         let assembled = assemble_without_entry(program, source);
         self.check_reporting_warnings(&assembled)?;
         self.definitions.push(Definition {
             name: name.clone(),
-            ty: ty.to_string(),
+            ty: shown_ty,
             assembled,
         });
         Ok(())
+    }
+
+    /// The scheme of the definition `text` of `name`, written without its type: the scheme of its
+    /// body, with every type variable it leaves generalized. While the scheme is inferred, `name`
+    /// in the body has one type, the type of the body, as in a recursive `let` of ML.
+    fn definition_scheme(&mut self, name: &Name, text: &str) -> Result<Arc<Scheme>, Errors> {
+        let module = self.new_module_name();
+        let scope = self.scope(Some(name));
+        let source = save_input(text, &module, &scope, "definition type")?;
+        let (program, defn) = parse_repl_untyped_definition(
+            source.clone(),
+            scope.module(&module),
+            &self.base_config,
+        )?;
+        let src = defn.expr.source.clone();
+        let of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
+        let assembled = assemble_running(program, source, entry_name(text), of_itself)?;
+        self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)
     }
 
     /// Checks the import statement `text` and adds it to the session.
@@ -663,30 +723,73 @@ fn assemble_running(
     let module = only_module(&program).clone();
     let entry = FullName::from_strs(&[&module], &entry);
     let src = body.source.clone();
-    let ty = make_io_unit_ty().global_to_absolute();
-    // The names the session writes, each by absolute path, are reached whatever the user imports
-    // of `Std`.
-    let mut written_types = Set::default();
-    ty.collect_tycons(&mut written_types);
-    let written = written_types
+    let ty = QualType::from_type(make_io_unit_ty()).global_to_absolute();
+    let written = ty
+        .global_names()
         .into_iter()
-        .map(|tycon| tycon.name)
-        .chain(body.free_vars().into_iter().filter(FullName::is_absolute))
-        .map(|name| (name, vec![]))
-        .collect();
-    program.inject_abs_path_imports(&module, written);
-    program.add_global_value(
-        entry.clone(),
-        (body, QualType::from_type(ty)),
-        src.clone(),
-        src,
-        None,
-    )?;
+        .chain(body.free_vars().into_iter().filter(FullName::is_absolute));
+    import_written_names(&mut program, &module, written);
+    program.add_global_value(entry.clone(), (body, ty), src.clone(), src, None)?;
     Ok(Arc::new(Assembled {
         entry: Some(entry),
         source,
         program,
     }))
+}
+
+/// Adds to `program`, which holds the module `module`, an import of each name of `written`, the
+/// names the session writes by absolute path, so that they are reached whatever the user imports.
+fn import_written_names(
+    program: &mut Program,
+    module: &Name,
+    written: impl Iterator<Item = FullName>,
+) {
+    program.inject_abs_path_imports(module, written.map(|name| (name, vec![])).collect());
+}
+
+/// Adds to `program`, the module of a definition, the value `defn` defines, of the type `ty`, a type
+/// whose names are written by absolute path.
+fn add_value_of_type(
+    program: &mut Program,
+    defn: GlobalValueDefn,
+    ty: QualType,
+) -> Result<(), Errors> {
+    let module = only_module(program).clone();
+    import_written_names(program, &module, ty.global_names().into_iter());
+    program.add_global_value(defn.name, (defn.expr, ty), defn.src.clone(), defn.src, None)
+}
+
+/// The type a definition declares to have the scheme `scheme`: its generalized variables renamed
+/// `a`, `b`, ... as `Scheme::to_string_normalize` writes them, each one of a kind other than `*`
+/// with its kind signed, and every name in it written by absolute path.
+fn declared_type(scheme: &Scheme) -> QualType {
+    let renaming = normalizing_substitution(&scheme.gen_vars);
+    let mut preds = scheme.predicates.clone();
+    for pred in &mut preds {
+        renaming.substitute_predicate(pred);
+    }
+    let mut eqs = scheme.equalities.clone();
+    for eq in &mut eqs {
+        renaming.substitute_equality(eq);
+    }
+    let kind_signs = scheme
+        .gen_vars
+        .iter()
+        .enumerate()
+        .filter(|(_, var)| var.kind != kind_star())
+        .map(|(number, var)| KindSignature {
+            tyvar: number_to_varname(number),
+            kind: var.kind.clone(),
+            source: None,
+        })
+        .collect();
+    QualType {
+        preds,
+        eqs,
+        kind_signs,
+        ty: renaming.substitute_type(&scheme.ty),
+    }
+    .global_to_absolute()
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.

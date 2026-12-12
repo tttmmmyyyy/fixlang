@@ -1,5 +1,5 @@
 use crate::ast::equality::Equality;
-use crate::ast::name::Name;
+use crate::ast::name::{FullName, Name};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::traits::KindSignature;
@@ -146,6 +146,25 @@ impl QualType {
         }
         self.ty.free_vars_to_vec(buf);
         apply_kind_signs(buf, &self.kind_signs);
+    }
+
+    /// The global names the signature names: the traits of its constraints, the associated types of
+    /// its equality constraints, and the types and associated types standing in it.
+    pub fn global_names(&self) -> Set<FullName> {
+        let mut names = Set::default();
+        for pred in &self.preds {
+            names.insert(pred.trait_id.name.clone());
+            pred.ty.collect_global_names(&mut names);
+        }
+        for eq in &self.eqs {
+            names.insert(eq.assoc_type.name.clone());
+            for arg in &eq.args {
+                arg.collect_global_names(&mut names);
+            }
+            eq.value.collect_global_names(&mut names);
+        }
+        self.ty.collect_global_names(&mut names);
+        names
     }
 
     /// The type variables this signature names, each one once: those standing in the constraints

@@ -20,19 +20,20 @@ pub enum Input {
     },
     /// An import statement.
     Import(String),
-    /// A global value definition of the form `name : type = implementation`.
+    /// A global value definition, of the form `name : type = implementation` or of the form
+    /// `name = implementation`.
     Definition {
         /// The name the definition defines.
         name: Name,
-        /// The type, as typed, with each run of white space made a single space.
-        ty: String,
+        /// The type, as typed, with each run of white space made a single space, where the
+        /// definition is written with its type.
+        ty: Option<String>,
         /// The whole input.
         text: String,
     },
-    /// A type signature alone, such as `sq : I64 -> I64;`, or a global value definition without
-    /// its type, such as `sq = |n| n * n;`. The REPL takes a definition only with its type, in one
-    /// input.
-    DefinitionPart,
+    /// A type signature alone, such as `sq : I64 -> I64;`. The REPL takes a definition with its
+    /// signature in one input.
+    TypeSignature,
     /// An expression.
     Expression(String),
 }
@@ -45,8 +46,8 @@ pub enum Input {
 ///
 /// ```text
 /// "1 + 2"                        -> Expression("1 + 2")
-/// "sq : I64 -> I64 = |n| n * n;" -> Definition { name: "sq", ty: "I64 -> I64", text: "sq : I64 -> I64 = |n| n * n;" }
-/// "sq : I64 -> I64 = |n| n * n"  -> Definition { name: "sq", ty: "I64 -> I64", text: "sq : I64 -> I64 = |n| n * n" }
+/// "sq : I64 -> I64 = |n| n * n;" -> Definition { name: "sq", ty: Some("I64 -> I64"), text: "sq : I64 -> I64 = |n| n * n;" }
+/// "sq = |n| n * n"               -> Definition { name: "sq", ty: None, text: "sq = |n| n * n" }
 /// ```
 pub fn parse_input(text: &str) -> Input {
     let text = text.trim_end();
@@ -72,14 +73,19 @@ pub fn parse_input(text: &str) -> Input {
     if let Some((name, ty)) = definition_head(text) {
         return Input::Definition {
             name,
-            ty,
+            ty: Some(ty),
             text: text.to_string(),
         };
     }
-    if FixParser::parse(Rule::repl_type_signature, text).is_ok()
-        || FixParser::parse(Rule::repl_untyped_definition_head, text).is_ok()
-    {
-        return Input::DefinitionPart;
+    if let Some(name) = untyped_definition_head(text) {
+        return Input::Definition {
+            name,
+            ty: None,
+            text: text.to_string(),
+        };
+    }
+    if FixParser::parse(Rule::repl_type_signature, text).is_ok() {
+        return Input::TypeSignature;
     }
     Input::Expression(text.to_string())
 }
@@ -101,6 +107,19 @@ fn definition_head(text: &str) -> Option<(Name, String)> {
     Some((name.as_str().to_string(), ty))
 }
 
+/// The name `text` defines, where `text` begins as a global value definition written without its
+/// type, `name = ...`, does.
+fn untyped_definition_head(text: &str) -> Option<Name> {
+    let mut pairs = FixParser::parse(Rule::repl_untyped_definition_head, text).ok()?;
+    let name = pairs
+        .next()
+        .expect("a parsed definition head is one pair")
+        .into_inner()
+        .next()
+        .expect("a parsed definition head holds the name it defines");
+    Some(name.as_str().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_input, Input};
@@ -114,7 +133,16 @@ mod tests {
     fn definition(name: &str, ty: &str, text: &str) -> Input {
         Input::Definition {
             name: name.to_string(),
-            ty: ty.to_string(),
+            ty: Some(ty.to_string()),
+            text: text.to_string(),
+        }
+    }
+
+    /// The definition input of `name` written without its type, holding `text`.
+    fn untyped_definition(name: &str, text: &str) -> Input {
+        Input::Definition {
+            name: name.to_string(),
+            ty: None,
             text: text.to_string(),
         }
     }
@@ -169,21 +197,32 @@ mod tests {
         assert_eq!(parse_input("x : I64 => 1"), expression("x : I64 => 1"));
     }
 
-    /// Verifies that a type signature alone and a definition without its type, after comments or
-    /// not, are read as parts of a definition, and that `x == 1`, `x => 1` and an expression with a
-    /// type annotation followed by `;;` are expressions.
+    /// Verifies that a definition without its type, after comments or not, is read with the name it
+    /// defines.
     #[test]
-    fn a_part_of_a_definition_is_read_as_one() {
+    fn a_definition_without_its_type_is_read_with_its_name() {
+        for (text, name) in [
+            ("sq = |n| n * n;", "sq"),
+            ("sq = |n| n * n", "sq"),
+            ("_Sq = 1;", "_Sq"),
+            ("/* the square */ sq = |n| n * n;", "sq"),
+            ("// the square\nsq = |n| n * n;", "sq"),
+        ] {
+            assert_eq!(parse_input(text), untyped_definition(name, text), "{:?}", text);
+        }
+    }
+
+    /// Verifies that a type signature alone, after comments or not, is read as one, and that
+    /// `x == 1`, `x => 1` and an expression with a type annotation followed by `;;` are
+    /// expressions.
+    #[test]
+    fn a_type_signature_alone_is_read_as_one() {
         for text in [
             "sq : I64 -> I64;",
             "sq : I64 -> I64; // a memo",
-            "sq = |n| n * n;",
-            "sq = |n| n * n",
-            "_Sq = 1;",
             "// the square\nsq : I64 -> I64;",
-            "/* the square */ sq = |n| n * n;",
         ] {
-            assert_eq!(parse_input(text), Input::DefinitionPart, "{:?}", text);
+            assert_eq!(parse_input(text), Input::TypeSignature, "{:?}", text);
         }
         assert_eq!(parse_input("x == 1"), expression("x == 1"));
         assert_eq!(parse_input("x => 1"), expression("x => 1"));

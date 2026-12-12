@@ -61,6 +61,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::{
     cmp::min,
+    iter,
     mem::{replace, swap, take},
     sync::Arc,
 };
@@ -660,7 +661,7 @@ pub fn parse_repl_expression(
     let mut ctx = ParseContext::of_repl_module(&source, &module, config);
     let expr = parse_expr(input.into_inner().next().unwrap(), &mut ctx)?;
     let expr = ctx.do_context.expand_binds(expr);
-    let program = parse_repl_items(None, module, &mut ctx)?;
+    let program = parse_repl_items(iter::empty(), module, &mut ctx)?;
     Ok((program, expr))
 }
 
@@ -674,7 +675,24 @@ pub fn parse_repl_definition(
     let source_code = source.string()?;
     let mut pairs = parse_as_rule(Rule::repl_definition, &source, &source_code)?;
     let mut ctx = ParseContext::of_repl_module(&source, &module, config);
-    parse_repl_items(pairs.next(), module, &mut ctx)
+    parse_repl_items(pairs.next().unwrap().into_inner(), module, &mut ctx)
+}
+
+/// Parses the whole of `source` as a global value definition written without its type, followed by
+/// any definitions, and answers with the definition and with the program of `module` holding the
+/// definitions that follow it.
+pub fn parse_repl_untyped_definition(
+    source: SourceFile,
+    module: ReplModule,
+    config: &Configuration,
+) -> Result<(Program, GlobalValueDefn), Errors> {
+    let source_code = source.string()?;
+    let mut pairs = parse_as_rule(Rule::repl_untyped_definition, &source, &source_code)?;
+    let mut items = pairs.next().unwrap().into_inner();
+    let mut ctx = ParseContext::of_repl_module(&source, &module, config);
+    let defn = parse_global_name_defn(items.next().unwrap(), &mut ctx)?;
+    let program = parse_repl_items(items, module, &mut ctx)?;
+    Ok((program, defn))
 }
 
 /// Parses the whole of `source` as one import statement, and answers with the program of `module`
@@ -690,22 +708,19 @@ pub fn parse_repl_import(
     let mut ctx = ParseContext::of_repl_module(&source, &module, config);
     let statement = parse_import_statement(input.into_inner().next().unwrap(), &mut ctx);
     module.imports.push(statement.clone());
-    let program = parse_repl_items(None, module, &mut ctx)?;
+    let program = parse_repl_items(iter::empty(), module, &mut ctx)?;
     Ok((program, statement))
 }
 
-/// The program of `module`, holding the definitions of `input`, the pair an input of `fix repl` was
-/// parsed into, if one is given. The module is declared at the beginning of the source.
-fn parse_repl_items(
-    input: Option<Pair<Rule>>,
+/// The program of `module`, holding the definitions `items`, pairs an input of `fix repl` was parsed
+/// into. The module is declared at the beginning of the source.
+fn parse_repl_items<'a>(
+    items: impl Iterator<Item = Pair<'a, Rule>>,
     module: ReplModule,
     ctx: &mut ParseContext,
 ) -> Result<Program, Errors> {
     let declared_at = Span::beginning_of(&ctx.source);
-    let items = input
-        .into_iter()
-        .flat_map(|input| input.into_inner())
-        .filter(|pair| pair.as_rule() != Rule::EOI);
+    let items = items.filter(|pair| pair.as_rule() != Rule::EOI);
     parse_module_items(
         items,
         ModuleInfo::new(module.name, declared_at),

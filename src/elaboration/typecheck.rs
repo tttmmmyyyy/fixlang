@@ -2307,6 +2307,43 @@ impl TypeCheckContext {
         let src = expr.source.clone();
         let ty = self.fresh_ty_with_src(&src);
         let expr = self.unify_type_of_expr(&expr, ty.clone())?;
+        self.generalize_inferred(expr, ty, &src)
+    }
+
+    /// The expression `e` of `abs`, a lambda `|x| e`, annotated with the types inferred on every
+    /// subnode, and the scheme `infer_scheme` gives `e` where `x` stands for `e` itself: each `x`
+    /// in `e` has the type of `e`, which is generalized only after the whole of `e` is inferred, as
+    /// in a recursive `let` of ML.
+    ///
+    /// # Examples
+    /// `|fact| |n| if n == 0 { 1 } else { n * fact(n - 1) }` is given `Std::I64 -> Std::I64`.
+    pub fn infer_fixed_point_scheme(
+        &mut self,
+        abs: Arc<ExprNode>,
+    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
+        self.assert_freshness();
+        let (params, expr) = abs.destructure_lam();
+        let [itself] = params.as_slice() else {
+            panic!("a fixed point is taken of a lambda of one parameter");
+        };
+        assert!(itself.name.is_local());
+        let src = expr.source.clone();
+        let ty = self.fresh_ty_with_src(&src);
+        self.scope.push(&itself.name.name, Scheme::from_type(ty.clone()));
+        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
+        self.scope.pop(&itself.name.name);
+        self.generalize_inferred(expr, ty, &src)
+    }
+
+    /// `expr`, whose type `unify_type_of_expr` has unified with `ty`, with its types fixed, and the
+    /// scheme `infer_scheme` makes of `ty`. `src` is where the expression whose scheme is inferred
+    /// stands.
+    fn generalize_inferred(
+        &mut self,
+        expr: Arc<ExprNode>,
+        ty: Arc<TypeNode>,
+        src: &Option<Span>,
+    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
         let expr = self.fix_types(expr)?;
         let hole_errors = collect_hole_errors(&expr, self);
         if hole_errors.has_diagnostics() {
@@ -2315,7 +2352,7 @@ impl TypeCheckContext {
         // The constraints are reduced while the type variables are free to be bound, so that an
         // instance deduces a constraint on a type built of them.
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
         let ty = self.substitute_and_reduce_type(&ty)?;
         let gen_vars = ty.free_vars_vec();
@@ -2355,7 +2392,7 @@ impl TypeCheckContext {
             })
             .map(|eq| UnificationErr::Disjoint(eq.lhs(), eq.value.clone()));
         if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
         Ok((
             expr,

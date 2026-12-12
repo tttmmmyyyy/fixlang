@@ -973,28 +973,106 @@ mod integration_tests {
         }
     }
 
-    /// Verifies that a type signature alone and a definition without its type are each reported
-    /// with the form a definition takes, and that neither defines the name.
+    /// Verifies that a type signature alone is reported with the forms a definition takes, and that
+    /// it defines nothing.
     #[test]
-    fn test_repl_reports_a_definition_typed_apart_from_its_type() {
+    fn test_repl_reports_a_type_signature_alone() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
             env.path(),
             &["--no-project"],
-            "sq : I64 -> I64;\nsq = |n| n * n;\nsq\n1\n",
+            "sq : I64 -> I64;\nsq\n1\n",
         );
         let stderr = stderr_of(&output);
-        assert_eq!(
-            stderr
-                .matches("Write a definition as `name : type = expression;`.")
-                .count(),
-            2,
+        assert!(
+            stderr.contains(
+                "Write a definition as `name = expression;` or `name : type = expression;`."
+            ),
             "{}",
             stderr
         );
         assert!(stderr.contains("Unknown name `sq`."), "{}", stderr);
         assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type takes the type `:type` gives its body,
+    /// its type variables generalized, so that it is used at several types, including a type
+    /// variable of a kind other than `*`.
+    #[test]
+    fn test_repl_infers_the_type_of_a_definition_written_without_it() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sq = |n| n * n;\nret = |x| pure(x);\n:show\nsq(3)\nsq(1.5)\nret(4) : IO I64\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "sq : [a : Std::Mul] a -> a\nret : [a : Std::Monad] b -> a b\n9\n2.25\n4\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a definition written without its type calls itself, the name in its body
+    /// having the type of the body.
+    #[test]
+    fn test_repl_lets_a_definition_without_its_type_call_itself() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "fact = |n| if n == 0 { 1 } else { n * fact(n - 1) };\n:show\nfact(10)\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "fact : Std::I64 -> Std::I64\n3628800\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a definition written without its type, a part of whose body has a type left
+    /// undetermined, is reported as `:type` reports the body, and defines nothing.
+    #[test]
+    fn test_repl_reports_a_definition_whose_type_is_not_determined() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "n = [].get_size;\nn\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("Cannot infer the type of this expression"),
+            "{}",
+            stderr
+        );
+        assert!(stderr.contains("Unknown name `n`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that the type inferred for a definition reaches the types and the traits it names
+    /// whatever the user imports of `Std`.
+    #[test]
+    fn test_repl_infers_a_type_naming_what_is_not_imported() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "import Std::{IO};\ntwo = 1 + 1;\nsq = |n| n * n;\n:show\nsq(two)\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "import Std::{IO};\ntwo : Std::I64\nsq : [a : Std::Mul] a -> a\n4\n",
+            "{}",
+            stderr_of(&output)
+        );
     }
 
     /// Verifies that `:` followed by a name that is not a command is reported with a pointer to

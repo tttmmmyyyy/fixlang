@@ -2418,6 +2418,26 @@ impl TypeNode {
         }
     }
 
+    /// Adds to `names` the names of the types and the associated types standing in this type.
+    pub fn collect_global_names(&self, names: &mut Set<FullName>) {
+        match &self.ty {
+            Type::TyVar(_) => {}
+            Type::TyCon(tycon) => {
+                names.insert(tycon.name.clone());
+            }
+            Type::TyApp(tyfun, arg) => {
+                tyfun.collect_global_names(names);
+                arg.collect_global_names(names);
+            }
+            Type::AssocTy(assoc_type, args) => {
+                names.insert(assoc_type.name.clone());
+                for arg in args {
+                    arg.collect_global_names(names);
+                }
+            }
+        }
+    }
+
     /// Collect into `tyvar_names` the names of all type variables that appear in this type,
     /// arguments of an associated type application included.
     pub fn collect_tyvar_names(&self, tyvar_names: &mut Set<Name>) {
