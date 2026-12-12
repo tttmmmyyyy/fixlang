@@ -1,7 +1,7 @@
 //! This module implements "Find All References" and "Call Hierarchy" LSP features.
 
-use super::occurrences::{occurrence_at, occurrence_index, occurrences_of, Symbol};
-use super::server::{send_response, LatestContent};
+use super::occurrences::{occurrence_at, occurrences_of, Symbol};
+use super::server::{send_response, DiagnosticsResult, LatestContent};
 use super::util::{
     get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations,
 };
@@ -20,21 +20,22 @@ use lsp_types::{
 pub(super) fn handle_references(
     id: u32,
     params: &ReferenceParams,
-    program: &Program,
+    diag: &DiagnosticsResult,
     uri_to_content: &Map<lsp_types::Uri, LatestContent>,
 ) {
+    let program = &diag.program;
     let Some(pos) = resolve_source_pos(&params.text_document_position, program, uri_to_content)
     else {
         send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
         return;
     };
-    let occurrences = occurrence_index(program).occurrences;
-    let Some(target) = occurrence_at(&occurrences, &pos) else {
+    let occurrences = &diag.index.occurrences;
+    let Some(target) = occurrence_at(occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
         return;
     };
     let include_declaration = params.context.include_declaration;
-    let mut spans: Vec<Span> = occurrences_of(&occurrences, &target.symbol)
+    let mut spans: Vec<Span> = occurrences_of(occurrences, &target.symbol)
         .filter(|occ| include_declaration || occ.declaration.is_none())
         .map(|occ| occ.span.clone())
         .collect();
@@ -51,21 +52,21 @@ pub(super) fn handle_references(
 pub(super) fn handle_call_hierarchy_prepare(
     id: u32,
     params: &CallHierarchyPrepareParams,
-    program: &Program,
+    diag: &DiagnosticsResult,
     uri_to_content: &Map<lsp_types::Uri, LatestContent>,
 ) {
+    let program = &diag.program;
     let item = resolve_source_pos(
         &params.text_document_position_params,
         program,
         uri_to_content,
     )
-    .and_then(|pos| {
-        let index = occurrence_index(program);
-        match &occurrence_at(&index.occurrences, &pos)?.symbol {
+    .and_then(
+        |pos| match &occurrence_at(&diag.index.occurrences, &pos)?.symbol {
             Symbol::Global(name) => create_call_hierarchy_item(name, program),
             _ => None,
-        }
-    });
+        },
+    );
     match item {
         Some(item) => send_response(id, Ok::<_, ()>(vec![item])),
         None => send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>)),
@@ -77,13 +78,14 @@ pub(super) fn handle_call_hierarchy_prepare(
 pub(super) fn handle_call_hierarchy_incoming(
     id: u32,
     params: &CallHierarchyIncomingCallsParams,
-    program: &Program,
+    diag: &DiagnosticsResult,
 ) {
+    let program = &diag.program;
     let Some(item_value) = call_hierarchy_item_value(&params.item) else {
         send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyIncomingCall>>));
         return;
     };
-    let index = occurrence_index(program);
+    let index = &diag.index;
     let target = Symbol::Global(item_value);
     let mut calls_by_caller: Map<FullName, Vec<Span>> = Map::default();
     for occ in occurrences_of(&index.occurrences, &target) {
@@ -114,15 +116,16 @@ pub(super) fn handle_call_hierarchy_incoming(
 pub(super) fn handle_call_hierarchy_outgoing(
     id: u32,
     params: &CallHierarchyOutgoingCallsParams,
-    program: &Program,
+    diag: &DiagnosticsResult,
 ) {
+    let program = &diag.program;
     let item_value = call_hierarchy_item_value(&params.item)
         .filter(|name| matches!(program.global_values.get(name), Some(gv) if matches!(gv.expr, SymbolExpr::Simple(_))));
     let Some(item_value) = item_value else {
         send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyOutgoingCall>>));
         return;
     };
-    let index = occurrence_index(program);
+    let index = &diag.index;
     let mut calls_by_callee: Map<FullName, Vec<Span>> = Map::default();
     for occ in &index.occurrences {
         if let (Symbol::Global(callee), Some(caller)) = (&occ.symbol, &occ.enclosing_value) {

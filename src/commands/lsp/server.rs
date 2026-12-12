@@ -4,6 +4,7 @@ use super::document_symbol;
 use super::goto_definition;
 use super::hover;
 use super::inbox::{Inbox, Incoming};
+use super::occurrences::{occurrence_index, OccurrenceIndex};
 use super::references;
 use super::rename;
 use super::semantic_tokens;
@@ -43,7 +44,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::mem;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::Duration;
 use std::{
@@ -111,8 +112,8 @@ enum DiagnosticsMessage {
     Stop,
 }
 
-/// The result of one diagnostics run.
-pub struct DiagnosticsResult {
+/// The project as one diagnostics run elaborates it.
+pub struct ElaboratedProject {
     /// The elaborated program.
     pub program: Program,
     /// Absolute paths of the source files that belong to this project (i.e.
@@ -122,10 +123,35 @@ pub struct DiagnosticsResult {
     /// values record the source as the AST saw it, so a comparison against
     /// the current editor buffer detects drift.
     pub user_source_contents: Map<PathBuf, String>,
+}
+
+/// The result of one diagnostics run, which the requests about the program are answered from.
+pub struct DiagnosticsResult {
+    /// The elaborated program.
+    pub program: Program,
+    /// The source files of the project, as `ElaboratedProject::user_source_contents` describes.
+    pub user_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
     /// here for a rename to compare with.
     pub error_count: usize,
+    /// The occurrence index of `program`. Building it walks the whole program, Std and the
+    /// dependencies included, so it is built once per run, on the diagnostics thread, and the
+    /// requests read it.
+    pub(super) index: OccurrenceIndex,
+}
+
+impl DiagnosticsResult {
+    /// The result of a run that elaborated `project` and found `error_count` errors.
+    fn new(project: ElaboratedProject, error_count: usize) -> Self {
+        let index = occurrence_index(&project.program);
+        DiagnosticsResult {
+            program: project.program,
+            user_source_contents: project.user_source_contents,
+            error_count,
+            index,
+        }
+    }
 }
 
 /// A request that waits for an analysis to yield a program, and is then answered from it.
@@ -430,17 +456,12 @@ pub fn launch_language_server() {
                 if last_diag.is_none() {
                     continue;
                 }
-                let program = &last_diag.as_ref().unwrap().program;
+                let diag = last_diag.as_ref().unwrap();
                 let Some((id, params)) = parse_request::<GotoDefinitionParams>(&message, method)
                 else {
                     continue;
                 };
-                goto_definition::handle_goto_definition(
-                    id,
-                    &params,
-                    program,
-                    &uri_to_latest_content,
-                );
+                goto_definition::handle_goto_definition(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/documentSymbol" {
                 let Some((id, params)) = parse_request::<DocumentSymbolParams>(&message, method)
                 else {
@@ -473,11 +494,11 @@ pub fn launch_language_server() {
                 if last_diag.is_none() {
                     continue;
                 }
-                let program = &last_diag.as_ref().unwrap().program;
+                let diag = last_diag.as_ref().unwrap();
                 let Some((id, params)) = parse_request::<ReferenceParams>(&message, method) else {
                     continue;
                 };
-                references::handle_references(id, &params, program, &uri_to_latest_content);
+                references::handle_references(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/rename" {
                 if last_diag.is_none() {
                     continue;
@@ -508,7 +529,7 @@ pub fn launch_language_server() {
                 if last_diag.is_none() {
                     continue;
                 }
-                let program = &last_diag.as_ref().unwrap().program;
+                let diag = last_diag.as_ref().unwrap();
                 let Some((id, params)) =
                     parse_request::<CallHierarchyPrepareParams>(&message, method)
                 else {
@@ -517,31 +538,31 @@ pub fn launch_language_server() {
                 references::handle_call_hierarchy_prepare(
                     id,
                     &params,
-                    program,
+                    diag,
                     &uri_to_latest_content,
                 );
             } else if method == "callHierarchy/incomingCalls" {
                 if last_diag.is_none() {
                     continue;
                 }
-                let program = &last_diag.as_ref().unwrap().program;
+                let diag = last_diag.as_ref().unwrap();
                 let Some((id, params)) =
                     parse_request::<CallHierarchyIncomingCallsParams>(&message, method)
                 else {
                     continue;
                 };
-                references::handle_call_hierarchy_incoming(id, &params, program);
+                references::handle_call_hierarchy_incoming(id, &params, diag);
             } else if method == "callHierarchy/outgoingCalls" {
                 if last_diag.is_none() {
                     continue;
                 }
-                let program = &last_diag.as_ref().unwrap().program;
+                let diag = last_diag.as_ref().unwrap();
                 let Some((id, params)) =
                     parse_request::<CallHierarchyOutgoingCallsParams>(&message, method)
                 else {
                     continue;
                 };
-                references::handle_call_hierarchy_outgoing(id, &params, program);
+                references::handle_call_hierarchy_outgoing(id, &params, diag);
             } else if method == "textDocument/semanticTokens/full" {
                 // Answered whether or not `last_diag` is set: semantic tokens are
                 // produced by a never-failing lexer over the live buffer, so
@@ -1040,18 +1061,29 @@ fn run_diagnostics_and_publish(
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     // Run diagnostics against the coalesced live overrides.
-    let res = run_diagnostics(typecheck_cache.clone(), overrides);
-
-    // Send the result to the main thread and language client.
-    let errs = match res {
-        Ok(mut res) => {
-            let errs = mem::replace(&mut res.program.deferred_errors, Errors::empty());
-            res_send.send(res).unwrap();
-            errs
+    let mut project = match run_diagnostics(typecheck_cache.clone(), overrides) {
+        Ok(project) => project,
+        Err(errs) => {
+            *prev_err_paths = send_diagnostics_notification(errs, prev_err_paths.clone());
+            return;
         }
-        Err(errs) => errs,
     };
-    *prev_err_paths = send_diagnostics_notification(errs, prev_err_paths.clone());
+    let errs = mem::replace(&mut project.program.deferred_errors, Errors::empty());
+    let error_count = errs.errors().count();
+
+    // The diagnostics go out before the occurrence index is built, so that they reach the screen
+    // without waiting for it. The program reaches the main thread even where publishing panics,
+    // and the panic then goes on to `run_diagnostics_pass`.
+    let published = catch_unwind(AssertUnwindSafe(|| {
+        send_diagnostics_notification(errs, prev_err_paths.clone())
+    }));
+    res_send
+        .send(DiagnosticsResult::new(project, error_count))
+        .unwrap();
+    match published {
+        Ok(err_paths) => *prev_err_paths = err_paths,
+        Err(payload) => resume_unwind(payload),
+    }
 }
 
 /// Publish `errs` to the client as the diagnostics of the files they name, and clear the
@@ -1217,7 +1249,7 @@ pub(super) fn get_file_content_at_previous_diagnostics(
 pub fn run_diagnostics(
     typecheck_cache: SharedTypeCheckCache,
     live_overrides: Arc<Map<PathBuf, String>>,
-) -> Result<DiagnosticsResult, Errors> {
+) -> Result<ElaboratedProject, Errors> {
     // Every call elaborates the whole project, and the shared `MemoryCache` is what keeps that
     // cheap. It keys results by `(name, scheme, module_dependency_hash)`, and the dependency hash
     // folds in the source hash of every transitive dependency, so an edited file invalidates the
@@ -1278,11 +1310,9 @@ pub fn run_diagnostics(
     // Build the file and get the errors.
     let program = elaborate_via_config(&config)?;
 
-    let error_count = program.deferred_errors.errors().count();
-    Ok(DiagnosticsResult {
+    Ok(ElaboratedProject {
         program,
         user_source_contents,
-        error_count,
     })
 }
 

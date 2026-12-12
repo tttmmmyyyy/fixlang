@@ -10,8 +10,7 @@
 
 use super::occurrences::{
     classify_child, classify_namespace_children, occurrence_at, occurrence_index, occurrences_of,
-    owner_of_global_value, Declaration, NamespaceClassification, Occurrence, OccurrenceIndex,
-    ShorthandRole, Symbol,
+    owner_of_global_value, Declaration, NamespaceClassification, Occurrence, ShorthandRole, Symbol,
 };
 use super::server::{
     run_diagnostics, send_response, DiagnosticsResult, LatestContent, ResponseError,
@@ -65,8 +64,7 @@ pub(super) fn handle_prepare_rename(
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
-    let index = occurrence_index(program);
-    let Some(target) = occurrence_at(&index.occurrences, &pos) else {
+    let Some(target) = occurrence_at(&diag.index.occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     };
@@ -74,7 +72,7 @@ pub(super) fn handle_prepare_rename(
         send_response(id, Ok::<_, ()>(None::<PrepareRenameResponse>));
         return;
     }
-    if let Err(msg) = check_rename_allowed(diag, &index, &target.symbol) {
+    if let Err(msg) = check_rename_allowed(diag, &target.symbol) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -109,8 +107,7 @@ pub(super) fn handle_rename(
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
-    let index = occurrence_index(program);
-    let Some(target) = occurrence_at(&index.occurrences, &pos) else {
+    let Some(target) = occurrence_at(&diag.index.occurrences, &pos) else {
         send_response(id, Ok::<_, ()>(None::<WorkspaceEdit>));
         return;
     };
@@ -121,7 +118,7 @@ pub(super) fn handle_rename(
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
-    if let Err(msg) = check_rename_allowed(diag, &index, symbol) {
+    if let Err(msg) = check_rename_allowed(diag, symbol) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -132,12 +129,12 @@ pub(super) fn handle_rename(
 
     let edits = rename_edits(
         program,
-        &index.occurrences,
+        &diag.index.occurrences,
         symbol,
         new_name,
         &diag.user_source_contents,
     );
-    if let Err(msg) = check_meanings_kept(diag, typecheck_cache, &index, symbol, new_name, &edits) {
+    if let Err(msg) = check_meanings_kept(diag, typecheck_cache, symbol, new_name, &edits) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -256,11 +253,7 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 ///
 /// An accessor is renamed through its field or its variant, whose new name carries no prefix such
 /// as `@` or `set_`.
-fn check_rename_allowed(
-    diag: &DiagnosticsResult,
-    index: &OccurrenceIndex,
-    symbol: &Symbol,
-) -> Result<(), String> {
+fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(), String> {
     if let Symbol::Global(name) = symbol {
         if diag.program.is_compiler_defined_method(name) {
             return Err("Cannot rename an auto-generated accessor. \
@@ -270,14 +263,14 @@ fn check_rename_allowed(
     }
     // Only a declaration makes the symbol the project's. An implementation of a Std trait in the
     // project defines the trait's member, which Std declares.
-    let declared_in_project = occurrences_of(&index.occurrences, symbol).any(|occ| {
+    let declared_in_project = occurrences_of(&diag.index.occurrences, symbol).any(|occ| {
         occ.declaration == Some(Declaration::Declares)
             && is_in_project(&diag.user_source_contents, &occ.span)
     });
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    if let Some(occ) = occurrences_of(&index.occurrences, symbol)
+    if let Some(occ) = occurrences_of(&diag.index.occurrences, symbol)
         .find(|occ| !is_in_project(&diag.user_source_contents, &occ.span))
     {
         return Err(format!(
@@ -303,7 +296,6 @@ fn is_in_project(user_sources: &Map<PathBuf, String>, span: &Span) -> bool {
 fn check_meanings_kept(
     diag: &DiagnosticsResult,
     typecheck_cache: SharedTypeCheckCache,
-    index: &OccurrenceIndex,
     symbol: &Symbol,
     new_name: &Name,
     edits: &[RenameEdit],
@@ -311,7 +303,7 @@ fn check_meanings_kept(
     let moves = EditMoves::new(edits);
     let renamed = RenamedSymbols {
         program: &diag.program,
-        binder_roles: binder_shorthand_roles(&index.occurrences),
+        binder_roles: binder_shorthand_roles(&diag.index.occurrences),
         target: symbol,
         new_name,
         moves: &moves,
@@ -327,13 +319,13 @@ fn check_meanings_kept(
             errs.messages()
         )
     })?;
-    if after.error_count > diag.error_count {
+    if after.program.deferred_errors.errors().count() > diag.error_count {
         let first = after
             .program
             .deferred_errors
             .errors()
             .next()
-            .expect("`error_count` counts the errors `deferred_errors` holds");
+            .expect("an error count above another is at least one");
         return Err(format!(
             "Cannot rename: the program would have more errors: {}.",
             first.msg.trim_end_matches('.')
@@ -343,7 +335,8 @@ fn check_meanings_kept(
     /// An occurrence as the comparison reads it: the file, the byte range and the symbol.
     type Key = (PathBuf, usize, usize, Symbol);
     let mut expected: Map<Key, &Span> = Map::default();
-    for occ in index
+    for occ in diag
+        .index
         .occurrences
         .iter()
         .filter(|occ| is_in_project(&diag.user_source_contents, &occ.span))

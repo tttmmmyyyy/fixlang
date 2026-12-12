@@ -1,9 +1,8 @@
 //! LSP "textDocument/definition" handler.
 
-use super::occurrences::{occurrence_at, occurrence_index, occurrences_of, Symbol};
-use super::server::{send_response, LatestContent};
+use super::occurrences::{occurrence_at, occurrences_of, Symbol};
+use super::server::{send_response, DiagnosticsResult, LatestContent};
 use super::util::{get_current_dir, resolve_source_pos, span_to_location};
-use crate::ast::program::Program;
 use crate::misc::Map;
 use lsp_types::GotoDefinitionParams;
 
@@ -14,9 +13,10 @@ use lsp_types::GotoDefinitionParams;
 pub(super) fn handle_goto_definition(
     id: u32,
     params: &GotoDefinitionParams,
-    program: &Program,
+    diag: &DiagnosticsResult,
     uri_to_content: &Map<lsp_types::Uri, LatestContent>,
 ) {
+    let program = &diag.program;
     let Some(pos) = resolve_source_pos(
         &params.text_document_position_params,
         program,
@@ -25,7 +25,7 @@ pub(super) fn handle_goto_definition(
         send_response(id, Ok::<_, ()>(None::<()>));
         return;
     };
-    let index = occurrence_index(program);
+    let index = &diag.index;
     let def_src = occurrence_at(&index.occurrences, &pos).and_then(|target| match &target.symbol {
         Symbol::Local(binder) => Some(binder.clone()),
         // At the place a global value, a type or a trait is declared or defined, there is no other
