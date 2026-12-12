@@ -148,8 +148,8 @@ impl QualType {
         apply_kind_signs(buf, &self.kind_signs);
     }
 
-    /// The global names the signature names: the traits of its constraints, the associated types of
-    /// its equality constraints, and the types and associated types standing in it.
+    /// The global names in the signature: the traits of its constraints, the associated types of its
+    /// equality constraints, and the types and associated types standing in it.
     pub fn global_names(&self) -> Set<FullName> {
         let mut names = Set::default();
         for pred in &self.preds {

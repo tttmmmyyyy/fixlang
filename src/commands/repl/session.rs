@@ -356,7 +356,8 @@ impl Session {
 
     /// The type `:type` prints of the expression `text`: its scheme, with every type variable it
     /// leaves generalized, and with the opaque types of other values standing in it written as a
-    /// declaration writes them (see `Program::opaque_tycons_to_tyvars`), where one can.
+    /// declaration writes them where a declaration can write the scheme (see
+    /// `Program::opaque_tycons_to_tyvars`).
     pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
         let (program, scheme) = self.type_of(text)?;
         let scheme = program.opaque_tycons_to_tyvars(&scheme).unwrap_or(scheme);
@@ -393,10 +394,13 @@ impl Session {
     }
 
     /// Checks the definition `text` of `name` and adds it to the session, where it hides any
-    /// definition of `name` typed before it, and answers with the type of the definition as
-    /// `:show` prints it. `ty` is the type `text` writes, if it writes one. Where it writes none,
-    /// the definition takes the type `:type` gives its body, as `Session::definition_scheme`
-    /// infers it.
+    /// definition of `name` typed before it. Answers with the type of the definition as `:show`
+    /// prints it.
+    ///
+    /// # Arguments
+    /// * `ty` — the type `text` writes, or `None` where `text` is written without its type. The
+    ///   definition then takes the type `:type` prints of its body, in which `name` has the type of
+    ///   the body.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.

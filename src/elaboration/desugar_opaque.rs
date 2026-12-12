@@ -355,7 +355,8 @@ impl Program {
     /// `scheme`, a scheme inferred in this program, with each opaque TyCon that stands in it
     /// applied to its arguments replaced by an opaque type variable, named `?a`, `?b`, ... in the
     /// order the applications are met, and carrying the constraints the TyCon carries. An opaque
-    /// TyCon those constraints bring in is replaced in the same way. The answer is a scheme a
+    /// TyCon those constraints bring in is replaced in the same way, and an associated type of an
+    /// opaque TyCon application is replaced by the type those constraints give it. The answer is a scheme a
     /// declaration can write, where an opaque TyCon stands in a result alone; it is `None` where an
     /// opaque TyCon stands in the argument of an arrow type, which no declaration can write.
     ///
@@ -1275,7 +1276,8 @@ pub fn resolve_opaque_tycon_in_expr(
     }
 }
 
-/// The replacement `Program::opaque_tycons_to_tyvars` makes of the opaque TyCons in a scheme.
+/// A replacement of the opaque TyCons applied to their arguments in a scheme by opaque type
+/// variables.
 struct OpaqueReplacement<'a> {
     /// The program the scheme was inferred in, which declares the opaque TyCons.
     program: &'a Program,
@@ -1311,7 +1313,7 @@ impl OpaqueReplacement<'_> {
     /// determines it, so the application is reduced instead.
     ///
     /// # Examples
-    /// `Item (Std::Iterator::range::?it)` gives `Std::I64`.
+    /// `Std::Iterator::Item (Std::Iterator::range::?it)` gives `Std::I64`.
     fn opaque_assoc_type_value(
         &self,
         assoc_type: &AssocType,
@@ -1339,7 +1341,7 @@ impl OpaqueReplacement<'_> {
         eq.value = self.replace(&eq.value);
     }
 
-    /// Where an opaque TyCon heads `ty` applied to as many arguments as it takes and more, the
+    /// Where an opaque TyCon heads `ty`, applied to at least as many arguments as it takes, the
     /// application to the arguments it takes, and the arguments after them.
     fn opaque_application(
         &self,
@@ -1384,6 +1386,7 @@ impl OpaqueReplacement<'_> {
 
 /// Whether an opaque type variable stands in the argument of an arrow type within `ty`.
 fn takes_opaque_tyvar(ty: &Arc<TypeNode>) -> bool {
+    /// Whether an opaque type variable stands anywhere in `ty`.
     fn holds_opaque_tyvar(ty: &Arc<TypeNode>) -> bool {
         ty.free_vars_vec()
             .iter()

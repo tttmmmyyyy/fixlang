@@ -107,8 +107,8 @@ fn definition_head(text: &str) -> Option<(Name, String)> {
     Some((name.as_str().to_string(), ty))
 }
 
-/// The name `text` defines, where `text` begins as a global value definition written without its
-/// type, `name = ...`, does.
+/// The name `text` defines, where `text` begins with `name =`, as a global value definition written
+/// without its type does.
 fn untyped_definition_head(text: &str) -> Option<Name> {
     let mut pairs = FixParser::parse(Rule::repl_untyped_definition_head, text).ok()?;
     let name = pairs

@@ -2335,9 +2335,12 @@ impl TypeCheckContext {
         self.generalize_inferred(expr, ty, &src)
     }
 
-    /// `expr`, whose type `unify_type_of_expr` has unified with `ty`, with its types fixed, and the
-    /// scheme `infer_scheme` makes of `ty`. `src` is where the expression whose scheme is inferred
-    /// stands.
+    /// `expr`, whose type has been unified with `ty`, with its types fixed, and the scheme of `ty`,
+    /// with the errors reported that `infer_scheme` reports.
+    ///
+    /// # Arguments
+    /// * `src` — where the expression whose scheme is inferred stands, at which a constraint no use
+    ///   required is reported.
     fn generalize_inferred(
         &mut self,
         expr: Arc<ExprNode>,
