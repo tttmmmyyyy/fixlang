@@ -136,9 +136,10 @@ pub struct DiagnosticsResult {
 impl DiagnosticsResult {
     /// The text of the project's source file `span` lies in, or `None` when the file is not one of
     /// the project's.
-    pub fn project_source_of(&self, span: &Span) -> Option<&String> {
+    pub fn project_source_of(&self, span: &Span) -> Option<&str> {
         self.user_source_contents
             .get(&to_absolute_path(&span.input.file_path).ok()?)
+            .map(String::as_str)
     }
 
     /// Whether `span` lies in one of the project's source files.
