@@ -406,14 +406,14 @@ impl Session {
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
     pub fn define(&mut self, name: &Name, ty: Option<&str>, text: &str) -> Result<String, Errors> {
+        let module = self.new_module_name();
         let (shown_ty, inferred_ty) = match ty {
             Some(ty) => (ty.to_string(), None),
             None => {
-                let scheme = self.definition_scheme(name, text)?;
+                let scheme = self.definition_scheme(name, &module, text)?;
                 (scheme.to_string_normalize(), Some(declared_type(&scheme)))
             }
         };
-        let module = self.new_module_name();
         let scope = self.scope(Some(name));
         let source = save_input(text, &module, &scope, "definition")?;
         let program = match inferred_ty {
@@ -445,23 +445,23 @@ impl Session {
 
     /// The scheme of the definition `text` of `name`, written without its type: the scheme of its
     /// body, with every type variable it leaves generalized, written as a type signature writes it
-    /// (see `Program::scheme_to_declare`). While the scheme is inferred, `name` in the body has one
-    /// type, the type of the body, as in a recursive `let` of ML.
-    fn definition_scheme(&mut self, name: &Name, text: &str) -> Result<Arc<Scheme>, Errors> {
-        let module = self.new_module_name();
+    /// (see `Program::scheme_to_declare`). While the scheme is inferred, the definition, in the
+    /// module `module`, has one type, the type of the body, as in a recursive `let` of ML.
+    fn definition_scheme(
+        &mut self,
+        name: &Name,
+        module: &Name,
+        text: &str,
+    ) -> Result<Arc<Scheme>, Errors> {
         let scope = self.scope(Some(name));
-        let source = save_input(text, &module, &scope, "definition type")?;
-        let (program, defn) = parse_repl_untyped_definition(
-            source.clone(),
-            scope.module(&module),
-            &self.base_config,
-        )?;
+        let source = save_input(text, module, &scope, "definition type")?;
+        let (program, defn) =
+            parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
         let calls_itself = refers_to(&defn.expr, name);
-        let src = defn.expr.source.clone();
-        let body_of_itself = expr_abs(vec![var_local(name)], defn.expr, src);
-        let assembled = assemble_running(program, source, entry_name(text), body_of_itself)?;
-        let (program, scheme) =
-            self.infer_entry(&assembled, Program::infer_body_fixed_point_scheme)?;
+        let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
+        let (program, scheme) = self.infer_entry(&assembled, |program, loc, nrenv, tc| {
+            program.infer_body_fixed_point_scheme(loc, &defn.name, nrenv, tc)
+        })?;
         let inferred = scheme.to_string_normalize();
         let msg = match program.scheme_to_declare(&scheme) {
             SchemeToDeclare::Writable {

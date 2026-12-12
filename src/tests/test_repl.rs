@@ -1035,6 +1035,36 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a name in the body of a definition written without its type is resolved among
+    /// the definition itself and the other global values by type, as in a definition whose type is
+    /// written: `sum` reaches `Std::Iterator::sum`, which takes the iterator the definition itself
+    /// cannot, and `to_string`, which both fit, is ambiguous between them under the name the
+    /// definition would be defined by.
+    #[test]
+    fn test_repl_resolves_a_name_of_a_definition_without_its_type_among_the_globals() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "sum = |n| range(0, n).sum;
+to_string = |x| x.to_string;
+Input1::sum(4)
+",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "Name `to_string` is ambiguous: there are `Repl.Input2::to_string`, \
+                 `Std::ToString::to_string`."
+            ),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "6\n", "{}", stderr);
+        assert!(stderr.contains("sum : Std::I64 -> Std::I64"), "{}", stderr);
+    }
+
     /// Verifies that a definition written without its type, a part of whose body has a type left
     /// undetermined, is reported as `:type` reports the body, and defines nothing.
     #[test]

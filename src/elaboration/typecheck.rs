@@ -2310,30 +2310,31 @@ impl TypeCheckContext {
         self.generalize_inferred(expr, ty, &src)
     }
 
-    /// The expression `e` of `abs`, a lambda `|x| e`, annotated with the types inferred on every
-    /// subnode, and the scheme `infer_scheme` gives `e` where `x` stands for `e` itself: each `x`
-    /// in `e` has the type of `e`, which is generalized only after the whole of `e` is inferred, as
-    /// in a recursive `let` of ML.
+    /// `expr`, the body of the global value `itself`, annotated with the types inferred on every
+    /// subnode, and the scheme `infer_scheme` gives `expr` where `itself` stands for `expr`: while
+    /// `expr` is inferred, `itself` is a global value of one type, the type of `expr`, which is
+    /// generalized only after the whole of `expr` is inferred, as in a recursive `let` of ML.
+    /// A name in `expr` is resolved among `itself` and the other global values as in a body whose
+    /// type is declared, so a name that `itself` and another value both fit is ambiguous.
     ///
     /// # Examples
-    /// `|fact| |n| if n == 0 { 1 } else { n * fact(n - 1) }` is given `Std::I64 -> Std::I64`.
+    /// For `itself` named `fact`, `|n| if n == 0 { 1 } else { n * fact(n - 1) }` is given
+    /// `Std::I64 -> Std::I64`.
     pub fn infer_fixed_point_scheme(
         &mut self,
-        abs: Arc<ExprNode>,
+        expr: Arc<ExprNode>,
+        itself: &FullName,
     ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
         self.assert_freshness();
-        let (params, expr) = abs.destructure_lam();
-        let [itself] = params.as_slice() else {
-            panic!("a fixed point is taken of a lambda of one parameter");
-        };
-        assert!(itself.name.is_local());
         let src = expr.source.clone();
         let ty = self.fresh_ty_with_src(&src);
-        self.scope
-            .push(&itself.name.name, Scheme::from_type(ty.clone()));
-        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
-        self.scope.pop(&itself.name.name);
-        self.generalize_inferred(expr, ty, &src)
+        let globals = self.scope.global.clone();
+        let mut with_itself = (*globals).clone();
+        with_itself.push((itself.clone(), Scheme::from_type(ty.clone())));
+        self.scope.set_globals(with_itself);
+        let expr = self.unify_type_of_expr(&expr, ty.clone());
+        self.scope.global = globals;
+        self.generalize_inferred(expr?, ty, &src)
     }
 
     /// `expr`, whose type has been unified with `ty`, with its types fixed, and the scheme of `ty`,
