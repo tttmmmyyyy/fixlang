@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Line-based reducer for a failing Fix program.
 
-Usage: reduce.py FIX_UNDER_TEST IN.fix OUT.fix --reference FIX [--kind memcheck|output]
+Usage: reduce.py FIX_UNDER_TEST IN.fix OUT.fix --reference FIX --kind KIND [--level LEVEL]
                  [--args x ...] [--suppressions FILE] [--jobs 6]
 
-A candidate is interesting when the compiler under test builds it and
-- memcheck: Valgrind MemCheck reports an error in the program it built, run with the args; or
-- output: its output, run natively, differs from that of the reference compiler's program;
-and, in both cases, the reference compiler's program runs clean under MemCheck.
+A candidate is interesting when the reference compiler builds it and common.examine, run with the
+args, reports a problem of the kind KIND (one of common.KINDS) at the optimization level LEVEL
+(any level when LEVEL is not given).
 
 OUT.fix holds the smallest interesting program found so far. The candidates are built in the
 directory OUT.fix.work, which is removed at the end.
@@ -19,31 +18,14 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from common import (DEFAULT_SUPPRESSIONS, MEMCHECK_ERROR_EXIT, SIGILL_EXIT, build, memcheck_cmd,
-                    resolve_compiler, run)
+from common import DEFAULT_SUPPRESSIONS, KINDS, LEVELS, examine, resolve_compiler
 
 
-def interesting(fix, ref, supp, work, text, kind, args):
+def interesting(fix, ref, supp, work, text, kind, level, args):
     d = tempfile.mkdtemp(dir=work)
     try:
-        t, r = os.path.join(d, 't'), os.path.join(d, 'r')
-        if not build(fix, t, text)[0]:
-            return False
-        vg = memcheck_cmd(supp, args)
-        if kind == 'memcheck':
-            rc, _, _ = run(vg, t)
-            if rc != MEMCHECK_ERROR_EXIT:
-                return False
-        if not build(ref, r, text)[0]:
-            return False
-        rc_r, out_r, _ = run(vg, r)
-        if rc_r != 0:
-            return False
-        if kind == 'output':
-            rc_t, out_t, _ = run(['./prog'] + args, t)
-            if rc_t == SIGILL_EXIT or out_t == out_r:
-                return False
-        return True
+        r = examine(fix, ref, supp, text, d, [args])
+        return any(p['kind'] == kind and level in (None, p['level']) for p in r.get('problems', []))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -54,7 +36,8 @@ def main():
     ap.add_argument('inp', help='the failing program')
     ap.add_argument('out', help='where to write the reduced program')
     ap.add_argument('--reference', required=True, help='the reference compiler')
-    ap.add_argument('--kind', choices=['memcheck', 'output'], default='memcheck')
+    ap.add_argument('--kind', choices=KINDS, required=True)
+    ap.add_argument('--level', choices=LEVELS, help='the optimization level the failure must show at')
     ap.add_argument('--args', nargs='*', default=[], help='the arguments to run the program with')
     ap.add_argument('--suppressions', default=DEFAULT_SUPPRESSIONS,
                     help="Valgrind's suppression file (default: the repository's valgrind.supp)")
@@ -73,7 +56,7 @@ def main():
 def reduce(a, fix, ref, supp, work):
     with open(a.inp) as f:
         lines = f.read().split('\n')
-    test = lambda ls: interesting(fix, ref, supp, work, '\n'.join(ls), a.kind, a.args)
+    test = lambda ls: interesting(fix, ref, supp, work, '\n'.join(ls), a.kind, a.level, a.args)
     if not test(lines):
         sys.exit('the input is not interesting')
     ex = ThreadPoolExecutor(a.jobs)
