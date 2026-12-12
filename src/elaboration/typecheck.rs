@@ -2731,19 +2731,9 @@ impl TypeCheckContext {
     /// `Std::Array::to_iter::?it` takes one argument, so `?it Std::I64` is a type and the bare
     /// `?it` is not.
     fn is_opaque_tycon_short_of_its_arguments(&self, ty: &Arc<TypeNode>) -> bool {
-        let Some(tycon) = ty.toplevel_tycon() else {
-            return false;
-        };
-        // The TyCon standing for an opaque type variable carries that variable's name, so the mark
-        // `is_opaque_tyvar` reads answers most types without the lookup below.
-        if !is_opaque_tyvar(&tycon.name.name) {
-            return false;
-        }
-        let Some(info) = self.type_env.tycons().get(&tycon) else {
-            return false;
-        };
-        info.variant == TyConVariant::Opaque
-            && ty.collect_type_arguments().len() < info.tyvars.len()
+        self.type_env
+            .opaque_tycon_heading(ty)
+            .is_some_and(|(_, info)| ty.collect_type_arguments().len() < info.tyvars.len())
     }
 
     /// Binds the type variable `tyvar1` to `ty2` by extending the substitution,

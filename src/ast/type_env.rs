@@ -1,5 +1,7 @@
 use crate::ast::name::{FullName, Name};
-use crate::ast::types::{Kind, TyAliasInfo, TyCon, TyConInfo, TyConVariant};
+use crate::ast::types::{
+    is_opaque_tyvar, Kind, TyAliasInfo, TyCon, TyConInfo, TyConVariant, TypeNode,
+};
 use crate::constants::STRUCT_ACT_SYMBOL;
 use crate::elaboration::name_resolution::NameResolutionContext;
 use crate::error::Errors;
@@ -152,6 +154,19 @@ impl TypeEnv {
         self.tycons
             .get(tycon)
             .unwrap_or_else(|| panic!("the type constructor `{}` is undeclared", tycon.to_string()))
+    }
+
+    /// The type constructor heading `ty` and its declaration, where it is an opaque type
+    /// constructor, the one standing for an opaque type variable.
+    pub fn opaque_tycon_heading(&self, ty: &TypeNode) -> Option<(Arc<TyCon>, &TyConInfo)> {
+        let tycon = ty.toplevel_tycon()?;
+        // The TyCon standing for an opaque type variable carries that variable's name, so the mark
+        // `is_opaque_tyvar` reads answers most types without the lookup below.
+        if !is_opaque_tyvar(&tycon.name.name) {
+            return None;
+        }
+        let info = self.tycons.get(&tycon)?;
+        (info.variant == TyConVariant::Opaque).then_some((tycon, info))
     }
 
     /// The kind of every name this environment gives a meaning to, type constructors and type
