@@ -9,7 +9,8 @@ Usage: run.py FIX_UNDER_TEST SEED_FROM SEED_TO --reference FIX [--out DIR] [--su
               [--jobs 6] [--stop-on-finding]
 
 The seeds run are SEED_FROM, SEED_FROM + 1, ..., SEED_TO - 1. Each program is kept in
-DIR/<seed>/main.fix, and one line per seed is appended to DIR/results.jsonl.
+DIR/<seed>/main.fix, and one line per seed is appended to DIR/results.jsonl. The exit status is 0
+when every seed passed, and 1 otherwise.
 """
 import argparse
 import json
@@ -76,6 +77,7 @@ def main():
                         f2.cancel()
                     break
     print('counts', counts, flush=True)
+    sys.exit(0 if set(counts) <= {'pass'} else 1)
 
 
 if __name__ == '__main__':

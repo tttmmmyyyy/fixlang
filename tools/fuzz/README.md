@@ -128,6 +128,17 @@ At the end, `run.py` prints the number of seeds of each status:
 counts {'pass': 96, 'FINDING': 4}
 ```
 
+Its exit status is 0 when every seed passed, and 1 otherwise.
+
+## The nightly run
+
+The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, over
+200 seeds that the date decides, so that each day tries other programs. The compiler under test is
+its own reference, which compares the outputs at `-O none` and `-O basic` with the output at
+`-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
+`results.jsonl` of the run and the directory of each seed that did not pass. A run started by hand
+(`workflow_dispatch`) can name the first seed and the number of seeds.
+
 ## Measuring what the generator reaches
 
 A campaign that finds nothing says something only when the programs reach the code that could be
