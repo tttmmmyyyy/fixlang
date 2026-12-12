@@ -470,7 +470,7 @@ impl SourcePosLite {
     /// `Span::includes_pos_lsp`.
     ///
     /// The offsets are compared first. Comparing the files reads the file system, and the search
-    /// for the hole passes the span of every expression of the program through this function.
+    /// for the hole passes the body of every global value of the program through this function.
     fn includes(&self, span: &Span) -> bool {
         span.includes_byte(self.byte)
             && to_absolute_path(&span.input.file_path).is_ok_and(|path| path == self.path)
