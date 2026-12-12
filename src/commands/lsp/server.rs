@@ -21,6 +21,7 @@ use crate::error::{any_to_string, Error, Errors, Severity, WARN_DEPRECATED};
 use crate::metafiles::project_file::ProjectFile;
 use crate::misc::{spawn_compiler_thread, to_absolute_path, Map, Set};
 use crate::parse::parser::{parse_str_import_statements, parse_str_module_defn};
+use crate::parse::sourcefile::Span;
 use crate::write_log;
 use lsp_types::error_codes::REQUEST_CANCELLED;
 use lsp_types::{
@@ -151,6 +152,20 @@ impl DiagnosticsResult {
             error_count,
             index,
         }
+    }
+}
+
+impl DiagnosticsResult {
+    /// The text of the project's source file `span` lies in, or `None` when the file is not one of
+    /// the project's.
+    pub fn project_source_of(&self, span: &Span) -> Option<&String> {
+        self.user_source_contents
+            .get(&to_absolute_path(&span.input.file_path).ok()?)
+    }
+
+    /// Whether `span` lies in one of the project's source files.
+    pub fn is_in_project(&self, span: &Span) -> bool {
+        self.project_source_of(span).is_some()
     }
 }
 
