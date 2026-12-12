@@ -736,14 +736,6 @@ impl Span {
     ///
     /// This answers the position an LSP (Language Server Protocol) client sends.
     pub fn includes_pos_lsp(&self, pos: &SourcePos) -> bool {
-        let file_path_abs = to_absolute_path(&self.input.file_path);
-        let pos_file_path_abs = to_absolute_path(&pos.input.file_path);
-        if file_path_abs.is_err() || pos_file_path_abs.is_err() {
-            return false;
-        }
-        if file_path_abs.ok().unwrap() != pos_file_path_abs.ok().unwrap() {
-            return false;
-        }
         // The end of the span counts as inside it: when you double-click a symbol in VSCode to
         // select it and then right-click to choose "Go to Definition", the LSP client sends the
         // position next to the last character of the symbol, so including the end is what carries
@@ -751,7 +743,19 @@ impl Span {
         //
         // A symbol therefore also answers a Ctrl-click made with the cursor just past its last
         // character, as it does in Rust-analyzer.
-        self.start <= pos.pos && pos.pos <= self.end
+        //
+        // The offsets are compared before the files, whose comparison reads the file system:
+        // `occurrence_at` passes every occurrence of the program through this function.
+        if !self.includes_byte(pos.pos) {
+            return false;
+        }
+        match (
+            to_absolute_path(&self.input.file_path),
+            to_absolute_path(&pos.input.file_path),
+        ) {
+            (Ok(path), Ok(pos_path)) => path == pos_path,
+            _ => false,
+        }
     }
 }
 
