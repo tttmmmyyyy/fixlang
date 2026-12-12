@@ -1088,7 +1088,11 @@ mod integration_tests {
         );
         let stderr = stderr_of(&output);
         assert!(stderr.contains("\nx : I64\n"), "{}", stderr);
-        assert!(stderr.contains("\nsq : [a : Std::Mul] a -> a\n"), "{}", stderr);
+        assert!(
+            stderr.contains("\nsq : [a : Std::Mul] a -> a\n"),
+            "{}",
+            stderr
+        );
     }
 
     /// Verifies that the opaque types of other values in the type inferred for a definition are

@@ -19,9 +19,7 @@ use crate::commands::run::{program_end_report, program_run_failure_report, Tempo
 use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
-use crate::constants::{
-    ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME,
-};
+use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
 use crate::elaboration::name_resolution::NameResolutionEnv;
 use crate::elaboration::typecheck::TypeCheckContext;
 use crate::elaboration::{elaborate_via_config, parse_source_files};
@@ -30,8 +28,8 @@ use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
 use crate::hash::HashSource;
 use crate::misc::{save_assembled_source, save_temporary_source, Map};
 use crate::parse::parser::{
-    parse_repl_definition, parse_repl_expression, parse_repl_import,
-    parse_repl_untyped_definition, ReplModule,
+    parse_repl_definition, parse_repl_expression, parse_repl_import, parse_repl_untyped_definition,
+    ReplModule,
 };
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin, Span};
 use std::iter;

@@ -208,7 +208,12 @@ mod tests {
             ("/* the square */ sq = |n| n * n;", "sq"),
             ("// the square\nsq = |n| n * n;", "sq"),
         ] {
-            assert_eq!(parse_input(text), untyped_definition(name, text), "{:?}", text);
+            assert_eq!(
+                parse_input(text),
+                untyped_definition(name, text),
+                "{:?}",
+                text
+            );
         }
     }
 

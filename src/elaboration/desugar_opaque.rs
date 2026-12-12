@@ -60,8 +60,8 @@ use crate::ast::program::{
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::types::{
     apply_tycon_args, apply_type_args, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
-    type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution, Scheme, TyCon, TyConInfo,
-    TyConVariant, TyVar, Type, TypeNode,
+    type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
+    Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
 use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
@@ -1348,12 +1348,17 @@ impl OpaqueReplacement<'_> {
         ty: &Arc<TypeNode>,
     ) -> Option<(Arc<TypeNode>, Vec<Arc<TypeNode>>)> {
         let tycon = ty.toplevel_tycon()?;
-        let info = self.program.type_env.tycons().get(&tycon).unwrap_or_else(|| {
-            panic!(
-                "`{}` stands in a scheme inferred in the program, which declares it",
-                tycon.to_string()
-            )
-        });
+        let info = self
+            .program
+            .type_env
+            .tycons()
+            .get(&tycon)
+            .unwrap_or_else(|| {
+                panic!(
+                    "`{}` stands in a scheme inferred in the program, which declares it",
+                    tycon.to_string()
+                )
+            });
         if info.variant != TyConVariant::Opaque {
             return None;
         }

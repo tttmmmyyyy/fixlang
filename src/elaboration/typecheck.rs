@@ -2329,7 +2329,8 @@ impl TypeCheckContext {
         assert!(itself.name.is_local());
         let src = expr.source.clone();
         let ty = self.fresh_ty_with_src(&src);
-        self.scope.push(&itself.name.name, Scheme::from_type(ty.clone()));
+        self.scope
+            .push(&itself.name.name, Scheme::from_type(ty.clone()));
         let expr = self.unify_type_of_expr(&expr, ty.clone())?;
         self.scope.pop(&itself.name.name);
         self.generalize_inferred(expr, ty, &src)
