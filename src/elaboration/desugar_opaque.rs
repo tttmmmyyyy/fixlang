@@ -1346,7 +1346,12 @@ impl OpaqueReplacement<'_> {
         ty: &Arc<TypeNode>,
     ) -> Option<(Arc<TypeNode>, Vec<Arc<TypeNode>>)> {
         let tycon = ty.toplevel_tycon()?;
-        let info = self.program.type_env.tycons().get(&tycon)?;
+        let info = self.program.type_env.tycons().get(&tycon).unwrap_or_else(|| {
+            panic!(
+                "`{}` stands in a scheme inferred in the program, which declares it",
+                tycon.to_string()
+            )
+        });
         if info.variant != TyConVariant::Opaque {
             return None;
         }

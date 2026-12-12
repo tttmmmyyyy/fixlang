@@ -28,7 +28,7 @@ use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
 use crate::hash::HashSource;
-use crate::misc::{number_to_varname, save_assembled_source, save_temporary_source, Map};
+use crate::misc::{save_assembled_source, save_temporary_source, Map};
 use crate::parse::parser::{
     parse_repl_definition, parse_repl_expression, parse_repl_import,
     parse_repl_untyped_definition, ReplModule,
@@ -317,7 +317,7 @@ impl Session {
             Ok(()) => return Ok(()),
             Err(errors) => errors,
         };
-        let scheme = self.type_of(text)?;
+        let (_program, scheme) = self.type_of(text)?;
         if scheme.ty.is_io() {
             let result_ty = scheme.ty.collect_type_arguments().pop().unwrap();
             if result_ty.is_unit() || result_ty.is_tyvar() {
@@ -347,19 +347,18 @@ impl Session {
         )))
     }
 
-    /// The scheme of the expression `text`, with every type variable it leaves generalized.
-    fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
+    /// The scheme of the expression `text`, with every type variable it leaves generalized, and the
+    /// program it is inferred in.
+    fn type_of(&mut self, text: &str) -> Result<(Program, Arc<Scheme>), Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        let (_program, scheme) = self.infer_entry(&assembled, Program::infer_body_scheme)?;
-        Ok(scheme)
+        self.infer_entry(&assembled, Program::infer_body_scheme)
     }
 
     /// The type `:type` prints of the expression `text`: its scheme, with every type variable it
     /// leaves generalized, and with the opaque types of other values standing in it written as a
     /// declaration writes them (see `Program::opaque_tycons_to_tyvars`), where one can.
     pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
-        let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        let (program, scheme) = self.infer_entry(&assembled, Program::infer_body_scheme)?;
+        let (program, scheme) = self.type_of(text)?;
         let scheme = program.opaque_tycons_to_tyvars(&scheme).unwrap_or(scheme);
         Ok(scheme.to_string_normalize())
     }
@@ -788,33 +787,24 @@ fn add_value_of_type(
 /// `a`, `b`, ... as `Scheme::to_string_normalize` writes them, each one of a kind other than `*`
 /// with its kind signed, and every name in it written by absolute path.
 fn declared_type(scheme: &Scheme) -> QualType {
-    let renaming = normalizing_substitution(&scheme.gen_vars);
-    let mut preds = scheme.predicates.clone();
-    for pred in &mut preds {
-        renaming.substitute_predicate(pred);
-    }
-    let mut eqs = scheme.equalities.clone();
-    for eq in &mut eqs {
-        renaming.substitute_equality(eq);
-    }
     let kind_signs = scheme
         .gen_vars
         .iter()
-        .enumerate()
-        .filter(|(_, var)| var.kind != kind_star())
-        .map(|(number, var)| KindSignature {
-            tyvar: number_to_varname(number),
+        .filter(|var| var.kind != kind_star())
+        .map(|var| KindSignature {
+            tyvar: var.name.clone(),
             kind: var.kind.clone(),
             source: None,
         })
         .collect();
-    QualType {
-        preds,
-        eqs,
+    let mut qual_type = QualType {
+        preds: scheme.predicates.clone(),
+        eqs: scheme.equalities.clone(),
         kind_signs,
-        ty: renaming.substitute_type(&scheme.ty),
-    }
-    .global_to_absolute()
+        ty: scheme.ty.clone(),
+    };
+    normalizing_substitution(&scheme.gen_vars).substitute_qualtype(&mut qual_type);
+    qual_type.global_to_absolute()
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.
