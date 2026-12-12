@@ -12,7 +12,7 @@ use crate::parse::sourcefile::Span;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
-    ReferenceParams, SymbolKind,
+    Location, ReferenceParams, SymbolKind, Uri,
 };
 
 /// Answers a `textDocument/references` request with every place the program writes the name at the
@@ -21,17 +21,17 @@ pub(super) fn handle_references(
     id: u32,
     params: &ReferenceParams,
     diag: &DiagnosticsResult,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
     let program = &diag.program;
     let Some(pos) = resolve_source_pos(&params.text_document_position, program, uri_to_content)
     else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
     let index = &diag.index;
     let Some(target) = index.occurrence_at(&pos) else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
     let include_declaration = params.context.include_declaration;
@@ -43,7 +43,7 @@ pub(super) fn handle_references(
     spans.sort();
 
     let Some(cdir) = get_current_dir() else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
     send_response(id, Ok::<_, ()>(spans_to_locations(spans, &cdir)));
@@ -54,7 +54,7 @@ pub(super) fn handle_call_hierarchy_prepare(
     id: u32,
     params: &CallHierarchyPrepareParams,
     diag: &DiagnosticsResult,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
     let program = &diag.program;
     let item = resolve_source_pos(

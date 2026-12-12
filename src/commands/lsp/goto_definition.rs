@@ -4,7 +4,7 @@ use super::occurrences::Symbol;
 use super::server::{send_response, DiagnosticsResult, LatestContent};
 use super::util::{get_current_dir, resolve_source_pos, span_to_location};
 use crate::misc::Map;
-use lsp_types::GotoDefinitionParams;
+use lsp_types::{GotoDefinitionParams, Uri};
 
 /// Answers a `textDocument/definition` request with where the name at the cursor is declared: the
 /// binder of a local variable, the `module` declaration of a module, and the declaration of anything
@@ -14,7 +14,7 @@ pub(super) fn handle_goto_definition(
     id: u32,
     params: &GotoDefinitionParams,
     diag: &DiagnosticsResult,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
     let program = &diag.program;
     let Some(pos) = resolve_source_pos(
