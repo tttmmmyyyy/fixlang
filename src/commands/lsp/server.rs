@@ -44,19 +44,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
+use std::io::{stdout, Write};
 use std::mem;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
-use std::{
-    io::{stdout, Write},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc,
-    },
-};
 
 /// A message of the JSON-RPC protocol the client and the server speak. One shape carries every
 /// kind of message: a request names a `method` and carries an `id`, a notification names a
@@ -117,12 +112,11 @@ enum DiagnosticsMessage {
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
-    /// Absolute paths of the source files that belong to this project (i.e.
-    /// listed in `fixproj.toml`'s `files` section, excluding dependencies),
-    /// mapped to their exact textual content as captured when `program` was
-    /// elaborated. The keys identify which symbols are user-defined; the
-    /// values record the source as the AST saw it, so a comparison against
-    /// the current editor buffer detects drift.
+    /// The source files of the project, mapped from their absolute paths to their text as
+    /// `program` was elaborated from it. The project's source files are the ones the `files`
+    /// section of the project's `fixproj.toml` lists. The keys tell which symbols the project
+    /// defines, and the values let a request compare the source the program was elaborated from
+    /// with the current editor buffer.
     pub user_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
@@ -424,10 +418,9 @@ pub fn launch_language_server() {
                     typecheck_cache.clone(),
                 );
             } else if method == "completionItem/resolve" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<CompletionItem>(&message, method) else {
                     continue;
                 };
@@ -435,22 +428,20 @@ pub fn launch_language_server() {
                     id,
                     &params,
                     &mut uri_to_latest_content,
-                    program,
+                    &diag.program,
                 );
             } else if method == "textDocument/hover" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<HoverParams>(&message, method) else {
                     continue;
                 };
-                hover::handle_hover(id, &params, program, &uri_to_latest_content);
+                hover::handle_hover(id, &params, &diag.program, &uri_to_latest_content);
             } else if method == "textDocument/definition" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) = parse_request::<GotoDefinitionParams>(&message, method)
                 else {
                     continue;
@@ -461,22 +452,20 @@ pub fn launch_language_server() {
                 else {
                     continue;
                 };
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     pending_requests.push_back(PendingRequest::DocumentSymbol { id, params });
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
-                document_symbol::handle_document_symbol(id, &params, program);
+                };
+                document_symbol::handle_document_symbol(id, &params, &diag.program);
             } else if method == "workspace/symbol" {
                 let Some((id, params)) = parse_request::<WorkspaceSymbolParams>(&message, method)
                 else {
                     continue;
                 };
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     pending_requests.push_back(PendingRequest::WorkspaceSymbol { id, params });
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 workspace_symbol::handle_workspace_symbol(id, &params, diag);
             } else if method == "textDocument/codeAction" {
                 let Some((id, params)) = parse_request::<CodeActionParams>(&message, method) else {
@@ -485,19 +474,17 @@ pub fn launch_language_server() {
                 let program = last_diag.as_ref().map(|d| &d.program);
                 code_action::handle_code_action(id, &params, program, &mut uri_to_latest_content);
             } else if method == "textDocument/references" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) = parse_request::<ReferenceParams>(&message, method) else {
                     continue;
                 };
                 references::handle_references(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/rename" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) = parse_request::<RenameParams>(&message, method) else {
                     continue;
                 };
@@ -509,10 +496,9 @@ pub fn launch_language_server() {
                     typecheck_cache.clone(),
                 );
             } else if method == "textDocument/prepareRename" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) =
                     parse_request::<TextDocumentPositionParams>(&message, method)
                 else {
@@ -520,10 +506,9 @@ pub fn launch_language_server() {
                 };
                 rename::handle_prepare_rename(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/prepareCallHierarchy" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyPrepareParams>(&message, method)
                 else {
@@ -536,10 +521,9 @@ pub fn launch_language_server() {
                     &uri_to_latest_content,
                 );
             } else if method == "callHierarchy/incomingCalls" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyIncomingCallsParams>(&message, method)
                 else {
@@ -547,10 +531,9 @@ pub fn launch_language_server() {
                 };
                 references::handle_call_hierarchy_incoming(id, &params, diag);
             } else if method == "callHierarchy/outgoingCalls" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyOutgoingCallsParams>(&message, method)
                 else {

@@ -459,6 +459,7 @@ fn find_enclosing_gv(abs_path: &PathBuf, content: &str, cursor_byte: usize) -> O
 /// caller doesn't need to construct a `SourceFile` cache that nobody
 /// reads.
 struct SourcePosLite {
+    /// The file, as `to_absolute_path` gives it.
     path: PathBuf,
     byte: usize,
 }
@@ -467,13 +468,12 @@ impl SourcePosLite {
     /// True when `span` belongs to the same file as `self.path` and
     /// covers `self.byte`. Inclusive on both ends, matching
     /// `Span::includes_pos_lsp`.
+    ///
+    /// The offsets are compared first. Comparing the files reads the file system, and the search
+    /// for the hole passes the body of every global value of the program through this function.
     fn includes(&self, span: &Span) -> bool {
-        let span_path = to_absolute_path(&span.input.file_path).ok();
-        let our_path = to_absolute_path(&self.path).ok();
-        if span_path.is_none() || our_path.is_none() || span_path != our_path {
-            return false;
-        }
         span.includes_byte(self.byte)
+            && to_absolute_path(&span.input.file_path).is_ok_and(|path| path == self.path)
     }
 }
 

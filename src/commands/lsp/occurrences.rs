@@ -131,23 +131,24 @@ pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
     }
 }
 
-/// The occurrence a request at `pos` asks about: the innermost one whose span covers `pos`.
-pub(super) fn occurrence_at<'a>(
-    occurrences: &'a [Occurrence],
-    pos: &SourcePos,
-) -> Option<&'a Occurrence> {
-    occurrences
-        .iter()
-        .filter(|occ| occ.is_cursor_target && occ.span.includes_pos_lsp(pos))
-        .min_by_key(|occ| occ.span.end - occ.span.start)
-}
+impl OccurrenceIndex {
+    /// The occurrence a request at `pos` asks about: the innermost one whose span covers `pos`.
+    pub(super) fn occurrence_at(&self, pos: &SourcePos) -> Option<&Occurrence> {
+        self.occurrences
+            .iter()
+            .filter(|occ| occ.is_cursor_target && occ.span.includes_pos_lsp(pos))
+            .min_by_key(|occ| occ.span.end - occ.span.start)
+    }
 
-/// Every occurrence of `symbol`.
-pub(super) fn occurrences_of<'a>(
-    occurrences: &'a [Occurrence],
-    symbol: &'a Symbol,
-) -> impl Iterator<Item = &'a Occurrence> {
-    occurrences.iter().filter(move |occ| &occ.symbol == symbol)
+    /// Every occurrence of `symbol`.
+    pub(super) fn occurrences_of<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+    ) -> impl Iterator<Item = &'a Occurrence> {
+        self.occurrences
+            .iter()
+            .filter(move |occ| &occ.symbol == symbol)
+    }
 }
 
 /// The walk that collects the occurrences.

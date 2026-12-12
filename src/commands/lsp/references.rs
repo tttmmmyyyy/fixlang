@@ -1,6 +1,6 @@
 //! This module implements "Find All References" and "Call Hierarchy" LSP features.
 
-use super::occurrences::{occurrence_at, occurrences_of, Symbol};
+use super::occurrences::Symbol;
 use super::server::{send_response, DiagnosticsResult, LatestContent};
 use super::util::{
     get_current_dir, path_to_uri, resolve_source_pos, span_to_range, spans_to_locations,
@@ -12,7 +12,7 @@ use crate::parse::sourcefile::Span;
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
-    ReferenceParams, SymbolKind,
+    Location, ReferenceParams, SymbolKind, Uri,
 };
 
 /// Answers a `textDocument/references` request with every place the program writes the name at the
@@ -21,28 +21,29 @@ pub(super) fn handle_references(
     id: u32,
     params: &ReferenceParams,
     diag: &DiagnosticsResult,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
     let program = &diag.program;
     let Some(pos) = resolve_source_pos(&params.text_document_position, program, uri_to_content)
     else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
-    let occurrences = &diag.index.occurrences;
-    let Some(target) = occurrence_at(occurrences, &pos) else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+    let index = &diag.index;
+    let Some(target) = index.occurrence_at(&pos) else {
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
     let include_declaration = params.context.include_declaration;
-    let mut spans: Vec<Span> = occurrences_of(occurrences, &target.symbol)
+    let mut spans: Vec<Span> = index
+        .occurrences_of(&target.symbol)
         .filter(|occ| include_declaration || occ.declaration.is_none())
         .map(|occ| occ.span.clone())
         .collect();
     spans.sort();
 
     let Some(cdir) = get_current_dir() else {
-        send_response(id, Ok::<_, ()>(None::<Vec<lsp_types::Location>>));
+        send_response(id, Ok::<_, ()>(None::<Vec<Location>>));
         return;
     };
     send_response(id, Ok::<_, ()>(spans_to_locations(spans, &cdir)));
@@ -53,7 +54,7 @@ pub(super) fn handle_call_hierarchy_prepare(
     id: u32,
     params: &CallHierarchyPrepareParams,
     diag: &DiagnosticsResult,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
     let program = &diag.program;
     let item = resolve_source_pos(
@@ -61,12 +62,10 @@ pub(super) fn handle_call_hierarchy_prepare(
         program,
         uri_to_content,
     )
-    .and_then(
-        |pos| match &occurrence_at(&diag.index.occurrences, &pos)?.symbol {
-            Symbol::Global(name) => create_call_hierarchy_item(name, program),
-            _ => None,
-        },
-    );
+    .and_then(|pos| match &diag.index.occurrence_at(&pos)?.symbol {
+        Symbol::Global(name) => create_call_hierarchy_item(name, program),
+        _ => None,
+    });
     match item {
         Some(item) => send_response(id, Ok::<_, ()>(vec![item])),
         None => send_response(id, Ok::<_, ()>(None::<Vec<CallHierarchyItem>>)),
@@ -88,7 +87,7 @@ pub(super) fn handle_call_hierarchy_incoming(
     let index = &diag.index;
     let target = Symbol::Global(item_value);
     let mut calls_by_caller: Map<FullName, Vec<Span>> = Map::default();
-    for occ in occurrences_of(&index.occurrences, &target) {
+    for occ in index.occurrences_of(&target) {
         if let Some(caller) = &occ.enclosing_value {
             calls_by_caller
                 .entry(caller.clone())
