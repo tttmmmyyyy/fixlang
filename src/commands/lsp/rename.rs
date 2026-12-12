@@ -299,7 +299,7 @@ fn check_meanings_kept(
             .deferred_errors
             .errors()
             .next()
-            .expect("an error count above another is at least one");
+            .expect("`error_count` counts the errors `deferred_errors` holds");
         return Err(format!(
             "Cannot rename: the program would have more errors: {}.",
             first.msg.trim_end_matches('.')
