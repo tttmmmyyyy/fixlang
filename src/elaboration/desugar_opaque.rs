@@ -581,12 +581,16 @@ fn via_defn_to_impl_if_agreeing(
     let mut renaming = Substitution::default();
     let mut renamed_to: Vec<Name> = vec![];
     for tv in &impl_.scm_via_defn.opaque_vars() {
-        // An opaque type written in predicates alone is given no name, and keeps its own. One for
-        // which the signature writes a type other than an opaque type variable keeps its own name
-        // too, and the comparison below then finds the two schemes apart.
-        let Some(written) = via_defn_to_impl.replacement_of(&tv.name) else {
-            continue;
-        };
+        // An opaque type variable for which the signature writes a type other than an opaque type
+        // variable keeps its own name, and the comparison below then finds the two schemes apart.
+        let written = via_defn_to_impl
+            .replacement_of(&tv.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the opaque type variable `{}` of a declaration is given no type",
+                    tv.name
+                )
+            });
         let Type::TyVar(written_tv) = &written.ty else {
             continue;
         };
