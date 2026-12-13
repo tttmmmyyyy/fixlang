@@ -69,7 +69,9 @@ python3 tools/fuzz/run.py target/release/fix 0 1000 --reference fix --out ../fuz
 
 The compilers are paths or commands on `PATH`. The output directory defaults to `fuzz-out` in the
 current directory, and must be given with `--out` when the current directory is inside the
-repository. `--stop-on-finding` ends the campaign at its first finding. The Valgrind suppression
+repository. `--stop-on-finding` ends the campaign at its first finding. `--minutes M` starts no
+seed once M minutes have passed, and lets the seeds already started finish; the seeds run are then
+the first argument up to some seed, which `run.py` prints at the end. The Valgrind suppression
 file defaults to the repository's `valgrind.supp`; `--suppressions` names another.
 
 Each program is run with three argument lists — none, one, and three arguments — since `main`
@@ -122,9 +124,10 @@ each level. For a seed that passed, the build products are deleted; for any othe
 `<seed>/<level>/` holds the build of the compiler under test at that level, and `<seed>/ref/` that
 of the reference.
 
-At the end, `run.py` prints the number of seeds of each status:
+At the end, `run.py` prints the seeds it ran and the number of seeds of each status:
 
 ```
+seeds 0 to 99
 counts {'pass': 96, 'FINDING': 4}
 ```
 
@@ -132,12 +135,13 @@ Its exit status is 0 when every seed passed, and 1 otherwise.
 
 ## The nightly run
 
-The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, over
-200 seeds that the date decides, so that each day tries other programs. The compiler under test is
-its own reference, which compares the outputs at `-O none` and `-O basic` with the output at
-`-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
+The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, for
+165 minutes. Each day owns a range of a million seeds that the date decides, and the campaign
+starts seeds from the first of the range, so that each day tries other programs. The compiler under
+test is its own reference, which compares the outputs at `-O none` and `-O basic` with the output
+at `-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
 `results.jsonl` of the run and the directory of each seed that did not pass. A run started by hand
-(`workflow_dispatch`) can name the first seed and the number of seeds.
+(`workflow_dispatch`) can name the first seed and the minutes.
 
 ## Measuring what the generator reaches
 
