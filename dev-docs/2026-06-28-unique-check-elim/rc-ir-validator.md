@@ -38,8 +38,8 @@ RC IR はプログラム全体で作って最適化し、コンパイル単位�
 - `Retain`/`Release` の path が `rc_units` の要素の上（またはちょうどその位置）で止まること。
 - capture パラメータが closure ABI のときちょうど存在すること。
 - match が 1 つ以上のアームを持ち、catch-all アームがあれば最後にあること。バリアントを選ぶアームは union の
-  variant を選び、catch-all アームが続かないなら、すべての variant を選ぶこと。code generation は、前の
-  アームが選ばない値を最後のアームへ送るからである。
+  バリアントを選び、catch-all アームが続かないなら、すべてのバリアントを選ぶこと。code generation は、
+  前のアームが選ばなかった値を最後のアームへ送るからである。
 - 関数とグローバル値の名前がすべて異なること。
 - `DestructureUnboxed` が unboxed な struct を分解すること。
 - クロージャ値が、クロージャ ABI の関数（arrow 型の関数）を対象にすること。
