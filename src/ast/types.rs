@@ -2738,8 +2738,7 @@ impl Scheme {
     /// associated type application standing in the type, inside an argument of an equality, on the
     /// right side of an equality, or under a trait constraint is replaced by a type variable, which an
     /// equality of the scheme gives the application, or else a new generalized variable a new
-    /// equality gives it. A trait constraint put that way on a type with no type variable holds
-    /// already, since the scheme was inferred under it, and is dropped.
+    /// equality gives it.
     ///
     /// An associated type of an opaque type variable that no equality gives a type is kept as it
     /// is: the opaque type variable hides the type, and no type variable a use site chooses can
@@ -2772,9 +2771,6 @@ impl Scheme {
         for pred in &self.predicates {
             let mut pred = pred.clone();
             pred.ty = namer.name_inside(&pred.ty);
-            if pred.ty.free_vars_vec().is_empty() {
-                continue;
-            }
             predicates.push(pred);
         }
         let ty = namer.name_inside(&self.ty);

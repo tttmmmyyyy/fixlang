@@ -2295,8 +2295,10 @@ impl TypeCheckContext {
     /// satisfy.
     ///
     /// Reports as errors, as `check_type` does: a hole; a type variable that appears in a subnode
-    /// but not in the type of `expr`, which no use of `expr` can determine; and a constraint on
-    /// anything other than the type variables of that type.
+    /// but not in the type of `expr`, which no use of `expr` can determine; a constraint on
+    /// anything other than the type variables of that type; and a constraint that the equalities
+    /// of the scheme settle on a type no instance gives the trait, or leave on an associated type
+    /// of a type a type constructor heads.
     ///
     /// # Arguments
     /// * `itself` — the global value `expr` is the body of, which the program does not declare,
@@ -2361,11 +2363,6 @@ impl TypeCheckContext {
             vars.iter()
                 .all(|var| gen_vars.iter().any(|gen_var| gen_var.name == var.name))
         };
-        // The variables of the type stand for themselves in the subnodes, as those of a declared
-        // scheme do in a body `check_type` checks.
-        self.fixed_tyvars.extend(gen_vars.iter().cloned());
-        self.check_types_are_fixed(&expr)?;
-
         let mut predicates = mem::take(&mut self.predicates);
         for pred in &mut predicates {
             self.substitute_predicate(pred);
@@ -2395,6 +2392,40 @@ impl TypeCheckContext {
         if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
+        // A use of the scheme assumes its equalities, as `check_type` assumes those of a declared
+        // scheme in the body. The constraints are deduced again under them, which settles a
+        // constraint on an associated type they give a type.
+        let assumed_eqs = self.assumed_eqs.clone();
+        for eq in &equalities {
+            let eq_scm = EqualityScheme {
+                gen_vars: vec![],
+                equality: eq.clone(),
+            };
+            insert_to_map_vec(Arc::make_mut(&mut self.assumed_eqs), &eq.assoc_type, eq_scm);
+        }
+        self.predicates = predicates;
+        let deduced = UnifOrOtherErr::extract_others(self.reduce_predicates());
+        self.assumed_eqs = assumed_eqs;
+        if let Err(e) = deduced? {
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
+        let mut predicates = mem::take(&mut self.predicates);
+        for pred in &mut predicates {
+            self.substitute_predicate(pred);
+        }
+        // A constraint left on an associated type of a type a type constructor heads is one that
+        // neither an instance nor an equality decides.
+        let stuck = predicates.iter().find(|pred| {
+            matches!(&pred.ty.ty, Type::AssocTy(_, args) if args[0].toplevel_tycon().is_some())
+        });
+        if let Some(pred) = stuck {
+            let e = UnificationErr::Unsatisfiable(pred.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
+        // The variables of the type stand for themselves in the subnodes, as those of a declared
+        // scheme do in a body `check_type` checks.
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        self.check_types_are_fixed(&expr)?;
         Ok((
             expr,
             Scheme::generalize(QualType {

@@ -346,7 +346,7 @@ impl Session {
         Err(Errors::from_msg(format!(
             "A value of type `{}` cannot be evaluated. Only an `IO` action or a value whose type \
              implements `ToString` can be evaluated.",
-            declared_type(&program.scheme_to_declare(&scheme)).to_scheme_string_with_kinds()
+            declared_type(&program.scheme_to_declare(&scheme)).to_string()
         )))
     }
 
@@ -361,7 +361,7 @@ impl Session {
     /// `Program::scheme_to_declare`), so that it is the type a definition of the expression takes.
     pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
         let (program, scheme) = self.type_of(text)?;
-        Ok(declared_type(&program.scheme_to_declare(&scheme)).to_scheme_string_with_kinds())
+        Ok(declared_type(&program.scheme_to_declare(&scheme)).to_string())
     }
 
     /// The scheme of the body of the entry of `assembled`, inferred as the body of `itself` where it
@@ -404,7 +404,7 @@ impl Session {
             Some(ty) => (ty.to_string(), None),
             None => {
                 let ty = self.definition_type(name, &module, text)?;
-                (ty.to_scheme_string_with_kinds(), Some(ty))
+                (ty.to_string(), Some(ty))
             }
         };
         let scope = self.scope(Some(name));
@@ -458,29 +458,13 @@ impl Session {
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let scheme = program.scheme_to_declare(&scheme);
         let ty = declared_type(&scheme);
-        // A trait constraint left on an associated type is one on a type an opaque type hides
-        // (see `Scheme::with_constraints_on_tyvars`).
-        if let Some(pred) = ty
-            .preds
-            .iter()
-            .find(|pred| matches!(pred.ty.ty, Type::AssocTy(..)))
-        {
-            return Err(Errors::from_msg(format!(
-                "The type of `{}`, `{}`, requires `{}`, which cannot be deduced: nothing tells which \
-                 type `{}` is.",
-                name,
-                ty.to_scheme_string_with_kinds(),
-                pred.to_string(),
-                pred.ty.to_string()
-            )));
-        }
         scheme
             .validate_constraints(&program.trait_env)
             .map_err(|e| {
                 Errors::from_msg(format!(
                     "A type signature cannot declare the type of `{}`, `{}`: {}.",
                     name,
-                    ty.to_scheme_string_with_kinds(),
+                    ty.to_string(),
                     e.messages()
                 ))
             })?;
@@ -806,9 +790,9 @@ fn add_value_of_type(
 }
 
 /// The type a definition declares to have the scheme `scheme`: its generalized variables renamed
-/// `a`, `b`, ... as `Scheme::to_string_normalize` writes them, each type variable of a kind other
-/// than `*` that no trait constraint is on with its kind signed, and every name in it written by
-/// absolute path.
+/// `a`, `b`, ..., each type variable of a kind other than `*` that no trait constraint is on with
+/// its kind signed, every name in it written by absolute path, and its constraints sorted, so that
+/// `QualType::to_string` writes one type in one way.
 fn declared_type(scheme: &Scheme) -> QualType {
     // A trait constraint on a variable gives it the kind the trait demands.
     let kind_signs = scheme
@@ -828,13 +812,33 @@ fn declared_type(scheme: &Scheme) -> QualType {
         })
         .collect();
     let mut qual_type = QualType {
-        preds: scheme.predicates.clone(),
-        eqs: scheme.equalities.clone(),
         kind_signs,
-        ty: scheme.ty.clone(),
+        ..scheme.to_qual_type()
     };
-    normalizing_substitution(&scheme.gen_vars).substitute_qualtype(&mut qual_type);
-    qual_type.global_to_absolute()
+    // The variables are named in the order they first stand in the type, then in the constraints.
+    let mut vars = scheme.ty.free_vars_vec();
+    vars.retain(|var| {
+        scheme
+            .gen_vars
+            .iter()
+            .any(|gen_var| gen_var.name == var.name)
+    });
+    for var in &scheme.gen_vars {
+        if vars.iter().all(|met| met.name != var.name) {
+            vars.push(var.clone());
+        }
+    }
+    normalizing_substitution(&vars).substitute_qualtype(&mut qual_type);
+    let mut qual_type = qual_type.global_to_absolute();
+    qual_type.preds.sort_by_cached_key(|pred| pred.to_string());
+    qual_type
+        .preds
+        .dedup_by(|a, b| a.to_string() == b.to_string());
+    qual_type.eqs.sort_by_cached_key(|eq| eq.to_string());
+    qual_type
+        .eqs
+        .dedup_by(|a, b| a.to_string() == b.to_string());
+    qual_type
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.

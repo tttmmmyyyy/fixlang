@@ -358,8 +358,10 @@ impl Program {
     /// an opaque type variable, named `?a`, `?b`, ... in the order the applications are met, and
     /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
     /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
-    /// by the type those constraints give it. A trait constraint on an associated type is then put
-    /// on a type variable (see `Scheme::with_constraints_on_tyvars`).
+    /// by the type those constraints give it. A generalized variable that stood only in the
+    /// arguments of a replaced application is no longer generalized. Each associated type
+    /// application is then named by a type variable where a type signature requires one (see
+    /// `Scheme::with_constraints_on_tyvars`).
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.

@@ -1026,7 +1026,7 @@ mod integration_tests {
         );
         assert_eq!(
             stdout_of(&output),
-            "sq : [a : Std::Mul] a -> a\nret : [a : Std::Monad] b -> a b\n9\n2.25\n4\n",
+            "sq : [a : Std::Mul] a -> a\nret : [b : Std::Monad] a -> b a\n9\n2.25\n4\n",
             "{}",
             stderr_of(&output)
         );
@@ -1438,12 +1438,12 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "1\n[0, 7]\n", "{}", stderr);
     }
 
-    /// Verifies that a definition written without its type, whose inferred type puts a trait
-    /// constraint on an associated type of an opaque type that its constraints give no type, is
-    /// reported as a constraint that cannot be deduced, and that `:type` prints the constraint as
-    /// it is.
+    /// Verifies that the type of an expression is reported as an error where a trait constraint it
+    /// requires cannot be deduced under the equalities of that type: on an associated type of an
+    /// opaque type that its constraints give no type, by `:type` and by a definition written
+    /// without its type alike, and on the type an equality gives an associated type.
     #[test]
-    fn test_repl_reports_a_constraint_on_an_associated_type_of_an_opaque_type() {
+    fn test_repl_reports_a_constraint_undeducible_under_the_equalities_of_a_type() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
@@ -1451,26 +1451,33 @@ Input1::sum(4)
             &["--no-project"],
             "hid : [?it : Iterator] a -> ?it = |x| range(0, 3);\n\
              :type |x| hid(x).advance.map(|(_, y)| y.to_string)\n\
-             g = |x| let it = hid(x); (it, it.advance.map(|(_, y)| y.to_string));\n",
+             g = |x| let it = hid(x); (it, it.advance.map(|(_, y)| y.to_string));\n\
+             :type |it| let x = it.advance.as_some.@1; let _ = x.to_string; x(1) + 0\n\
+             g\n",
         );
         let stderr = stderr_of(&output);
+        assert_eq!(
+            stderr
+                .matches(
+                    "`Std::Iterator::Item (Repl.Input1::hid::?it #1) : Std::ToString` is required \
+                     in the type inference of this expression but cannot be deduced from \
+                     assumptions."
+                )
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
         assert!(
             stderr.contains(
-                "The type of `g`, `[?a : Std::Iterator, Std::Iterator::Item ?a : Std::ToString] \
-                 a -> (?a, Std::Option Std::String)`, requires \
-                 `Std::Iterator::Item ?a : Std::ToString`, which cannot be deduced: nothing tells \
-                 which type `Std::Iterator::Item ?a` is."
+                "`Std::I64 -> Std::I64 : Std::ToString` is required in the type inference of this \
+                 expression but cannot be deduced from assumptions."
             ),
             "{}",
             stderr
         );
-        assert_eq!(
-            stdout_of(&output),
-            "[?a : Std::Iterator, Std::Iterator::Item ?a : Std::ToString] a -> \
-             Std::Option Std::String\n",
-            "{}",
-            stderr
-        );
+        assert!(stderr.contains("Unknown name `g`."), "{}", stderr);
+        assert_eq!(stdout_of(&output), "", "{}", stderr);
     }
 
     /// Verifies that the type printed for a definition written without its type signs the kind of
