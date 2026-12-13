@@ -375,6 +375,22 @@ mod integration_tests {
         assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that the name in the expression of a definition written without its type refers to
+    /// that definition itself, even where an earlier definition of the name exists.
+    #[test]
+    fn test_repl_redefines_a_recursive_function_without_its_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "fact : I64 -> I64 = |n| 0;\n\
+             fact = |n| if n == 0 { 1 } else { n * fact(n - 1) };\n\
+             fact(5)\n",
+        );
+        assert_eq!(stdout_of(&output), "120\n", "{}", stderr_of(&output));
+    }
+
     /// Verifies that an `IO` action whose result type is a free type variable is run.
     #[test]
     fn test_repl_runs_an_io_action_whose_result_type_is_left_free() {
