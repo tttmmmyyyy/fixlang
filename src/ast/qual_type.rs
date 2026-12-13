@@ -76,6 +76,22 @@ impl QualType {
         constraints_to_string(&self.kind_signs, &self.preds, &self.eqs) + &self.ty.to_string()
     }
 
+    /// The signature written out as `to_scheme_string` does, with its kind signatures in front of
+    /// the constraints, so that a source line writing it back declares the same signature.
+    pub fn to_scheme_string_with_kinds(&self) -> String {
+        let mut constraints: Vec<String> = self
+            .kind_signs
+            .iter()
+            .map(|sign| sign.to_string())
+            .collect();
+        constraints.extend(constraint_strings(
+            &self.preds,
+            &self.eqs,
+            &Substitution::default(),
+        ));
+        bracket_constraints(constraints) + &self.ty.to_string()
+    }
+
     /// The signature written out with its trait constraints and its equality constraints in brackets,
     /// each kind sorted and without repetition, then the type. Kind annotations are left out.
     pub fn to_scheme_string(&self) -> String {
@@ -242,14 +258,19 @@ pub fn constraints_to_string(
 }
 
 /// The constraints and the type written out with `s` applied to them. The constraints stand in
-/// brackets in front of the type: the trait constraints, then the equality constraints, each kind
-/// sorted and without repetition.
+/// brackets in front of the type, as `constraint_strings` writes them.
 pub fn scheme_parts_to_string(
     preds: &[Predicate],
     eqs: &[Equality],
     ty: &Arc<TypeNode>,
     s: &Substitution,
 ) -> String {
+    bracket_constraints(constraint_strings(preds, eqs, s)) + &s.substitute_type(ty).to_string()
+}
+
+/// The constraints written out with `s` applied to them: the trait constraints, then the equality
+/// constraints, each kind sorted and without repetition.
+fn constraint_strings(preds: &[Predicate], eqs: &[Equality], s: &Substitution) -> Vec<String> {
     let sort_dedup = |mut strs: Vec<String>| {
         strs.sort();
         strs.dedup();
@@ -274,7 +295,7 @@ pub fn scheme_parts_to_string(
             })
             .collect(),
     ));
-    bracket_constraints(constraints) + &s.substitute_type(ty).to_string()
+    constraints
 }
 
 /// The constraints `constraints`, each already written out, joined in brackets and followed by a

@@ -59,9 +59,9 @@ use crate::ast::program::{
 };
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::types::{
-    apply_tycon_args, apply_type_args, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
-    type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
-    Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
+    apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar, kind_arrow, make_tyvar,
+    tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
+    OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
 use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
@@ -359,7 +359,7 @@ impl Program {
     /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
     /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
     /// by the type those constraints give it. A trait constraint on an associated type is then put
-    /// on a type variable (see `Scheme::with_assoc_type_constraints_on_tyvars`).
+    /// on a type variable (see `Scheme::with_constraints_on_tyvars`).
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.
@@ -410,14 +410,24 @@ impl Program {
                 equalities.push(eq);
             }
         }
-        let scheme = Scheme::new_arc(
-            scheme.gen_vars.clone(),
-            scheme.kind_signs.clone(),
-            predicates,
-            equalities,
-            ty,
-        );
-        scheme.with_assoc_type_constraints_on_tyvars()
+        // A generalized variable that stood only in the arguments of a replaced application is gone
+        // from the scheme.
+        let remaining = collect_free_vars(&predicates, &equalities, &ty);
+        let remains = |name: &Name| remaining.iter().any(|var| &var.name == name);
+        let gen_vars = scheme
+            .gen_vars
+            .iter()
+            .filter(|var| remains(&var.name))
+            .cloned()
+            .collect();
+        let kind_signs = scheme
+            .kind_signs
+            .iter()
+            .filter(|sign| remains(&sign.tyvar))
+            .cloned()
+            .collect();
+        let scheme = Scheme::new_arc(gen_vars, kind_signs, predicates, equalities, ty);
+        scheme.with_constraints_on_tyvars()
     }
 
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.

@@ -1308,7 +1308,7 @@ Input1::sum(4)
             stderr.contains(
                 "A type signature cannot declare the type of `h`, `[?a : Std::Iterator, \
                  a : Std::Iterator, Std::Iterator::Item ?a = Std::I64, Std::Iterator::Item a = ?a] \
-                 a -> Std::Iterator::Item a`: The first argument of the left side of an equality \
+                 a -> ?a`: The first argument of the left side of an equality \
                  constraint involving an opaque type should be an opaque type."
             ),
             "{}",
@@ -1320,6 +1320,142 @@ Input1::sum(4)
             "{}",
             stderr
         );
+    }
+
+    /// Verifies that an input defining a value without its type and then more is reported as an
+    /// input defining more than one global value, and that the session goes on: a definition of
+    /// the same name with its type, and a pragma on the definition.
+    #[test]
+    fn test_repl_reports_an_untyped_definition_followed_by_more_definitions() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "f = 1; f : I64 = 2;\n\
+             f = 1; DEPRECATED[f, \"x\"];\n\
+             1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stderr
+                .matches(
+                    "An input defines one global value. Type each of the others as an input of its \
+                     own."
+                )
+                .count(),
+            2,
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type holds a generalized
+    /// variable only in the arguments of an opaque type of another value, is reported as the same
+    /// definition with its type written is, and that the session goes on.
+    #[test]
+    fn test_repl_reports_a_definition_whose_variable_stands_only_in_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "z = Iterator::generate([], |_| none());\n1\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("`#1` is the element type of `[]`."),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "1\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type nests associated
+    /// types or equates one associated type with another, declares that type with a type variable
+    /// for each associated type, as a type signature writes it.
+    #[test]
+    fn test_repl_declares_nested_associated_types_by_type_variables() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "e = |it| it.advance.as_some.@1.advance.map(|(_, x)| x + 1);\n\
+             q = |x, y| [x.advance.as_some.@1, y.advance.as_some.@1];\n\
+             e([range(0, 2), range(5, 7)].to_iter).as_some\n\
+             q(range(0, 2), [7].to_iter)\n",
+        );
+        let stderr = stderr_of(&output);
+        for declared in [
+            "e : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = b, \
+             Std::Iterator::Item b = Std::I64] a -> Std::Option Std::I64",
+            "q : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = c, \
+             Std::Iterator::Item b = c] a -> b -> Std::Array c",
+        ] {
+            assert!(stderr.contains(declared), "{}", stderr);
+        }
+        assert_eq!(stdout_of(&output), "1\n[0, 7]\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type puts a trait
+    /// constraint on an associated type of an opaque type that its constraints give no type, is
+    /// reported as a constraint that cannot be deduced, and that `:type` prints the constraint as
+    /// it is.
+    #[test]
+    fn test_repl_reports_a_constraint_on_an_associated_type_of_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "hid : [?it : Iterator] a -> ?it = |x| range(0, 3);\n\
+             :type |x| hid(x).advance.map(|(_, y)| y.to_string)\n\
+             g = |x| let it = hid(x); (it, it.advance.map(|(_, y)| y.to_string));\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "The type of `g`, `[?a : Std::Iterator, Std::Iterator::Item ?a : Std::ToString] \
+                 a -> (?a, Std::Option Std::String)`, requires \
+                 `Std::Iterator::Item ?a : Std::ToString`, which cannot be deduced: nothing tells \
+                 which type `Std::Iterator::Item ?a` is."
+            ),
+            "{}",
+            stderr
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "[?a : Std::Iterator, Std::Iterator::Item ?a : Std::ToString] a -> \
+             Std::Option Std::String\n",
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that the type printed for a definition written without its type signs the kind of
+    /// a type variable whose kind no trait constraint gives, so that writing the printed type back
+    /// declares the same type.
+    #[test]
+    fn test_repl_prints_the_kind_of_a_higher_kinded_variable_of_a_definition() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "app : [f : * -> *] f I64 -> f I64 = |x| x;\n\
+             p = app;\n\
+             p2 : [a : *->*] a Std::I64 -> a Std::I64 = app;\n\
+             p2(some(3)).as_some\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("p : [a : *->*] a Std::I64 -> a Std::I64"),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
     }
 
     /// Verifies that a trait constraint on an associated type in the type inferred for a

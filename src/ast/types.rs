@@ -736,6 +736,22 @@ impl TypeNode {
         }
     }
 
+    /// How deep associated type applications nest in this type: 0 for a type holding none, and one
+    /// more than the deepest of its arguments for an application.
+    pub fn assoc_ty_depth(&self) -> usize {
+        match &self.ty {
+            Type::TyVar(_) | Type::TyCon(_) => 0,
+            Type::TyApp(head, arg) => head.assoc_ty_depth().max(arg.assoc_ty_depth()),
+            Type::AssocTy(_, args) => {
+                1 + args
+                    .iter()
+                    .map(|arg| arg.assoc_ty_depth())
+                    .max()
+                    .unwrap_or(0)
+            }
+        }
+    }
+
     /// Whether a type alias of `type_env` stands in this type.
     pub fn names_type_alias(&self, type_env: &TypeEnv) -> bool {
         match &self.ty {
@@ -2718,56 +2734,56 @@ impl Scheme {
         Ok(())
     }
 
-    /// This scheme with each trait constraint on an associated type application, such as
-    /// `Item a : ToString`, put on a type variable as a type signature writes it: on the type an
-    /// equality of the scheme gives the application, or else on a new generalized variable a new
-    /// equality gives it. A constraint the equality puts on a type with no type variable holds
+    /// This scheme with its constraints written in the forms a type signature accepts: each
+    /// associated type application standing in the type, inside an argument of an equality, on the
+    /// right side of an equality, or under a trait constraint is replaced by a type variable, which an
+    /// equality of the scheme gives the application, or else a new generalized variable a new
+    /// equality gives it. A trait constraint put that way on a type with no type variable holds
     /// already, since the scheme was inferred under it, and is dropped.
+    ///
+    /// An associated type of an opaque type variable that no equality gives a type is kept as it
+    /// is: the opaque type variable hides the type, and no type variable a use site chooses can
+    /// stand for it.
     ///
     /// # Examples
     /// `[Item a : ToString, a : Iterator] a -> Option String` gives
-    /// `[b : ToString, a : Iterator, Item a = b] a -> Option String`.
-    pub fn with_assoc_type_constraints_on_tyvars(&self) -> Arc<Scheme> {
-        let mut gen_vars = self.gen_vars.clone();
+    /// `[b : ToString, a : Iterator, Item a = b] a -> Option String`, and
+    /// `[a : Iterator, b : Iterator, Item (Item a) = I64, Item a = b] a -> Item (Item a)` gives
+    /// `[a : Iterator, b : Iterator, Item a = b, Item b = I64] a -> I64`.
+    pub fn with_constraints_on_tyvars(&self) -> Arc<Scheme> {
+        let mut namer = AssocTypeNamer {
+            gen_vars: self.gen_vars.clone(),
+            equalities: vec![],
+        };
+        // The left sides first, the shallower ones before the deeper ones, so that an application
+        // inside an argument finds the equality that gives it a type. The right sides then find
+        // every left side.
         let mut equalities = self.equalities.clone();
+        equalities.sort_by_key(|eq| eq.args.iter().map(|arg| arg.assoc_ty_depth()).max());
+        for mut eq in equalities {
+            eq.args = eq.args.iter().map(|arg| namer.name_inside(arg)).collect();
+            namer.equalities.push(eq);
+        }
+        for i in 0..namer.equalities.len() {
+            let value = namer.equalities[i].value.clone();
+            namer.equalities[i].value = namer.name_inside(&value);
+        }
         let mut predicates = vec![];
         for pred in &self.predicates {
-            let Type::AssocTy(assoc_type, args) = &pred.ty.ty else {
-                predicates.push(pred.clone());
-                continue;
-            };
-            let value = match equalities.iter().find(|eq| eq.lhs() == pred.ty) {
-                Some(eq) => eq.value.clone(),
-                None => {
-                    let name = (gen_vars.len()..)
-                        .map(|number| format!("#{}", number_to_varname(number)))
-                        .find(|name| gen_vars.iter().all(|var| &var.name != name))
-                        .unwrap();
-                    let var = make_tyvar(&name, &kind_star());
-                    gen_vars.push(var.clone());
-                    let value = type_from_tyvar(var);
-                    equalities.push(Equality {
-                        assoc_type: assoc_type.clone(),
-                        args: args.clone(),
-                        value: value.clone(),
-                        src: None,
-                    });
-                    value
-                }
-            };
-            if value.free_vars_vec().is_empty() {
+            let mut pred = pred.clone();
+            pred.ty = namer.name_inside(&pred.ty);
+            if pred.ty.free_vars_vec().is_empty() {
                 continue;
             }
-            let mut pred = pred.clone();
-            pred.ty = value;
             predicates.push(pred);
         }
+        let ty = namer.name_inside(&self.ty);
         Scheme::new_arc(
-            gen_vars,
+            namer.gen_vars,
             self.kind_signs.clone(),
             predicates,
-            equalities,
-            self.ty.clone(),
+            namer.equalities,
+            ty,
         )
     }
 
@@ -2974,6 +2990,68 @@ impl Scheme {
             kind_signs: self.kind_signs.clone(),
             ty: self.ty.clone(),
         }
+    }
+}
+
+/// The associated type applications of a scheme being named by type variables, for
+/// `Scheme::with_constraints_on_tyvars`.
+struct AssocTypeNamer {
+    /// The generalized variables of the scheme, the ones made for an application included.
+    gen_vars: Vec<Arc<TyVar>>,
+    /// The equalities written so far, each giving an application its type.
+    equalities: Vec<Equality>,
+}
+
+impl AssocTypeNamer {
+    /// `ty` with every associated type application in it replaced by the type variable that names
+    /// it.
+    fn name_inside(&mut self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
+        match &ty.ty {
+            Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(self.name_inside(fun), self.name_inside(arg)),
+            Type::AssocTy(assoc_type, args) => {
+                let args = args.iter().map(|arg| self.name_inside(arg)).collect();
+                self.name(&type_assocty(assoc_type.clone(), args))
+            }
+        }
+    }
+
+    /// The type an equality gives `application`, an associated type applied to arguments holding
+    /// no associated type, made a new generalized variable by a new equality where none does. An
+    /// application on an opaque type variable that no equality gives a type stays as it is (see
+    /// `Scheme::with_constraints_on_tyvars`).
+    fn name(&mut self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+        if let Some(value) = self.value_of(application) {
+            return value;
+        }
+        let Type::AssocTy(assoc_type, args) = &application.ty else {
+            unreachable!("only an associated type application is named")
+        };
+        if matches!(&args[0].ty, Type::TyVar(var) if is_opaque_tyvar(&var.name)) {
+            return application.clone();
+        }
+        let name = (self.gen_vars.len()..)
+            .map(|number| format!("#{}", number_to_varname(number)))
+            .find(|name| self.gen_vars.iter().all(|var| &var.name != name))
+            .unwrap();
+        let var = make_tyvar(&name, &kind_star());
+        self.gen_vars.push(var.clone());
+        let value = type_from_tyvar(var);
+        self.equalities.push(Equality {
+            assoc_type: assoc_type.clone(),
+            args: args.clone(),
+            value: value.clone(),
+            src: None,
+        });
+        value
+    }
+
+    /// The type an equality written so far gives `application`.
+    fn value_of(&self, application: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        self.equalities
+            .iter()
+            .find(|eq| &eq.lhs() == application)
+            .map(|eq| eq.value.clone())
     }
 }
 
