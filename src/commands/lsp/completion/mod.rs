@@ -456,9 +456,8 @@ fn find_enclosing_gv(abs_path: &PathBuf, content: &str, cursor_byte: usize) -> O
 
 /// Find the innermost `Expr::Var(Std::#hole)` whose span contains the
 /// cursor. "Innermost" = the match with the smallest span; this picks
-/// the single hole the repair just inserted even when other holes
-/// (e.g. ones the user wrote, or future repair-loop insertions) live
-/// in nearby code.
+/// the single hole the repair just inserted even when holes the user
+/// wrote live in nearby code.
 fn find_innermost_hole_at(program: &Program, cursor: &SourcePos) -> Option<Arc<ExprNode>> {
     let target = hole_full_name();
     let mut best: Option<Arc<ExprNode>> = None;
@@ -472,8 +471,9 @@ fn find_innermost_hole_at(program: &Program, cursor: &SourcePos) -> Option<Arc<E
 
 /// Visit `expr` and update `best` if it is a `Var` reference to
 /// `target` whose span contains `cursor` and is no larger than the
-/// current best. Descends into children regardless, so deeper holes
-/// can win over outer ones.
+/// current best. Descends into the children of a node whose span covers
+/// `cursor`, and of a node with no span, so deeper holes can win over
+/// outer ones.
 fn walk_for_hole(
     expr: &Arc<ExprNode>,
     cursor: &SourcePos,

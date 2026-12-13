@@ -10,8 +10,8 @@ use crate::parse::sourcefile::Span;
 use lsp_types::{SymbolInformation, SymbolKind, WorkspaceSymbolParams, WorkspaceSymbolResponse};
 use std::path::PathBuf;
 
-/// Responds to an LSP `workspace/symbol` request with the user-defined
-/// symbols (types, type aliases, traits, trait aliases, global values,
+/// Responds to an LSP `workspace/symbol` request with the symbols defined
+/// in the project (types, type aliases, traits, trait aliases, global values,
 /// trait instances) whose names match `params.query` (case-insensitive
 /// substring). Standard-library and dependency symbols are excluded so
 /// the picker stays useful in a real project.
