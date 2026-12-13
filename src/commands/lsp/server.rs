@@ -128,8 +128,7 @@ pub struct DiagnosticsResult {
 }
 
 impl DiagnosticsResult {
-    /// The text of the root project's source file `span` lies in, or `None` when the file is not
-    /// one of the root project's.
+    /// The text of the root project's source file `span` lies in.
     pub fn root_project_source_of(&self, span: &Span) -> Option<&str> {
         self.root_project_source_contents
             .get(&to_absolute_path(&span.input.file_path).ok()?)

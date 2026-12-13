@@ -228,8 +228,8 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 
 /// Refuses a rename of:
 /// - an accessor the compiler defines;
-/// - a symbol declared outside the root project's source files (those `fixproj.toml`'s `files`
-///   section lists);
+/// - a symbol declared outside the root project's source files (the files its `fixproj.toml`
+///   lists);
 /// - a symbol that code outside those files refers to, such as a dependency that imports a module
 ///   of the root project.
 ///
@@ -772,7 +772,7 @@ fn split_children_auto_user(
 /// the file is open and from disk otherwise, with the content the program was elaborated from. A
 /// mismatch is answered with the message the client shows the user.
 ///
-/// The check covers the whole root project because rename edits spans in every file, and a buffer that
+/// The check covers the whole root project because a rename can edit every file, and a buffer that
 /// has drifted from the AST would receive corrupt edits.
 fn check_buffer_in_sync(
     root_project_source_contents: &Map<PathBuf, String>,
