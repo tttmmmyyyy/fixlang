@@ -591,8 +591,8 @@ fn is_dot_function(typing_text: &str) -> bool {
 }
 
 /// The modules of `program` defined in `root_project_files`, the source files of the root project
-/// that `program` was elaborated from. Completion ranks the private items of the other modules, which
-/// belong to dependencies or to `Std`, below every other candidate.
+/// that `program` was elaborated from. Completion ranks the private items of the other modules,
+/// which belong to dependencies or to `Std`, below every other candidate.
 fn root_project_modules<'a>(
     program: &Program,
     root_project_files: impl IntoIterator<Item = &'a PathBuf>,

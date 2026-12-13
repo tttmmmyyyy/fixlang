@@ -113,10 +113,10 @@ pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
     /// The root project's source files, mapped from their absolute paths to the text `program` was
-    /// elaborated from. They are the files the root project's `fixproj.toml` lists for a test build:
-    /// those of the `[build]` section and those of the `[build.test]` section. The keys tell which
-    /// symbols the root project defines, and the values let a request compare that text with the
-    /// current editor buffer.
+    /// elaborated from. They are the files the root project's `fixproj.toml` lists for a test
+    /// build: those of the `[build]` section and those of the `[build.test]` section. The keys tell
+    /// which symbols the root project defines, and the values let a request compare that text with
+    /// the current editor buffer.
     pub root_project_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
@@ -1260,8 +1260,8 @@ pub fn run_diagnostics(
     let files = proj_file.get_files(BuildConfigType::Test);
 
     // Capture the absolute path and current text of each source file of the root project before
-    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the
-    // root project defines a symbol. A live (possibly unsaved) buffer takes precedence over the file on
+    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the root
+    // project defines a symbol. A live (possibly unsaved) buffer takes precedence over the file on
     // disk, so the captured text is what elaboration reads. A file with neither a live buffer nor
     // readable content on disk gets no entry, so both checks see the same set of files.
     let mut root_project_source_contents: Map<PathBuf, String> = Default::default();

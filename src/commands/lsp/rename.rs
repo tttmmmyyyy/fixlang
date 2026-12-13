@@ -42,9 +42,9 @@ use std::sync::Arc;
 /// - `ResponseError { message }` => the message verbatim, in a popup
 /// - `DefaultBehavior { true }` => proceed to the rename input box
 ///
-/// So a refusal with a reason the user can act on, such as a stale buffer, a symbol declared outside
-/// the root project or an accessor the compiler defines, is answered with `ResponseError`, and a position
-/// that names nothing that can be renamed with `null`.
+/// So a refusal with a reason the user can act on, such as a stale buffer, a symbol declared
+/// outside the root project or an accessor the compiler defines, is answered with `ResponseError`,
+/// and a position that names nothing that can be renamed with `null`.
 pub(super) fn handle_prepare_rename(
     id: u32,
     params: &TextDocumentPositionParams,
@@ -84,7 +84,8 @@ pub(super) fn handle_prepare_rename(
 }
 
 /// Answers a `textDocument/rename` request with the `WorkspaceEdit` that renames the symbol at the
-/// cursor across the root project, or with the error message the client shows when it cannot be renamed.
+/// cursor across the root project, or with the error message the client shows when it cannot be
+/// renamed.
 pub(super) fn handle_rename(
     id: u32,
     params: &RenameParams,
@@ -268,10 +269,10 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
 
 /// Refuses a rename whose edits would change what a name of the root project refers to, or would
 /// add an error. The edits are applied to the root project's sources and the result is elaborated
-/// as a diagnostics run does. Then the names the root project writes after the rename have to be the names
-/// it wrote before, each at the place the edits move it to and referring to what it referred to,
-/// with `symbol` under `new_name`: a name that refers to something else, one that stops referring
-/// to anything, and one that comes to refer to something are each refused.
+/// as a diagnostics run does. Then the names the root project writes after the rename have to be
+/// the names it wrote before, each at the place the edits move it to and referring to what it
+/// referred to, with `symbol` under `new_name`: a name that refers to something else, one that
+/// stops referring to anything, and one that comes to refer to something are each refused.
 fn check_meanings_kept(
     diag: &DiagnosticsResult,
     typecheck_cache: SharedTypeCheckCache,
@@ -768,9 +769,9 @@ fn split_children_auto_user(
     (auto_children, user_children)
 }
 
-/// Compares the current content of each source file of the root project, from the editor buffer where
-/// the file is open and from disk otherwise, with the content the program was elaborated from. A
-/// mismatch is answered with the message the client shows the user.
+/// Compares the current content of each source file of the root project, from the editor buffer
+/// where the file is open and from disk otherwise, with the content the program was elaborated
+/// from. A mismatch is answered with the message the client shows the user.
 ///
 /// The check covers the whole root project because a rename can edit every file, and a buffer that
 /// has drifted from the AST would receive corrupt edits.
