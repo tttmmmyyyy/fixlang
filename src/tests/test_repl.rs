@@ -1175,6 +1175,45 @@ Input1::sum(4)
         );
     }
 
+    /// Verifies that the opaque type of a generic function applied to type arguments in the type
+    /// inferred for a definition is declared as one opaque type variable per distinct application,
+    /// whose constraints are written in the definition's own type variables, and that a definition
+    /// built from earlier definitions without their types declares the opaque types those bring in.
+    #[test]
+    fn test_repl_declares_an_opaque_type_applied_to_type_arguments() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "g = |x, y| (Array::to_iter(x), Array::to_iter(y));\n\
+             h = |x| (Array::to_iter(x), Array::to_iter([1]));\n\
+             w = |x, y| [Array::to_iter(x), Array::to_iter(y)];\n\
+             xs = range(0, 3).map(|i| range(0, i));\n\
+             ys = xs.flatten;\n\
+             :show\n\
+             g([1], [\"a\"]).@1.to_array\n\
+             h([\"x\"]).@0.to_array\n\
+             w([5], [6]).@(1).to_array\n\
+             ys.to_array\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "g : [?a : Std::Iterator, ?b : Std::Iterator, Std::Iterator::Item ?a = a, \
+             Std::Iterator::Item ?b = b] Std::Array a -> Std::Array b -> (?a, ?b)\n\
+             h : [?a : Std::Iterator, ?b : Std::Iterator, Std::Iterator::Item ?a = a, \
+             Std::Iterator::Item ?b = Std::I64] Std::Array a -> (?a, ?b)\n\
+             w : [?a : Std::Iterator, Std::Iterator::Item ?a = a] Std::Array a -> Std::Array a -> \
+             Std::Array ?a\n\
+             xs : [?a : Std::Iterator, ?b : Std::Iterator, Std::Iterator::Item ?a = ?b, \
+             Std::Iterator::Item ?b = Std::I64] ?a\n\
+             ys : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a\n\
+             [a]\n[x]\n[6]\n[0, 0, 1]\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
     /// Verifies that an opaque type of a kind other than `*` in the type inferred for a definition
     /// is declared as an opaque type variable of that kind.
     #[test]
