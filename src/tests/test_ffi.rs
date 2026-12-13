@@ -1127,6 +1127,38 @@ pub fn test_ffi_call_variadic_argument_of_a_non_c_type_fails() {
     );
 }
 
+/// An argument past the declared parameters of an `FFI_CALL` written with a type annotation is
+/// reported at the whole annotated expression, the annotation included.
+#[test]
+pub fn test_ffi_call_variadic_argument_with_an_annotation_is_reported_at_the_annotation() {
+    let source = r##"module Main;
+
+main : IO ();
+main = println(FFI_CALL[CInt c_report(CInt, ...), 1.c_int, ("hi" : String)].to_string);
+"##;
+    let annotated = r#""hi" : String"#;
+    let (line, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains(annotated))
+        .unwrap();
+    let start = text.find(annotated).unwrap() + 1;
+    let span = format!(
+        "{}:{}-{}:{}",
+        line + 1,
+        start,
+        line + 1,
+        start + annotated.len()
+    );
+    let errmsg = run_source_assert_failed(&source, Configuration::develop_mode());
+    assert!(
+        errmsg.contains("`Std::String` cannot be passed through the `...`") && errmsg.contains(&span),
+        "the argument is reported at `{}`\n{}",
+        span,
+        errmsg
+    );
+}
+
 /// An argument past the declared parameters of an `FFI_CALL` in a generic function is reported once
 /// for each type it is inferred to have, however many instantiations give it that type.
 #[test]

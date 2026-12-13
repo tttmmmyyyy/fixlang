@@ -355,7 +355,7 @@ impl<'p> Check<'p> {
 #[cfg(test)]
 mod tests {
     use super::validate_types;
-    use crate::{elaboration::elaborate_at_max, fixstd::builtin::make_i64_ty};
+    use crate::{ast::expr::expr_tyanno, elaboration::elaborate_at_max, fixstd::builtin::make_i64_ty};
 
     /// A read of a local whose type differs from the one its `let` binding gives it is reported.
     /// The read is the argument of a call of a C function, whose argument types are trusted as
@@ -389,6 +389,38 @@ main = eval to_abs(-3_I32); pure();
         let read = call.get_ffi_call_args()[0].set_type(make_i64_ty());
         symbol.expr =
             Some(lam.set_lam_body(body.set_let_value(call.set_ffi_call_args(vec![read]))));
+        validate_types(&prg, "the test's program");
+    }
+
+    /// A type annotation left in a program is reported.
+    #[test]
+    #[should_panic(expected = "a type annotation remains")]
+    fn test_a_remaining_type_annotation_is_reported() {
+        let source = r#"
+module Main;
+
+to_abs : I32 -> I32;
+to_abs = |x| FFI_CALL[I32 abs(I32), x];
+
+main : IO ();
+main = eval to_abs(-3_I32); pure();
+"#;
+        let (mut prg, _) = elaborate_at_max(source, "type_agreement", 0);
+        validate_types(&prg, "the test's program");
+
+        let name = prg
+            .symbols
+            .values()
+            .find(|s| s.generic_name.is(&["Main"], "to_abs"))
+            .unwrap()
+            .name
+            .clone();
+        let symbol = prg.symbols.get_mut(&name).unwrap();
+        let lam = symbol.expr.clone().unwrap();
+        let body = lam.get_lam_body();
+        let ty = body.type_.clone().unwrap();
+        let annotated = expr_tyanno(body, ty.clone(), None).set_type(ty);
+        symbol.expr = Some(lam.set_lam_body(annotated));
         validate_types(&prg, "the test's program");
     }
 }
