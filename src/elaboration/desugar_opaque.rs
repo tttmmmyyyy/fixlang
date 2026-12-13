@@ -531,8 +531,7 @@ fn relate_impl_signature(
     // own: the desugaring gives each opaque type of the declaration a TyCon of its own, which
     // stands for one type this implementation returns.
     let validate_written_type = |info: &OpaqueInfo, written: &Arc<TypeNode>| {
-        let written_is_opaque = matches!(&written.ty, Type::TyVar(tv) if is_opaque_tyvar(&tv.name));
-        if written_is_opaque {
+        if written.is_opaque_tyvar() {
             Ok(())
         } else {
             Err(non_opaque_type_for_opaque_type_error(

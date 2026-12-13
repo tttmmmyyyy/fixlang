@@ -2,7 +2,7 @@ use crate::ast::kind_scope::{KindEnv, KindScope};
 use crate::ast::program::EndNode;
 use crate::ast::traits::{TraitAliasEnv, TraitId};
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::{is_opaque_tyvar, TyVar, Type, TypeNode};
+use crate::ast::types::{TyVar, Type, TypeNode};
 use crate::elaboration::name_resolution::NameResolutionContext;
 use crate::elaboration::typecheck::InstantiationSite;
 use crate::error::Errors;
@@ -75,11 +75,7 @@ impl Predicate {
 
     /// Whether the constrained type is an opaque type variable, one whose name starts with `?`.
     pub fn on_opaque_tyvar(&self) -> bool {
-        if let Type::TyVar(tv) = &self.ty.ty {
-            is_opaque_tyvar(&tv.name)
-        } else {
-            false
-        }
+        self.ty.is_opaque_tyvar()
     }
 
     /// Whether the constrained type is the type variable `tyvar_name`.
