@@ -1,6 +1,6 @@
 use crate::{
     configuration::{Configuration, FixOptimizationLevel},
-    tests::test_util::test_source,
+    tests::test_util::{generated_llvm_ir, llvm_function_bodies, test_source},
 };
 
 // A lambda that takes a wide unbox struct and returns one of the same type gets the argument in
@@ -89,8 +89,7 @@ fn test_a_wide_value_updated_by_calls_in_sequence_keeps_every_field() {
     );
 }
 
-/// A self tail call of an in-place function is a branch back to the head of its body, so a
-/// recursion a million deep runs in constant stack.
+/// An in-place function recursing a million deep through self tail calls runs in constant stack.
 #[test]
 fn test_a_self_tail_call_with_a_wide_argument_runs_in_constant_stack() {
     test_with_wide_and_boxed(
@@ -224,5 +223,55 @@ fn test_an_in_place_function_calling_itself_outside_the_tail() {
         pure()
     );
     "#,
+    );
+}
+
+/// A self tail call of an in-place func is generated as a branch back to the head of its body,
+/// and the func calls itself nowhere.
+///
+/// On x86-64 every Fix tail call is a jump under `tailcc`, so a self tail call generated as a call
+/// also runs in constant stack, and only the generated code tells the two apart.
+#[test]
+fn test_a_self_tail_call_of_an_in_place_func_branches_back_to_its_head() {
+    let source = format!(
+        "module Main;\n{}\n{}",
+        WIDE_AND_BOXED,
+        r#"
+    wide_iterate : I64 -> Wide -> Wide;
+    wide_iterate = |n, w| if n == 0 { w } else { wide_iterate(n - 1, wide_bump(n, w)) };
+
+    main : IO ();
+    main = (
+        let n = (*IO::get_args).@size * 1000;
+        println $ wide_sum(wide_iterate(n, wide_zero)).to_string
+    );
+    "#
+    );
+    let ir = generated_llvm_ir(&source, "max");
+    let bodies = llvm_function_bodies(&ir, "@\"Main::wide_iterate#");
+    let func_bodies = bodies
+        .iter()
+        .filter(|body| body.lines().next().unwrap().contains("#func"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        func_bodies.len(),
+        1,
+        "`wide_iterate` should be generated as one func, but the IR holds:\n{}",
+        bodies.join("\n\n")
+    );
+    let body = func_bodies[0];
+    assert!(
+        body.contains("self_tail_call_head"),
+        "`wide_iterate` should have a head its self tail calls branch back to:\n{}",
+        body
+    );
+    let calls_itself = body
+        .lines()
+        .skip(1)
+        .any(|line| line.contains("call ") && line.contains("@\"Main::wide_iterate#"));
+    assert!(
+        !calls_itself,
+        "`wide_iterate` should branch back to its head instead of calling itself:\n{}",
+        body
     );
 }
