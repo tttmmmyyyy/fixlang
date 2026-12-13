@@ -15932,9 +15932,9 @@ pub fn test_empty_union_emits_no_zero_sized_phi() {
     );
 }
 
-/// remove_tyanno runs at every optimization level (none and basic included). A program whose types
-/// are pinned only by annotations must still select the same trait instances and compute the same
-/// values after the annotation nodes are stripped.
+/// Instantiation removes the type annotations, at every optimization level. A program whose types
+/// are pinned only by annotations selects the same trait instances and computes the same values
+/// without them.
 #[test]
 fn test_annotation_stripping_is_value_neutral() {
     let source = r#"

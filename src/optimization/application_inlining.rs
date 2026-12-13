@@ -294,7 +294,7 @@ impl ExprVisitor for AppInliner {
             }
             Expr::TyAnno(_, _) => {
                 unreachable!(
-                    "a type annotation stands in the function position of an application, which `remove_tyanno` rules out before this pass runs: {}",
+                    "instantiation removes the type annotations: {}",
                     func.expr.stringify().to_string()
                 );
             }

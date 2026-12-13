@@ -684,7 +684,10 @@ impl<'a, 'p, 'e> Inferencer<'a, 'p, 'e> {
                 }
                 result
             }
-            Expr::TyAnno(expr, _) => self.infer(expr),
+            Expr::TyAnno(_, _) => unreachable!(
+                "instantiation removes the type annotations: {}",
+                e.expr.stringify().to_string()
+            ),
             Expr::ArrayLit(elems) => {
                 let result = self.layout.fresh(&ty, &mut self.analysis.solver);
                 let elem_ty = self.layout.type_arg(&result, 0);

@@ -1,14 +1,26 @@
 use super::{
     collapse_constructions, constant_array_literals, dead_symbol_elimination,
     decapture_scope_functions, defunctionalize_fix, inline, inline_local, lambda_set, optimize_act,
-    remove_tyanno, simplify_symbol_names, skip_eval, uncurry, unwrap_newtype,
+    simplify_symbol_names, skip_eval, uncurry, unwrap_newtype,
 };
-use crate::{ast::program::Program, configuration::Configuration, tool::stopwatch::StopWatch};
+use crate::{
+    ast::{program::Program, type_agreement::validate_types},
+    configuration::Configuration,
+    tool::stopwatch::StopWatch,
+};
 
 /// Rewrite `prg` in place by running the optimization passes in order, each one gated by the
 /// setting in `config` that turns it on. A pass sees the program the passes above it left.
+///
+/// With `develop_mode`, checks that the types of the program agree where its expressions meet
+/// (`validate_types`) on the program the passes receive and after each pass, so that a pass that
+/// breaks the types stops the build right after it, naming the pass.
 pub fn run(prg: &mut Program, config: &Configuration) {
     let _sw = StopWatch::new("optimization::run", config.verbose);
+
+    if config.develop_mode {
+        validate_types(prg, "the input of the optimization passes");
+    }
 
     if config.emit_symbols {
         prg.emit_symbols(&format!("{}", prg.optimization_step));
@@ -50,14 +62,6 @@ pub fn run(prg: &mut Program, config: &Configuration) {
         config.enable_simplify_symbol_names(),
         "simplify_symbol_names",
         simplify_symbol_names::run,
-    );
-
-    run_pass(
-        prg,
-        config,
-        config.enable_remove_tyanno_optimization(),
-        "remove_tyanno",
-        remove_tyanno::run,
     );
 
     run_pass(
@@ -115,12 +119,7 @@ pub fn run(prg: &mut Program, config: &Configuration) {
             let dump_step = config
                 .emit_symbols
                 .then(|| format!("{}", prg.optimization_step));
-            lambda_set::run(
-                prg,
-                dump_step,
-                config.num_worker_thread,
-                config.develop_mode,
-            )
+            lambda_set::run(prg, dump_step, config.num_worker_thread)
         },
     );
 
@@ -204,8 +203,8 @@ pub fn run(prg: &mut Program, config: &Configuration) {
     }
 }
 
-/// Runs the pass named `pass_name` on `prg` if `enabled`, timing it and emitting the symbols it
-/// leaves behind as one optimization step.
+/// Runs the pass named `pass_name` on `prg` if `enabled`, timing it, checking the types of what it
+/// leaves behind under `develop_mode`, and emitting that program's symbols as one optimization step.
 fn run_pass(
     prg: &mut Program,
     config: &Configuration,
@@ -218,6 +217,9 @@ fn run_pass(
     }
     let _sw = StopWatch::new(&format!("{}::run", pass_name), config.verbose);
     pass(prg);
+    if config.develop_mode {
+        validate_types(prg, &format!("the output of `{}`", pass_name));
+    }
     if config.emit_symbols {
         prg.emit_symbols(&format!("{}.{}", prg.optimization_step, pass_name));
         prg.optimization_step += 1;
