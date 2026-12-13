@@ -855,6 +855,24 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// A rename of a struct is carried out where a dependency imports only items the user wrote
+    /// under the struct's namespace (`import Main::{Point::{user_helper}};`): the rename leaves
+    /// that namespace and the dependency's import statement as they are, and edits `main.fix`
+    /// alone.
+    #[test]
+    fn test_rename_struct_a_dependency_imports_user_items_of_its_namespace() {
+        let mut ctx = LspTestCtx::setup(
+            "rename_type_user_items_imported_by_a_dependency",
+            &["main.fix"],
+        );
+        let we = ctx.rename("main.fix", 4, 5, "Pixel");
+        for uri in changes_of(&we).keys() {
+            assert!(uri.ends_with("/main.fix"), "WorkspaceEdit: {:?}", we);
+        }
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
     /// A member of a Std trait is defined outside the project even where the project implements
     /// it: renaming `to_string` in `impl Point : ToString` is refused as such.
     #[test]
