@@ -817,12 +817,7 @@ fn declared_type(scheme: &Scheme) -> QualType {
     };
     // The variables are named in the order they first stand in the type, then in the constraints.
     let mut vars = scheme.ty.free_vars_vec();
-    vars.retain(|var| {
-        scheme
-            .gen_vars
-            .iter()
-            .any(|gen_var| gen_var.name == var.name)
-    });
+    vars.retain(|var| scheme.generalizes(&var.name));
     for var in &scheme.gen_vars {
         if vars.iter().all(|met| met.name != var.name) {
             vars.push(var.clone());

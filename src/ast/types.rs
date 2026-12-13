@@ -747,7 +747,7 @@ impl TypeNode {
                     .iter()
                     .map(|arg| arg.assoc_ty_depth())
                     .max()
-                    .unwrap_or(0)
+                    .expect("an associated type is applied to at least one argument")
             }
         }
     }

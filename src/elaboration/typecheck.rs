@@ -2429,9 +2429,8 @@ impl TypeCheckContext {
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
-        kept.append(&mut self.predicates);
-        self.predicates = kept;
-        let mut predicates = mem::take(&mut self.predicates);
+        let mut predicates = kept;
+        predicates.append(&mut self.predicates);
         for pred in &mut predicates {
             self.substitute_predicate(pred);
         }
