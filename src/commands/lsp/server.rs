@@ -324,7 +324,8 @@ pub fn launch_language_server() {
                 };
                 handle_initialize(id, &params);
             } else if method == "initialized" {
-                let Some(params) = parse_params::<InitializedParams>(message.params.unwrap()) else {
+                let Some(params) = parse_params::<InitializedParams>(message.params.unwrap())
+                else {
                     continue;
                 };
                 let Some(diag_req_recv) = diag_req_recv.take() else {
@@ -349,12 +350,16 @@ pub fn launch_language_server() {
                 write_log!("Exiting the language server.");
                 break;
             } else if method == "textDocument/didOpen" {
-                let Some(params) = parse_params::<DidOpenTextDocumentParams>(message.params.unwrap()) else {
+                let Some(params) =
+                    parse_params::<DidOpenTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
                 };
                 handle_textdocument_did_open(&params, &mut uri_to_latest_content);
             } else if method == "textDocument/didChange" {
-                let Some(params) = parse_params::<DidChangeTextDocumentParams>(message.params.unwrap()) else {
+                let Some(params) =
+                    parse_params::<DidChangeTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
                 };
                 // `delayMs == 0` disables on-type analysis (analysis then
@@ -367,7 +372,9 @@ pub fn launch_language_server() {
                     analyze_on_type,
                 );
             } else if method == "textDocument/didSave" {
-                let Some(params) = parse_params::<DidSaveTextDocumentParams>(message.params.unwrap()) else {
+                let Some(params) =
+                    parse_params::<DidSaveTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
                 };
                 handle_textdocument_did_save(
@@ -377,14 +384,12 @@ pub fn launch_language_server() {
                     analyze_on_save,
                 );
             } else if method == "workspace/didChangeConfiguration" {
-                let Some(params) = parse_params::<DidChangeConfigurationParams>(message.params.unwrap()) else {
+                let Some(params) =
+                    parse_params::<DidChangeConfigurationParams>(message.params.unwrap())
+                else {
                     continue;
                 };
-                apply_analyze_config(
-                    &params.settings,
-                    &analyze_debounce_ms,
-                    &mut analyze_on_save,
-                );
+                apply_analyze_config(&params.settings, &analyze_debounce_ms, &mut analyze_on_save);
             } else if method == "textDocument/completion" {
                 // Answered whether or not `last_diag` is set: the dot-context
                 // completion pipeline runs its own `error_tolerant`

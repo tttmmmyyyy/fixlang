@@ -395,12 +395,8 @@ mod tests {
             .open_document(&path)
             .expect("Failed to open main.fix through the link");
 
-        let items = ctx.complete_with_timeout(
-            path.to_str().unwrap(),
-            13,
-            7,
-            Duration::from_secs(60),
-        );
+        let items =
+            ctx.complete_with_timeout(path.to_str().unwrap(), 13, 7, Duration::from_secs(60));
 
         assert_myfunc2_outranks_myfunc1(&items);
 
