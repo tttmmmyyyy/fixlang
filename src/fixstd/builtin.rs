@@ -3529,7 +3529,7 @@ fn realloc_array<'c, 'm>(
     let len = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
     let layout = object_type.element_buffer_layout(gc);
     let grow_fn = grow_array_storage_function(gc, &layout);
-    let storage_ptr = gc
+    let new_storage_ptr = gc
         .builder()
         .build_call(
             grow_fn,
@@ -3539,7 +3539,7 @@ fn realloc_array<'c, 'm>(
         .unwrap()
         .try_as_basic_value()
         .unwrap_basic();
-    let array = array.insert_field(gc, ARRAY_STORAGE_IDX, storage_ptr);
+    let array = array.insert_field(gc, ARRAY_STORAGE_IDX, new_storage_ptr);
     array.insert_field(gc, ARRAY_CAP_IDX, new_cap)
 }
 
