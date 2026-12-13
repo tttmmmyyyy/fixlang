@@ -15932,9 +15932,8 @@ pub fn test_empty_union_emits_no_zero_sized_phi() {
     );
 }
 
-/// Instantiation removes the type annotations, at every optimization level. A program whose types
-/// are pinned only by annotations selects the same trait instances and computes the same values
-/// without them.
+/// A program whose types are pinned only by annotations selects the same trait instances and
+/// computes the same values once instantiation has removed the annotations.
 #[test]
 fn test_annotation_stripping_is_value_neutral() {
     let source = r#"

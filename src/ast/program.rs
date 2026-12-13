@@ -1977,8 +1977,8 @@ impl Program {
     /// inferred.
     ///
     /// The type annotations of `expr`, on expressions and on the variables of patterns, are removed.
-    /// They are written in the type variables of the generic body, so they would disagree with the
-    /// instance's types, and type checking was what they were for.
+    /// They serve type checking only, and they are written in the type variables of the generic body,
+    /// so they would disagree with the instance's types.
     ///
     /// # Arguments
     /// * `expr` — an expression whose opaque types are not resolved yet.

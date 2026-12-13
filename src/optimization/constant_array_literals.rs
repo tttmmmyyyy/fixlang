@@ -61,10 +61,7 @@ impl ExprVisitor for ConstantArrayLiteralMaker {
     }
 }
 
-/// The number literal `expr` is, and `None` where it is anything else.
-///
-/// # Examples
-/// `1` is the literal `1`; `1 + 2` is `None`.
+/// The number literal `expr` is, or `None` where `expr` is anything else.
 fn number_literal_of(expr: &Arc<ExprNode>) -> Option<NumberLiteral> {
     match &*expr.expr {
         Expr::Builtin(builtin) => NumberLiteral::of_op(builtin.op.as_ref()),

@@ -1,5 +1,5 @@
-// A check that the types of a program agree where its expressions meet. Under develop mode, the
-// optimization driver runs it on the program the passes receive and on the output of each pass.
+// A check that the types of a program agree where its expressions meet. Under develop mode,
+// `optimization::run` runs it on the program the passes receive and on the output of each pass.
 
 use crate::ast::{
     expr::{Expr, ExprNode},
@@ -70,7 +70,7 @@ impl<'p> Check<'p> {
         panic!("type check of {}: {}", self.stage, message)
     }
 
-    /// Panics with the message `message` makes unless `holds`.
+    /// Panics as `fail` does unless `holds`. `message` builds the message, and runs only on failure.
     fn require(&self, holds: bool, message: impl FnOnce() -> String) {
         if !holds {
             self.fail(message());
