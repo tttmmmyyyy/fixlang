@@ -312,9 +312,9 @@ mod tests {
         );
     }
 
-    /// A loop that counts the runs of equal bytes in its input and leaves early at the first byte
-    /// of 255, with the count and the position it stopped at. Both values leave the loop through its
-    /// exit blocks.
+    /// A loop that counts the runs of equal bytes in its input. It has two exits, at the end of the
+    /// input and at a byte of 255, and each carries two values out of the loop. The input holds no
+    /// byte of 255, so the program leaves through the first.
     const RUN_COUNTING_LOOP: &str = r#"
         module Main;
 

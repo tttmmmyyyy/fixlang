@@ -23,8 +23,10 @@
 //! **The arguments whose values change must fit in the argument registers.** Beyond them arguments
 //! travel on the stack, and an x86-64 sibcall may only reuse a stack slot that already holds the
 //! value being passed — six changing integer arguments is the limit there. Fix passes an unbox
-//! struct as its parts, so a loop carrying its state in arguments reaches that quickly: an
-//! out-pointer, a four-part state and a capture pointer already fill it. On that target
+//! struct as its parts, short of the eight parts at which a value of the result's type travels in
+//! the out-pointer's buffer (`Generator::in_out_param_index`), so a loop carrying its state in
+//! arguments reaches that quickly: an out-pointer, a four-part state and a capture pointer already
+//! fill it. On that target
 //! `lambda_calling_convention_of_target` lifts the limit for every Fix lambda.
 
 use crate::target_triple::{architecture_of_target, Architecture};
