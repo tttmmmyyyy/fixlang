@@ -769,8 +769,8 @@ mod tests {
     use std::sync::Arc;
 
     /// A type environment holding the built-in type constructors, which a check consults to tell a
-    /// boxed type from an unboxed one, and `Test::Pair`, an unboxed struct of an `Array I64` and an
-    /// `I64`.
+    /// boxed type from an unboxed one, `Test::Pair`, an unboxed struct of an `Array I64` and an
+    /// `I64`, and `Test::Either`, an unboxed union of the same two.
     fn type_env() -> TypeEnv {
         let mut tycons = builtin_tycons();
         tycons.insert(
@@ -793,7 +793,32 @@ mod tests {
                 punched_from: None,
             },
         );
+        tycons.insert(
+            TyCon::new(FullName::from_strs(&["Test"], "Either")),
+            TyConInfo {
+                kind: kind_star(),
+                variant: TyConVariant::Union,
+                is_unbox: true,
+                tyvars: vec![],
+                fields: vec![
+                    Field::make(
+                        "left".to_string(),
+                        type_tyapp(make_array_ty(), make_i64_ty()),
+                        None,
+                    ),
+                    Field::make("right".to_string(), make_i64_ty(), None),
+                ],
+                source: None,
+                document: None,
+                punched_from: None,
+            },
+        );
         TypeEnv::new(tycons, Map::default())
+    }
+
+    /// `Test::Either`, the unboxed union `type_env` declares.
+    fn either_ty() -> Arc<TypeNode> {
+        type_tycon(&tycon(FullName::from_strs(&["Test"], "Either")))
     }
 
     /// `Test::Pair`, the unboxed struct `type_env` declares.
@@ -1570,5 +1595,67 @@ mod tests {
             retains_sunk: false,
         };
         validate(&prog, &Set::default(), &type_env(), "test");
+    }
+
+    /// A use of a function at another type than the one it is defined with is caught.
+    #[test]
+    #[should_panic(expected = "the type `f` is bound at and used at differ")]
+    fn rejects_a_use_of_a_function_at_another_type_than_its_definition() {
+        // g(q) = let r = f(q); ret r   (f : #Func1 I64 I64, named as I64 -> I64)
+        let f = func(
+            "f",
+            type_func(vec![make_i64_ty()], make_i64_ty()),
+            vec![var("p")],
+            None,
+            node(RcExpr::Ret(var("p"))),
+        );
+        let callee = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
+        let body = node(RcExpr::Let(
+            var("r"),
+            RcRhs::App(callee, vec![var("q")]),
+            node(RcExpr::Ret(var("r"))),
+        ));
+        let g = func(
+            "g",
+            type_func(vec![make_i64_ty()], make_i64_ty()),
+            vec![var("q")],
+            None,
+            body,
+        );
+        validate_prog(vec![g, f]);
+    }
+
+    /// A function whose result type differs from the result its type gives is caught.
+    #[test]
+    #[should_panic(expected = "the function's result type and its type's differ")]
+    fn rejects_a_function_whose_result_type_differs_from_its_type() {
+        // f : #Func1 Ptr I64, declaring the result type Ptr, = |q| ret q
+        let mut f = func(
+            "f",
+            type_func(vec![make_ptr_ty()], make_i64_ty()),
+            vec![ptr_var("q")],
+            None,
+            node(RcExpr::Ret(ptr_var("q"))),
+        );
+        f.ret_ty = make_ptr_ty();
+        validate_prog(vec![f]);
+    }
+
+    /// A variant arm binding a variable of another type than its variant's payload is caught.
+    #[test]
+    #[should_panic(expected = "the value a match arm receives and the variable it binds differ")]
+    fn rejects_a_variant_arm_binding_a_variable_of_another_type_than_its_payload() {
+        // let m = match e { 1 (t : Ptr) -> ret c }; ret m   (variant 1 of Test::Either carries an I64)
+        let arm = MatchArm {
+            tag: Some(1),
+            binder: Some(ptr_var("t")),
+            body: node(RcExpr::Ret(var("c"))),
+        };
+        let body = node(RcExpr::Let(
+            var("m"),
+            RcRhs::Match(var_of("e", either_ty()), vec![arm]),
+            node(RcExpr::Ret(var("m"))),
+        ));
+        check(&body, &[var_of("e", either_ty()), var("c")]);
     }
 }
