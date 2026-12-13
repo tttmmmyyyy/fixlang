@@ -237,8 +237,9 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
 ///   section lists);
 /// - a symbol that code outside those files refers to, such as a dependency that imports a module
-///   of the project, or one that imports accessors of a struct of the project together with other
-///   items under the struct's namespace, which a rename of the struct would rewrite.
+///   of the project;
+/// - a struct or a union whose accessors code outside those files imports together with other
+///   items under the type's namespace, since the rename rewrites that import statement.
 ///
 /// The error is the message the client shows the user.
 ///
