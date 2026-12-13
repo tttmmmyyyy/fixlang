@@ -3629,7 +3629,7 @@ fn grow_array_storage_function<'c, 'm>(
         .try_as_basic_value()
         .unwrap_basic()
         .into_pointer_value();
-    let aligned_alloc_offset = build_array_storage_alloc_offset(gc, header_size, new_base);
+    let aligned_alloc_offset = build_array_storage_alloc_offset(gc, layout.header_size, new_base);
     let new_alloc_offset = gc
         .builder()
         .build_select(

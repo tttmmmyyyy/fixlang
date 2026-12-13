@@ -1911,7 +1911,7 @@ pub fn build_elems_bytes<'c, 'm>(
 /// `header_size` is the number of bytes ahead of the element buffer (see `ElementBufferLayout`).
 pub fn build_array_storage_alloc_offset<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
-    header_size: IntValue<'c>,
+    header_size: u64,
     base: PointerValue<'c>,
 ) -> IntValue<'c> {
     // The mask below is the distance to the next boundary only for a power-of-two boundary, which
@@ -1929,7 +1929,7 @@ pub fn build_array_storage_alloc_offset<'c, 'm>(
             gc.builder()
                 .build_ptr_to_int(base, i64_ty, "base_addr")
                 .unwrap(),
-            header_size,
+            i64_ty.const_int(header_size, false),
             "buf_addr_at_base",
         )
         .unwrap();
@@ -2130,7 +2130,6 @@ fn build_alloc_array_storage<'c, 'm>(
     sizeof: IntValue<'c>,
 ) -> (PointerValue<'c>, IntValue<'c>) {
     let i64_ty = gc.context.i64_type();
-    let header_size = i64_ty.const_int(header_size, false);
     let is_aligned = build_array_storage_is_aligned(gc, sizeof);
     let aligned_mask = gc
         .builder()
