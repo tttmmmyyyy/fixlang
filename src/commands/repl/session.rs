@@ -454,14 +454,16 @@ impl Session {
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let scheme = program.scheme_to_declare(&scheme);
-        scheme.validate_constraints(&program.trait_env).map_err(|e| {
-            Errors::from_msg(format!(
-                "A type signature cannot declare the type of `{}`, `{}`: {}.",
-                name,
-                scheme.to_string_normalize(),
-                e.messages()
-            ))
-        })?;
+        scheme
+            .validate_constraints(&program.trait_env)
+            .map_err(|e| {
+                Errors::from_msg(format!(
+                    "A type signature cannot declare the type of `{}`, `{}`: {}.",
+                    name,
+                    scheme.to_string_normalize(),
+                    e.messages()
+                ))
+            })?;
         Ok(scheme)
     }
 
