@@ -1,0 +1,163 @@
+use crate::{
+    configuration::{Configuration, FixOptimizationLevel},
+    tests::test_util::test_source,
+};
+
+// A lambda that takes a wide unbox struct and returns one of the same type gets the argument in
+// place, through the buffer its result is written to (`Generator::in_out_param_index`). Each test
+// below computes on such a value, `Wide`, and on a box struct of the same fields, `Boxed`, which
+// travels as a pointer, and checks that the two answers agree. `Wide` has eight integers and an
+// array, eleven parts in all, above the fewest a parameter needs to be passed in place.
+
+/// The types and functions every test computes with. `bump` updates every field and appends to the
+/// array now and then, so a field the callee or the caller drops shows in the checksum.
+const WIDE_AND_BOXED: &str = r#"
+    type Wide = struct { a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64, log : Array I64 };
+    type Boxed = box struct { a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64, log : Array I64 };
+
+    wide_zero : Wide;
+    wide_zero = Wide { a : 0, b : 1, c : 2, d : 3, e : 4, f : 5, g : 6, h : 7, log : [] };
+
+    boxed_zero : Boxed;
+    boxed_zero = Boxed { a : 0, b : 1, c : 2, d : 3, e : 4, f : 5, g : 6, h : 7, log : [] };
+
+    wide_bump : I64 -> Wide -> Wide;
+    wide_bump = |k, w| Wide {
+        a : w.@a + k, b : w.@b * 3 % 1000003, c : w.@c + w.@a, d : w.@d.bit_xor(k),
+        e : w.@f, f : w.@e + 1, g : w.@g + w.@h, h : w.@h * 7 % 999983,
+        log : if k % 5 == 0 { w.@log.push_back(k) } else { w.@log }
+    };
+
+    boxed_bump : I64 -> Boxed -> Boxed;
+    boxed_bump = |k, w| Boxed {
+        a : w.@a + k, b : w.@b * 3 % 1000003, c : w.@c + w.@a, d : w.@d.bit_xor(k),
+        e : w.@f, f : w.@e + 1, g : w.@g + w.@h, h : w.@h * 7 % 999983,
+        log : if k % 5 == 0 { w.@log.push_back(k) } else { w.@log }
+    };
+
+    wide_sum : Wide -> I64;
+    wide_sum = |w| w.@a + w.@b + w.@c + w.@d + w.@e + w.@f + w.@g + w.@h + w.@log.@size + w.@log.to_iter.sum;
+
+    boxed_sum : Boxed -> I64;
+    boxed_sum = |w| w.@a + w.@b + w.@c + w.@d + w.@e + w.@f + w.@g + w.@h + w.@log.@size + w.@log.to_iter.sum;
+"#;
+
+/// Runs `body`, a module using `WIDE_AND_BOXED`, at no optimization and at the one develop mode
+/// runs, both under valgrind's memcheck.
+fn test_with_wide_and_boxed(body: &str) {
+    let source = format!("module Main;\n{}\n{}", WIDE_AND_BOXED, body);
+    for opt_level in [FixOptimizationLevel::None, FixOptimizationLevel::Experimental] {
+        let mut config = Configuration::develop_mode();
+        config.set_fix_opt_level(opt_level);
+        test_source(&source, config);
+    }
+}
+
+/// A function that calls in-place functions in other positions than the tail lends its own
+/// out-pointer to them, and reads each result back before the next call writes over it.
+#[test]
+fn test_a_wide_value_updated_by_calls_in_sequence_keeps_every_field() {
+    test_with_wide_and_boxed(
+        r#"
+    wide_step : I64 -> Wide -> Wide;
+    wide_step = |k, w| (
+        let w = wide_bump(k, w);
+        let w = wide_bump(k + 1, w);
+        let w = w.set_b(w.@a + w.@b);
+        wide_bump(k + 2, w)
+    );
+
+    boxed_step : I64 -> Boxed -> Boxed;
+    boxed_step = |k, w| (
+        let w = boxed_bump(k, w);
+        let w = boxed_bump(k + 1, w);
+        let w = w.set_b(w.@a + w.@b);
+        boxed_bump(k + 2, w)
+    );
+
+    main : IO ();
+    main = (
+        let wide = Iterator::range(0, 1000).fold(wide_zero, |k, w| wide_step(k, w));
+        let boxed = Iterator::range(0, 1000).fold(boxed_zero, |k, w| boxed_step(k, w));
+        assert_eq(|_|"the wide value disagrees with the boxed one", wide_sum(wide), boxed_sum(boxed));;
+        pure()
+    );
+    "#,
+    );
+}
+
+/// A self tail call of an in-place function is a branch back to the head of its body, so a
+/// recursion a million deep runs in constant stack.
+#[test]
+fn test_a_self_tail_call_with_a_wide_argument_runs_in_constant_stack() {
+    test_with_wide_and_boxed(
+        r#"
+    wide_iterate : I64 -> Wide -> Wide;
+    wide_iterate = |n, w| if n == 0 { w } else { wide_iterate(n - 1, wide_bump(n, w)) };
+
+    boxed_iterate : I64 -> Boxed -> Boxed;
+    boxed_iterate = |n, w| if n == 0 { w } else { boxed_iterate(n - 1, boxed_bump(n, w)) };
+
+    main : IO ();
+    main = (
+        let n = (*IO::get_args).@size * 1000000;
+        assert_eq(|_|"the wide value disagrees with the boxed one",
+            wide_sum(wide_iterate(n, wide_zero)), boxed_sum(boxed_iterate(n, boxed_zero)));;
+        pure()
+    );
+    "#,
+    );
+}
+
+/// Two in-place functions calling each other in tail position pass the out-pointer they were given
+/// on, and a recursion a million deep runs in constant stack.
+///
+/// The test runs on x86-64 alone, where Fix lambdas are called under `tailcc`, which makes every
+/// tail call a jump (see `test_growing_argument_area_mutual_recursion_runs_in_constant_stack`).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_mutual_tail_calls_with_a_wide_argument_run_in_constant_stack() {
+    test_with_wide_and_boxed(
+        r#"
+    wide_even : I64 -> Wide -> Wide;
+    wide_even = |n, w| if n == 0 { w } else { wide_odd(n - 1, wide_bump(n, w)) };
+
+    wide_odd : I64 -> Wide -> Wide;
+    wide_odd = |n, w| if n == 0 { w } else { wide_even(n - 1, wide_bump(n * 2, w)) };
+
+    boxed_even : I64 -> Boxed -> Boxed;
+    boxed_even = |n, w| if n == 0 { w } else { boxed_odd(n - 1, boxed_bump(n, w)) };
+
+    boxed_odd : I64 -> Boxed -> Boxed;
+    boxed_odd = |n, w| if n == 0 { w } else { boxed_even(n - 1, boxed_bump(n * 2, w)) };
+
+    main : IO ();
+    main = (
+        let n = (*IO::get_args).@size * 1000000;
+        assert_eq(|_|"the wide value disagrees with the boxed one",
+            wide_sum(wide_even(n, wide_zero)), boxed_sum(boxed_even(n, boxed_zero)));;
+        pure()
+    );
+    "#,
+    );
+}
+
+/// A call through a function value passes the argument in place as the function it reaches takes
+/// it, since the choice reads the type alone.
+#[test]
+fn test_a_wide_argument_passed_through_function_values() {
+    test_with_wide_and_boxed(
+        r#"
+    main : IO ();
+    main = (
+        let k = (*IO::get_args).@size;
+        let wide_fs : Array (Wide -> Wide) = [wide_bump(k), wide_bump(k + 1), |w| w.set_c(w.@a * 2)];
+        let boxed_fs : Array (Boxed -> Boxed) = [boxed_bump(k), boxed_bump(k + 1), |w| w.set_c(w.@a * 2)];
+        let wide = Iterator::range(0, 300).fold(wide_zero, |i, w| (wide_fs.@(i % 3))(w));
+        let boxed = Iterator::range(0, 300).fold(boxed_zero, |i, w| (boxed_fs.@(i % 3))(w));
+        assert_eq(|_|"the wide value disagrees with the boxed one", wide_sum(wide), boxed_sum(boxed));;
+        pure()
+    );
+    "#,
+    );
+}
