@@ -3512,8 +3512,8 @@ pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
 
 /// Resize a uniquely owned array's storage to hold `new_cap` elements, then update its capacity
 /// field. The elements move as raw bytes, with their reference counts left alone: the caller must
-/// ensure the array is unique. The storage is resized by the function
-/// `grow_array_storage_function` gives.
+/// ensure the array is unique. The resizing itself is a call to an out-of-line function (see
+/// `grow_array_storage_function`).
 fn realloc_array<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     array: Object<'c>,
@@ -3545,9 +3545,9 @@ fn realloc_array<'c, 'm>(
 
 /// The function that gives a uniquely held `#ArrayStorage` laid out as `layout` a block of a larger
 /// capacity, defined in the module the first time it is asked for. Storages of one layout share the
-/// function, whatever their element types. It takes the storage, the size
-/// in bytes of the storage at the new capacity (see `ObjectType::size_of`) and the number of
-/// elements the storage holds, and returns the storage's new address.
+/// function, whatever their element types. It takes the storage, the size in bytes of the storage
+/// at the new capacity (see `ObjectType::size_of`) and the number of elements the storage holds,
+/// and returns the storage's new address.
 ///
 /// The whole block goes to `realloc`, base and all, so that it can resize in place -- for a block
 /// large enough to have its own pages, by remapping them, which costs nothing per element. What

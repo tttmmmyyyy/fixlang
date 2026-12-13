@@ -108,8 +108,8 @@ impl<'c, 'm> Generator<'c, 'm> {
 
     /// Implement an `RcFunc` body: bind the parameters (and the capture pointer, for a closure) onto
     /// the scope as plain objects (see `enter_rc_function`), then evaluate the body in tail
-    /// position. Capture read-back and the release of unused parameters/captures are already
-    /// explicit in the body, so nothing extra is done here.
+    /// position. The body itself carries the capture read-back and the release of unused
+    /// parameters and captures.
     fn implement_rc_function(
         &mut self,
         func: &RcFunc,

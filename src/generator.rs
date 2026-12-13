@@ -2086,10 +2086,9 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// The fewest parts a parameter must have to be passed in place (see `in_out_param_index`).
     ///
     /// Passing in place costs the callee a load per part on entry, which LLVM counts against
-    /// inlining the callee, and saves the copies a chain of calls makes of the parts. At 12, the
-    /// eight-part loop states of LangArena's `Compress::ArithEncode` and `Maze::Generator` are
-    /// passed as parts again, and the two lose the 8% and 2.5% of their instructions passing them
-    /// in place saves.
+    /// inlining the callee, and saves the copies a chain of calls makes of the parts. The
+    /// eight-part loop states of LangArena's `Compress::ArithEncode` and `Maze::Generator` run 8%
+    /// and 2.5% fewer instructions passed in place, so a value above 8 costs them that.
     const IN_OUT_MIN_PARTS: usize = 8;
 
     /// The parameter of a lambda of type `fn_ty` that is passed in place, through the buffer its

@@ -42,8 +42,8 @@ const WIDE_AND_BOXED: &str = r#"
     boxed_sum = |w| w.@a + w.@b + w.@c + w.@d + w.@e + w.@f + w.@g + w.@h + w.@log.@size + w.@log.to_iter.sum;
 "#;
 
-/// Runs `body`, a module using `WIDE_AND_BOXED`, at no optimization and at the one develop mode
-/// runs, both under valgrind's memcheck.
+/// Runs `body`, a module using `WIDE_AND_BOXED`, at the optimization levels `None` and
+/// `Experimental`, both under valgrind's memcheck.
 fn test_with_wide_and_boxed(body: &str) {
     let source = format!("module Main;\n{}\n{}", WIDE_AND_BOXED, body);
     for opt_level in [FixOptimizationLevel::None, FixOptimizationLevel::Experimental] {
