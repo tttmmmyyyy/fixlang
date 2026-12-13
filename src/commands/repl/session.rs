@@ -831,13 +831,7 @@ fn declared_type(scheme: &Scheme) -> QualType {
     normalizing_substitution(&vars).substitute_qualtype(&mut qual_type);
     let mut qual_type = qual_type.global_to_absolute();
     qual_type.preds.sort_by_cached_key(|pred| pred.to_string());
-    qual_type
-        .preds
-        .dedup_by(|a, b| a.to_string() == b.to_string());
     qual_type.eqs.sort_by_cached_key(|eq| eq.to_string());
-    qual_type
-        .eqs
-        .dedup_by(|a, b| a.to_string() == b.to_string());
     qual_type
 }
 

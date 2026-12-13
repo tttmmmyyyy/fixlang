@@ -2393,9 +2393,11 @@ impl TypeCheckContext {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
         // A use of the scheme assumes its equalities, as `check_type` assumes those of a declared
-        // scheme in the body. The constraints are deduced again under them, which settles a
-        // constraint on an associated type they give a type.
+        // scheme in the body, its generalized variables standing for themselves. The type of each
+        // constraint is reduced under them, and a constraint whose type they change is deduced
+        // again, which settles a constraint on an associated type they give a type.
         let assumed_eqs = self.assumed_eqs.clone();
+        let fixed_count = self.fixed_tyvars.len();
         for eq in &equalities {
             let eq_scm = EqualityScheme {
                 gen_vars: vec![],
@@ -2403,12 +2405,32 @@ impl TypeCheckContext {
             };
             insert_to_map_vec(Arc::make_mut(&mut self.assumed_eqs), &eq.assoc_type, eq_scm);
         }
-        self.predicates = predicates;
-        let deduced = UnifOrOtherErr::extract_others(self.reduce_predicates());
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        let reduced = collect_results(
+            predicates
+                .iter()
+                .map(|pred| self.reduce_type_by_equality(pred.ty.clone())),
+        );
         self.assumed_eqs = assumed_eqs;
-        if let Err(e) = deduced? {
+        self.fixed_tyvars.truncate(fixed_count);
+        // The constraints the reduction asks for on the arguments of an associated type are ones
+        // the scheme already states.
+        self.predicates.clear();
+        let mut kept = vec![];
+        for (mut pred, ty) in predicates.into_iter().zip(reduced?) {
+            let changed = ty != pred.ty;
+            pred.ty = ty;
+            if changed {
+                self.predicates.push(pred);
+            } else {
+                kept.push(pred);
+            }
+        }
+        if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
+        kept.append(&mut self.predicates);
+        self.predicates = kept;
         let mut predicates = mem::take(&mut self.predicates);
         for pred in &mut predicates {
             self.substitute_predicate(pred);

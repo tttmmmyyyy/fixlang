@@ -1480,6 +1480,48 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "", "{}", stderr);
     }
 
+    /// Verifies that a trait constraint the equalities of an inferred type settle on a type that
+    /// implements the trait holds, so that `:type` and a definition written without its type leave
+    /// it out of the type, as a type signature leaves it out.
+    #[test]
+    fn test_repl_drops_a_constraint_the_equalities_of_a_type_settle() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            ":type |it| let x = it.advance.as_some.@1; let _ = x.to_string; x + 0\n\
+             k = |it| let x = it.advance.as_some.@1; let _ = x.to_string; x + 0;\n\
+             :show\n\
+             k(range(3, 5))\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "[a : Std::Iterator, Std::Iterator::Item a = Std::I64] a -> Std::I64\n\
+             k : [a : Std::Iterator, Std::Iterator::Item a = Std::I64] a -> Std::I64\n\
+             3\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
+    /// Verifies that a definition written without its type, whose inferred type equates the
+    /// associated types of two type variables and applies the associated type to that type again,
+    /// is declared and evaluated.
+    #[test]
+    fn test_repl_declares_a_type_equating_two_associated_types_applied_again() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "c = |x, y| let p = x.advance.as_some.@1; let r = y.advance.as_some.@1; \
+             let _ = [p, r]; p.advance.as_some.@1;\n\
+             c([range(0, 2)].to_iter, [range(3, 4)].to_iter)\n",
+        );
+        assert_eq!(stdout_of(&output), "0\n", "{}", stderr_of(&output));
+    }
+
     /// Verifies that the type printed for a definition written without its type signs the kind of
     /// a type variable whose kind no trait constraint gives, so that writing the printed type back
     /// declares the same type.
