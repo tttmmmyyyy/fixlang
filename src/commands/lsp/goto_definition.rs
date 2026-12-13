@@ -30,7 +30,7 @@ pub(super) fn handle_goto_definition(
         .occurrence_at(&pos)
         .and_then(|target| match &target.symbol {
             Symbol::Local(binder) => Some(binder.clone()),
-            // At the place a global value, a type or a trait is declared or defined, there is no other
+            // Where a global value, a type or a trait is declared or defined, there is no other
             // place to jump to.
             _ if target.declaration.is_some() => None,
             Symbol::Module(mod_name) => program

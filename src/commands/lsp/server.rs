@@ -112,11 +112,10 @@ enum DiagnosticsMessage {
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
-    /// The source files of the project, mapped from their absolute paths to their text as
-    /// `program` was elaborated from it. The project's source files are the ones the `files`
-    /// section of the project's `fixproj.toml` lists. The keys tell which symbols the project
-    /// defines, and the values let a request compare the source the program was elaborated from
-    /// with the current editor buffer.
+    /// The project's source files, mapped from their absolute paths to the text `program` was
+    /// elaborated from. They are the files listed in the `files` section of the project's
+    /// `fixproj.toml`. The keys tell which symbols the project defines, and the values let a
+    /// request compare that text with the current editor buffer.
     pub project_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
@@ -1224,14 +1223,11 @@ pub fn run_diagnostics(
     // Determine the source files for which diagnostics are run.
     let files = proj_file.get_files(BuildConfigType::Test);
 
-    // Capture the absolute paths and current contents of user source files
-    // before elaboration, so the resulting `DiagnosticsResult` can support
-    // stale-buffer detection and "is this symbol user-defined?" queries.
-    // Prefer the live (possibly unsaved) buffer over the on-disk content
-    // so the captured snapshot matches exactly what elaboration sees. A
-    // file with neither a live override nor readable on-disk content is
-    // omitted entirely (no entry for it), so the user-defined membership
-    // check and the stale check stay consistent.
+    // Capture the absolute path and current text of each source file of the project before
+    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the
+    // project defines a symbol. A live (possibly unsaved) buffer takes precedence over the file on
+    // disk, so the captured text is what elaboration reads. A file with neither a live buffer nor
+    // readable content on disk gets no entry, so both checks see the same set of files.
     let mut project_source_contents: Map<PathBuf, String> = Default::default();
     for file_path in &files {
         let abs = match to_absolute_path(file_path) {
