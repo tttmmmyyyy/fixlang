@@ -256,6 +256,27 @@ pub fn test_opaque_constraint_alone_does_not_fix_the_trait_variable() {
     );
 }
 
+/// A global value whose declared type has an opaque type variable only in an associated type is
+/// reported at the signature: the body gives out no value of the opaque type, so nothing says which
+/// type it hides.
+#[test]
+pub fn test_opaque_type_variable_only_in_an_associated_type_is_not_fixed() {
+    let source = r##"
+        module Main;
+
+        succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;
+        succ = |n| n + 1;
+
+        main : IO ();
+        main = println(succ(1).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Type variable `?it` is not fixed by this type signature",
+    );
+}
+
 /// The trait's type variable stands in an argument of the member's type, and an opaque constraint
 /// names it as well. The argument is what a use site picks the implementation by, so the member is
 /// accepted and each implementation hides a concrete type of its own.
@@ -2941,9 +2962,9 @@ pub fn test_opaque_signature_renaming_a_constrained_constraint_variable() {
 }
 
 /// An opaque type a declaration writes in a predicate alone is given a type by nothing an
-/// implementation writes, and the implementation's body is reported for leaving it undetermined.
+/// implementation writes, and the declaration is reported for leaving it unfixed.
 #[test]
-pub fn test_opaque_type_in_a_predicate_alone_is_reported_at_the_body() {
+pub fn test_opaque_type_in_a_predicate_alone_is_reported_at_the_declaration() {
     let source = r#"
         module Main;
 
@@ -2964,7 +2985,28 @@ pub fn test_opaque_type_in_a_predicate_alone_is_reported_at_the_body() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        ": Std::Iterator` is required in the type inference of this expression",
+        "Type variable `?it` is not fixed by this type signature",
+    );
+}
+
+/// A trait member whose declared type has an opaque type in a predicate alone is reported at the
+/// declaration while the trait has no implementation, since no implementation could fix it.
+#[test]
+pub fn test_opaque_type_in_a_predicate_alone_is_reported_without_an_implementation() {
+    let source = r#"
+        module Main;
+
+        trait a : Foo {
+            foo : [?it : Iterator] a -> I64;
+        }
+
+        main : IO ();
+        main = println("ok");
+    "#;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Type variable `?it` is not fixed by this type signature",
     );
 }
 

@@ -1511,20 +1511,33 @@ impl Program {
     }
 
     /// The scheme the body at `loc` has, inferred with no regard to the type the value is declared
-    /// with (see `TypeCheckContext::infer_scheme`).
+    /// with, as the body of `itself` where it is given (see `TypeCheckContext::infer_scheme`).
     ///
     /// # Arguments
     /// * `nrenv` — the environment `create_name_resolution_env` gives.
     pub fn infer_body_scheme(
         &self,
         loc: &BodyLocation,
+        itself: Option<&FullName>,
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<Arc<Scheme>, Errors> {
-        let (body, _req_scm, def_mod) = self.body_at(loc);
-        let (te, _nrctx, mut tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
-        let (_typed_expr, scheme) = tc.infer_scheme(te.expr)?;
+        let (body, mut tc) = self.body_to_infer(loc, nrenv, tc)?;
+        let (_typed_expr, scheme) = tc.infer_scheme(body, itself)?;
         Ok(scheme)
+    }
+
+    /// The body at `loc` with the names and the type aliases in it resolved, and a copy of `tc`
+    /// that infers its scheme.
+    fn body_to_infer(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> Result<(Arc<ExprNode>, TypeCheckContext), Errors> {
+        let (body, _req_scm, def_mod) = self.body_at(loc);
+        let (te, _nrctx, tc) = self.resolve_body(body, &def_mod, nrenv, tc)?;
+        Ok((te.expr, tc))
     }
 
     /// The body `te` of the module `def_mod` with the names and the type aliases in it resolved in

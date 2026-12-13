@@ -1,3 +1,6 @@
 module Main;
 
 main : IO () = println("the main of the project");
+
+safe_div : [?m : Monad] I64 -> I64 -> ?m I64;
+safe_div = |x, y| if y == 0 { none() } else { some(x / y) };

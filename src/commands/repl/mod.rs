@@ -42,8 +42,8 @@ bindings in an expression hold for that expression alone:
 Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over
 several lines is one input.
 
-Type `name : type = expression;` to define a global value, and `import Module;` to import a module.
-Both hold for the inputs that follow.
+Type `name = expression;` or `name : type = expression;` to define a global value, and
+`import Module;` to import a module. Both hold for the inputs that follow.
 
 The project is read when the REPL starts. After editing its sources or its project file, type
 `:reset` to read it again, which returns the REPL to the state it started in.
@@ -214,11 +214,15 @@ fn run_input(session: &mut Session, input: Input) -> Result<Continue, Errors> {
     match input {
         Input::Blank => {}
         Input::Expression(text) => session.evaluate(&text)?,
-        Input::Definition { name, ty, text } => session.define(&name, &ty, &text)?,
+        Input::Definition { name, ty, text } => {
+            let line = session.define(&name, ty.as_deref(), &text)?;
+            eprintln!("{}", line);
+        }
         Input::Import(text) => session.import(&text)?,
-        Input::DefinitionPart => {
+        Input::TypeSignature => {
             return Err(Errors::from_msg(
-                "Write a definition as `name : type = expression;`.".to_string(),
+                "Write a definition as `name = expression;` or `name : type = expression;`."
+                    .to_string(),
             ))
         }
         Input::Command { name, argument } => return run_repl_command(session, &name, &argument),
@@ -234,7 +238,7 @@ fn run_repl_command(session: &mut Session, name: &str, argument: &str) -> Result
                 "`:type` takes an expression: `:type <expr>`.".to_string(),
             ))
         }
-        "type" => println!("{}", session.type_of(argument)?.to_string_normalize()),
+        "type" => println!("{}", session.type_to_print(argument)?),
         "show" | "reset" | "help" | "quit" | "q" if !argument.is_empty() => {
             return Err(Errors::from_msg(format!(
                 "`:{}` takes no argument.",

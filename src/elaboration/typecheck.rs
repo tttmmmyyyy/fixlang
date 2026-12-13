@@ -2139,9 +2139,6 @@ impl TypeCheckContext {
     /// `[?iter : Iterator, Item ?iter = f] Src -> ?iter`, the answer is
     /// `{c -> Src, ?it -> ?iter, e -> f}`.
     ///
-    /// An opaque type variable that `general` writes in its predicates alone is given no type by
-    /// either, and the answer leaves it out, so that it stands for itself.
-    ///
     /// # Returns
     /// `None` where `instance` is not `general` with its type variables given types.
     pub fn instance_substitution(
@@ -2182,10 +2179,14 @@ impl TypeCheckContext {
                 .iter()
                 .all(|fv| instance_vars.contains(fv));
             if !given_a_type {
-                if !is_opaque_tyvar(&tv.name) {
-                    return None;
-                }
-                continue;
+                // `Scheme::validate_constraints` has every opaque type variable of a signature
+                // stand outside of associated type applications, where `instance` gives it a type.
+                assert!(
+                    !is_opaque_tyvar(&tv.name),
+                    "the opaque type variable `{}` of a signature is given no type",
+                    tv.name
+                );
+                return None;
             }
             assert!(general_to_instance.merge(&Substitution::single(&tv.name, ty)));
         }
@@ -2347,19 +2348,58 @@ impl TypeCheckContext {
     /// satisfy.
     ///
     /// Reports as errors, as `check_type` does: a hole; a type variable that appears in a subnode
-    /// but not in the type of `expr`, which no use of `expr` can determine; and a constraint on
-    /// anything other than the type variables of that type.
+    /// but not in the type of `expr`, which no use of `expr` can determine; a constraint on
+    /// anything other than the type variables of that type; a constraint that the equalities of the
+    /// scheme reduce to one on a type that does not implement the trait; and a constraint left on
+    /// an associated type of a type headed by a type constructor.
+    ///
+    /// # Arguments
+    /// * `itself` — the global value `expr` is the body of, which the program does not declare,
+    ///   if any. While `expr` is inferred, `itself` is a global value of one type, the type of
+    ///   `expr`, which is generalized only after the whole of `expr` is inferred, as in a recursive
+    ///   `let` of ML. A name in `expr` is resolved among `itself` and the other global values as in
+    ///   a body whose type is declared, so a name that `itself` and another value both fit is
+    ///   ambiguous.
     ///
     /// # Examples
-    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`.
+    /// `|x| x.to_string` is given `[a : Std::ToString] a -> Std::String`. With `itself` named
+    /// `fact`, `|n| if n == 0 { 1 } else { n * fact(n - 1) }` is given `Std::I64 -> Std::I64`.
     pub fn infer_scheme(
         &mut self,
         expr: Arc<ExprNode>,
+        itself: Option<&FullName>,
     ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
         self.assert_freshness();
         let src = expr.source.clone();
         let ty = self.fresh_ty_with_src(&src);
-        let expr = self.unify_type_of_expr(&expr, ty.clone())?;
+        let globals = self.scope.global.clone();
+        if let Some(itself) = itself {
+            assert!(
+                globals.iter().all(|(name, _)| name != itself),
+                "`{}`, inferred as an undeclared global value, is declared in the program",
+                itself.to_string()
+            );
+            let mut with_itself = (*globals).clone();
+            with_itself.push((itself.clone(), Scheme::from_type(ty.clone())));
+            self.scope.set_globals(with_itself);
+        }
+        let expr = self.unify_type_of_expr(&expr, ty.clone());
+        self.scope.global = globals;
+        self.generalize_inferred(expr?, ty, &src)
+    }
+
+    /// `expr`, whose type has been unified with `ty`, with its types fixed, and the scheme of `ty`,
+    /// with the errors reported that `infer_scheme` reports.
+    ///
+    /// # Arguments
+    /// * `src` — where the expression whose scheme is inferred stands, at which a constraint no use
+    ///   required is reported.
+    fn generalize_inferred(
+        &mut self,
+        expr: Arc<ExprNode>,
+        ty: Arc<TypeNode>,
+        src: &Option<Span>,
+    ) -> Result<(Arc<ExprNode>, Arc<Scheme>), Errors> {
         let expr = self.fix_types(expr)?;
         let hole_errors = collect_hole_errors(&expr, self);
         if hole_errors.has_diagnostics() {
@@ -2368,7 +2408,7 @@ impl TypeCheckContext {
         // The constraints are reduced while the type variables are free to be bound, so that an
         // instance deduces a constraint on a type built of them.
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
         let ty = self.substitute_and_reduce_type(&ty)?;
         let gen_vars = ty.free_vars_vec();
@@ -2376,11 +2416,6 @@ impl TypeCheckContext {
             vars.iter()
                 .all(|var| gen_vars.iter().any(|gen_var| gen_var.name == var.name))
         };
-        // The variables of the type stand for themselves in the subnodes, as those of a declared
-        // scheme do in a body `check_type` checks.
-        self.fixed_tyvars.extend(gen_vars.iter().cloned());
-        self.check_types_are_fixed(&expr)?;
-
         let mut predicates = mem::take(&mut self.predicates);
         for pred in &mut predicates {
             self.substitute_predicate(pred);
@@ -2408,8 +2443,70 @@ impl TypeCheckContext {
             })
             .map(|eq| UnificationErr::Disjoint(eq.lhs(), eq.value.clone()));
         if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
-            return Err(Errors::from_err(self.undeducible_error(e, &src)));
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
+        // A use of the scheme assumes its equalities, with its generalized variables standing for
+        // themselves, as `check_type` assumes those of a declared scheme in the body. Reduce the
+        // type of each constraint under these equalities, and deduce again each constraint whose
+        // type changes: this decides a constraint on an associated type that an equality gives a
+        // type.
+        let assumed_eqs = self.assumed_eqs.clone();
+        let fixed_count = self.fixed_tyvars.len();
+        for eq in &equalities {
+            let eq_scm = EqualityScheme {
+                gen_vars: vec![],
+                equality: eq.clone(),
+            };
+            insert_to_map_vec(Arc::make_mut(&mut self.assumed_eqs), &eq.assoc_type, eq_scm);
+        }
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        let reduced = collect_results(
+            predicates
+                .iter()
+                .map(|pred| self.reduce_type_by_equality(pred.ty.clone())),
+        );
+        self.assumed_eqs = assumed_eqs;
+        self.fixed_tyvars.truncate(fixed_count);
+        // The constraints the reduction asks for on the arguments of an associated type are ones
+        // the scheme already states.
+        self.predicates.clear();
+        let mut kept = vec![];
+        for (mut pred, ty) in predicates.into_iter().zip(reduced?) {
+            let changed = ty != pred.ty;
+            pred.ty = ty;
+            if changed {
+                self.predicates.push(pred);
+            } else {
+                kept.push(pred);
+            }
+        }
+        if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
+        // An equality that the context of an instance asks for is on a type variable the scheme
+        // does not generalize, so the scheme cannot state it.
+        if let Some(eq) = self.equalities.first() {
+            let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
+        let mut predicates = kept;
+        predicates.append(&mut self.predicates);
+        for pred in &mut predicates {
+            self.substitute_predicate(pred);
+        }
+        // A constraint left on an associated type of a type headed by a type constructor is decided
+        // by neither an instance nor an equality.
+        let stuck = predicates.iter().find(|pred| {
+            matches!(&pred.ty.ty, Type::AssocTy(_, args) if args[0].toplevel_tycon().is_some())
+        });
+        if let Some(pred) = stuck {
+            let e = UnificationErr::Unsatisfiable(pred.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
+        // The variables of the type stand for themselves in the subnodes, as those of a declared
+        // scheme do in a body `check_type` checks.
+        self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        self.check_types_are_fixed(&expr)?;
         Ok((
             expr,
             Scheme::generalize(QualType {
@@ -2743,19 +2840,9 @@ impl TypeCheckContext {
     /// `Std::Array::to_iter::?it` takes one argument, so `?it Std::I64` is a type and the bare
     /// `?it` is not.
     fn is_opaque_tycon_short_of_its_arguments(&self, ty: &Arc<TypeNode>) -> bool {
-        let Some(tycon) = ty.toplevel_tycon() else {
-            return false;
-        };
-        // The TyCon standing for an opaque type variable carries that variable's name, so the mark
-        // `is_opaque_tyvar` reads answers most types without the lookup below.
-        if !is_opaque_tyvar(&tycon.name.name) {
-            return false;
-        }
-        let Some(info) = self.type_env.tycons().get(&tycon) else {
-            return false;
-        };
-        info.variant == TyConVariant::Opaque
-            && ty.collect_type_arguments().len() < info.tyvars.len()
+        self.type_env
+            .opaque_tycon_heading(ty)
+            .is_some_and(|(_, info)| ty.collect_type_arguments().len() < info.tyvars.len())
     }
 
     /// Binds the type variable `tyvar1` to `ty2` by extending the substitution,

@@ -59,16 +59,16 @@ use crate::ast::program::{
 };
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::types::{
-    apply_tycon_args, apply_type_args, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
-    type_from_tyvar, Kind, OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar,
-    Type, TypeNode,
+    apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar, kind_arrow, make_tyvar,
+    tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
+    OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
 use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
 use crate::error::Errors;
 use crate::graph::Graph;
-use crate::misc::{insert_to_map_vec, Map};
+use crate::misc::{insert_to_map_vec, number_to_varname, Map};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -352,6 +352,86 @@ impl Program {
         }
     }
 
+    /// `scheme`, a scheme inferred in this program, written as a type signature writes it.
+    ///
+    /// Each opaque TyCon of another value that stands in it applied to its arguments is replaced by
+    /// an opaque type variable, named `?a`, `?b`, ... in the order the applications are met, and
+    /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
+    /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
+    /// by the type those constraints give it. A generalized variable that appears only in the
+    /// arguments of a replaced application is dropped. The associated type applications are then
+    /// written in the forms a type signature accepts (see
+    /// `Scheme::with_assoc_types_named_by_tyvars`).
+    ///
+    /// # Examples
+    /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.
+    pub fn scheme_to_declare(&self, scheme: &Scheme) -> Arc<Scheme> {
+        let mut replacement = OpaqueReplacement {
+            program: self,
+            replaced: vec![],
+        };
+        let ty = replacement.replace(&scheme.ty);
+        let mut predicates = scheme.predicates.clone();
+        for pred in &mut predicates {
+            pred.ty = replacement.replace(&pred.ty);
+        }
+        let mut equalities = scheme.equalities.clone();
+        for eq in &mut equalities {
+            replacement.replace_in_equality(eq);
+        }
+        // The constraints of a replaced application can replace more, so the list grows as it is
+        // read.
+        let mut next = 0;
+        while let Some((application, var)) = replacement.replaced.get(next).cloned() {
+            next += 1;
+            let var_ty = type_from_tyvar(var);
+            for qps in self.trait_env.opaque_preds.values().flatten() {
+                let pred = &qps.qual_pred.predicate;
+                let Some(s) = Substitution::matching_no_kind_check(&pred.ty, &application, &[])
+                else {
+                    continue;
+                };
+                let mut pred = pred.clone();
+                s.substitute_predicate(&mut pred);
+                pred.ty = var_ty.clone();
+                pred.src = None;
+                pred.trait_src = None;
+                predicates.push(pred);
+            }
+            for eq_scm in self.trait_env.opaque_eqs.values().flatten() {
+                let eq = &eq_scm.equality;
+                let Some(s) = Substitution::matching_no_kind_check(&eq.args[0], &application, &[])
+                else {
+                    continue;
+                };
+                let mut eq = eq.clone();
+                s.substitute_equality(&mut eq);
+                eq.args[0] = var_ty.clone();
+                eq.src = None;
+                replacement.replace_in_equality(&mut eq);
+                equalities.push(eq);
+            }
+        }
+        // Drop the generalized variables, and their kind signatures, that appeared only in the
+        // arguments of a replaced application.
+        let remaining = collect_free_vars(&predicates, &equalities, &ty);
+        let remains = |name: &Name| remaining.iter().any(|var| &var.name == name);
+        let gen_vars = scheme
+            .gen_vars
+            .iter()
+            .filter(|var| remains(&var.name))
+            .cloned()
+            .collect();
+        let kind_signs = scheme
+            .kind_signs
+            .iter()
+            .filter(|sign| remains(&sign.tyvar))
+            .cloned()
+            .collect();
+        let scheme = Scheme::new_arc(gen_vars, kind_signs, predicates, equalities, ty);
+        scheme.with_assoc_types_named_by_tyvars()
+    }
+
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.
     ///
     /// Type-checking writes the concrete type it found for an opaque TyCon into `self.opaque_types`,
@@ -451,8 +531,7 @@ fn relate_impl_signature(
     // own: the desugaring gives each opaque type of the declaration a TyCon of its own, which
     // stands for one type this implementation returns.
     let validate_written_type = |info: &OpaqueInfo, written: &Arc<TypeNode>| {
-        let written_is_opaque = matches!(&written.ty, Type::TyVar(tv) if is_opaque_tyvar(&tv.name));
-        if written_is_opaque {
+        if written.is_opaque_tyvar() {
             Ok(())
         } else {
             Err(non_opaque_type_for_opaque_type_error(
@@ -510,12 +589,16 @@ fn via_defn_to_impl_if_agreeing(
     let mut renaming = Substitution::default();
     let mut renamed_to: Vec<Name> = vec![];
     for tv in &impl_.scm_via_defn.opaque_vars() {
-        // An opaque type written in predicates alone is given no name, and keeps its own. One for
-        // which the signature writes a type other than an opaque type variable keeps its own name
-        // too, and the comparison below then finds the two schemes apart.
-        let Some(written) = via_defn_to_impl.replacement_of(&tv.name) else {
-            continue;
-        };
+        // An opaque type variable for which the signature writes a type other than an opaque type
+        // variable keeps its own name, and the comparison below then finds the two schemes apart.
+        let written = via_defn_to_impl
+            .replacement_of(&tv.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the opaque type variable `{}` of a declaration is given no type",
+                    tv.name
+                )
+            });
         let Type::TyVar(written_tv) = &written.ty else {
             continue;
         };
@@ -1204,5 +1287,106 @@ pub fn resolve_opaque_tycon_in_expr(
         // A variable holds no subexpression. A builtin expression holds `generic_ty`, which stays
         // written in the type variables of the builtin that carries it, instantiation included.
         Expr::Var(_) | Expr::Builtin(_) => expr,
+    }
+}
+
+/// A replacement of the opaque TyCons applied to their arguments in a scheme by opaque type
+/// variables.
+struct OpaqueReplacement<'a> {
+    /// The program the scheme was inferred in, which declares the opaque TyCons.
+    program: &'a Program,
+    /// Each opaque TyCon applied to its arguments that was replaced, with the opaque type variable
+    /// that replaces it, in the order they were met.
+    replaced: Vec<(Arc<TypeNode>, Arc<TyVar>)>,
+}
+
+impl OpaqueReplacement<'_> {
+    /// `ty` with each opaque TyCon applied to its arguments replaced by its opaque type variable.
+    fn replace(&mut self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
+        if let Some((application, rest)) = self.opaque_application(ty) {
+            let var = type_from_tyvar(self.var_replacing(application));
+            let rest = rest.iter().map(|arg| self.replace(arg)).collect::<Vec<_>>();
+            return apply_type_args(var, &rest);
+        }
+        match &ty.ty {
+            Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(self.replace(fun), self.replace(arg)),
+            Type::AssocTy(assoc_type, args) => {
+                if let Some(value) = self.opaque_assoc_type_value(assoc_type, args) {
+                    return self.replace(&value);
+                }
+                let args = args.iter().map(|arg| self.replace(arg)).collect();
+                type_assocty(assoc_type.clone(), args)
+            }
+        }
+    }
+
+    /// The type the constraints of an opaque TyCon give `assoc_type` applied to `args`, where an
+    /// opaque TyCon applied to its arguments is the first of `args`. An opaque type variable
+    /// replacing that application would stand under an associated type alone, from which no use
+    /// determines it, so the application is reduced instead. Where the constraints give the
+    /// application no type, the answer is `None`, and the opaque TyCon in it is replaced as any
+    /// other is.
+    ///
+    /// # Examples
+    /// `Std::Iterator::Item (Std::Iterator::range::?it)` gives `Std::I64`.
+    fn opaque_assoc_type_value(
+        &self,
+        assoc_type: &AssocType,
+        args: &[Arc<TypeNode>],
+    ) -> Option<Arc<TypeNode>> {
+        self.opaque_application(&args[0])?;
+        let applied = type_assocty(assoc_type.clone(), args.to_vec());
+        self.program
+            .trait_env
+            .opaque_eqs
+            .get(assoc_type)?
+            .iter()
+            .find_map(|eq_scm| {
+                let eq = &eq_scm.equality;
+                let s = Substitution::matching_no_kind_check(&eq.lhs(), &applied, &[])?;
+                Some(s.substitute_type(&eq.value))
+            })
+    }
+
+    /// `eq` with each opaque TyCon applied to its arguments in it replaced.
+    fn replace_in_equality(&mut self, eq: &mut Equality) {
+        for arg in &mut eq.args {
+            *arg = self.replace(arg);
+        }
+        eq.value = self.replace(&eq.value);
+    }
+
+    /// Where an opaque TyCon heads `ty`, applied to at least as many arguments as it takes, the
+    /// application to the arguments it takes, and the arguments after them.
+    fn opaque_application(
+        &self,
+        ty: &Arc<TypeNode>,
+    ) -> Option<(Arc<TypeNode>, Vec<Arc<TypeNode>>)> {
+        let (tycon, info) = self.program.type_env.opaque_tycon_heading(ty)?;
+        let mut args = ty.collect_type_arguments();
+        let rest = args.split_off(info.tyvars.len());
+        Some((apply_type_args(type_tycon(&tycon), &args), rest))
+    }
+
+    /// The opaque type variable replacing `application`, an opaque TyCon applied to its arguments,
+    /// of the kind of the application.
+    fn var_replacing(&mut self, application: Arc<TypeNode>) -> Arc<TyVar> {
+        if let Some((_, var)) = self.replaced.iter().find(|(met, _)| *met == application) {
+            return var.clone();
+        }
+        let tycon = application.toplevel_tycon().unwrap();
+        let info = &self.program.type_env.tycons()[&tycon];
+        let mut kind = info.kind.clone();
+        for _ in &info.tyvars {
+            let Kind::Arrow(_, result) = kind.as_ref() else {
+                unreachable!("an opaque TyCon takes as many arguments as its kind accepts")
+            };
+            kind = result.clone();
+        }
+        let name = format!("?{}", number_to_varname(self.replaced.len()));
+        let var = make_tyvar(&name, &kind);
+        self.replaced.push((application, var.clone()));
+        var
     }
 }

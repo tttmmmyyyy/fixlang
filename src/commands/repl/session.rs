@@ -10,9 +10,10 @@
 use crate::ast::expr::{expr_abs, expr_app, expr_var, var_local, ExprNode};
 use crate::ast::import::ImportStatement;
 use crate::ast::name::{FullName, Name};
-use crate::ast::program::{BodyLocation, ModuleInfo, Program};
+use crate::ast::program::{BodyLocation, GlobalValueDefn, ModuleInfo, Program};
 use crate::ast::qual_type::QualType;
-use crate::ast::types::Scheme;
+use crate::ast::traits::KindSignature;
+use crate::ast::types::{kind_star, normalizing_substitution, Scheme, Type};
 use crate::commands::repl::check_has_project;
 use crate::commands::run::{program_end_report, program_run_failure_report, TemporaryExecutable};
 use crate::configuration::{
@@ -23,9 +24,10 @@ use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
 use crate::hash::HashSource;
-use crate::misc::{save_assembled_source, save_temporary_source, Map, Set};
+use crate::misc::{save_assembled_source, save_temporary_source, Map};
 use crate::parse::parser::{
-    parse_repl_definition, parse_repl_expression, parse_repl_import, ReplModule,
+    parse_repl_definition, parse_repl_expression, parse_repl_import, parse_repl_untyped_definition,
+    ReplModule,
 };
 use crate::parse::sourcefile::{LineOrigin, SourceFile, SourceOrigin, Span};
 use std::iter;
@@ -88,10 +90,17 @@ impl ReplBuild {
 struct Definition {
     /// The name it defines.
     name: Name,
-    /// Its type as the user typed it.
+    /// Its type: the type the user wrote, or the type inferred for it where the user wrote none.
     ty: String,
     /// The module it is compiled in.
     assembled: Arc<Assembled>,
+}
+
+impl Definition {
+    /// The line `:show` lists the definition by, `name : type`.
+    fn line(&self) -> String {
+        format!("{} : {}", self.name, self.ty)
+    }
 }
 
 /// An import statement the user typed.
@@ -291,7 +300,7 @@ impl Session {
                         scope.definitions.get(&definition.name)
                             == Some(definition.assembled.module())
                     })
-                    .map(|definition| format!("{} : {}", definition.name, definition.ty)),
+                    .map(Definition::line),
             )
             .collect::<Vec<_>>()
             .join("\n")
@@ -311,7 +320,7 @@ impl Session {
             Ok(()) => return Ok(()),
             Err(errors) => errors,
         };
-        let scheme = self.type_of(text)?;
+        let (program, scheme) = self.type_of(text)?;
         if scheme.ty.is_io() {
             let result_ty = scheme.ty.collect_type_arguments().pop().unwrap();
             if result_ty.is_unit() || result_ty.is_tyvar() {
@@ -337,48 +346,129 @@ impl Session {
         Err(Errors::from_msg(format!(
             "A value of type `{}` cannot be evaluated. Only an `IO` action or a value whose type \
              implements `ToString` can be evaluated.",
-            scheme.to_string_normalize()
+            declared_type(&program.scheme_to_declare(&scheme)).to_string()
         )))
     }
 
-    /// The scheme of the expression `text`, with every type variable it leaves generalized.
-    pub fn type_of(&mut self, text: &str) -> Result<Arc<Scheme>, Errors> {
+    /// The scheme of the expression `text`, with every type variable it leaves generalized, and the
+    /// program it is inferred in.
+    fn type_of(&mut self, text: &str) -> Result<(Program, Arc<Scheme>), Errors> {
         let assembled = self.assemble_evaluation(text, Evaluation::Run)?;
-        // The inference ignores the declared type of the entry, whose body is the expression, so
-        // the program is elaborated with no body checked.
-        let program = self.elaborate(&assembled, vec![])?;
+        self.infer_entry(&assembled, None)
+    }
+
+    /// The type `:type` prints of the expression `text`, written as a type signature writes it (see
+    /// `Program::scheme_to_declare`), so that it is the type a definition of the expression takes.
+    pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
+        let (program, scheme) = self.type_of(text)?;
+        Ok(declared_type(&program.scheme_to_declare(&scheme)).to_string())
+    }
+
+    /// The scheme of the body of the entry of `assembled`, inferred as the body of `itself` where it
+    /// is given (see `Program::infer_body_scheme`), and the program it is inferred in.
+    fn infer_entry(
+        &self,
+        assembled: &Arc<Assembled>,
+        itself: Option<&FullName>,
+    ) -> Result<(Program, Arc<Scheme>), Errors> {
+        // The inference ignores the declared type of the entry, so the program is elaborated with
+        // no body checked.
+        let program = self.elaborate(assembled, vec![])?;
         let entry_loc = BodyLocation {
             val_name: assembled.entry.clone().unwrap(),
             impl_idx: None,
         };
         let typechecker = program.create_typechecker(&self.config_of(&assembled, SubCommand::Run));
-        program.infer_body_scheme(
+        let scheme = program.infer_body_scheme(
             &entry_loc,
+            itself,
             &program.create_name_resolution_env(),
             &typechecker,
-        )
+        )?;
+        Ok((program, scheme))
     }
 
-    /// Checks the definition `text` of `name` of type `ty` and adds it to the session, where it
-    /// hides any definition of `name` typed before it.
+    /// Checks the definition `text` of `name` and adds it to the session, where it hides any
+    /// definition of `name` typed before it. Answers with the line `:show` lists the definition by.
+    ///
+    /// # Arguments
+    /// * `ty` — the type `text` writes, or `None` where `text` is written without its type. The
+    ///   definition then takes the type `:type` prints of its body, in which `name` has the type of
+    ///   the body.
     ///
     /// The module of the definition imports none of the earlier definitions of `name`, so that a
     /// use of `name` in `text` is the definition itself, as in a Fix source.
-    pub fn define(&mut self, name: &Name, ty: &str, text: &str) -> Result<(), Errors> {
+    pub fn define(&mut self, name: &Name, ty: Option<&str>, text: &str) -> Result<String, Errors> {
         let module = self.new_module_name();
+        let (shown_ty, inferred_ty) = match ty {
+            Some(ty) => (ty.to_string(), None),
+            None => {
+                let ty = self.definition_type(name, &module, text)?;
+                (ty.to_string(), Some(ty))
+            }
+        };
         let scope = self.scope(Some(name));
         let source = save_input(text, &module, &scope, "definition")?;
-        let program =
-            parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?;
-        check_defines_one_value(&program)?;
+        let program = match inferred_ty {
+            None => {
+                parse_repl_definition(source.clone(), scope.module(&module), &self.base_config)?
+            }
+            Some(ty) => {
+                let (mut program, defn) = parse_repl_untyped_definition(
+                    source.clone(),
+                    scope.module(&module),
+                    &self.base_config,
+                )?;
+                add_value_of_type(&mut program, defn, ty)?;
+                program
+            }
+        };
+        check_defines_only(&program, 1)?;
         let assembled = assemble_without_entry(program, source);
         self.check_reporting_warnings(&assembled)?;
-        self.definitions.push(Definition {
+        let definition = Definition {
             name: name.clone(),
-            ty: ty.to_string(),
+            ty: shown_ty,
             assembled,
-        });
-        Ok(())
+        };
+        let line = definition.line();
+        self.definitions.push(definition);
+        Ok(line)
+    }
+
+    /// The type the definition `text` of `name`, written without its type, declares: the scheme of
+    /// its body, with every type variable it leaves generalized, written as a type signature writes
+    /// it (see `Program::scheme_to_declare` and `declared_type`). While the scheme is inferred, the
+    /// definition, in the module `module`, has one type, the type of the body, as in a recursive
+    /// `let` of ML.
+    fn definition_type(
+        &mut self,
+        name: &Name,
+        module: &Name,
+        text: &str,
+    ) -> Result<QualType, Errors> {
+        let scope = self.scope(Some(name));
+        let source = save_input(text, module, &scope, "definition type")?;
+        let (program, defn) =
+            parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
+        // `program` holds what the input defines after the definition, which must be nothing.
+        check_defines_only(&program, 0)?;
+        assert_eq!(&defn.name.name, name, "the definition defines another name");
+        let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
+        let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
+        let scheme = program.scheme_to_declare(&scheme);
+        let ty = declared_type(&scheme);
+        scheme
+            .validate_constraints(&program.trait_env)
+            .map_err(|e| {
+                Errors::from_msg(format!(
+                    "A type signature cannot declare the type of `{}`, `{}`: {}.",
+                    name,
+                    ty.to_string(),
+                    e.messages()
+                ))
+            })?;
+        Ok(ty)
     }
 
     /// Checks the import statement `text` and adds it to the session.
@@ -663,30 +753,92 @@ fn assemble_running(
     let module = only_module(&program).clone();
     let entry = FullName::from_strs(&[&module], &entry);
     let src = body.source.clone();
-    let ty = make_io_unit_ty().global_to_absolute();
-    // The names the session writes, each by absolute path, are reached whatever the user imports
-    // of `Std`.
-    let mut written_types = Set::default();
-    ty.collect_tycons(&mut written_types);
-    let written = written_types
+    let ty = QualType::from_type(make_io_unit_ty()).global_to_absolute();
+    let written = ty
+        .global_names()
         .into_iter()
-        .map(|tycon| tycon.name)
-        .chain(body.free_vars().into_iter().filter(FullName::is_absolute))
-        .map(|name| (name, vec![]))
-        .collect();
-    program.inject_abs_path_imports(&module, written);
-    program.add_global_value(
-        entry.clone(),
-        (body, QualType::from_type(ty)),
-        src.clone(),
-        src,
-        None,
-    )?;
+        .chain(body.free_vars().into_iter().filter(FullName::is_absolute));
+    import_written_names(&mut program, &module, written);
+    program.add_global_value(entry.clone(), (body, ty), src.clone(), src, None)?;
     Ok(Arc::new(Assembled {
         entry: Some(entry),
         source,
         program,
     }))
+}
+
+/// Adds to `program`, which holds the module `module`, an import of each name of `written`, the
+/// names the session writes by absolute path, so that they are reached whatever the user imports.
+fn import_written_names(
+    program: &mut Program,
+    module: &Name,
+    written: impl Iterator<Item = FullName>,
+) {
+    program.inject_abs_path_imports(module, written.map(|name| (name, vec![])).collect());
+}
+
+/// Adds to `program`, the module of a definition, the value `defn` defines, of the type `ty`, a type
+/// whose names are written by absolute path.
+fn add_value_of_type(
+    program: &mut Program,
+    defn: GlobalValueDefn,
+    ty: QualType,
+) -> Result<(), Errors> {
+    let module = only_module(program).clone();
+    import_written_names(program, &module, ty.global_names().into_iter());
+    program.add_global_value(defn.name, (defn.expr, ty), defn.src.clone(), defn.src, None)
+}
+
+/// The type a definition declares to have the scheme `scheme`, written so that
+/// `QualType::to_string` writes one type in one way:
+/// - its generalized variables are renamed `a`, `b`, ...;
+/// - each type variable of a kind other than `*` has its kind signed, unless a trait constraint is
+///   on it;
+/// - every name in it is written by absolute path;
+/// - its constraints are sorted, and each is stated once.
+fn declared_type(scheme: &Scheme) -> QualType {
+    // A trait constraint on a variable gives it the kind the trait demands.
+    let kind_signs = scheme
+        .all_vars()
+        .iter()
+        .filter(|var| var.kind != kind_star())
+        .filter(|var| {
+            !scheme
+                .predicates
+                .iter()
+                .any(|pred| matches!(&pred.ty.ty, Type::TyVar(tv) if tv.name == var.name))
+        })
+        .map(|var| KindSignature {
+            tyvar: var.name.clone(),
+            kind: var.kind.clone(),
+            source: None,
+        })
+        .collect();
+    let mut qual_type = QualType {
+        kind_signs,
+        ..scheme.to_qual_type()
+    };
+    // Name the variables in the order they first appear in the type, then the others in the order
+    // of `gen_vars`.
+    let mut vars = scheme.ty.free_vars_vec();
+    vars.retain(|var| scheme.generalizes(&var.name));
+    for var in &scheme.gen_vars {
+        if vars.iter().all(|met| met.name != var.name) {
+            vars.push(var.clone());
+        }
+    }
+    normalizing_substitution(&vars).substitute_qualtype(&mut qual_type);
+    let mut qual_type = qual_type.global_to_absolute();
+    // An inferred scheme can state one constraint more than once.
+    qual_type.preds.sort_by_cached_key(|pred| pred.to_string());
+    qual_type
+        .preds
+        .dedup_by(|a, b| a.to_string() == b.to_string());
+    qual_type.eqs.sort_by_cached_key(|eq| eq.to_string());
+    qual_type
+        .eqs
+        .dedup_by(|a, b| a.to_string() == b.to_string());
+    qual_type
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.
@@ -699,11 +851,11 @@ fn assemble_idle(program: Program, source: SourceFile) -> Result<Arc<Assembled>,
     assemble_running(program, source, ENTRY_NAME.to_string(), body)
 }
 
-/// Checks that `program`, the module of a definition, defines one global value and nothing else, so
-/// that the module holds no more than the session records of it.
-fn check_defines_one_value(program: &Program) -> Result<(), Errors> {
+/// Checks that `program`, parsed from an input defining a global value, defines `value_count`
+/// global values and nothing else, so that the module holds no more than the session records of it.
+fn check_defines_only(program: &Program, value_count: usize) -> Result<(), Errors> {
     let trait_env = &program.trait_env;
-    if program.global_values.len() == 1
+    if program.global_values.len() == value_count
         && program.type_defns.is_empty()
         && trait_env.traits.is_empty()
         && trait_env.impls.is_empty()
