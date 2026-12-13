@@ -1175,10 +1175,10 @@ Input1::sum(4)
         );
     }
 
-    /// Verifies that the opaque type of a generic function applied to type arguments in the type
-    /// inferred for a definition is declared as one opaque type variable per distinct application,
-    /// whose constraints are written in the definition's own type variables, and that a definition
-    /// built from earlier definitions without their types declares the opaque types those bring in.
+    /// Verifies that, in the type inferred for a definition, each distinct application of the
+    /// opaque type of a generic function to type arguments is declared as an opaque type variable
+    /// whose constraints use the definition's own type variables, and that a definition built from
+    /// earlier definitions written without their types declares the opaque types they bring in.
     #[test]
     fn test_repl_declares_an_opaque_type_applied_to_type_arguments() {
         let env = setup_test_env();
@@ -1361,9 +1361,9 @@ Input1::sum(4)
         );
     }
 
-    /// Verifies that an input defining a value without its type and then more is reported as an
-    /// input defining more than one global value, and that the session goes on: a definition of
-    /// the same name with its type, and a pragma on the definition.
+    /// Verifies that an input defining a value without its type and then something more — a
+    /// definition of the same name with its type, or a pragma on the value — is reported as an
+    /// input defining more than one global value, and that the session goes on.
     #[test]
     fn test_repl_reports_an_untyped_definition_followed_by_more_definitions() {
         let env = setup_test_env();
@@ -1391,8 +1391,8 @@ Input1::sum(4)
     }
 
     /// Verifies that a definition written without its type, whose inferred type holds a generalized
-    /// variable only in the arguments of an opaque type of another value, is reported as the same
-    /// definition with its type written is, and that the session goes on.
+    /// variable only in the arguments of an opaque type of another value, is reported as it would
+    /// be with its type written, and that the session goes on.
     #[test]
     fn test_repl_reports_a_definition_whose_variable_stands_only_in_an_opaque_type() {
         let env = setup_test_env();
@@ -1480,9 +1480,9 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "", "{}", stderr);
     }
 
-    /// Verifies that a trait constraint the equalities of an inferred type settle on a type that
-    /// implements the trait holds, so that `:type` and a definition written without its type leave
-    /// it out of the type, as a type signature leaves it out.
+    /// Verifies that `:type` and a definition written without its type leave out of the type a
+    /// trait constraint that the equalities of the type reduce to one on a type implementing the
+    /// trait, as a type signature leaves it out.
     #[test]
     fn test_repl_drops_a_constraint_the_equalities_of_a_type_settle() {
         let env = setup_test_env();
@@ -1522,9 +1522,9 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "0\n", "{}", stderr_of(&output));
     }
 
-    /// Verifies that a definition written without its type, a constraint of which the equalities
-    /// of its type settle on a type whose instance states an equality, is reported as an equality
-    /// that cannot be deduced, in the names the report gives type variables.
+    /// Verifies that a definition written without its type is reported with an equality that cannot
+    /// be deduced, written in the report's own names for type variables, when the equalities of its
+    /// type reduce a constraint to one on a type whose instance states an equality.
     #[test]
     fn test_repl_reports_an_equality_an_instance_asks_for_under_the_equalities_of_a_type() {
         let env = setup_test_env();

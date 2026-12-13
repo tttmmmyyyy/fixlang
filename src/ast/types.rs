@@ -736,8 +736,8 @@ impl TypeNode {
         }
     }
 
-    /// How deep associated type applications nest in this type: 0 for a type holding none, and one
-    /// more than the deepest of its arguments for an application.
+    /// How deep associated type applications nest in this type: 0 for a type holding none, and, for
+    /// an associated type application, one more than the deepest of its arguments.
     pub fn assoc_ty_depth(&self) -> usize {
         match &self.ty {
             Type::TyVar(_) | Type::TyCon(_) => 0,
@@ -2734,15 +2734,14 @@ impl Scheme {
         Ok(())
     }
 
-    /// This scheme with its constraints written in the forms a type signature accepts: each
-    /// associated type application standing in the type, inside an argument of an equality, on the
-    /// right side of an equality, or under a trait constraint is replaced by a type variable, which an
-    /// equality of the scheme gives the application, or else a new generalized variable a new
-    /// equality gives it.
+    /// This scheme written in the forms a type signature accepts. Each associated type application
+    /// in the type, in an argument or the right side of an equality, or in a trait constraint is
+    /// replaced by the type an equality of the scheme gives it, or else by a new generalized
+    /// variable that a new equality gives it.
     ///
-    /// An associated type of an opaque type variable that no equality gives a type is kept as it
-    /// is: the opaque type variable hides the type, and no type variable a use site chooses can
-    /// stand for it.
+    /// An associated type application on an opaque type variable that no equality gives a type
+    /// stays as it is: the opaque type variable hides that type, so no type variable chosen at a
+    /// use site can stand for it.
     ///
     /// # Examples
     /// `[Item a : ToString, a : Iterator] a -> Option String` gives
@@ -2754,9 +2753,9 @@ impl Scheme {
             gen_vars: self.gen_vars.clone(),
             equalities: vec![],
         };
-        // The left sides first, the shallower ones before the deeper ones, so that an application
-        // inside an argument finds the equality that gives it a type. The right sides then find
-        // every left side.
+        // Name the arguments of the left sides first, shallowest first, so that an application
+        // inside an argument finds the equality that gives it a type. Then name the right sides,
+        // which can find every left side.
         let mut equalities = self.equalities.clone();
         equalities.sort_by_key(|eq| eq.args.iter().map(|arg| arg.assoc_ty_depth()).max());
         for mut eq in equalities {
@@ -2989,18 +2988,19 @@ impl Scheme {
     }
 }
 
-/// The associated type applications of a scheme being named by type variables, for
-/// `Scheme::with_assoc_types_named_by_tyvars`.
+/// The state of replacing the associated type applications of a scheme by the types its equalities
+/// give them.
 struct AssocTypeNamer {
-    /// The generalized variables of the scheme, the ones made for an application included.
+    /// The generalized variables of the scheme, including those made for an application.
     gen_vars: Vec<Arc<TyVar>>,
     /// The equalities written so far, each giving an application its type.
     equalities: Vec<Equality>,
 }
 
 impl AssocTypeNamer {
-    /// `ty` with every associated type application in it replaced by the type variable that names
-    /// it.
+    /// `ty` with each associated type application in it, innermost first, replaced by the type an
+    /// equality gives it. An application that no equality gives a type gets a new generalized
+    /// variable and an equality, except on an opaque type variable, where it stays as it is.
     fn name_inside(&mut self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
         match &ty.ty {
             Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
@@ -3012,10 +3012,13 @@ impl AssocTypeNamer {
         }
     }
 
-    /// The type an equality gives `application`, an associated type applied to arguments holding
-    /// no associated type, made a new generalized variable by a new equality where none does. An
-    /// application on an opaque type variable that no equality gives a type stays as it is (see
+    /// The type an equality gives `application`. Where no equality gives it a type, a new
+    /// generalized variable is made and a new equality gives it to `application`; an application on
+    /// an opaque type variable stays as it is instead (see
     /// `Scheme::with_assoc_types_named_by_tyvars`).
+    ///
+    /// # Arguments
+    /// * `application` — an associated type applied to arguments that hold no associated type.
     fn name(&mut self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
         if let Some(value) = self.value_of(application) {
             return value;

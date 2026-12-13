@@ -2296,9 +2296,9 @@ impl TypeCheckContext {
     ///
     /// Reports as errors, as `check_type` does: a hole; a type variable that appears in a subnode
     /// but not in the type of `expr`, which no use of `expr` can determine; a constraint on
-    /// anything other than the type variables of that type; and a constraint that the equalities
-    /// of the scheme settle on a type no instance gives the trait, or leave on an associated type
-    /// of a type a type constructor heads.
+    /// anything other than the type variables of that type; a constraint that the equalities of the
+    /// scheme reduce to one on a type that does not implement the trait; and a constraint left on
+    /// an associated type of a type headed by a type constructor.
     ///
     /// # Arguments
     /// * `itself` — the global value `expr` is the body of, which the program does not declare,
@@ -2392,10 +2392,11 @@ impl TypeCheckContext {
         if let Some(e) = unsatisfied_pred.chain(unsatisfied_eq).next() {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
-        // A use of the scheme assumes its equalities, as `check_type` assumes those of a declared
-        // scheme in the body, its generalized variables standing for themselves. The type of each
-        // constraint is reduced under them, and a constraint whose type they change is deduced
-        // again, which settles a constraint on an associated type they give a type.
+        // A use of the scheme assumes its equalities, with its generalized variables standing for
+        // themselves, as `check_type` assumes those of a declared scheme in the body. Reduce the
+        // type of each constraint under these equalities, and deduce again each constraint whose
+        // type changes: this decides a constraint on an associated type that an equality gives a
+        // type.
         let assumed_eqs = self.assumed_eqs.clone();
         let fixed_count = self.fixed_tyvars.len();
         for eq in &equalities {
@@ -2429,8 +2430,8 @@ impl TypeCheckContext {
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
-        // An instance whose context states an equality asks for one on a variable the scheme does
-        // not generalize, which the scheme cannot state.
+        // An equality that the context of an instance asks for is on a type variable the scheme
+        // does not generalize, so the scheme cannot state it.
         if let Some(eq) = self.equalities.first() {
             let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
             return Err(Errors::from_err(self.undeducible_error(e, src)));
@@ -2440,8 +2441,8 @@ impl TypeCheckContext {
         for pred in &mut predicates {
             self.substitute_predicate(pred);
         }
-        // A constraint left on an associated type of a type a type constructor heads is one that
-        // neither an instance nor an equality decides.
+        // A constraint left on an associated type of a type headed by a type constructor is decided
+        // by neither an instance nor an equality.
         let stuck = predicates.iter().find(|pred| {
             matches!(&pred.ty.ty, Type::AssocTy(_, args) if args[0].toplevel_tycon().is_some())
         });

@@ -358,9 +358,9 @@ impl Program {
     /// an opaque type variable, named `?a`, `?b`, ... in the order the applications are met, and
     /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
     /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
-    /// by the type those constraints give it. A generalized variable that stood only in the
-    /// arguments of a replaced application is no longer generalized. Each associated type
-    /// application is then named by a type variable where a type signature requires one (see
+    /// by the type those constraints give it. A generalized variable that appears only in the
+    /// arguments of a replaced application is dropped. The associated type applications are then
+    /// written in the forms a type signature accepts (see
     /// `Scheme::with_assoc_types_named_by_tyvars`).
     ///
     /// # Examples
@@ -412,8 +412,8 @@ impl Program {
                 equalities.push(eq);
             }
         }
-        // A generalized variable that stood only in the arguments of a replaced application is gone
-        // from the scheme.
+        // Drop the generalized variables, and their kind signatures, that appeared only in the
+        // arguments of a replaced application.
         let remaining = collect_free_vars(&predicates, &equalities, &ty);
         let remains = |name: &Name| remaining.iter().any(|var| &var.name == name);
         let gen_vars = scheme

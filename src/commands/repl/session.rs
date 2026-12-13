@@ -451,7 +451,7 @@ impl Session {
         let source = save_input(text, module, &scope, "definition type")?;
         let (program, defn) =
             parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
-        // `program` holds what the input defines after the definition.
+        // `program` holds what the input defines after the definition, which must be nothing.
         check_defines_only(&program, 0)?;
         assert_eq!(&defn.name.name, name, "the definition defines another name");
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
@@ -789,10 +789,13 @@ fn add_value_of_type(
     program.add_global_value(defn.name, (defn.expr, ty), defn.src.clone(), defn.src, None)
 }
 
-/// The type a definition declares to have the scheme `scheme`: its generalized variables renamed
-/// `a`, `b`, ..., each type variable of a kind other than `*` that no trait constraint is on with
-/// its kind signed, every name in it written by absolute path, and its constraints sorted and each
-/// stated once, so that `QualType::to_string` writes one type in one way.
+/// The type a definition declares to have the scheme `scheme`, written so that
+/// `QualType::to_string` writes one type in one way:
+/// - its generalized variables are renamed `a`, `b`, ...;
+/// - each type variable of a kind other than `*` has its kind signed, unless a trait constraint is
+///   on it;
+/// - every name in it is written by absolute path;
+/// - its constraints are sorted, and each is stated once.
 fn declared_type(scheme: &Scheme) -> QualType {
     // A trait constraint on a variable gives it the kind the trait demands.
     let kind_signs = scheme
@@ -815,8 +818,8 @@ fn declared_type(scheme: &Scheme) -> QualType {
         kind_signs,
         ..scheme.to_qual_type()
     };
-    // The variables are named in the order they first stand in the type, then in the order
-    // `gen_vars` lists the others.
+    // Name the variables in the order they first appear in the type, then the others in the order
+    // of `gen_vars`.
     let mut vars = scheme.ty.free_vars_vec();
     vars.retain(|var| scheme.generalizes(&var.name));
     for var in &scheme.gen_vars {
