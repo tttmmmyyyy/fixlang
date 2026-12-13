@@ -3031,7 +3031,7 @@ impl AssocTypeNamer {
         let Type::AssocTy(assoc_type, args) = &application.ty else {
             unreachable!("only an associated type application is named")
         };
-        if matches!(&args[0].ty, Type::TyVar(var) if is_opaque_tyvar(&var.name)) {
+        if args[0].is_opaque_tyvar() {
             return application.clone();
         }
         let name = (self.gen_vars.len()..)
