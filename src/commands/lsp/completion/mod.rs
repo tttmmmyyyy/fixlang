@@ -36,7 +36,7 @@ use crate::error::Errors;
 use crate::metafiles::project_file::ProjectFile;
 use crate::misc::{map_on_compiler_threads, to_absolute_path, Map, Set};
 use crate::parse::parser::parse_source_file;
-use crate::parse::sourcefile::{SourceFile, Span};
+use crate::parse::sourcefile::{SourceFile, SourcePos, Span};
 use crate::write_log;
 use lsp_types::{
     CompletionItem, CompletionParams, Documentation, InsertTextFormat, TextDocumentPositionParams,
@@ -368,9 +368,9 @@ pub(super) fn extract_receiver_type_and_program_for_dot_completion(
         repaired.cursor_byte,
     )
     .ok()?;
-    let cursor = SourcePosLite {
-        path: abs_path,
-        byte: repaired.cursor_byte,
+    let cursor = SourcePos {
+        input: SourceFile::from_file_path(abs_path),
+        pos: repaired.cursor_byte,
     };
     let hole = find_innermost_hole_at(&program, &cursor)?;
     let hole_ty = hole.type_.as_ref()?;
@@ -454,35 +454,12 @@ fn find_enclosing_gv(abs_path: &PathBuf, content: &str, cursor_byte: usize) -> O
     None
 }
 
-/// Path-and-byte cursor pair used to identify the hole in the
-/// re-elaborated AST. Kept as a path rather than a `SourcePos` so the
-/// caller doesn't need to construct a `SourceFile` cache that nobody
-/// reads.
-struct SourcePosLite {
-    /// The file, as `to_absolute_path` gives it.
-    path: PathBuf,
-    byte: usize,
-}
-
-impl SourcePosLite {
-    /// True when `span` belongs to the same file as `self.path` and
-    /// covers `self.byte`. Inclusive on both ends, matching
-    /// `Span::includes_pos_lsp`.
-    ///
-    /// The offsets are compared first. Comparing the files reads the file system, and the search
-    /// for the hole passes the body of every global value of the program through this function.
-    fn includes(&self, span: &Span) -> bool {
-        span.includes_byte(self.byte)
-            && to_absolute_path(&span.input.file_path).is_ok_and(|path| path == self.path)
-    }
-}
-
 /// Find the innermost `Expr::Var(Std::#hole)` whose span contains the
 /// cursor. "Innermost" = the match with the smallest span; this picks
 /// the single hole the repair just inserted even when other holes
 /// (e.g. ones the user wrote, or future repair-loop insertions) live
 /// in nearby code.
-fn find_innermost_hole_at(program: &Program, cursor: &SourcePosLite) -> Option<Arc<ExprNode>> {
+fn find_innermost_hole_at(program: &Program, cursor: &SourcePos) -> Option<Arc<ExprNode>> {
     let target = hole_full_name();
     let mut best: Option<Arc<ExprNode>> = None;
     for (_name, gv) in &program.global_values {
@@ -499,7 +476,7 @@ fn find_innermost_hole_at(program: &Program, cursor: &SourcePosLite) -> Option<A
 /// can win over outer ones.
 fn walk_for_hole(
     expr: &Arc<ExprNode>,
-    cursor: &SourcePosLite,
+    cursor: &SourcePos,
     target: &FullName,
     best: &mut Option<Arc<ExprNode>>,
 ) {
@@ -509,7 +486,7 @@ fn walk_for_hole(
         recurse_for_hole(expr, cursor, target, best);
         return;
     };
-    if !cursor.includes(span) {
+    if !span.includes_pos_lsp(cursor) {
         return;
     }
     if let Expr::Var(v) = &*expr.expr {
@@ -540,7 +517,7 @@ fn walk_for_hole(
 /// Walk every direct child of `expr`, calling `walk_for_hole` on each.
 fn recurse_for_hole(
     expr: &Arc<ExprNode>,
-    cursor: &SourcePosLite,
+    cursor: &SourcePos,
     target: &FullName,
     best: &mut Option<Arc<ExprNode>>,
 ) {
