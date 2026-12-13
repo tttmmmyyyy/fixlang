@@ -133,7 +133,7 @@ Its exit status is 0 when every seed passed, and 1 otherwise.
 ## The nightly run
 
 The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, over
-200 seeds that the date decides, so that each day tries other programs. The compiler under test is
+2000 seeds that the date decides, so that each day tries other programs. The compiler under test is
 its own reference, which compares the outputs at `-O none` and `-O basic` with the output at
 `-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
 `results.jsonl` of the run and the directory of each seed that did not pass. A run started by hand

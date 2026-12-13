@@ -14,7 +14,7 @@ on:
       seeds:
         description: "The number of seeds"
         required: false
-        default: "200"
+        default: "2000"
 
 permissions:
   contents: read
@@ -61,7 +61,7 @@ jobs:
       - name: Run the fuzzer
         env:
           FIRST_SEED: ${{ inputs.first_seed }}
-          SEEDS: ${{ inputs.seeds || 200 }}
+          SEEDS: ${{ inputs.seeds || 2000 }}
         run: |
           first=${FIRST_SEED:-$(( $(date -u +%s) / 86400 * SEEDS ))}
           echo "Seeds $first to $(( first + SEEDS - 1 ))" | tee -a $GITHUB_STEP_SUMMARY
