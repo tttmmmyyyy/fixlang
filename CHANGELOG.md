@@ -11,7 +11,7 @@
 #### Tool
 
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
-- #1079, #1131, #1147: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
+- #1079, #1131, #1147, #1154: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
 
 #### Std
 
@@ -21,7 +21,7 @@
 
 #### Language
 
-- A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
+- #1154: A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
 - #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
 
