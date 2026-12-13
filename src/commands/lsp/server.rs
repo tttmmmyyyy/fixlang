@@ -325,74 +325,64 @@ pub fn launch_language_server() {
                 };
                 handle_initialize(id, &params);
             } else if method == "initialized" {
-                let params: Option<InitializedParams> = parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<InitializedParams>(message.params.unwrap()) else {
                     continue;
-                }
-                if diag_req_recv.is_none() {
+                };
+                let Some(diag_req_recv) = diag_req_recv.take() else {
                     let msg = "\"initialized\" method is sent twice.".to_string();
                     write_log!("{}", msg);
                     continue;
-                }
+                };
                 handle_initialized(
-                    &params.unwrap(),
+                    &params,
                     diag_req_send.clone(),
-                    diag_req_recv.take().unwrap(),
+                    diag_req_recv,
                     diag_res_send.clone(),
                     typecheck_cache.clone(),
                     analyze_debounce_ms.clone(),
                 );
             } else if method == "shutdown" {
-                let id = parse_id(&message, method);
-                if id.is_none() {
+                let Some(id) = parse_id(&message, method) else {
                     continue;
-                }
-                handle_shutdown(id.unwrap(), diag_req_send.clone());
+                };
+                handle_shutdown(id, diag_req_send.clone());
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
             } else if method == "textDocument/didOpen" {
-                let params: Option<DidOpenTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<DidOpenTextDocumentParams>(message.params.unwrap()) else {
                     continue;
-                }
-                handle_textdocument_did_open(&params.unwrap(), &mut uri_to_latest_content);
+                };
+                handle_textdocument_did_open(&params, &mut uri_to_latest_content);
             } else if method == "textDocument/didChange" {
-                let params: Option<DidChangeTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<DidChangeTextDocumentParams>(message.params.unwrap()) else {
                     continue;
-                }
+                };
                 // `delayMs == 0` disables on-type analysis (analysis then
                 // runs only on save / initial load).
                 let analyze_on_type = analyze_debounce_ms.load(Ordering::Relaxed) != 0;
                 handle_textdocument_did_change(
                     diag_req_send.clone(),
-                    &params.unwrap(),
+                    &params,
                     &mut uri_to_latest_content,
                     analyze_on_type,
                 );
             } else if method == "textDocument/didSave" {
-                let params: Option<DidSaveTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<DidSaveTextDocumentParams>(message.params.unwrap()) else {
                     continue;
-                }
+                };
                 handle_textdocument_did_save(
                     diag_req_send.clone(),
-                    &params.unwrap(),
+                    &params,
                     &mut uri_to_latest_content,
                     analyze_on_save,
                 );
             } else if method == "workspace/didChangeConfiguration" {
-                let params: Option<DidChangeConfigurationParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<DidChangeConfigurationParams>(message.params.unwrap()) else {
                     continue;
-                }
+                };
                 apply_analyze_config(
-                    &params.unwrap().settings,
+                    &params.settings,
                     &analyze_debounce_ms,
                     &mut analyze_on_save,
                 );
