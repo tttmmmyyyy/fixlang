@@ -120,7 +120,7 @@ pub(super) fn handle_completion(
             let items = import_completion_items(
                 &import_ctx,
                 &diag.program,
-                &root_project_modules(&diag.program, diag.root_project_source_contents.keys()),
+                &diagnosed_root_project_modules(diag),
                 &latest.path,
                 text_document_position,
             );
@@ -153,12 +153,7 @@ pub(super) fn handle_completion(
             &d.program,
             root_project_modules(&d.program, &d.root_project_files),
         )),
-        None => diag.map(|diag| {
-            (
-                &diag.program,
-                root_project_modules(&diag.program, diag.root_project_source_contents.keys()),
-            )
-        }),
+        None => diag.map(|diag| (&diag.program, diagnosed_root_project_modules(diag))),
     };
     let Some((active_program, root_modules)) = active else {
         reply_empty_and_incomplete(id);
@@ -610,6 +605,11 @@ fn root_project_modules<'a>(
         })
         .map(|mi| mi.name.clone())
         .collect()
+}
+
+/// The modules of the program of `diag` defined in the root project's source files.
+fn diagnosed_root_project_modules(diag: &DiagnosticsResult) -> Set<Name> {
+    root_project_modules(&diag.program, diag.root_project_source_contents.keys())
 }
 
 /// Returns the trailing `Ns1::Ns2:`-shaped portion of the typing text as a
