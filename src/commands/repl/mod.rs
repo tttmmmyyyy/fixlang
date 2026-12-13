@@ -324,7 +324,8 @@ enum LineReader {
     /// on to a new line of it. Text pasted over several lines is put into the input as it is.
     ///
     /// A terminal sends Shift+Enter as it sends Enter unless the program asks it to tell the two
-    /// apart, which the kitty keyboard protocol does in the terminals that implement it.
+    /// apart. The program asks through the kitty keyboard protocol, which only some terminals
+    /// implement.
     Terminal(Box<Reedline>),
     /// The lines of the standard input, read without a prompt.
     Piped(io::Lines<io::StdinLock<'static>>),
