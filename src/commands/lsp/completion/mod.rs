@@ -595,7 +595,7 @@ fn root_project_modules(program: &Program, root_files: &[PathBuf]) -> Set<Name> 
 
 /// The source files of the root project that the program of `diag` was elaborated from.
 fn diagnosed_root_files(diag: &DiagnosticsResult) -> Vec<PathBuf> {
-    diag.user_source_contents.keys().cloned().collect()
+    diag.project_source_contents.keys().cloned().collect()
 }
 
 /// Returns the trailing `Ns1::Ns2:`-shaped portion of the typing text as a

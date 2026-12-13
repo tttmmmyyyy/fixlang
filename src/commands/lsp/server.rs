@@ -117,7 +117,7 @@ pub struct DiagnosticsResult {
     /// section of the project's `fixproj.toml` lists. The keys tell which symbols the project
     /// defines, and the values let a request compare the source the program was elaborated from
     /// with the current editor buffer.
-    pub user_source_contents: Map<PathBuf, String>,
+    pub project_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
     /// here for a rename to compare with.
@@ -131,7 +131,7 @@ impl DiagnosticsResult {
     /// The text of the project's source file `span` lies in, or `None` when the file is not one of
     /// the project's.
     pub fn project_source_of(&self, span: &Span) -> Option<&str> {
-        self.user_source_contents
+        self.project_source_contents
             .get(&to_absolute_path(&span.input.file_path).ok()?)
             .map(String::as_str)
     }
@@ -1232,16 +1232,16 @@ pub fn run_diagnostics(
     // file with neither a live override nor readable on-disk content is
     // omitted entirely (no entry for it), so the user-defined membership
     // check and the stale check stay consistent.
-    let mut user_source_contents: Map<PathBuf, String> = Default::default();
+    let mut project_source_contents: Map<PathBuf, String> = Default::default();
     for file_path in &files {
         let abs = match to_absolute_path(file_path) {
             Ok(p) => p,
             Err(_) => continue,
         };
         if let Some(content) = live_overrides.get(&abs) {
-            user_source_contents.insert(abs, content.clone());
+            project_source_contents.insert(abs, content.clone());
         } else if let Ok(content) = fs::read_to_string(&abs) {
-            user_source_contents.insert(abs, content);
+            project_source_contents.insert(abs, content);
         }
     }
 
@@ -1270,7 +1270,7 @@ pub fn run_diagnostics(
     let index = OccurrenceIndex::new(&program);
     Ok(DiagnosticsResult {
         program,
-        user_source_contents,
+        project_source_contents,
         error_count,
         index,
     })

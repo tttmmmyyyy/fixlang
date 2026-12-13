@@ -55,7 +55,7 @@ pub(super) fn handle_prepare_rename(
 
     // Stale-buffer check first: if the editor buffer has drifted from the AST the program was built
     // against, the position can land on the wrong name.
-    if let Err(msg) = check_buffer_in_sync(&diag.user_source_contents, uri_to_content) {
+    if let Err(msg) = check_buffer_in_sync(&diag.project_source_contents, uri_to_content) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -97,7 +97,7 @@ pub(super) fn handle_rename(
 
     // Stale-buffer check first: if the editor buffer has drifted from the AST the program was built
     // against, the position can land on the wrong name, and the edits on the wrong text.
-    if let Err(msg) = check_buffer_in_sync(&diag.user_source_contents, uri_to_content) {
+    if let Err(msg) = check_buffer_in_sync(&diag.project_source_contents, uri_to_content) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -288,7 +288,7 @@ fn check_meanings_kept(
         new_name,
         moves: &moves,
     };
-    let overrides = moves.edited_sources(&diag.user_source_contents);
+    let overrides = moves.edited_sources(&diag.project_source_contents);
     let after = catch_unwind(AssertUnwindSafe(|| {
         run_diagnostics(typecheck_cache, Arc::new(overrides))
     }))
@@ -388,8 +388,8 @@ impl<'a> EditMoves<'a> {
     }
 
     /// The text of every source file of the project with the edits applied, by absolute path.
-    fn edited_sources(&self, user_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
-        let mut sources = user_sources.clone();
+    fn edited_sources(&self, project_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
+        let mut sources = project_sources.clone();
         for (file, edits) in &self.edits {
             let source = sources.get_mut(&to_absolute_path(file).unwrap()).unwrap();
             for edit in edits.iter().rev() {
@@ -776,10 +776,10 @@ fn split_children_auto_user(
 /// The check covers the whole project because rename edits spans in every file, and a buffer that
 /// has drifted from the AST would receive corrupt edits.
 fn check_buffer_in_sync(
-    user_source_contents: &Map<PathBuf, String>,
+    project_source_contents: &Map<PathBuf, String>,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> Result<(), String> {
-    if user_source_contents.is_empty() {
+    if project_source_contents.is_empty() {
         // With no recorded content, no edit can be checked against the buffers, so the rename is
         // refused.
         return Err(
@@ -797,7 +797,7 @@ fn check_buffer_in_sync(
         }
     }
 
-    for (path, elaborated) in user_source_contents {
+    for (path, elaborated) in project_source_contents {
         let current_owned: String;
         let current: &str = if let Some(buf) = buffer_by_path.get(path) {
             buf.as_str()

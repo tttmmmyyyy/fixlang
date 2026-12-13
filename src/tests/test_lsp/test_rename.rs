@@ -792,7 +792,7 @@ mod tests {
 
     /// Rename rejected on a Std symbol (defined outside the project).
     /// The cursor on `I64` in `type MyInt = I64;` resolves to `Std::I64`,
-    /// which is not in the diagnostics result's `user_source_contents`.
+    /// which is not in the diagnostics result's `project_source_contents`.
     #[test]
     fn test_rename_reject_external_type() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
@@ -861,7 +861,7 @@ mod tests {
 
     /// Rename rejected after the buffer drifts from the AST.
     /// We send a didChange with modified text but don't trigger a rebuild,
-    /// so the recorded `user_source_contents[lib.fix]` is now out of sync.
+    /// so the recorded `project_source_contents[lib.fix]` is now out of sync.
     #[test]
     fn test_rename_reject_stale_buffer() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);

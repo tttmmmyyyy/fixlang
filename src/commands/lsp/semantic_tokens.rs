@@ -666,7 +666,7 @@ pub(super) fn handle_semantic_tokens_full(
     // Look up the elaborated snapshot for this file (if any) and overlay it.
     let overlay = last_diag.and_then(|diag| {
         let abs_file = to_absolute_path(&latest.path).ok()?;
-        let snapshot = diag.user_source_contents.get(&abs_file)?;
+        let snapshot = diag.project_source_contents.get(&abs_file)?;
         let mut raw = vec![];
         collect_overlay(&diag.program, &abs_file, snapshot, &mut raw);
         let snapshot_pieces = raw_to_positioned_tokens(snapshot, raw);
