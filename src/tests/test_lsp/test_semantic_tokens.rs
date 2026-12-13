@@ -132,15 +132,8 @@ mod tests {
 
         /// Replace the whole content of `file` via a `didChange` notification.
         fn change_text(&mut self, file: &str, text: &str) {
-            let uri = self.file_uri(file);
             self.client
-                .send_notification(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": { "uri": uri, "version": 99 },
-                        "contentChanges": [ { "text": text } ]
-                    }),
-                )
+                .change_document_text(Path::new(file), text)
                 .expect("Failed to send didChange");
         }
 

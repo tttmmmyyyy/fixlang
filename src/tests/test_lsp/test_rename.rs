@@ -855,17 +855,10 @@ mod tests {
     fn test_rename_reject_stale_buffer() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
         // Send a didChange that mutates lib.fix in memory.
-        let uri = ctx.file_uri("lib.fix");
         let new_content =
             "module Lib;\n\n// stale-test\ntype MyInt = I64;\ninc : MyInt -> MyInt;\ninc = |x| x;\n";
         ctx.client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 99 },
-                    "contentChanges": [{ "text": new_content }],
-                }),
-            )
+            .change_document_text(Path::new("lib.fix"), new_content)
             .expect("Failed to send didChange");
 
         let resp = ctx.rename_raw("lib.fix", 3, 5, "Counter");
@@ -888,16 +881,9 @@ mod tests {
     #[test]
     fn test_prepare_rename_reject_stale_buffer() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
-        let uri = ctx.file_uri("lib.fix");
         let new_content = "module Lib;\n";
         ctx.client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 99 },
-                    "contentChanges": [{ "text": new_content }],
-                }),
-            )
+            .change_document_text(Path::new("lib.fix"), new_content)
             .expect("Failed to send didChange");
 
         let resp = ctx.prepare_rename_raw("lib.fix", 3, 5);

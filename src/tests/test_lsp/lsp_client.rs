@@ -560,10 +560,16 @@ impl LspClient {
     /// under the next version. `file_path` is taken as relative to the project root, and is
     /// expected to have been opened by `open_document`.
     pub fn change_document(&mut self, file_path: &Path) -> Result<(), String> {
-        let absolute_path = self.working_dir.join(file_path);
-        let (text, uri) = Self::read_document(&absolute_path)?;
+        let (text, _) = Self::read_document(&self.working_dir.join(file_path))?;
+        self.change_document_text(file_path, &text)
+    }
 
-        // Increment version
+    /// Tell the server that what the client holds for `file_path` is now `text`, under the next
+    /// version, leaving the file on disk as it is. `file_path` is taken as relative to the project
+    /// root, and is expected to have been opened by `open_document`.
+    pub fn change_document_text(&mut self, file_path: &Path, text: &str) -> Result<(), String> {
+        let absolute_path = self.working_dir.join(file_path);
+        let uri = uri_of(&absolute_path);
         let version = self
             .document_versions
             .get_mut(&absolute_path)
