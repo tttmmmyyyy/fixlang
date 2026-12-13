@@ -390,33 +390,16 @@ mod tests {
         let link = ctx.project_dir.with_file_name("completion-dot-sort-link");
         std::os::unix::fs::symlink(&ctx.project_dir, &link).unwrap();
         let path = link.join("main.fix");
-        let uri = format!("file://{}", path.display());
         ctx.client
-            .send_notification(
-                "textDocument/didOpen",
-                json!({
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": "fix",
-                        "version": 1,
-                        "text": fs::read_to_string(&path).unwrap(),
-                    }
-                }),
-            )
-            .unwrap();
+            .open_document(&path)
+            .expect("Failed to open main.fix through the link");
 
-        let id = ctx
-            .client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": 13, "character": 7 }
-                }),
-            )
-            .unwrap();
-        let items = wait_for_completion_items(&mut ctx.client, id, Duration::from_secs(60))
-            .expect("completion did not respond within 60 seconds");
+        let items = ctx.complete_with_timeout(
+            path.to_str().unwrap(),
+            13,
+            7,
+            Duration::from_secs(60),
+        );
 
         assert_myfunc2_outranks_myfunc1(&items);
 
