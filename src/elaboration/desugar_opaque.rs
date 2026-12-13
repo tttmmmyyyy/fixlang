@@ -1083,7 +1083,8 @@ pub fn remove_opaque_wrapper_func(expr: Arc<ExprNode>) -> Arc<ExprNode> {
     expr
 }
 
-/// Recursively replace opaque TyCons in all type annotations of a pattern tree.
+/// `pat` with the opaque type constructors in the type of every node replaced by what they resolve
+/// to. Instantiation, which calls this, removes the type annotations first.
 fn resolve_opaque_tycon_in_pattern(
     pat: &Arc<PatternNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
@@ -1093,8 +1094,8 @@ fn resolve_opaque_tycon_in_pattern(
         info.type_ = Some(resolve_opaque_type_in_type(ty, opaque_resolutions));
     }
     match &pat.pattern {
-        Pattern::Var(v, anno_ty) => Arc::new(PatternNode {
-            pattern: Pattern::Var(v.clone(), anno_ty.clone()),
+        Pattern::Var(_, _) => Arc::new(PatternNode {
+            pattern: pat.pattern.clone(),
             info,
         }),
         Pattern::Struct(tc, field_to_pat, has_rest) => {
@@ -1118,7 +1119,8 @@ fn resolve_opaque_tycon_in_pattern(
     }
 }
 
-/// Recursively replace opaque TyCons in all type annotations of an expression tree.
+/// `expr` with the opaque type constructors in the type of every node replaced by what they resolve
+/// to. Instantiation, which calls this, removes the type annotations first.
 pub fn resolve_opaque_tycon_in_expr(
     expr: &Arc<ExprNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
@@ -1170,11 +1172,7 @@ pub fn resolve_opaque_tycon_in_expr(
             expr.set_match_cond(new_scrut)
                 .set_match_pat_vals(new_branches)
         }
-        Expr::TyAnno(inner, ty) => {
-            let new_inner = resolve_opaque_tycon_in_expr(inner, opaque_resolutions);
-            let new_ty = resolve_opaque_type_in_type(ty, opaque_resolutions);
-            expr.set_tyanno_expr(new_inner).set_tyanno_ty(new_ty)
-        }
+        Expr::TyAnno(_, _) => expr.panic_annotation_remains(),
         Expr::ArrayLit(elems) => {
             let new_elems: Vec<_> = elems
                 .iter()
