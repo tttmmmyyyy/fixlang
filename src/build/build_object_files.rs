@@ -87,10 +87,9 @@ fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, 
 /// (`optimize_rc_program`).
 ///
 /// # Arguments
-/// * `symbols` — the set to lower and generate code for: one compilation unit, or the whole program.
-/// * `global_types` — the type of a global that a lowered function references as an operand of a
-///   builtin operation. Such a global may be defined in another unit, so this covers the whole
-///   program.
+/// * `symbols` — the symbols of the whole program, which are lowered together.
+/// * `global_types` — the type of each global of the program, which a lowered function reads when
+///   it references the global as an operand of a builtin operation.
 /// * `roots` — the names code generation reaches the lowered program through from outside it.
 fn lower_and_insert_rc(
     type_env: &TypeEnv,
