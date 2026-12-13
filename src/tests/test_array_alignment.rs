@@ -253,6 +253,36 @@ main = (
         test_source_with_c(&source, ADDR_MOD_ALIGNMENT, "array_alignment_resize");
     }
 
+    /// Arrays of element types of every layout, grown past the threshold side by side in one
+    /// program, land on the boundary and keep their elements. The storage is placed in the block
+    /// `realloc` returns by the bytes ahead of its element buffer, and moved there by those bytes
+    /// and the bytes each element takes; `U8`, `I64` and `(I64, I64, I64)` differ in the second,
+    /// `(I64, I64)` and `I128` in the first.
+    #[test]
+    fn test_arrays_of_every_layout_grown_past_the_threshold_keep_their_elements() {
+        let source = preamble()
+            + r#"
+        assert_grown : [a : Eq] String -> (I64 -> a) -> IO ();
+        assert_grown = |label, f| (
+            let n = 1000;
+            let grown = Iterator::range(0, n).fold([], |i, acc| acc.push_back(f(i)));
+            assert_aligned(label, grown);;
+            assert(|_|label + ": the grown array lost elements", grown == Array::from_map(n, f))
+        );
+
+        main : IO ();
+        main = (
+            assert_grown("U8", |i| (i * 7).u8);;
+            assert_grown("I64", |i| i * 7 + 1);;
+            assert_grown("(I64, I64)", |i| (i, i * 3));;
+            assert_grown("I128", |i| (i * 5).i128);;
+            assert_grown("(I64, I64, I64)", |i| (i, i * 3, i * 9));;
+            pure()
+        );
+        "#;
+        test_source_with_c(&source, ADDR_MOD_ALIGNMENT, "array_alignment_grow_every_layout");
+    }
+
     /// A string literal's bytes land on the boundary at exactly the sizes a heap array lands on it.
     ///
     /// Two separate pieces of code decide it: the constant emitter pads in front of the storage it

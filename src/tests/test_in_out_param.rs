@@ -161,3 +161,65 @@ fn test_a_wide_argument_passed_through_function_values() {
     "#,
     );
 }
+
+/// The argument passed in place is the first of the parameters of the result's type, wherever it
+/// stands among the parameters, and a later parameter of the same type is passed as its parts.
+#[test]
+fn test_a_wide_argument_passed_in_place_before_another_of_its_type() {
+    test_with_wide_and_boxed(
+        r#"
+    wide_merge : Wide -> Wide -> Wide;
+    wide_merge = |x, y| Wide {
+        a : x.@a * 2 + y.@a, b : x.@b + 3 * y.@c, c : x.@c - y.@b, d : x.@d.bit_xor(y.@e),
+        e : x.@e + y.@h, f : x.@f * 5 % 1000003 + y.@g, g : x.@g - y.@f, h : x.@h + 7 * y.@d,
+        log : x.@log.push_back(y.@log.@size)
+    };
+
+    boxed_merge : Boxed -> Boxed -> Boxed;
+    boxed_merge = |x, y| Boxed {
+        a : x.@a * 2 + y.@a, b : x.@b + 3 * y.@c, c : x.@c - y.@b, d : x.@d.bit_xor(y.@e),
+        e : x.@e + y.@h, f : x.@f * 5 % 1000003 + y.@g, g : x.@g - y.@f, h : x.@h + 7 * y.@d,
+        log : x.@log.push_back(y.@log.@size)
+    };
+
+    main : IO ();
+    main = (
+        let wide = Iterator::range(0, 300).fold(wide_zero, |k, w|
+            wide_merge(wide_bump(k, w), wide_bump(3 * k, wide_bump(k, wide_zero))));
+        let boxed = Iterator::range(0, 300).fold(boxed_zero, |k, w|
+            boxed_merge(boxed_bump(k, w), boxed_bump(3 * k, boxed_bump(k, boxed_zero))));
+        assert_eq(|_|"the wide value disagrees with the boxed one", wide_sum(wide), boxed_sum(boxed));;
+        pure()
+    );
+    "#,
+    );
+}
+
+/// A call of an in-place function to itself in other positions than the tail returns to its
+/// caller with the result, while the self tail calls of the same function loop back to its head.
+#[test]
+fn test_an_in_place_function_calling_itself_outside_the_tail() {
+    test_with_wide_and_boxed(
+        r#"
+    wide_tree : I64 -> Wide -> Wide;
+    wide_tree = |n, w| if n == 0 { wide_bump(1, w) } else {
+        let w = wide_tree(n - 1, w);
+        wide_tree(n - 1, wide_bump(n, w))
+    };
+
+    boxed_tree : I64 -> Boxed -> Boxed;
+    boxed_tree = |n, w| if n == 0 { boxed_bump(1, w) } else {
+        let w = boxed_tree(n - 1, w);
+        boxed_tree(n - 1, boxed_bump(n, w))
+    };
+
+    main : IO ();
+    main = (
+        let n = (*IO::get_args).@size * 10;
+        assert_eq(|_|"the wide value disagrees with the boxed one",
+            wide_sum(wide_tree(n, wide_zero)), boxed_sum(boxed_tree(n, boxed_zero)));;
+        pure()
+    );
+    "#,
+    );
+}
