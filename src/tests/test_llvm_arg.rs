@@ -312,21 +312,19 @@ mod tests {
         );
     }
 
-    /// A loop that packs three bits of each input byte into its output and leaves with the bits
-    /// still pending, which gives the loop values that leave it through its exit block.
-    const BIT_PACKING_LOOP: &str = r#"
+    /// A loop that counts the runs of equal bytes in its input and leaves early at the first byte
+    /// of 255, with the count and the position it stopped at. Both values leave the loop through its
+    /// exit blocks.
+    const RUN_COUNTING_LOOP: &str = r#"
         module Main;
 
-        encode : Array U8 -> Array U8;
-        encode = |input| (
-            loop((0, 0, 0, Array::empty(0)), |(i, bits, nbits, out)|
-                if i >= input.@size { break $ if nbits > 0 { out.push_back(bits.u8) } else { out } };
-                let bits = bits.shift_left(3).bit_or(input.@(i).i64.bit_and(7));
-                let nbits = nbits + 3;
-                if nbits >= 8 {
-                    continue $ (i + 1, bits.shift_right(nbits - 8), nbits - 8, out.push_back(bits.shift_right(nbits - 8).u8))
-                };
-                continue $ (i + 1, bits, nbits, out)
+        count_runs : Array U8 -> (I64, I64);
+        count_runs = |input| (
+            loop((0, 0, 0), |(i, runs, last)|
+                if i >= input.@size { break $ (runs, last) };
+                let c = input.@(i).i64;
+                if c == 255 { break $ (runs + 1, i) };
+                continue $ (i + 1, if c != last { runs + 1 } else { runs }, c)
             )
         );
 
@@ -334,7 +332,8 @@ mod tests {
         main = (
             let n = (*IO::get_args).@size * 100000;
             let input = Array::from_map(n, |i| (i * 31 % 251).u8);
-            println $ encode(input).@size.to_string
+            let (runs, last) = count_runs(input);
+            println $ runs.to_string + " " + last.to_string
         );
     "#;
 
@@ -345,7 +344,7 @@ mod tests {
     #[test]
     fn test_llvm_arg_overrides_an_option_every_build_hands_llvm() {
         let build = |build_args: &[&str]| {
-            build_and_run(BIT_PACKING_LOOP, "a loop packing bits", build_args)
+            build_and_run(RUN_COUNTING_LOOP, "a loop counting runs", build_args)
         };
         let (default, default_output) = build(&[]);
         let (overridden, overridden_output) =

@@ -43,7 +43,7 @@ use crate::object::{
     build_array_storage_is_aligned, build_array_value, build_capacity_check, build_elems_bytes,
     build_gep_array_elem, build_gep_within_allocation, create_obj, get_array_storage,
     get_array_storage_buf, read_alloc_offset, union_tag_value, write_alloc_offset, CapacityCheck,
-    ObjectFieldType,
+    ElementBufferLayout, ObjectFieldType,
 };
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
@@ -3524,12 +3524,11 @@ fn realloc_array<'c, 'm>(
     let storage = get_array_storage(gc, &array);
     let storage_ptr = storage.value(gc).into_pointer_value();
     build_capacity_check(gc, &elem_ty, new_cap, capacity_check);
-    let sizeof = storage
-        .ty
-        .get_object_type(&vec![], gc.type_env())
-        .size_of(gc, Some(new_cap));
+    let object_type = storage.ty.get_object_type(&vec![], gc.type_env());
+    let sizeof = object_type.size_of(gc, Some(new_cap));
     let len = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
-    let grow_fn = grow_array_storage_function(gc, &storage.ty);
+    let layout = object_type.element_buffer_layout(gc);
+    let grow_fn = grow_array_storage_function(gc, &layout);
     let storage_ptr = gc
         .builder()
         .build_call(
@@ -3544,8 +3543,9 @@ fn realloc_array<'c, 'm>(
     array.insert_field(gc, ARRAY_CAP_IDX, new_cap)
 }
 
-/// The function that gives a uniquely held `#ArrayStorage` of type `storage_ty` a block of a larger
-/// capacity, defined in the module the first time it is asked for. It takes the storage, the size
+/// The function that gives a uniquely held `#ArrayStorage` laid out as `layout` a block of a larger
+/// capacity, defined in the module the first time it is asked for. Storages of one layout share the
+/// function, whatever their element types. It takes the storage, the size
 /// in bytes of the storage at the new capacity (see `ObjectType::size_of`) and the number of
 /// elements the storage holds, and returns the storage's new address.
 ///
@@ -3562,9 +3562,12 @@ fn realloc_array<'c, 'm>(
 /// accordingly when it lays out the code and decides what to inline.
 fn grow_array_storage_function<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
-    storage_ty: &Arc<TypeNode>,
+    layout: &ElementBufferLayout,
 ) -> FunctionValue<'c> {
-    let name = format!("GrowArrayStorage#{}", storage_ty.to_string_normalize());
+    let name = format!(
+        "GrowArrayStorage#{}#{}",
+        layout.header_size, layout.elem_stride
+    );
     if let Some(func) = gc.module.get_function(&name) {
         return func;
     }
@@ -3575,8 +3578,6 @@ fn grow_array_storage_function<'c, 'm>(
     gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
     gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
 
-    let object_type = storage_ty.get_object_type(&vec![], gc.type_env());
-    let layout = object_type.element_buffer_layout(gc);
     let header_size = i64_ty.const_int(layout.header_size, false);
     let elem_stride = i64_ty.const_int(layout.elem_stride, false);
 
