@@ -31,7 +31,9 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::fixstd::builtin::{CaptureProjectOp, NoStorageValueOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
-use crate::rc_ir::ast::{FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar};
+use crate::rc_ir::ast::{
+    returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+};
 use crate::rc_ir::ownership::{names_every_field, rc_units};
 use std::sync::Arc;
 
@@ -93,7 +95,7 @@ pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeE
             v.bind(p);
         }
         v.check_expr(&func.body);
-        v.agree(&func.ret_ty, &tail(&func.body).ty, "the function's result type and its body's");
+        v.agree(&func.ret_ty, &returned_var(&func.body).ty, "the function's result type and its body's");
     }
     for g in &prog.globals {
         let mut v = Validator::new(
@@ -107,7 +109,7 @@ pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeE
             &mut bound_in,
         );
         v.check_expr(&g.init);
-        v.agree(&g.ty, &tail(&g.init).ty, "the global's type and its initializer's");
+        v.agree(&g.ty, &returned_var(&g.init).ty, "the global's type and its initializer's");
     }
 }
 
@@ -174,22 +176,6 @@ fn check_capture_projection(
                 "[RC IR validate] {}: capture projections of `{}` disagree on the capture layout: {:?} and {:?}",
                 stage, location, prev_layout, proj.cap_tys,
             );
-        }
-    }
-}
-
-/// The variable the expression evaluates to: the one its `Ret` names, at the end of the chain of
-/// continuations.
-fn tail(node: &RcExprNode) -> &RcVar {
-    let mut node = node;
-    loop {
-        match node.expr.as_ref() {
-            RcExpr::Let(_, _, k)
-            | RcExpr::Retain(_, _, _, k)
-            | RcExpr::Release(_, _, _, k)
-            | RcExpr::DestructureUnboxed(_, _, k)
-            | RcExpr::Eval(_, k) => node = k,
-            RcExpr::Ret(v) => return v,
         }
     }
 }
@@ -320,21 +306,31 @@ impl<'a, 'b> Validator<'a, 'b> {
         }
     }
 
+    /// Panics unless `a` and `b` are the same list of types. `what` names the two lists in the
+    /// message.
+    fn agree_all(&self, a: &[Arc<TypeNode>], b: &[Arc<TypeNode>], what: &str) {
+        if a != b {
+            panic!(
+                "[RC IR validate] {}: {} differ: {:?} and {:?}, in `{}`",
+                self.stage,
+                what,
+                a.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+                b.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+                self.location,
+            );
+        }
+    }
+
     /// The parameters of `func` and its result type agree with its type: a closure-ABI function
     /// takes the one argument of its arrow type, and a func-ABI function the arguments of its func
     /// type.
     fn check_signature(&self, func: &RcFunc) {
-        let srcs = func.fn_ty.get_lambda_srcs();
         let params: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
-        if srcs != params {
-            panic!(
-                "[RC IR validate] {}: the parameters {:?} of `{}` differ from the arguments of its type `{}`",
-                self.stage,
-                params.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
-                self.location,
-                func.fn_ty.to_string(),
-            );
-        }
+        self.agree_all(
+            &func.fn_ty.get_lambda_srcs(),
+            &params,
+            "the arguments of the function's type and its parameters",
+        );
         self.agree(
             &func.ret_ty,
             &func.fn_ty.get_lambda_dst(),
@@ -523,18 +519,15 @@ impl<'a, 'b> Validator<'a, 'b> {
                 }
                 // A closure takes the one argument of its arrow type, and a func the arguments of
                 // its func type, all at once.
-                let srcs = callee.ty.get_lambda_srcs();
                 let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-                if srcs != arg_tys {
-                    panic!(
-                        "[RC IR validate] {}: `{}` of type `{}` is applied to arguments of types {:?}, in `{}`",
-                        self.stage,
-                        callee.name.to_string(),
-                        callee.ty.to_string(),
-                        arg_tys.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
-                        self.location,
-                    );
-                }
+                self.agree_all(
+                    &callee.ty.get_lambda_srcs(),
+                    &arg_tys,
+                    &format!(
+                        "the arguments `{}` takes and those it is applied to",
+                        callee.name.to_string()
+                    ),
+                );
                 self.agree(
                     &x.ty,
                     &callee.ty.get_lambda_dst(),
@@ -728,7 +721,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                     self.check_expr(&arm.body);
                     self.agree(
                         &x.ty,
-                        &tail(&arm.body).ty,
+                        &returned_var(&arm.body).ty,
                         "a match's type and an arm's",
                     );
                     if arm.tag.is_some() {
@@ -1441,7 +1434,7 @@ mod tests {
 
     /// A call whose argument has another type than its callee takes is caught.
     #[test]
-    #[should_panic(expected = "is applied to arguments of types")]
+    #[should_panic(expected = "takes and those it is applied to differ")]
     fn rejects_a_call_of_an_argument_of_another_type() {
         // let r = f(q); ret r   (f : I64 -> I64, q : Ptr)
         let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
@@ -1543,7 +1536,7 @@ mod tests {
 
     /// A function whose parameters differ from the arguments its type takes is caught.
     #[test]
-    #[should_panic(expected = "differ from the arguments of its type")]
+    #[should_panic(expected = "the arguments of the function's type and its parameters differ")]
     fn rejects_a_function_whose_parameters_differ_from_its_type() {
         // f : #Func1 I64 I64 = |q : Ptr| ret q
         let f = func(
