@@ -450,6 +450,7 @@ impl Session {
         let source = save_input(text, module, &scope, "definition type")?;
         let (program, defn) =
             parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
+        assert_eq!(&defn.name.name, name, "the definition defines another name");
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let scheme = program.scheme_to_declare(&scheme);

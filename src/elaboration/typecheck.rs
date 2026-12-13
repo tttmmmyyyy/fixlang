@@ -2319,6 +2319,11 @@ impl TypeCheckContext {
         let ty = self.fresh_ty_with_src(&src);
         let globals = self.scope.global.clone();
         if let Some(itself) = itself {
+            assert!(
+                globals.iter().all(|(name, _)| name != itself),
+                "`{}`, inferred as an undeclared global value, is declared in the program",
+                itself.to_string()
+            );
             let mut with_itself = (*globals).clone();
             with_itself.push((itself.clone(), Scheme::from_type(ty.clone())));
             self.scope.set_globals(with_itself);
