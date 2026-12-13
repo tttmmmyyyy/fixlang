@@ -51,10 +51,10 @@ enum LoweredSymbol {
     Global(RcGlobalInit),
 }
 
-/// Lower `symbols` to an `RcProgram`. Symbols reference one another by name, so the set need not be
-/// closed; passing a subset lowers just those. `global_types` types a global referenced as an LLVM
-/// operand, so it must cover every symbol any lowered function might reference, whether or not
-/// `symbols` holds it (`Program::global_types`). `roots` names what code generation reaches the
+/// Lower `symbols`, every symbol of the program, to an `RcProgram`. The RC IR validator resolves
+/// each name a lowered function references to a function or global value of that program, so the
+/// set is the whole program. `global_types` types a global referenced as an LLVM operand
+/// (`Program::global_types`). `roots` names what code generation reaches the
 /// lowered program from outside it; it becomes `RcProgram::roots`, and the build driver takes it
 /// from `Program::root_value_names`.
 pub fn lower_program(
