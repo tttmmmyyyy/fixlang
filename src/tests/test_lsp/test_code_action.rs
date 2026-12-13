@@ -4,7 +4,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::open_analyzed_session;
     use super::super::lsp_client::LspClient;
     use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
     use crate::edit::edit_util::apply_text_edits;
@@ -81,18 +81,7 @@ mod tests {
         /// * `files` — paths relative to the project directory; the last of them is the one whose
         ///   diagnostics are awaited.
         fn setup(project_name: &str, files: &[&str]) -> Self {
-            let (temp_dir, project_dir) = setup_test_env(project_name);
-            let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-            client
-                .initialize(&project_dir, Duration::from_secs(5))
-                .expect("Failed to initialize LSP");
-            for f in files {
-                client
-                    .open_document(Path::new(f))
-                    .unwrap_or_else(|_| panic!("Failed to open {}", f));
-            }
-            let trigger_file = files.last().unwrap();
-            client.save_and_wait_for_the_program(Path::new(trigger_file));
+            let (temp_dir, project_dir, client) = open_analyzed_session(project_name, files);
             Self {
                 client,
                 project_dir,
@@ -444,8 +433,7 @@ mod tests {
         ctx.client
             .change_document(Path::new("main.fix"))
             .expect("Failed to send didChange");
-        ctx.client
-            .save_and_wait_for_the_program(Path::new("main.fix"));
+        ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
 
         let diagnostics = ctx.client.get_diagnostics(Path::new("main.fix"));
         assert!(
@@ -515,8 +503,7 @@ mod tests {
             ctx.client
                 .change_document(Path::new("main.fix"))
                 .expect("Failed to send didChange");
-            ctx.client
-                .save_and_wait_for_the_program(Path::new("main.fix"));
+            ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
             let diagnostics = ctx.client.get_diagnostics(Path::new("main.fix"));
             assert!(
                 diagnostics.is_empty(),

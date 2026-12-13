@@ -1,0 +1,4 @@
+module Geometry;
+
+// The area of the square whose side is `side`.
+square_area : I64 -> I64 = |side| side * side;

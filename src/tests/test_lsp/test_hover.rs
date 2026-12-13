@@ -7,13 +7,12 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::open_analyzed_session;
     use super::super::lsp_client::LspClient;
     use serde_json::{json, Value};
     use std::{
         fs,
         path::{Path, PathBuf},
-        time::Duration,
     };
     use tempfile::TempDir;
 
@@ -35,18 +34,7 @@ mod tests {
         /// files, and wait for diagnostics on the last one before
         /// returning.
         fn setup(project_name: &str, files: &[&str]) -> Self {
-            let (temp_dir, project_dir) = setup_test_env(project_name);
-            let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
-            client
-                .initialize(&project_dir, Duration::from_secs(5))
-                .expect("Failed to initialize LSP");
-            for f in files {
-                client
-                    .open_document(Path::new(f))
-                    .unwrap_or_else(|_| panic!("Failed to open {}", f));
-            }
-            let trigger_file = files.last().unwrap();
-            client.save_and_wait_for_the_program(Path::new(trigger_file));
+            let (temp_dir, project_dir, client) = open_analyzed_session(project_name, files);
             Self {
                 client,
                 project_dir,

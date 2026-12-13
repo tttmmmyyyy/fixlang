@@ -532,6 +532,7 @@ enum CheckOutcome {
 
 /// A body whose typed expression lies in its module's file, and which `Program::global_values`
 /// holds as it was parsed.
+#[derive(Clone)]
 struct StoredBody {
     /// The contents of the file of the module the body is defined in, which the body is read back
     /// from.
@@ -545,7 +546,7 @@ struct StoredBody {
 }
 
 /// The bodies of a program whose typed expressions lie in the files of their modules.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TypedModules {
     /// The bodies whose typed expressions lie in the files, by where each lies in the program.
     stored: Map<BodyLocation, StoredBody>,

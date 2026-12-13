@@ -6,10 +6,8 @@ use crate::project_fs::remove_inside_dot_fixlang;
 use rand::{thread_rng, Rng};
 use std::fs;
 use std::io;
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Output, Stdio};
+use std::process::{self, Command, ExitStatus, Output, Stdio};
 
 /// Builds the program as an executable under `RUN_PATH` and runs it, passing it the arguments
 /// `config.run_program_args` carries. The executable is then moved to the path
@@ -32,7 +30,7 @@ pub fn run(
     let user_specified_out_path = config.out_file_path.take();
     let executable = TemporaryExecutable::build(config)?;
     let config = executable.config();
-    let mut com = config.program_run_command(executable.path())?;
+    let mut com = executable.command()?;
     for arg in &config.run_program_args {
         com.arg(arg);
     }
@@ -96,9 +94,11 @@ impl TemporaryExecutable {
         &self.config
     }
 
-    /// The path of the executable.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The command that runs the executable with the run settings it was built with, from any
+    /// directory.
+    pub fn command(&self) -> Result<Command, Errors> {
+        self.config
+            .program_run_command(&self.config.compilation_directory.join(&self.path))
     }
 
     /// Moves the executable to `out_path`, where it stays.
@@ -131,20 +131,27 @@ pub fn run_command(config: &Configuration) {
     let output = panic_if_err(output);
 
     if let Err(e) = output {
-        panic_with_msg(&format!("Failed to run the program: {}", e));
+        panic_with_msg(&program_run_failure_report(&e));
     }
     let output = output.unwrap();
 
-    if output.status.code().is_none() {
-        #[cfg(unix)]
-        {
-            if let Some(signal) = output.status.signal() {
-                panic_with_msg(&format!("Program terminated by signal {}", signal));
-            }
-        }
-        panic_with_msg("Program terminated by signal");
+    match output.status.code() {
+        Some(code) => process::exit(code),
+        None => panic_with_msg(&program_end_report(output.status)),
     }
-    let code = output.status.code().unwrap();
+}
 
-    process::exit(code);
+/// The sentence reporting that a program ended with `status`, a status other than success.
+///
+/// # Examples
+/// The exit status 3 gives `The program ended with exit status: 3.`, and the signal 11 gives
+/// `The program ended with signal: 11 (SIGSEGV).`
+pub fn program_end_report(status: ExitStatus) -> String {
+    format!("The program ended with {}.", status)
+}
+
+/// The message reporting that a built program could not be run, with `error`, the error the
+/// attempt to start it gave.
+pub fn program_run_failure_report(error: &io::Error) -> String {
+    format!("Failed to run the program: {}", error)
 }

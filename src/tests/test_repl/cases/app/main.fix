@@ -1,0 +1,3 @@
+module Main;
+
+main : IO () = println("the main of the project");

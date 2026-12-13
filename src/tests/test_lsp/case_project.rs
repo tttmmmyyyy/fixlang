@@ -1,7 +1,10 @@
 //! The copy of a test project a session runs over.
 
+use super::lsp_client::LspClient;
 use crate::tests::test_util::copy_dir_recursive;
-use std::path::PathBuf;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The directory holding the LSP test projects, one subdirectory per
@@ -30,4 +33,45 @@ pub fn setup_test_env(project_name: &str) -> (TempDir, PathBuf) {
         .canonicalize()
         .expect("Failed to canonicalize test case path");
     (temp_dir, test_case_dst)
+}
+
+/// A session over a copy of the test project `project_name`, with each of `files` opened in
+/// order and the last of them saved, returning once the diagnostics pass that save asks for has
+/// ended.
+///
+/// # Arguments
+/// * `files` - paths relative to the project root, at least one.
+pub fn open_analyzed_session(
+    project_name: &str,
+    files: &[impl AsRef<Path>],
+) -> (TempDir, PathBuf, LspClient) {
+    let (temp_dir, project_dir) = setup_test_env(project_name);
+    let mut client = LspClient::new(&project_dir).expect("Failed to start LSP");
+    client
+        .initialize(&project_dir, Duration::from_secs(10))
+        .expect("Failed to initialize LSP");
+    for file in files {
+        let file = file.as_ref();
+        client
+            .open_document(file)
+            .unwrap_or_else(|_| panic!("Failed to open {}", file.display()));
+    }
+    let saved = files.last().expect("No file to open").as_ref();
+    client.save_and_wait_for_a_pass(saved);
+    (temp_dir, project_dir, client)
+}
+
+/// Send a completion request in `lib.fix` of a session over the test project `goto_local`, and
+/// return its id. Answering it elaborates the program, which keeps the server busy until the
+/// messages the client sends right after it have all arrived.
+pub fn request_a_completion_that_keeps_the_server_busy(client: &mut LspClient) -> u32 {
+    client
+        .send_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": client.file_uri(Path::new("lib.fix")) },
+                "position": { "line": 9, "character": 5 }
+            }),
+        )
+        .expect("Failed to send completion")
 }

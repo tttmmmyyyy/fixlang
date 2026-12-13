@@ -6,7 +6,7 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::setup_test_env;
+    use super::super::case_project::{open_analyzed_session, setup_test_env};
     use super::super::completion_harness::LspCompletionCtx;
     use super::super::lsp_client::{poll, LspClient};
     use serde_json::{json, Value};
@@ -644,11 +644,9 @@ mod tests {
     /// the session with no report on any file, however the program is repaired afterwards.
     #[test]
     fn test_the_next_program_is_analyzed_after_a_pass_panics() {
-        let (_temp_dir, project_dir) = setup_test_env("diagnostics_after_panic");
         let main_fix = Path::new("main.fix");
-
-        let mut client = open_session(&project_dir, main_fix, Duration::from_secs(10));
-        client.save_and_wait_for_a_pass(main_fix);
+        let (_temp_dir, project_dir, mut client) =
+            open_analyzed_session("diagnostics_after_panic", &[main_fix]);
 
         // What the rest of this test measures exists only after a pass has panicked, so the panic
         // is asserted rather than assumed. A pass that fails publishes nothing, and the case

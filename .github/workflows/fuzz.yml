@@ -1,0 +1,90 @@
+name: Fuzz
+
+# Runs `tools/fuzz` against main once a day, over a range of seeds that moves with the date, so each
+# night tries programs no earlier night tried. A seed that does not pass fails the job, and the
+# programs of the failing seeds are uploaded as the artifact `fuzz-out`.
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      first_seed:
+        description: "The first seed (default: the one the date gives)"
+        required: false
+      seeds:
+        description: "The number of seeds"
+        required: false
+        default: "200"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    if: github.repository == 'tttmmmyyyy/fixlang'
+    # `ubuntu-24.04` carries valgrind 3.22; see the job `test` in test.yml.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install LLVM
+        run: |
+          LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz"
+          mkdir -p llvm
+          wget -q "$LLVM_URL" -O llvm.tar.xz
+          tar -xf llvm.tar.xz -C llvm --strip-components=1
+          echo "LLVM_SYS_221_PREFIX=${GITHUB_WORKSPACE}/llvm" >> $GITHUB_ENV
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libmpfr-dev valgrind=1:3.22.*
+
+      - name: Install Rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          override: true
+
+      - name: Build the compiler
+        run: cargo build --release
+
+      # The compiler under test is its own reference: the outputs at `-O none` and `-O basic` are
+      # compared with the output at `-O max`.
+      - name: Run the fuzzer
+        env:
+          FIRST_SEED: ${{ inputs.first_seed }}
+          SEEDS: ${{ inputs.seeds || 200 }}
+        run: |
+          first=${FIRST_SEED:-$(( $(date -u +%s) / 86400 * SEEDS ))}
+          echo "Seeds $first to $(( first + SEEDS - 1 ))" | tee -a $GITHUB_STEP_SUMMARY
+          set -o pipefail
+          python3 tools/fuzz/run.py target/release/fix $first $(( first + SEEDS )) \
+            --reference target/release/fix --out $RUNNER_TEMP/fuzz-out --jobs $(nproc) \
+            | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Collect the failing seeds
+        if: failure()
+        run: |
+          out=$RUNNER_TEMP/fuzz-out
+          [ -f $out/results.jsonl ] || exit 0
+          mkdir -p $RUNNER_TEMP/fuzz-failures
+          cp $out/results.jsonl $RUNNER_TEMP/fuzz-failures/
+          python3 -c '
+          import json, shutil, sys
+          out, dst = sys.argv[1:]
+          for line in open(out + "/results.jsonl"):
+              r = json.loads(line)
+              if r["status"] != "pass":
+                  shutil.copytree("%s/%d" % (out, r["seed"]), "%s/%d" % (dst, r["seed"]))
+          ' $out $RUNNER_TEMP/fuzz-failures
+
+      - name: Upload the failing seeds
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-out
+          path: ${{ runner.temp }}/fuzz-failures
+          if-no-files-found: ignore

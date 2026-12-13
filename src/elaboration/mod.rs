@@ -7,14 +7,16 @@ pub mod typecheckcache;
 pub mod typed_modules;
 
 use crate::ast::program::Program;
-use crate::configuration::{Configuration, OutputFileType, SubCommand, TypeCheckStore};
+use crate::configuration::{
+    Configuration, GeneratedSources, OutputFileType, SubCommand, TypeCheckStore,
+};
 use crate::error::Errors;
 use crate::fixstd::stdlib::{make_std_mod, make_tuple_traits_mod};
-use crate::parse::parser::{parse_file_path, parse_renamed_source_file};
+use crate::parse::parser::parse_file_path;
 use crate::tool::stopwatch::StopWatch;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Perform validations and type checking on the program, and return the updated program.
 /// Changes made to the program include instantiation of symbols and setting of entry points.
@@ -96,7 +98,7 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // Check that each test the program runs has type `IO ()`. Runs before the bodies are
     // type-checked, since that check reports a test of another type as an error in the source of the
     // dispatcher.
-    if let Some(test_build) = &config.test_build {
+    if let Some(GeneratedSources::Tests(test_build)) = &config.generated_sources {
         test_build.validate_test_types(&program)?;
     }
 
@@ -208,29 +210,49 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     Ok(content)
 }
 
-/// Load all source files specified in the configuration, together with the Fix examples it
-/// carries, link them, and return the resulting `Program`.
-pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
+/// The program of each file `config.source_files` names: the one `config.parsed_source_files`
+/// holds for the file, or else the one parsed from the file.
+///
+/// # Returns
+/// The files that parse, in the order `config.source_files` names them, each with its program,
+/// together with the errors of the files that fail to parse. A file the projects list that is
+/// missing is the error of the whole call.
+pub fn parse_source_files(
+    config: &Configuration,
+) -> Result<(Vec<(PathBuf, Program)>, Errors), Errors> {
     config.check_listed_source_files_exist()?;
+    let mut parsed_programs = vec![];
+    let mut errors = Errors::empty();
+    for file_path in config.source_files() {
+        let parse_result = match config.parsed_source_files.get(file_path) {
+            Some(parsed) => Ok(parsed.clone()),
+            None => parse_file_path(file_path.clone(), config),
+        };
+        errors.eat_err_or(parse_result, |parsed_program| {
+            parsed_programs.push((file_path.clone(), parsed_program))
+        });
+    }
+    Ok((parsed_programs, errors))
+}
+
+/// The program linked from `Std`, the source files `config` names and the modules of its generated
+/// sources.
+pub fn load_source_files(config: &Configuration) -> Result<Program, Errors> {
+    let (parsed_programs, mut errors) = parse_source_files(config)?;
+    let mut parsed_programs = parsed_programs
+        .into_iter()
+        .map(|(_, parsed_program)| parsed_program)
+        .collect::<Vec<_>>();
 
     // Create `Std` module.
     let mut program = make_std_mod(config)?;
 
-    // Parse all source files.
-    let mut parsed_programs = vec![];
-    let mut errors = Errors::empty();
-    for file_path in config.source_files() {
-        let parse_result = parse_file_path(file_path.clone(), config);
-        errors.eat_err_or(parse_result, |parsed_program| {
-            parsed_programs.push(parsed_program)
-        });
-    }
-    for (source, renaming) in config
-        .test_build
+    // Add the modules the subcommand assembled.
+    for parse_result in config
+        .generated_sources
         .iter()
-        .flat_map(|test_build| test_build.sources())
+        .flat_map(|generated_sources| generated_sources.programs(config))
     {
-        let parse_result = parse_renamed_source_file(source, renaming, config);
         errors.eat_err_or(parse_result, |parsed_program| {
             parsed_programs.push(parsed_program)
         });

@@ -1,21 +1,24 @@
 use crate::ast::name::FullName;
+use crate::ast::program::Program;
 use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
+use crate::commands::repl::ReplBuild;
 use crate::constants::{
     DEFAULT_COMPILATION_UNIT_SIZE, MAIN_FUNCTION_NAME, MAIN_MODULE_NAME, MAX_SPLIT_SCALARS,
     OPTIMIZATION_LEVEL_BASIC, OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX,
-    OPTIMIZATION_LEVEL_NONE,
+    OPTIMIZATION_LEVEL_NONE, PROJECT_FILE_PATH,
 };
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
-use crate::error::{panic_if_err, panic_with_msg, Errors};
+use crate::error::{panic_if_err, panic_with_msg, Error, Errors};
 use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
-use crate::metafiles::project_file::{ProjectName, ProjectOrigin};
+use crate::metafiles::project_file::{ProjectFile, ProjectName, ProjectOrigin};
 use crate::misc::{
     path_relative_to, platform_thread_sanitizer_supported, platform_valgrind_supported,
     to_absolute_path, warn_msg, Map, Set,
 };
-use crate::parse::sourcefile::Span;
+use crate::parse::parser::parse_renamed_source_file;
+use crate::parse::sourcefile::{SourceFile, Span};
 use crate::preliminary_command::PreliminaryCommand;
 use crate::target_triple::build_target_triple;
 use crate::test_build::TestBuild;
@@ -493,9 +496,13 @@ pub struct Configuration {
     /// them, the root project and every dependency alike. `ProjectFile::set_config` adds them as it
     /// configures each project.
     pub project_sources: Vec<ProjectSources>,
-    /// The tests a build of `fix test` compiles beside the sources. The value `TestBuild::entry`
-    /// names is then the entry point of the program.
-    pub test_build: Option<TestBuild>,
+    /// The sources a subcommand assembles and the build compiles beside the program's own. The
+    /// value `GeneratedSources::entry` names is then the entry point of the program.
+    pub generated_sources: Option<GeneratedSources>,
+    /// Programs parsed from some of the files `source_files` names, by the path it names each by.
+    /// A build links the program held for a file in place of parsing it, and parses the others as
+    /// they stand on disk.
+    pub parsed_source_files: Arc<Map<PathBuf, Program>>,
     /// Object files given to the build, linked into the program beside the ones compiled from the
     /// sources.
     pub object_files: Vec<PathBuf>,
@@ -613,6 +620,60 @@ pub struct Configuration {
     pub deprecation_mode: DeprecationMode,
 }
 
+/// Sources a subcommand assembles, which a build compiles beside the program's own, together with
+/// the value the program then runs.
+#[derive(Clone)]
+pub enum GeneratedSources {
+    /// The tests a build of `fix test` runs.
+    Tests(TestBuild),
+    /// The modules the REPL assembles from what the user typed.
+    Repl(ReplBuild),
+}
+
+impl GeneratedSources {
+    /// The programs of the modules the build adds to the program, or for each module that fails to
+    /// parse, its errors.
+    pub fn programs(&self, config: &Configuration) -> Vec<Result<Program, Errors>> {
+        match self {
+            GeneratedSources::Tests(tests) => tests
+                .sources()
+                .into_iter()
+                .map(|(source, renaming)| parse_renamed_source_file(source, renaming, config))
+                .collect(),
+            GeneratedSources::Repl(repl) => repl.programs().map(Ok).collect(),
+        }
+    }
+
+    /// The sources of the modules the build adds to the program.
+    pub fn source_files(&self) -> Vec<SourceFile> {
+        match self {
+            GeneratedSources::Tests(tests) => tests
+                .sources()
+                .into_iter()
+                .map(|(source, _)| source)
+                .collect(),
+            GeneratedSources::Repl(repl) => repl.source_files(),
+        }
+    }
+
+    /// The value of type `IO ()` the program runs, where the sources name one. Sources compiled
+    /// only to be type-checked may name none.
+    pub fn entry(&self) -> Option<FullName> {
+        match self {
+            GeneratedSources::Tests(tests) => Some(tests.entry()),
+            GeneratedSources::Repl(repl) => repl.entry(),
+        }
+    }
+
+    /// Whether the build reports the warning `warning`.
+    pub fn reports_warning(&self, warning: &Error) -> bool {
+        match self {
+            GeneratedSources::Tests(tests) => tests.reports_warning(warning),
+            GeneratedSources::Repl(repl) => repl.reports_warning(warning),
+        }
+    }
+}
+
 /// How the compiler reacts to a use of a deprecated item.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeprecationMode {
@@ -680,7 +741,8 @@ impl Configuration {
             extra_source_files: vec![],
             root_source_files: vec![],
             project_sources: vec![],
-            test_build: None,
+            generated_sources: None,
+            parsed_source_files: Arc::default(),
             object_files: vec![],
             fix_opt_level: env_vars::get_max_opt_level(),
             linked_libraries: vec![],
@@ -739,7 +801,7 @@ impl Configuration {
     /// A copy of this configuration that compiles the tests `build` beside the sources.
     pub fn with_test_build(&self, build: TestBuild) -> Configuration {
         let mut config = self.clone();
-        config.test_build = Some(build);
+        config.generated_sources = Some(GeneratedSources::Tests(build));
         config
     }
 
@@ -748,6 +810,20 @@ impl Configuration {
     pub fn release_mode(subcommand: SubCommand) -> Result<Configuration, Errors> {
         let mut config = Self::new(subcommand)?;
         config.num_worker_thread = num_cpus::get();
+        Ok(config)
+    }
+
+    /// The configuration `subcommand` runs under in the current directory: the one `release_mode`
+    /// gives, overridden by the project file there, if any, with the dependencies the project file
+    /// names installed for the build mode of `subcommand`.
+    pub fn of_project_in_current_dir(subcommand: SubCommand) -> Result<Configuration, Errors> {
+        let mode = subcommand.build_mode();
+        let mut config = Self::release_mode(subcommand)?;
+        if Path::new(PROJECT_FILE_PATH).exists() {
+            let project_file = ProjectFile::read_root_file()?;
+            project_file.set_config(&mut config)?;
+            project_file.install_dependencies(&mut config, mode)?;
+        }
         Ok(config)
     }
 
@@ -841,13 +917,13 @@ impl Configuration {
             .flat_map(|sources| &sources.files)
     }
 
-    /// Checks that every source file the projects list exists on disk. Each error points at the
-    /// entry of the project file listing the file, so an editor attaches the problem to the
-    /// project file, which is where its cause is.
+    /// Checks that every source file the projects list exists on disk, or has its program held in
+    /// `parsed_source_files`. Each error points at the entry of the project file listing the file,
+    /// so an editor attaches the problem to the project file, which is where its cause is.
     pub fn check_listed_source_files_exist(&self) -> Result<(), Errors> {
         let mut errors = Errors::empty();
         for file in self.listed_source_files() {
-            if file.path.exists() {
+            if file.path.exists() || self.parsed_source_files.contains_key(&file.path) {
                 continue;
             }
             errors.append(Errors::from_msg_srcs(
@@ -1141,13 +1217,14 @@ impl Configuration {
             // Reach the generated code through what they decide, which is pushed in their place:
             // `llvm_passes` is the pipeline `llvm_passes_override` gives where it gives one and the
             // optimization level implies otherwise, `llvm_options` is what LLVM is told, of which
-            // `llvm_args` is the part the user names, `entry_io_value_name` is what `test_build`
-            // decides about the code, and `target_cpu_name` and `target_cpu_features` are the CPU
-            // the code is generated for, which the host, the patterns and valgrind decide. The
-            // sources `test_build` adds are hashed as the other sources are.
+            // `llvm_args` is the part the user names, `entry_io_value_name` is what
+            // `generated_sources` decides about the code, and `target_cpu_name` and
+            // `target_cpu_features` are the CPU the code is generated for, which the host, the
+            // patterns and valgrind decide. The sources `generated_sources` adds are hashed as the
+            // other sources are.
             llvm_passes_override: _,
             llvm_args: _,
-            test_build: _,
+            generated_sources: _,
             host_cpu: _,
             disable_cpu_features_regex: _,
             valgrind_tool: _,
@@ -1158,6 +1235,7 @@ impl Configuration {
             extra_source_files: _,
             root_source_files: _,
             project_sources: _,
+            parsed_source_files: _,
             preliminary_commands: _,
 
             // How the compiler goes about its work, which leaves what it produces alone. The
@@ -1258,7 +1336,7 @@ impl Configuration {
         // measure whichever one compiled first.
         object_generation.push_list(&self.llvm_passes());
 
-        // Which value the entry point of the program runs, which a build of `fix test` decides.
+        // Which value the entry point of the program runs, which the generated sources decide.
         object_generation.push_text(&self.entry_io_value_name().to_string());
 
         // Each macro turns on a part of the runtime, and they are passed to the C compiler as they
@@ -1310,13 +1388,13 @@ impl Configuration {
     }
 
     /// The value of type `IO ()` the entry point of the program runs, which is what
-    /// `elaborate_via_config` instantiates it from: the entry of a build of `fix test`, and
-    /// `Main::main` otherwise.
+    /// `elaborate_via_config` instantiates it from: the entry the generated sources name, if they
+    /// name one, and `Main::main` otherwise.
     pub fn entry_io_value_name(&self) -> FullName {
-        match &self.test_build {
-            Some(test_build) => test_build.entry(),
-            None => FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME),
-        }
+        self.generated_sources
+            .as_ref()
+            .and_then(|generated_sources| generated_sources.entry())
+            .unwrap_or_else(|| FullName::from_strs(&[MAIN_MODULE_NAME], MAIN_FUNCTION_NAME))
     }
 
     /// Whether the build writes a dump of the code it generates: the symbols at each step of
@@ -1484,19 +1562,27 @@ impl Configuration {
     }
 }
 
-/// The files of the user's own code, `Configuration.root_source_files`, as absolute paths. The
-/// diagnostics about what the user writes are scoped to these files.
+/// The files of the user's own code, as absolute paths: `Configuration.root_source_files`, and the
+/// files that the diagnostics of `Configuration.generated_sources` point into, such as the input
+/// typed at the REPL. The diagnostics about what the user writes are scoped to these files.
 pub struct UserSourceFiles(Set<PathBuf>);
 
 impl UserSourceFiles {
     /// The user's files of `config`. A path that fails to canonicalize (a file that no longer
-    /// exists) is dropped: no span can lie in it.
+    /// exists) is dropped, so a span in a file removed after it was parsed is outside them.
     pub fn of(config: &Configuration) -> Self {
+        let generated_files = config
+            .generated_sources
+            .iter()
+            .flat_map(|generated| generated.source_files())
+            .map(|source| source.reported_path().clone());
         UserSourceFiles(
             config
                 .root_source_files
                 .iter()
-                .filter_map(|p| to_absolute_path(p).ok())
+                .cloned()
+                .chain(generated_files)
+                .filter_map(|p| to_absolute_path(&p).ok())
                 .collect(),
         )
     }
@@ -1518,8 +1604,8 @@ impl UserSourceFiles {
 #[cfg(test)]
 mod tests {
     use super::{
-        llvm_passes_for_speed, Configuration, FixOptimizationLevel, OutputFileType, Sanitizer,
-        SubCommand, ValgrindTool,
+        llvm_passes_for_speed, Configuration, FixOptimizationLevel, GeneratedSources,
+        OutputFileType, Sanitizer, SubCommand, ValgrindTool,
     };
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
@@ -1768,13 +1854,12 @@ mod tests {
                 Box::new(|config: &mut Configuration| config.emit_symbols = true),
             ),
             (
-                "test_build",
+                "generated_sources",
                 Box::new(|config: &mut Configuration| {
                     // What a build of `fix test` decides about the generated code is which value the
                     // entry point runs.
-                    config.test_build = Some(TestBuild::of_value(FullName::from_strs(
-                        &["Lib"],
-                        "some_test",
+                    config.generated_sources = Some(GeneratedSources::Tests(TestBuild::of_value(
+                        FullName::from_strs(&["Lib"], "some_test"),
                     )))
                 }),
             ),
@@ -1918,7 +2003,7 @@ mod tests {
             hash_of(SubCommand::Build),
             hash_of(SubCommand::Test),
             "the subcommand leaves the generated code alone: what a build of `fix test` changes in \
-             it is the entry point, which `test_build` gives."
+             it is the entry point, which `generated_sources` gives."
         );
     }
 }

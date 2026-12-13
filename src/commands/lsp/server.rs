@@ -3,7 +3,7 @@ use super::completion;
 use super::document_symbol;
 use super::goto_definition;
 use super::hover;
-use super::inbox::{Inbox, Incoming};
+use super::inbox::{DiagnosticsResultSender, Inbox, Incoming};
 use super::occurrences::OccurrenceIndex;
 use super::references;
 use super::rename;
@@ -23,7 +23,7 @@ use crate::misc::{spawn_compiler_thread, to_absolute_path, Map, Set};
 use crate::parse::parser::{parse_str_import_statements, parse_str_module_defn};
 use crate::parse::sourcefile::Span;
 use crate::write_log;
-use lsp_types::error_codes::REQUEST_CANCELLED;
+use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     CallHierarchyServerCapability, CodeActionParams, CodeActionProviderCapability, CompletionItem,
@@ -141,7 +141,9 @@ impl DiagnosticsResult {
     }
 }
 
-/// A request that waits for an analysis to yield a program, and is then answered from it.
+/// A request that waits for an analysis to yield a program, and is then answered from it. If the
+/// client cancels it, it is answered `RequestCancelled`; if it is still waiting at `shutdown`, it
+/// is answered `RequestFailed`.
 enum PendingRequest {
     /// A `textDocument/documentSymbol` request.
     DocumentSymbol {
@@ -236,13 +238,10 @@ pub fn launch_language_server() {
     let (diag_req_send, diag_req_recv) = mpsc::channel::<DiagnosticsMessage>();
     let mut diag_req_recv = Some(diag_req_recv);
 
-    // Prepare a channel to receive the results of the diagnostics thread.
-    let (diag_res_send, diag_res_recv) = mpsc::channel::<DiagnosticsResult>();
-
     // Session-scoped typecheck cache, owned by this loop and shared with the diagnostics thread
     // and the feature handlers. A feature request arriving before the first successful
-    // diagnostics run — or while the saved buffer fails to parse and `last_diag` therefore stays
-    // `None` — drives an elaborate of its own, and this cache answers it out of memory.
+    // diagnostics run — or while every run fails and `last_diag` therefore stays `None` — drives
+    // an elaborate of its own, and this cache answers it out of memory.
     let typecheck_cache: SharedTypeCheckCache = Arc::new(typecheckcache::MemoryCache::new());
 
     // Analyze (diagnostics) settings, configurable from the client via
@@ -268,37 +267,26 @@ pub fn launch_language_server() {
     let mut pending_requests: VecDeque<PendingRequest> = VecDeque::new();
 
     loop {
-        // Take in whatever the diagnostics thread has finished, keeping the newest result. This
-        // sits above the wait for the next message below, so a result finished while the loop was
-        // waiting arrives only after one more message has been handled.
-        // `save_and_wait_for_the_program` of the test client waits that message out, and must stay
-        // in step with this placement.
-        let mut diagnostics_updated = false;
-        while let Ok(diagnostics_result) = diag_res_recv.try_recv() {
-            last_diag = Some(diagnostics_result);
-            diagnostics_updated = true;
-        }
-        if diagnostics_updated {
-            // A freshly elaborated program is now available. Ask the client to
-            // re-request semantic tokens so the AST overlay (local-vs-global
-            // identifier coloring) gets applied; without this prompt the client
-            // keeps the base-layer-only result it fetched before diagnostics
-            // finished and the overlay never appears.
-            server_request_id += 1;
-            send_request(
-                server_request_id,
-                "workspace/semanticTokens/refresh".to_string(),
-                None::<()>,
-            );
-        }
-        if let Some(diag) = last_diag.as_ref() {
-            for req in pending_requests.drain(..) {
-                req.answer(diag);
-            }
-        }
-
         let message = match inbox.next() {
             Some(Incoming::Message(message)) => message,
+            Some(Incoming::Diagnostics(diagnostics_result)) => {
+                let diag = last_diag.insert(diagnostics_result);
+                // A freshly elaborated program is now available. Ask the client to
+                // re-request semantic tokens so the AST overlay (local-vs-global
+                // identifier coloring) gets applied; without this prompt the client
+                // keeps the base-layer-only result it fetched before diagnostics
+                // finished and the overlay never appears.
+                server_request_id += 1;
+                send_request(
+                    server_request_id,
+                    "workspace/semanticTokens/refresh".to_string(),
+                    None::<()>,
+                );
+                for req in pending_requests.drain(..) {
+                    req.answer(diag);
+                }
+                continue;
+            }
             Some(Incoming::Cancelled(id)) => {
                 send_response(id, Err::<(), _>(ResponseError::request_cancelled()));
                 continue;
@@ -337,7 +325,7 @@ pub fn launch_language_server() {
                     &params,
                     diag_req_send.clone(),
                     diag_req_recv,
-                    diag_res_send.clone(),
+                    inbox.diagnostics_result_sender(),
                     typecheck_cache.clone(),
                     analyze_debounce_ms.clone(),
                 );
@@ -345,7 +333,9 @@ pub fn launch_language_server() {
                 let Some(id) = parse_id(&message, method) else {
                     continue;
                 };
-                handle_shutdown(id, diag_req_send.clone());
+                handle_shutdown(id, &diag_req_send, &mut pending_requests);
+                answer_until_exit(&mut inbox);
+                break;
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
@@ -391,16 +381,8 @@ pub fn launch_language_server() {
                 };
                 apply_analyze_config(&params.settings, &analyze_debounce_ms, &mut analyze_on_save);
             } else if method == "textDocument/completion" {
-                // Answered whether or not `last_diag` is set: the dot-context
-                // completion pipeline runs its own `error_tolerant`
-                // elaborate over the live buffer, so it can produce
-                // candidates even when the saved file fails to parse
-                // and the diagnostics thread therefore never sends a
-                // `DiagnosticsResult`. The client waits for an answer to
-                // every completion request, and an unanswered one looks
-                // like a crashed server. With `None` for the snapshot
-                // program, `handle_completion` falls back to the
-                // dot-extract program (or replies empty).
+                // Answered whether or not `last_diag` is set; `handle_completion` states what it
+                // answers without a program.
                 let Some((id, params)) = parse_request::<CompletionParams>(&message, method) else {
                     continue;
                 };
@@ -555,14 +537,13 @@ pub fn launch_language_server() {
 
 /// Read the `params` of a message as `T`. A payload that does not read as `T` is logged.
 pub(super) fn parse_params<T: DeserializeOwned>(params: Value) -> Option<T> {
-    let params: Result<T, _> = serde_json::from_value(params);
-    if params.is_err() {
-        let mut msg = "Failed to parse the params: \n".to_string();
-        msg.push_str(&format!("{:?}", params.err().unwrap()));
-        write_log!("{}", msg);
-        return None;
+    match serde_json::from_value(params) {
+        Ok(params) => Some(params),
+        Err(e) => {
+            write_log!("Failed to parse the params: \n{:?}", e);
+            None
+        }
     }
-    params.ok()
 }
 
 /// The `id` of `message`. A message that carries none is logged under `method`, the method that
@@ -599,6 +580,9 @@ fn send_request<T: Serialize>(id: u32, method: String, params: Option<T>) {
     send_message(&msg);
 }
 
+/// The error code JSON-RPC reserves for an invalid request.
+pub(crate) const INVALID_REQUEST: i64 = -32600;
+
 /// The `error` of a response, in the shape the protocol gives it.
 #[derive(Serialize)]
 pub(super) struct ResponseError {
@@ -612,9 +596,17 @@ impl ResponseError {
     /// The request cannot be carried out as it was sent. The client may show `message` to the
     /// user.
     pub(super) fn invalid_request(message: impl Into<String>) -> Self {
-        // -32600 is the code JSON-RPC reserves for an invalid request.
         ResponseError {
-            code: -32600,
+            code: INVALID_REQUEST,
+            message: message.into(),
+        }
+    }
+
+    /// The request was valid, and the server could not carry it out. The client may show `message`
+    /// to the user.
+    pub(super) fn request_failed(message: impl Into<String>) -> Self {
+        ResponseError {
+            code: REQUEST_FAILED,
             message: message.into(),
         }
     }
@@ -762,7 +754,7 @@ fn handle_initialized(
     _params: &InitializedParams,
     diag_req_send: Sender<DiagnosticsMessage>,
     diag_req_recv: Receiver<DiagnosticsMessage>,
-    diag_res_send: Sender<DiagnosticsResult>,
+    diag_res_send: DiagnosticsResultSender,
     typecheck_cache: SharedTypeCheckCache,
     debounce_ms: Arc<AtomicU64>,
 ) {
@@ -789,14 +781,50 @@ fn handle_initialized(
     );
 }
 
-/// Answer the `shutdown` request: stop the diagnostics thread, then reply to the client.
-fn handle_shutdown(id: u32, diag_send: Sender<DiagnosticsMessage>) {
-    // Shutdown the diagnostics thread.
-    send_to_diagnostics_thread(&diag_send, DiagnosticsMessage::Stop);
+/// Answer the `shutdown` request: stop the diagnostics thread, answer `RequestFailed` to every
+/// request still waiting for a program, then reply to the client.
+fn handle_shutdown(
+    id: u32,
+    diag_send: &Sender<DiagnosticsMessage>,
+    pending_requests: &mut VecDeque<PendingRequest>,
+) {
+    send_to_diagnostics_thread(diag_send, DiagnosticsMessage::Stop);
 
-    // Respond to the client.
+    for req in pending_requests.drain(..) {
+        let msg = "The server shut down before the project built successfully, \
+                   so it had no symbols to answer with.";
+        send_response(req.id(), Err::<(), _>(ResponseError::request_failed(msg)));
+    }
+
     let response = Ok::<_, ()>(serde_json::to_value(None::<()>).unwrap());
     send_response(id, response);
+}
+
+/// Serve the client after `shutdown` until it sends `exit` or closes the pipe. A request the client
+/// cancelled before the server reached it is answered `RequestCancelled`, and every other request
+/// `InvalidRequest`. Notifications and the results of passes are dropped, so this loop sends the
+/// client nothing of its own accord.
+fn answer_until_exit(inbox: &mut Inbox) {
+    while let Some(incoming) = inbox.next() {
+        match incoming {
+            Incoming::Message(message) => {
+                if message.method.as_deref() == Some("exit") {
+                    write_log!("Exiting the language server.");
+                    return;
+                }
+                if let (Some(method), Some(id)) = (&message.method, message.id) {
+                    let msg = format!("\"{}\" was sent after \"shutdown\".", method);
+                    send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
+                }
+            }
+            Incoming::Cancelled(id) => {
+                send_response(id, Err::<(), _>(ResponseError::request_cancelled()));
+            }
+            // A cancellation of a request answered already, or the result of a pass that was
+            // running when `shutdown` arrived.
+            Incoming::LateCancellation(_) | Incoming::Diagnostics(_) => {}
+        }
+    }
 }
 
 /// Record the content of the buffer the editor opened, so that the features reading live buffers
@@ -939,7 +967,7 @@ const DEFAULT_ANALYZE_ON_SAVE: bool = true;
 /// over the dependency libraries always finishes.
 fn diagnostics_thread(
     req_recv: Receiver<DiagnosticsMessage>,
-    res_send: Sender<DiagnosticsResult>,
+    res_send: DiagnosticsResultSender,
     typecheck_cache: SharedTypeCheckCache,
     debounce_ms: Arc<AtomicU64>,
 ) {
@@ -990,7 +1018,7 @@ fn diagnostics_thread(
 fn run_diagnostics_pass(
     overrides: Arc<Map<PathBuf, String>>,
     typecheck_cache: &SharedTypeCheckCache,
-    res_send: &Sender<DiagnosticsResult>,
+    res_send: &DiagnosticsResultSender,
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     /// The name the client shows this pass's progress indicator under.
@@ -1028,7 +1056,7 @@ fn run_diagnostics_pass(
 fn run_diagnostics_and_publish(
     overrides: Arc<Map<PathBuf, String>>,
     typecheck_cache: &SharedTypeCheckCache,
-    res_send: &Sender<DiagnosticsResult>,
+    res_send: &DiagnosticsResultSender,
     prev_err_paths: &mut Set<PathBuf>,
 ) {
     // Run diagnostics against the coalesced live overrides.
@@ -1038,7 +1066,10 @@ fn run_diagnostics_and_publish(
     let errs = match res {
         Ok(mut res) => {
             let errs = mem::replace(&mut res.program.deferred_errors, Errors::empty());
-            res_send.send(res).unwrap();
+            // The program reaches the main loop before `run_diagnostics_pass` sends the end of
+            // the progress, so a request the client sends after the end is answered from it.
+            // `LspClient::wait_for_one_more_pass` of the tests relies on this order.
+            res_send.send(res);
             errs
         }
         Err(errs) => errs,

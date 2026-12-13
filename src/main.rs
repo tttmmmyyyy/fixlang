@@ -60,6 +60,7 @@ use clap::{
 use commands::{
     check, clean, deps, docs,
     lsp::server::launch_language_server,
+    repl::{self, ProjectChoice},
     run,
     test::{self, default_test_threads, TestOptions, TestSelection},
 };
@@ -70,7 +71,7 @@ use configuration::{
 use constants::{
     DEFAULT_COMPILATION_UNIT_SIZE_STR, DEFAULT_REGISTRY, DOT_FIXLANG, OPTIMIZATION_LEVEL_BASIC,
     OPTIMIZATION_LEVEL_EXPERIMENTAL, OPTIMIZATION_LEVEL_MAX, OPTIMIZATION_LEVEL_NONE,
-    PROJECT_FILE_PATH, WHOLE_PROGRAM_IN_ONE_UNIT, WHOLE_PROGRAM_IN_ONE_UNIT_STR,
+    WHOLE_PROGRAM_IN_ONE_UNIT, WHOLE_PROGRAM_IN_ONE_UNIT_STR,
 };
 use edit::edit_explicit_import;
 use error::{panic_if_err, Errors};
@@ -79,11 +80,7 @@ use metafiles::{config_file::ConfigFile, project_file::ProjectFile};
 use mimalloc::MiMalloc;
 use misc::{disable_colored_no_tty, spawn_compiler_thread, warn_msg};
 use project_fs::check_dot_fixlang_is_not_symlink;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process,
-};
+use std::{fs, path::PathBuf, process};
 
 /// The allocator the compiler process itself runs on. A program the compiler builds allocates
 /// through the Fix runtime instead.
@@ -542,6 +539,25 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         .about("Edit source code.")
         .subcommand(edit_explicit_import);
 
+    // "fix repl" subcommand
+    let repl_subc = App::new("repl")
+        .about("(Experimental) Starts an interactive session that evaluates Fix expressions as they are typed.")
+        .arg(opt_level.clone())
+        .arg(
+            Arg::new("project")
+                .long("project")
+                .takes_value(true)
+                .value_name("DIR")
+                .conflicts_with("no-project")
+                .help("Load the Fix project in DIR. By default the project in the current directory is loaded, or else the one `repl_project` of \"~/.fixconfig.toml\" names."),
+        )
+        .arg(
+            Arg::new("no-project")
+                .long("no-project")
+                .takes_value(false)
+                .help("Load no project, so that only `Std` is available."),
+        );
+
     // "fix check" subcommand
     let check_subc = App::new("check")
         .about("Checks whether a Fix project compiles without errors. Type-checks all entities including test code.");
@@ -562,7 +578,8 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         .subcommand(docs_subc)
         .subcommand(init_subc)
         .subcommand(edit_subc)
-        .subcommand(check_subc);
+        .subcommand(check_subc)
+        .subcommand(repl_subc);
 
     /// Every path the option `opt_id` collects, across all of its occurrences.
     fn read_path_list_option(args: &ArgMatches, opt_id: &str) -> Vec<PathBuf> {
@@ -746,21 +763,10 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         }
 
         // Set `opt_level`.
-        if args.contains_id("opt-level") {
-            // These lines should be after calling `set_debug_info`; otherwise, user cannot specify the optimization level while generating debug information.
-            let opt_level = args.get_one::<String>("opt-level").unwrap();
-            match opt_level.as_str() {
-                OPTIMIZATION_LEVEL_NONE => config.set_fix_opt_level(FixOptimizationLevel::None),
-                OPTIMIZATION_LEVEL_BASIC => config.set_fix_opt_level(FixOptimizationLevel::Basic),
-                OPTIMIZATION_LEVEL_MAX => config.set_fix_opt_level(FixOptimizationLevel::Max),
-                OPTIMIZATION_LEVEL_EXPERIMENTAL => {
-                    config.set_fix_opt_level(FixOptimizationLevel::Experimental)
-                }
-                _ => unreachable!(
-                    "the `--opt-level` option accepted the value `{}`, which names no optimization level",
-                    opt_level
-                ),
-            }
+        // This comes after `set_debug_info`, so that the user can set the optimization level while
+        // generating debug information.
+        if let Some(opt_level) = read_opt_level_option(args) {
+            config.set_fix_opt_level(opt_level);
         }
 
         // Set `output_file_path`.
@@ -883,20 +889,24 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         Ok(())
     }
 
+    /// The optimization level the `--opt-level` option names, if it is given.
+    fn read_opt_level_option(args: &ArgMatches) -> Option<FixOptimizationLevel> {
+        args.get_one::<String>("opt-level").map(|level| {
+            FixOptimizationLevel::from_str(level).unwrap_or_else(|| {
+                unreachable!(
+                    "the `--opt-level` option accepted the value `{}`, which names no optimization level",
+                    level
+                )
+            })
+        })
+    }
+
     /// Create configuration from the command line arguments and the project file, and run the
     /// preliminary commands the project files list, so that every build the subcommand makes reads
     /// what they write. The project file's settings are laid down first, so an option on the
     /// command line overrides them.
     fn create_config(subcommand: SubCommand, args: &ArgMatches) -> Configuration {
-        let mode = subcommand.build_mode();
-        let mut config = panic_if_err(Configuration::release_mode(subcommand));
-
-        // Set up configuration from the project file if it exists.
-        if Path::new(PROJECT_FILE_PATH).exists() {
-            let proj_file = panic_if_err(ProjectFile::read_root_file());
-            panic_if_err(proj_file.set_config(&mut config));
-            panic_if_err(proj_file.install_dependencies(&mut config, mode));
-        }
+        let mut config = panic_if_err(Configuration::of_project_in_current_dir(subcommand));
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));
@@ -927,7 +937,9 @@ Consecutive line comments immediately preceding an entity declaration in the sou
     // `.fixlang` that is a symbolic link, as a link. A `deps` or `edit` naming no subcommand of its
     // own prints the help.
     let writes_under_dot_fixlang = match matches.subcommand() {
-        Some(("version" | "init" | "clean", _args)) => false,
+        // `fix repl` works in the directory of the project it loads, which it checks once it is
+        // there.
+        Some(("version" | "init" | "clean" | "repl", _args)) => false,
         Some(("build" | "run" | "test" | "check" | "docs" | "language-server", _args)) => true,
         Some(("deps", args)) => args.subcommand_name().is_some_and(|name| name != "list"),
         Some(("edit", args)) => args.subcommand_name().is_some(),
@@ -1018,6 +1030,17 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         Some(("check", _args)) => {
             let config = panic_if_err(Configuration::check_mode());
             panic_if_err(check::check(config));
+        }
+        Some(("repl", args)) => {
+            let opt_level = read_opt_level_option(args);
+            let project = if args.contains_id("no-project") {
+                ProjectChoice::None
+            } else if let Some(dir) = args.get_one::<String>("project") {
+                ProjectChoice::Dir(PathBuf::from(dir))
+            } else {
+                ProjectChoice::Default
+            };
+            repl::repl_command(opt_level, project, &fix_config);
         }
         Some(("edit", args)) => match args.subcommand() {
             Some(("explicit-import", _args)) => {

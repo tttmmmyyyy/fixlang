@@ -11,8 +11,7 @@ use crate::{
     ast::{name::Name, program::Program},
     constants::{DOC_TEST_MODULE_NAME, MAIN_FUNCTION_NAME, STD_NAME, TEST_IGNORE_MARK},
     error::Errors,
-    hash::md5_hex,
-    misc::save_temporary_source,
+    misc::save_assembled_source,
     parse::{
         parser::{comment_ranges, parse_source_module_defn, start_of_code_after_import_statements},
         sourcefile::{line_comment_text, Insertion, LineOrigin, SourceFile, SourceOrigin, Span},
@@ -413,6 +412,7 @@ fn assemble_example(
         }
         let origin = SourceOrigin {
             file_path: lines[open].span.input.file_path.clone(),
+            names_file: true,
             first_line,
             lines: [
                 vec![open_origin.clone()],
@@ -430,13 +430,11 @@ fn assemble_example(
             origin.lines.len(),
             "an assembled example has a line for each line its origin records"
         );
-        // The source is saved under a name the origin decides, so that a source read back from a
-        // cache, which carries its path, finds this content and this origin at that path.
-        let origin_text =
-            serde_json::to_string(&origin).expect("a `SourceOrigin` is written as JSON");
-        let file_name = format!("doc_test.{}", md5_hex(&origin_text));
-        let content = format!("{}\n", source_lines.join("\n"));
-        Ok(save_temporary_source(&content, &file_name)?.with_origin(origin))
+        save_assembled_source(
+            &format!("{}\n", source_lines.join("\n")),
+            "doc_test",
+            origin,
+        )
     };
 
     // An example that begins with a `module` declaration is the source of the module.

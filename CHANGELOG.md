@@ -11,6 +11,7 @@
 #### Tool
 
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
+- #1079, #1131: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
 
 #### Std
 
@@ -27,6 +28,7 @@
 
 - #23, #1077: A multi-threaded build (`--threaded`, or `threaded` in the project file) no longer links the pthread library. A program that calls pthread through the FFI names it in `dynamic_links`. On macOS, such a build no longer warns that it cannot specify how the library is linked.
 - #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
+- #1079, #1131: When a signal ends the program, `fix run` now reports it in the words `fix test` uses, as in `The program ended with signal: 11 (SIGSEGV).`. It used to say `Program terminated by signal 11`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
 
 ### Fixed
@@ -53,6 +55,9 @@
 
 #### Tool
 
+- #1133: In the language server, completion asked for before the first analysis of the project ends, or while every analysis fails, now answers an empty list marked incomplete, so that the editor asks again as you type and shows the candidates once an analysis succeeds. It used to answer a plain empty list, after which an editor could keep showing no candidates.
+- #1133: In the language server, document symbols and workspace symbols asked for before the first analysis ends are now answered as soon as it ends. They used to wait for the editor's next message.
+- #1133: The language server now answers requests sent after `shutdown` with `InvalidRequest`, and answers document symbol and workspace symbol requests still waiting for an analysis at `shutdown` with `RequestFailed`. It used to answer the former as usual and leave the latter unanswered.
 - #1028: In the language server, renaming a name written after `*` in a field of a struct literal, such as `local` in `S { a : *local }`, now renames that name. It used to rename the struct `S`, and hover and go to definition there answered `S`.
 - #362, #1129: In the language server, rename and find references now see the names inside a global value whose type check fails.
 - #363, #1129: In the language server, renaming a variable whose binder carries a type annotation, such as `y` in `let y : I64 = 10;`, now keeps the annotation. It used to rewrite `y : I64` as a whole, leaving `let w = 10;`.
