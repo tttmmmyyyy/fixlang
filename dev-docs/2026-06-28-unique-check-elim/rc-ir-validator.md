@@ -37,7 +37,12 @@ RC IR はプログラム全体で作って最適化し、コンパイル単位�
 
 - `Retain`/`Release` の path が `rc_units` の要素の上（またはちょうどその位置）で止まること。
 - capture パラメータが closure ABI のときちょうど存在すること。
-- match が 1 つ以上のアームを持ち、catch-all アームがあれば最後にあること。
+- match が 1 つ以上のアームを持ち、catch-all アームがあれば最後にあること。variant のアームは union の
+  variant を選び、catch-all アームが続かないなら、すべての variant を選ぶこと。code generation は、前の
+  アームが選ばない値を最後のアームへ送るからである。
+- 関数とグローバル値の名前がすべて異なること。
+- `DestructureUnboxed` が unboxed な struct を分解すること。
+- closure 値が、closure ABI の関数（arrow 型の関数）を対象にすること。
 - `Llvm` op の埋め込みオペランド名が `args` と一致すること。
 - **closure の捕捉順**: `Closure(FuncRef, captures)` の格納レイアウトと、対象関数の
   `InlineLLVMCaptureProjectBody` が持つ `cap_tys` が一致すること。両者は同じレイアウトの二重記録で、

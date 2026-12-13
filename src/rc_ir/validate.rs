@@ -11,12 +11,14 @@
 //! binding in scope, or to a global — a function or a global value, both referenceable by name (a
 //! direct call names its callee by that name); every `Retain`/`Release` names one
 //! reference-counting unit of its variable; a function carries a capture parameter exactly for the
-//! closure ABI; every match has at least one arm, with any catch-all arm last, and its arms bind
-//! a variable exactly over an unboxed scrutinee; a read of a payload known to be the variant the
-//! union holds sits in the arm that selected that variant; a `Builtin`
-//! operation's embedded operand names match its argument list; a closure value stores the capture
-//! layout its target function projects; the container of a `DestructureUnboxed` is unboxed, and
-//! the node names each of its fields; and no `Release` names a value its read lends.
+//! closure ABI; every match has at least one arm, with any catch-all arm last, its variant arms
+//! select variants of a union and select them all unless a catch-all arm follows, and its arms
+//! bind a variable exactly over an unboxed scrutinee; a read of a payload known to be the variant
+//! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
+//! operand names match its argument list; a closure value targets a closure-ABI function and
+//! stores the capture layout that function projects; the container of a `DestructureUnboxed` is an
+//! unboxed struct, and the node names each of its fields; and no `Release` names a value its read
+//! lends.
 //!
 //! It also checks that types agree where two meet: every use of a variable carries the type its
 //! binding gives it, a move's result has the type of its source, a call's arguments and result have
@@ -24,8 +26,8 @@
 //! arm of a match ends in a value of the match's type, the variable an arm binds has the type of the
 //! payload it receives, the fields a `DestructureUnboxed` binds have the types of the container's
 //! fields, and a function's parameters and body and a global's initializer have the types the
-//! function or global declares. The result types of builtin operations and the types of capture
-//! parameters are trusted as written.
+//! function or global declares. The types a builtin operation takes and gives, and the types of
+//! capture parameters, are trusted as written.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -49,11 +51,21 @@ use std::sync::Arc;
 pub fn validate(prog: &RcProgram, type_env: &TypeEnv, stage: &str) {
     let capture_layouts = capture_layouts(prog, stage);
     let mut global_types: Map<FullName, Arc<TypeNode>> = Map::default();
-    for f in prog.funcs.values() {
-        global_types.insert(f.name.name.clone(), f.fn_ty.clone());
-    }
-    for g in &prog.globals {
-        global_types.insert(g.symbol.clone(), g.ty.clone());
+    // A name defines one function or one global value, so that a use naming it resolves to one
+    // definition and its type.
+    let definitions = prog
+        .funcs
+        .values()
+        .map(|f| (&f.name.name, &f.fn_ty))
+        .chain(prog.globals.iter().map(|g| (&g.symbol, &g.ty)));
+    for (name, ty) in definitions {
+        if global_types.insert(name.clone(), ty.clone()).is_some() {
+            panic!(
+                "[RC IR validate] {}: two functions or global values are named `{}`",
+                stage,
+                name.to_string(),
+            );
+        }
     }
     let mut bound_in: Map<FullName, String> = Map::default();
 
@@ -475,6 +487,18 @@ impl<'a, 'b> Validator<'a, 'b> {
                         self.location,
                     );
                 }
+                // The fields are those of a struct; a union holds one variant's payload at a time.
+                if container.ty.is_arrow()
+                    || container.ty.is_func()
+                    || !container.ty.is_struct(self.type_env)
+                {
+                    panic!(
+                        "[RC IR validate] {}: a `DestructureUnboxed` takes apart `{}`, which is no struct, in `{}`",
+                        self.stage,
+                        container.ty.to_string(),
+                        self.location,
+                    );
+                }
                 // A field the `DestructureUnboxed` leaves out would be dropped inside code generation, out
                 // of reach of cancellation, so lowering binds every field.
                 if !names_every_field(container, fields, self.type_env) {
@@ -559,6 +583,18 @@ impl<'a, 'b> Validator<'a, 'b> {
                 // the reference would leak. The borrowing versions are reached by the direct calls
                 // borrow-ification routes to them, and by nothing else.
                 self.borrows_nothing(&fref.name, "is the target of a closure");
+                // A closure value pairs the code with a capture object, which a function of the
+                // closure ABI — one of an arrow type — projects its captures from.
+                let target_ty = &self.prog.funcs[fref].fn_ty;
+                if !target_ty.is_arrow() {
+                    panic!(
+                        "[RC IR validate] {}: closure targets `{}` of type `{}`, which is no closure-ABI function, in `{}`",
+                        self.stage,
+                        fref.name.to_string(),
+                        target_ty.to_string(),
+                        self.location,
+                    );
+                }
                 // The closure stores its captures in this order, and the target reads them out by
                 // slot index against its own copy of the layout. The two are redundant stores of one
                 // layout, so a rewrite that reordered, retyped, added, or dropped the captures at one
@@ -691,6 +727,43 @@ impl<'a, 'b> Validator<'a, 'b> {
                         }
                     }
                 }
+                // A variant arm selects a variant of a union. Code generation sends the values no
+                // earlier arm selects to the last arm, so a last arm that selects a variant is
+                // reached by every variant the earlier arms leave out, and the arms have to select
+                // them all.
+                if !tags.is_empty() {
+                    let variant_count = if scrutinee.ty.is_union(self.type_env) {
+                        scrutinee.ty.field_types(self.type_env).len()
+                    } else {
+                        panic!(
+                            "[RC IR validate] {}: a match arm selects a variant of `{}`, which is no union, in `{}`",
+                            self.stage,
+                            scrutinee.ty.to_string(),
+                            self.location,
+                        );
+                    };
+                    if let Some(tag) = tags.iter().find(|tag| **tag >= variant_count) {
+                        panic!(
+                            "[RC IR validate] {}: a match arm selects variant {} of `{}`, which has {} variants, in `{}`",
+                            self.stage,
+                            tag,
+                            scrutinee.ty.to_string(),
+                            variant_count,
+                            self.location,
+                        );
+                    }
+                    let has_catch_all = arms.last().is_some_and(|arm| arm.tag.is_none());
+                    if !has_catch_all && tags.len() != variant_count {
+                        panic!(
+                            "[RC IR validate] {}: the match arms on `{}` select {} of its {} variants and no arm catches the rest, in `{}`",
+                            self.stage,
+                            scrutinee.ty.to_string(),
+                            tags.len(),
+                            variant_count,
+                            self.location,
+                        );
+                    }
+                }
                 // The variable an arm binds is in scope only within that arm's body, so bind it,
                 // check the body, and unbind it before the next sibling arm.
                 for arm in arms {
@@ -710,20 +783,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                         // A variant arm binds the payload of its variant, and a catch-all arm the
                         // whole scrutinee.
                         let received_ty = match arm.tag {
-                            Some(tag) => {
-                                let payload_tys = scrutinee.ty.field_types(self.type_env);
-                                payload_tys.get(tag).cloned().unwrap_or_else(|| {
-                                    panic!(
-                                        "[RC IR validate] {}: a match arm selects variant {} of `{}`, \
-                                         which has {} variants, in `{}`",
-                                        self.stage,
-                                        tag,
-                                        scrutinee.ty.to_string(),
-                                        payload_tys.len(),
-                                        self.location,
-                                    )
-                                })
-                            }
+                            Some(tag) => scrutinee.ty.field_types(self.type_env)[tag].clone(),
                             None => scrutinee.ty.clone(),
                         };
                         self.agree(
@@ -779,9 +839,10 @@ mod tests {
     };
     use std::sync::Arc;
 
-    /// A type environment holding the built-in type constructors and two unboxed types: `Test::Pair`,
-    /// a struct of an `Array I64` and an `I64`, and `Test::Either`, a union of the same two. A check
-    /// consults it to tell a boxed type from an unboxed one.
+    /// A type environment holding the built-in type constructors, two unboxed types — `Test::Pair`,
+    /// a struct of an `Array I64` and an `I64`, and `Test::Either`, a union of the same two — and
+    /// `Test::Boxed`, a boxed union of two `I64`s. A check consults it to tell a boxed type from an
+    /// unboxed one, a struct from a union, and the variants of a union.
     fn type_env() -> TypeEnv {
         let mut tycons = builtin_tycons();
         tycons.insert(
@@ -818,6 +879,22 @@ mod tests {
                         None,
                     ),
                     Field::make("right".to_string(), make_i64_ty(), None),
+                ],
+                source: None,
+                document: None,
+                punched_from: None,
+            },
+        );
+        tycons.insert(
+            TyCon::new(FullName::from_strs(&["Test"], "Boxed")),
+            TyConInfo {
+                kind: kind_star(),
+                variant: TyConVariant::Union,
+                is_unbox: false,
+                tyvars: vec![],
+                fields: vec![
+                    Field::make("zero".to_string(), make_i64_ty(), None),
+                    Field::make("one".to_string(), make_i64_ty(), None),
                 ],
                 source: None,
                 document: None,
@@ -1136,28 +1213,47 @@ mod tests {
         var_of(name, make_dynamic_object_ty())
     }
 
+    /// A variable of `Test::Boxed`, a boxed union of two variants, standing for a boxed scrutinee
+    /// whose arms select variants.
+    fn boxed_union_var(name: &str) -> RcVar {
+        var_of(
+            name,
+            type_tycon(&tycon(FullName::from_strs(&["Test"], "Boxed"))),
+        )
+    }
+
+    /// A catch-all arm binding nothing and evaluating to `ret`, which the match on a boxed union
+    /// ends with so that its arms cover every variant.
+    fn catch_all(ret: RcVar) -> MatchArm {
+        MatchArm {
+            tag: None,
+            binder: None,
+            body: node(RcExpr::Ret(ret)),
+        }
+    }
+
     /// A payload read that checks no tag is caught in an arm that selected another variant: there
     /// the union holds that other variant, which the read would take for the one it names.
     #[test]
     #[should_panic(expected = "reads a variant no enclosing match arm selected")]
     fn rejects_a_known_variant_read_in_the_arm_of_another_variant() {
-        // let m = match u { 1 -> let p = <read of variant 0, known>(u); ret p }; ret m
+        // let m = match u { 1 -> let p = <read of variant 0, known>(u); ret p; _ -> ret c }; ret m
         let read = UnionAsOp::of_known_variant(&FullName::local("u"), 0);
         let arm = MatchArm {
             tag: Some(1),
             binder: None,
             body: node(RcExpr::Let(
                 var("p"),
-                RcRhs::Builtin(Box::new(read), vec![boxed_var("u")]),
+                RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
                 node(RcExpr::Ret(var("p"))),
             )),
         };
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(boxed_var("u"), vec![arm]),
+            RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
             node(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[boxed_var("u")]);
+        check(&body, &[boxed_union_var("u"), var("c")]);
     }
 
     /// A payload read that checks no tag is caught after the match whose arm selected its variant:
@@ -1165,7 +1261,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "reads a variant no enclosing match arm selected")]
     fn rejects_a_known_variant_read_after_the_match_that_selected_it() {
-        // let m = match u { 0 -> ret c }; let p = <read of variant 0, known>(u); ret p
+        // let m = match u { 0 -> ret c; _ -> ret c }; let p = <read of variant 0, known>(u); ret p
         let read = UnionAsOp::of_known_variant(&FullName::local("u"), 0);
         let arm = MatchArm {
             tag: Some(0),
@@ -1174,15 +1270,15 @@ mod tests {
         };
         let after = node(RcExpr::Let(
             var("p"),
-            RcRhs::Builtin(Box::new(read), vec![boxed_var("u")]),
+            RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
             node(RcExpr::Ret(var("p"))),
         ));
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(boxed_var("u"), vec![arm]),
+            RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
             after,
         ));
-        check(&body, &[boxed_var("u"), var("c")]);
+        check(&body, &[boxed_union_var("u"), var("c")]);
     }
 
     /// A payload read that checks no tag is caught where an inner match on the same union has
@@ -1201,7 +1297,7 @@ mod tests {
         };
         let after_inner = node(RcExpr::Let(
             var("p"),
-            RcRhs::Builtin(Box::new(read), vec![boxed_var("u")]),
+            RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
             node(RcExpr::Ret(var("p"))),
         ));
         let outer_arm = MatchArm {
@@ -1209,16 +1305,16 @@ mod tests {
             binder: None,
             body: node(RcExpr::Let(
                 var("i"),
-                RcRhs::Match(boxed_var("u"), vec![inner_arm]),
+                RcRhs::Match(boxed_union_var("u"), vec![inner_arm, catch_all(var("c"))]),
                 after_inner,
             )),
         };
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(boxed_var("u"), vec![outer_arm]),
+            RcRhs::Match(boxed_union_var("u"), vec![outer_arm, catch_all(var("c"))]),
             node(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[boxed_var("u"), var("c")]);
+        check(&body, &[boxed_union_var("u"), var("c")]);
     }
 
     /// An arm binding a variable over a boxed scrutinee is caught: the match borrows a boxed
@@ -1228,7 +1324,7 @@ mod tests {
         expected = "binds a variable over a boxed scrutinee, or none over an unboxed one"
     )]
     fn rejects_an_arm_binding_a_variable_over_a_boxed_scrutinee() {
-        // let m = match u { 0(p) -> ret c }; ret m   (u is boxed)
+        // let m = match u { 0(p) -> ret c; _ -> ret c }; ret m   (u is boxed)
         let arm = MatchArm {
             tag: Some(0),
             binder: Some(var("p")),
@@ -1236,10 +1332,10 @@ mod tests {
         };
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(boxed_var("u"), vec![arm]),
+            RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
             node(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[boxed_var("u"), var("c")]);
+        check(&body, &[boxed_union_var("u"), var("c")]);
     }
 
     /// An arm binding no variable over an unboxed scrutinee is caught: the match consumes an
@@ -1249,18 +1345,20 @@ mod tests {
         expected = "binds a variable over a boxed scrutinee, or none over an unboxed one"
     )]
     fn rejects_an_arm_binding_no_variable_over_an_unboxed_scrutinee() {
-        // let m = match s { 0 -> ret c }; ret m   (s is unboxed)
-        let arm = MatchArm {
-            tag: Some(0),
-            binder: None,
-            body: node(RcExpr::Ret(var("c"))),
-        };
+        // let m = match s { 0 -> ret c; 1 -> ret c }; ret m   (s : Test::Either, unboxed)
+        let arms = (0..2)
+            .map(|tag| MatchArm {
+                tag: Some(tag),
+                binder: None,
+                body: node(RcExpr::Ret(var("c"))),
+            })
+            .collect();
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var("s"), vec![arm]),
+            RcRhs::Match(var_of("s", either_ty()), arms),
             node(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var("s"), var("c")]);
+        check(&body, &[var_of("s", either_ty()), var("c")]);
     }
 
     /// A lifted closure function `f` reading captured value `cap_idx` of a capture object laid out as
@@ -1483,7 +1581,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a match's type and an arm's differ")]
     fn rejects_a_match_arm_of_another_type() {
-        // let m : I64 = match u { 0 -> ret q }; ret m   (q : Ptr)
+        // let m : I64 = match u { 0 -> ret q; _ -> ret q }; ret m   (q : Ptr)
         let arm = MatchArm {
             tag: Some(0),
             binder: None,
@@ -1491,10 +1589,10 @@ mod tests {
         };
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(boxed_var("u"), vec![arm]),
+            RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(ptr_var("q"))]),
             node(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[boxed_var("u"), ptr_var("q")]);
+        check(&body, &[boxed_union_var("u"), ptr_var("q")]);
     }
 
     /// A match arm binding a variable of another type than the value it receives is caught.
@@ -1659,7 +1757,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "the value a match arm receives and the variable it binds differ")]
     fn rejects_a_variant_arm_binding_a_variable_of_another_type_than_its_payload() {
-        // let m = match e { 1 (t : Ptr) -> ret c }; ret m   (variant 1 of Test::Either carries an I64)
+        // let m = match e { 0 (l) -> ret c; 1 (t : Ptr) -> ret c }; ret m
+        // (variant 1 of Test::Either carries an I64)
+        let left = MatchArm {
+            tag: Some(0),
+            binder: Some(var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
+            body: node(RcExpr::Ret(var("c"))),
+        };
         let arm = MatchArm {
             tag: Some(1),
             binder: Some(ptr_var("t")),
@@ -1667,7 +1771,7 @@ mod tests {
         };
         let body = node(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("e", either_ty()), vec![arm]),
+            RcRhs::Match(var_of("e", either_ty()), vec![left, arm]),
             node(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("e", either_ty()), var("c")]);
@@ -1684,5 +1788,158 @@ mod tests {
             node(RcExpr::Ret(var("r"))),
         ));
         check(&body, &[var("f"), var("p")]);
+    }
+
+    /// A global value with `init` as its initializer, computed and kept by the program.
+    fn global(name: &str, ty: Arc<TypeNode>, init: RcExprNode) -> RcGlobalInit {
+        RcGlobalInit {
+            symbol: FullName::local(name),
+            ty,
+            init,
+            owns_initializer: true,
+            owns_storage: true,
+        }
+    }
+
+    /// A function and a global value sharing one name are caught: a use naming it would resolve to
+    /// one of the two definitions only.
+    #[test]
+    #[should_panic(expected = "two functions or global values are named `f`")]
+    fn rejects_a_function_and_a_global_sharing_a_name() {
+        let f = func(
+            "f",
+            type_func(vec![make_i64_ty()], make_i64_ty()),
+            vec![var("p")],
+            None,
+            node(RcExpr::Ret(var("p"))),
+        );
+        let init = node(RcExpr::Let(
+            ptr_var("a"),
+            RcRhs::Builtin(Box::new(NullPtrLitOp {}), vec![]),
+            node(RcExpr::Ret(ptr_var("a"))),
+        ));
+        let prog = RcProgram {
+            funcs: [(f.name.clone(), f)].into_iter().collect(),
+            globals: vec![global("f", make_ptr_ty(), init)],
+            roots: Set::default(),
+            retains_sunk: false,
+        };
+        validate(&prog, &type_env(), "test");
+    }
+
+    /// Variant arms that leave a variant unselected, with no catch-all arm after them, are caught:
+    /// code generation sends the variants no earlier arm selects to the last arm, which would bind
+    /// the payload of another variant as its own.
+    #[test]
+    #[should_panic(expected = "select 1 of its 2 variants and no arm catches the rest")]
+    fn rejects_variant_arms_leaving_a_variant_unselected() {
+        // let m = match e { 1 (t) -> ret t }; ret m   (e : Test::Either)
+        let arm = MatchArm {
+            tag: Some(1),
+            binder: Some(var("t")),
+            body: node(RcExpr::Ret(var("t"))),
+        };
+        let body = node(RcExpr::Let(
+            var("m"),
+            RcRhs::Match(var_of("e", either_ty()), vec![arm]),
+            node(RcExpr::Ret(var("m"))),
+        ));
+        check(&body, &[var_of("e", either_ty())]);
+    }
+
+    /// A variant arm over a scrutinee that is no union is caught: a struct carries no tag to select
+    /// a variant by.
+    #[test]
+    #[should_panic(expected = "a match arm selects a variant of `Test::Pair`, which is no union")]
+    fn rejects_a_variant_arm_over_a_struct() {
+        // let m = match s { 0 (a) -> ret c; 1 (t) -> ret t }; ret m   (s : Test::Pair)
+        let arms = vec![
+            MatchArm {
+                tag: Some(0),
+                binder: Some(var_of("a", type_tyapp(make_array_ty(), make_i64_ty()))),
+                body: node(RcExpr::Ret(var("c"))),
+            },
+            MatchArm {
+                tag: Some(1),
+                binder: Some(var("t")),
+                body: node(RcExpr::Ret(var("t"))),
+            },
+        ];
+        let body = node(RcExpr::Let(
+            var("m"),
+            RcRhs::Match(var_of("s", pair_ty()), arms),
+            node(RcExpr::Ret(var("m"))),
+        ));
+        check(&body, &[var_of("s", pair_ty()), var("c")]);
+    }
+
+    /// A variant arm selecting a variant past the union's last is caught.
+    #[test]
+    #[should_panic(expected = "selects variant 7 of `Test::Boxed`, which has 2 variants")]
+    fn rejects_a_variant_arm_past_the_last_variant() {
+        // let m = match u { 7 -> ret c; _ -> ret c }; ret m   (u : Test::Boxed)
+        let arm = MatchArm {
+            tag: Some(7),
+            binder: None,
+            body: node(RcExpr::Ret(var("c"))),
+        };
+        let body = node(RcExpr::Let(
+            var("m"),
+            RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
+            node(RcExpr::Ret(var("m"))),
+        ));
+        check(&body, &[boxed_union_var("u"), var("c")]);
+    }
+
+    /// A `DestructureUnboxed` of a union is caught: a union holds the payload of one variant at a
+    /// time, not a field per variant.
+    #[test]
+    #[should_panic(
+        expected = "a `DestructureUnboxed` takes apart `Test::Either`, which is no struct"
+    )]
+    fn rejects_destructure_of_a_union() {
+        // destructure e { 0 -> l, 1 -> r }; ret r   (e : Test::Either)
+        let body = node(RcExpr::DestructureUnboxed(
+            var_of("e", either_ty()),
+            vec![
+                (0, var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
+                (1, var("r")),
+            ],
+            node(RcExpr::Ret(var("r"))),
+        ));
+        check(&body, &[var_of("e", either_ty())]);
+    }
+
+    /// A closure value targeting a func-ABI function is caught: the function takes no capture
+    /// parameter, while a closure value hands its code one.
+    #[test]
+    #[should_panic(expected = "which is no closure-ABI function")]
+    fn rejects_a_closure_targeting_a_func_abi_function() {
+        let fty = type_func(vec![make_i64_ty()], make_i64_ty());
+        let f = func(
+            "f",
+            fty.clone(),
+            vec![var("p")],
+            None,
+            node(RcExpr::Ret(var("p"))),
+        );
+        let body = node(RcExpr::Let(
+            var_of("cl", fty.clone()),
+            RcRhs::Closure(
+                FuncRef {
+                    name: FullName::local("f"),
+                },
+                vec![],
+            ),
+            node(RcExpr::Ret(var_of("cl", fty.clone()))),
+        ));
+        let g = func(
+            "g",
+            type_func(vec![make_i64_ty()], fty),
+            vec![var("q")],
+            None,
+            body,
+        );
+        validate_prog(vec![g, f]);
     }
 }
