@@ -138,10 +138,7 @@ fn has_something_to_pull(fun: &Arc<ExprNode>) -> bool {
         | Expr::MakeStruct(_, _)
         | Expr::FFICall(_, _, _, _, _, _)
         | Expr::Eval(_, _) => false,
-        Expr::TyAnno(_, _) => unreachable!(
-            "instantiation removes the type annotations: {}",
-            fun.expr.stringify().to_string()
-        ),
+        Expr::TyAnno(_, _) => fun.unreachable_annotation(),
     }
 }
 

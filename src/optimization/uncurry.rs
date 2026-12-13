@@ -371,10 +371,7 @@ fn replace_closure_calls_with_func_calls(
             }
             expr.set_match_cond(cond).set_match_pat_vals(new_pat_vals)
         }
-        Expr::TyAnno(_, _) => unreachable!(
-            "instantiation removes the type annotations: {}",
-            expr.expr.stringify().to_string()
-        ),
+        Expr::TyAnno(_, _) => expr.unreachable_annotation(),
         Expr::MakeStruct(_, fields) => expr.set_make_struct_fields(
             fields
                 .iter()

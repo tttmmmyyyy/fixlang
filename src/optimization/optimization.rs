@@ -215,8 +215,9 @@ fn run_pass(
     if !enabled {
         return;
     }
-    let _sw = StopWatch::new(&format!("{}::run", pass_name), config.verbose);
+    let sw = StopWatch::new(&format!("{}::run", pass_name), config.verbose);
     pass(prg);
+    sw.end();
     if config.develop_mode {
         validate_types(prg, &format!("the output of `{}`", pass_name));
     }

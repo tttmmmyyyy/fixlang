@@ -642,6 +642,15 @@ impl ExprNode {
             .set_type(vals_tys[0].clone())
     }
 
+    /// Panics at this type annotation, which a pass after instantiation never meets:
+    /// `Program::instantiate_expr` removes every type annotation.
+    pub fn unreachable_annotation(&self) -> ! {
+        unreachable!(
+            "instantiation removes the type annotations: {}",
+            self.expr.stringify().to_string()
+        )
+    }
+
     pub fn get_tyanno_expr(&self) -> Arc<ExprNode> {
         match &*self.expr {
             Expr::TyAnno(e, _) => e.clone(),
