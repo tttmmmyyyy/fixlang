@@ -1,0 +1,18 @@
+module Main;
+
+type U = union { v : I64, n : () };
+
+namespace N {
+    type U = union { v : I64, n : () };
+}
+
+namespace M {
+    type U = union { v : I64, n : () };
+}
+
+broken : Main::U -> I64 = |u| (
+    let ill_typed : Bool = 42;
+    match u { U::v(i) => i, _ => 0 }
+);
+
+main : IO () = println("hi");

@@ -14,7 +14,7 @@ use crate::ast::{
         expr_tyanno, expr_var, var_local, var_var, AppSourceCodeOrderType, ExprNode, FieldSrc, Var,
     },
     import::{ImportOrigin, ImportStatement, ImportTreeNode},
-    name::{FullName, Name, NameSpace},
+    name::{FullName, Name, NameSpace, NameSrc},
     pattern::PatternNode,
     pragma_target::PragmaTarget,
     predicate::Predicate,
@@ -78,18 +78,13 @@ struct ParseContext {
     namespace: NameSpace,
     // Configuration.
     config: Configuration,
-    /// Every absolute-path `FullName` (value or type position) parsed
-    /// from this source, paired with a `Vec<Span>` covering each token
-    /// of the path in order: `[module_span, ns1_span, ..., leaf_span]`.
-    /// Drained when the module finishes parsing to add an import of
-    /// `ImportOrigin::AbsolutePath` for each absolute path, so module dependency tracking
-    /// picks up modules reached only via absolute paths. The spans
-    /// flow onto the synthesized import as `module.1` (for the module
-    /// token) and into the `Option<Span>` slot of each
-    /// `ImportTreeNode` (NameSpace / Symbol / TypeOrTrait) — the same
-    /// shape a user-written `import Mod::Ns::hoge;` produces — so
-    /// diagnostics and LSP queries can locate any component of the
-    /// absolute path.
+    /// Every absolute-path `FullName` (value or type position) parsed from this source, paired with
+    /// the span of each token of the path in order: `[module_span, ns1_span, ..., leaf_span]`.
+    /// Drained when the module finishes parsing to add an import of `ImportOrigin::AbsolutePath`
+    /// for each absolute path, so that module dependency tracking picks up modules reached only via
+    /// absolute paths. The spans become the `module_span` of the import and the span of each of its
+    /// `ImportTreeNode`s, the same shape a written `import Mod::Ns::hoge;` produces, so that
+    /// diagnostics and LSP queries can locate any component of the absolute path.
     abs_path_uses: Vec<(FullName, Vec<Span>)>,
     /// Counter for naming pattern-wildcard (`_`) binders; see
     /// `fresh_pattern_wildcard_name`.
@@ -395,40 +390,6 @@ pub enum TokenCategory {
 /// is `false`, since a `capital_name` carries no namespace.
 pub fn is_token_of(text: &str, category: TokenCategory) -> bool {
     validate_token_str(text, category).is_ok()
-}
-
-/// One `namespace_item` of a parsed fullname, with where it is written in the text it was parsed
-/// from.
-pub struct NamespaceItemSpan {
-    /// The name of the item.
-    pub name: Name,
-    /// The byte offset the item starts at.
-    pub start: usize,
-    /// The byte offset one past the item's last byte.
-    pub end: usize,
-}
-
-/// Parses `text` as a fullname, e.g. `"Foo::Point::act_x"`, and answers with each `namespace_item`
-/// in it and the byte offsets it spans in `text`. This is what locates one component of a namespace,
-/// the `Point` of `Point::@x` among others, inside a larger source span.
-pub fn parse_namespace_items_in_fullname(text: &str) -> Option<Vec<NamespaceItemSpan>> {
-    let mut pairs = FixParser::parse(Rule::fullname, text).ok()?;
-    let outer = pairs.next()?;
-    if outer.as_str() != text {
-        return None;
-    }
-    let mut result = vec![];
-    for inner in outer.into_inner() {
-        if inner.as_rule() == Rule::namespace_item {
-            let span = inner.as_span();
-            result.push(NamespaceItemSpan {
-                name: inner.as_str().to_string(),
-                start: span.start(),
-                end: span.end(),
-            });
-        }
-    }
-    Some(result)
 }
 
 // Validate that `s` is a syntactically valid identifier in the given
@@ -1227,8 +1188,7 @@ fn parse_trait_alias(pair: Pair<Rule>, ctx: &mut ParseContext) -> TraitAlias {
         if pair.as_rule() != Rule::trait_fullname {
             break;
         }
-        let span = Span::from_pair(&ctx.source, &pair);
-        values.push((parse_trait_fullname(pair, ctx), span));
+        values.push(parse_trait_fullname(pair, ctx));
     }
     TraitAlias {
         id,
@@ -1607,10 +1567,10 @@ fn parse_trait_member_type_impl(
 /// Parse `pair`, the `Rule::fullname` a pragma writes, into the target it names relative to
 /// `ctx.namespace`.
 fn parse_pragma_target(pair: Pair<Rule>, ctx: &mut ParseContext) -> PragmaTarget {
-    let (relative_path, name_span) = parse_fullname(pair, ctx);
+    let (relative_path, name_src) = parse_fullname(pair, ctx);
     PragmaTarget {
         name: relative_path.join_under(&ctx.namespace),
-        name_src: Some(name_span),
+        name_src: Some(name_src),
         origin_namespace: ctx.namespace.clone(),
     }
 }
@@ -1845,7 +1805,7 @@ fn parse_equality(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Equality, 
     Ok(Equality {
         assoc_type: AssocType {
             name: lhs_seq[0].as_tycon().name.clone(),
-            src: lhs_seq[0].get_source().clone(),
+            src: lhs_seq[0].info.name_src.as_deref().cloned(),
         },
         args: lhs_seq[1..].iter().cloned().collect(),
         value: rhs,
@@ -1858,20 +1818,20 @@ fn parse_predicate(pair: Pair<Rule>, ctx: &mut ParseContext) -> Predicate {
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     let ty = parse_type(pairs.next().unwrap(), ctx);
-    let trait_pair = pairs.next().unwrap();
-    let trait_span = Span::from_pair(&ctx.source, &trait_pair);
-    let trait_id = parse_trait_fullname(trait_pair, ctx);
+    let (trait_id, trait_src) = parse_trait_fullname(pairs.next().unwrap(), ctx);
     let mut pred = Predicate::make(trait_id, ty);
     pred.set_source(span);
-    pred.trait_src = Some(trait_span);
+    pred.trait_src = Some(trait_src);
     pred
 }
 
-fn parse_trait_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> TraitId {
+/// Parses a trait name, which may be qualified, into the trait it names and where its parts are
+/// written.
+fn parse_trait_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (TraitId, NameSrc) {
     assert_eq!(pair.as_rule(), Rule::trait_fullname);
     let mut pairs = pair.into_inner();
-    let fullname = parse_capital_fullname(pairs.next().unwrap(), ctx);
-    TraitId { name: fullname }
+    let (fullname, name_src) = parse_capital_fullname(pairs.next().unwrap(), ctx);
+    (TraitId { name: fullname }, name_src)
 }
 
 fn parse_kind(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<Kind> {
@@ -2576,7 +2536,9 @@ struct IndexSyntax {
 // `i` or `field` in IndexSyntax
 enum IndexAccessor {
     Expr(Arc<ExprNode>),
-    Field(FullName, Option<Span>),
+    /// A field written `^field`, with the span of the whole accessor and where the field name is
+    /// written.
+    Field(FullName, Option<Span>, Option<NameSrc>),
 }
 
 /// Parses an expression with index syntax, e.g., `arr[expr][^field][^0]`, into the expression
@@ -2638,12 +2600,15 @@ fn construct_expr_index(
                 let new_action_span = Span::unite_present(&index.source, &action.source);
                 action = expr_app(act_func, vec![action], new_action_span);
             }
-            IndexAccessor::Field(field_name, field_span) => {
+            IndexAccessor::Field(field_name, field_span, field_name_src) => {
                 let mut act_func_name = field_name.clone();
                 // field_name = `Std::Box::value` => act_func_name = `Std::Box::act_value`
                 *act_func_name.name_as_mut() = format!("{}{}", STRUCT_ACT_SYMBOL, field_name.name);
-                let act_func = expr_var(act_func_name, field_span.clone())
+                let mut act_func = expr_var(act_func_name, field_span.clone())
                     .set_struct_act_func_in_index_syntax(true);
+                if let Some(field_name_src) = field_name_src {
+                    act_func = act_func.set_name_src(field_name_src);
+                }
                 let new_action_span = Span::unite_present(&field_span, &action.source);
                 action = expr_app(act_func, vec![action], new_action_span);
             }
@@ -2676,13 +2641,13 @@ fn parse_index_syntax(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<IndexS
             }
             Rule::field_accessor => {
                 let pair = pair.into_inner().next().unwrap();
-                let (field_name, _) = parse_fullname(pair, ctx);
-                IndexAccessor::Field(field_name, Some(src))
+                let (field_name, name_src) = parse_fullname(pair, ctx);
+                IndexAccessor::Field(field_name, Some(src), Some(name_src))
             }
             Rule::tuple_accessor => {
                 let pair = pair.into_inner().next().unwrap();
-                let field_name = parse_number_fullname(pair, ctx);
-                IndexAccessor::Field(field_name, Some(src))
+                let (field_name, name_src) = parse_number_fullname(pair, ctx);
+                IndexAccessor::Field(field_name, Some(src), Some(name_src))
             }
             _ => unreachable!(),
         };
@@ -2761,47 +2726,51 @@ fn parse_expr_nlr(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Arc<ExprNo
     })
 }
 
-/// Parse a user-written hole expression (`?` or `?label`). The label,
-/// when present, is currently retained only as source text — the AST
-/// reduces both forms to a `Std::#hole` reference (the same node the
-/// parser inserts in empty `expr_or_hole` positions).
+/// Parses a hole expression the user writes, `?` or `?label`, into a reference to `Std::#hole`
+/// written at its span. The label stays in the source text alone, and both forms give the same node
+/// as an empty `expr_or_hole` position.
 fn parse_expr_hole(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_hole);
     let span = Span::from_pair(&ctx.source, &pair);
     expr_hole(Some(span))
 }
 
+/// Parses a variable expression, `helper` or `::Lib::helper`, recording where its parts are written
+/// as its `name_src`.
 fn parse_expr_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<ExprNode> {
     assert_eq!(pair.as_rule(), Rule::expr_var);
     let span = Span::from_pair(&ctx.source, &pair);
     let pair = pair.into_inner().next().unwrap();
-    let (name, _) = parse_fullname(pair, ctx);
-    expr_var(name, Some(span))
+    let (name, name_src) = parse_fullname(pair, ctx);
+    expr_var(name, Some(span)).set_name_src(name_src)
 }
 
-/// Parses a `fullname` rule into the full name it writes, together with the span of its trailing
-/// `name` token alone, which covers the bare name and leaves the namespace prefix outside it. That
-/// span is what a rename or a find-references over such a name works with.
-fn parse_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, Span) {
+/// Parses a `fullname` rule into the full name it writes and where each of its parts is written.
+fn parse_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, NameSrc) {
     assert_eq!(pair.as_rule(), Rule::fullname);
-    // The rule `fullname` ends with its `name`, so the last inner pair is that name.
-    let name_pair = pair.clone().into_inner().last().unwrap();
-    assert_eq!(name_pair.as_rule(), Rule::name);
-    let name_span = Span::from_pair(&ctx.source, &name_pair);
-    (parse_fullname_or_capital_fullname(pair, ctx), name_span)
+    parse_fullname_or_capital_fullname(pair, ctx)
 }
 
-fn parse_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> FullName {
+/// Parses a `capital_fullname` rule into the full name it writes and where each of its parts is
+/// written.
+fn parse_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, NameSrc) {
     assert_eq!(pair.as_rule(), Rule::capital_fullname);
     parse_fullname_or_capital_fullname(pair, ctx)
 }
 
-fn parse_number_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> FullName {
+/// Parses a `number_fullname` rule into the full name it writes and where each of its parts is
+/// written.
+fn parse_number_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> (FullName, NameSrc) {
     assert_eq!(pair.as_rule(), Rule::number_fullname);
     parse_fullname_or_capital_fullname(pair, ctx)
 }
 
-fn parse_fullname_or_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) -> FullName {
+/// Parses a qualified name into the full name it writes and where each of its parts is written. An
+/// absolute name with a namespace (`::Lib::helper`) is also recorded in `ctx.abs_path_uses`.
+fn parse_fullname_or_capital_fullname(
+    pair: Pair<Rule>,
+    ctx: &mut ParseContext,
+) -> (FullName, NameSrc) {
     assert!(
         pair.as_rule() == Rule::fullname
             || pair.as_rule() == Rule::capital_fullname
@@ -2809,18 +2778,11 @@ fn parse_fullname_or_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) 
     );
     let mut pairs = pair.into_inner();
     let mut fullname = FullName::local("");
-    // For an absolute path `::A::B::...::name`, the source spans of
-    // each path token in order: `[A_span, B_span, ..., name_span]`.
-    // Collected only when the path is absolute; threaded onto the
-    // import added for the path so each component (module name,
-    // intermediate namespaces, leaf) ends up at the same `Span` slot
-    // a user-written `import A::B::...::name;` would populate.
-    let mut path_spans: Vec<Span> = Vec::new();
-    while let Some(pair) = pairs.next() {
+    let mut namespace_srcs: Vec<Span> = Vec::new();
+    let name_src = loop {
+        let pair = pairs.next().unwrap();
         if pair.as_rule() == Rule::namespace_item {
-            if fullname.namespace.is_absolute {
-                path_spans.push(Span::from_pair(&ctx.source, &pair));
-            }
+            namespace_srcs.push(Span::from_pair(&ctx.source, &pair));
             // The first name of an absolute path is a module's.
             let name = if fullname.namespace.is_absolute && fullname.namespace.names.is_empty() {
                 ctx.compiled_module_name(pair.as_str())
@@ -2839,22 +2801,21 @@ fn parse_fullname_or_capital_fullname(pair: Pair<Rule>, ctx: &mut ParseContext) 
                     || pair.as_rule() == Rule::capital_name
                     || pair.as_rule() == Rule::number_name
             );
-            if fullname.namespace.is_absolute {
-                path_spans.push(Span::from_pair(&ctx.source, &pair));
-            }
             fullname.name = pair.as_str().to_string();
-            break;
-        }
-    }
+            break NameSrc {
+                namespace_srcs,
+                name: Span::from_pair(&ctx.source, &pair),
+            };
+        };
+    };
     if fullname.is_absolute() && !fullname.namespace.names.is_empty() {
-        assert_eq!(
-            path_spans.len(),
-            fullname.namespace.names.len() + 1,
-            "an absolute name carries one span per namespace it names and one for the name itself"
-        );
+        // Each component of the path (module name, intermediate namespaces, leaf) carries the span
+        // a written `import A::B::...::name;` would give it.
+        let mut path_spans = name_src.namespace_srcs.clone();
+        path_spans.push(name_src.name.clone());
         ctx.abs_path_uses.push((fullname.clone(), path_spans));
     }
-    fullname
+    (fullname, name_src)
 }
 
 fn parse_namespace(pair: Pair<Rule>, _ctx: &mut ParseContext) -> NameSpace {
@@ -3063,15 +3024,13 @@ fn parse_expr_make_struct(
     assert_eq!(pair.as_rule(), Rule::expr_make_struct);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
-    let tycon_pair = pairs.next().unwrap();
-    let tycon_span = Span::from_pair(&ctx.source, &tycon_pair);
-    let tycon = parse_tycon(tycon_pair, ctx);
+    let (tycon, tycon_src) = parse_tycon(pairs.next().unwrap(), ctx);
     let fields = pairs
         .map(|pair| parse_expr_make_struct_field(pair, ctx))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(expr_make_struct_with_srcs(tycon, fields)
         .set_source(Some(span))
-        .set_aux_src(Some(tycon_span)))
+        .set_name_src(tycon_src))
 }
 
 /// Parses a field of a struct construction into its name, where it is written, and its value. A
@@ -3524,15 +3483,18 @@ fn parse_type_wildcard_kinded(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<T
 fn parse_type_tycon(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<TypeNode> {
     assert_eq!(pair.as_rule(), Rule::type_tycon);
     let span = Span::from_pair(&ctx.source, &pair);
-    type_tycon(&parse_tycon(pair, ctx)).set_source(Some(span))
+    let (tc, name_src) = parse_tycon(pair, ctx);
+    type_tycon(&tc)
+        .set_source(Some(span))
+        .set_name_src(name_src)
 }
 
-fn parse_tycon(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<TyCon> {
+/// Parses a type constructor name, which may be qualified, into the type constructor it names and
+/// where its parts are written.
+fn parse_tycon(pair: Pair<Rule>, ctx: &mut ParseContext) -> (Arc<TyCon>, NameSrc) {
     assert_eq!(pair.as_rule(), Rule::type_tycon);
-    tycon(parse_capital_fullname(
-        pair.into_inner().next().unwrap(),
-        ctx,
-    ))
+    let (name, name_src) = parse_capital_fullname(pair.into_inner().next().unwrap(), ctx);
+    (tycon(name), name_src)
 }
 
 fn parse_type_tuple(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<TypeNode> {
@@ -3596,16 +3558,19 @@ fn parse_pattern_var(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternNod
     assert_eq!(pair.as_rule(), Rule::pattern_var);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
-    let var_name = pairs.next().unwrap().as_str();
+    let name_pair = pairs.next().unwrap();
+    let name_span = Span::from_pair(&ctx.source, &name_pair);
     let ty = pairs.next().map(|ty| parse_annotation_type(ty, ctx));
-    make_pattern_var(var_name, ty, span, ctx)
+    make_pattern_var(name_pair.as_str(), ty, span, name_span, ctx)
 }
 
-/// The pattern that binds the variable `var_name`, annotated with the type `ty`, written at `span`.
+/// The pattern that binds the variable `var_name`, annotated with the type `ty`, written at `span`
+/// with its name at `name_span`.
 fn make_pattern_var(
     var_name: &str,
     ty: Option<Arc<TypeNode>>,
     span: Span,
+    name_span: Span,
     ctx: &mut ParseContext,
 ) -> Arc<PatternNode> {
     // `_` is a wildcard: it binds a fresh, unreferenceable name so that a
@@ -3616,7 +3581,9 @@ fn make_pattern_var(
     } else {
         var_local(var_name)
     };
-    PatternNode::make_var(var, ty).set_source(span)
+    PatternNode::make_var(var, ty)
+        .set_source(span)
+        .set_var_name_src(name_span)
 }
 
 fn parse_pattern_tuple(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternNode> {
@@ -3642,9 +3609,7 @@ fn parse_pattern_struct(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<Pattern
     assert_eq!(pair.as_rule(), Rule::pattern_struct);
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.clone().into_inner();
-    let tycon_pair = pairs.next().unwrap();
-    let tycon_span = Span::from_pair(&ctx.source, &tycon_pair);
-    let tycon = parse_tycon(tycon_pair, ctx);
+    let (tycon, tycon_src) = parse_tycon(pairs.next().unwrap(), ctx);
     let mut field_to_pats = vec![];
     let mut has_rest = false;
     for pair in pairs {
@@ -3656,7 +3621,7 @@ fn parse_pattern_struct(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<Pattern
     }
     PatternNode::make_struct_with_srcs(tycon, field_to_pats, has_rest)
         .set_source(span)
-        .set_aux_src(tycon_span)
+        .set_name_src(tycon_src)
 }
 
 /// Parses a field of a struct pattern into its name, where it is written, and its sub-pattern. A
@@ -3673,7 +3638,10 @@ fn parse_pattern_struct_field(
     let name = name_pair.as_str().to_string();
     let (pat, is_shorthand) = match pairs.next() {
         Some(pat_pair) => (parse_pattern_nounion(pat_pair, ctx), false),
-        None => (make_pattern_var(&name, None, name_span.clone(), ctx), true),
+        None => (
+            make_pattern_var(&name, None, name_span.clone(), name_span.clone(), ctx),
+            true,
+        ),
     };
     let field_src = FieldSrc {
         name_src: name_span,
@@ -3687,19 +3655,25 @@ fn parse_pattern_union(pair: Pair<Rule>, ctx: &mut ParseContext) -> Arc<PatternN
     let span = Span::from_pair(&ctx.source, &pair);
     let mut pairs = pair.into_inner();
     let mut names = vec![];
+    let mut namespace_srcs = vec![];
     while pairs.peek().unwrap().as_rule() == Rule::capital_name {
-        names.push(pairs.next().unwrap().as_str().to_string());
+        let pair = pairs.next().unwrap();
+        namespace_srcs.push(Span::from_pair(&ctx.source, &pair));
+        names.push(pair.as_str().to_string());
     }
     let pair = pairs.next().unwrap();
     assert_eq!(pair.as_rule(), Rule::type_field_name);
-    let variant_span = Span::from_pair(&ctx.source, &pair);
+    let variant_src = NameSrc {
+        namespace_srcs,
+        name: Span::from_pair(&ctx.source, &pair),
+    };
     let variant = FullName::new(&NameSpace::new(names), pair.as_str());
     let pat = if let Some(pair) = pairs.next() {
         parse_pattern_nounion(pair, ctx)
     } else {
         PatternNode::make_struct(tycon(make_tuple_name_abs(0 as u32)), vec![])
     };
-    PatternNode::make_union_with_span(variant, Some(variant_span), pat).set_source(span)
+    PatternNode::make_union_with_src(variant, Some(variant_src), pat).set_source(span)
 }
 
 fn parse_import_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> ImportStatement {
@@ -3762,9 +3736,12 @@ fn parse_import_item_node(pair: Pair<Rule>, ctx: &mut ParseContext) -> ImportTre
         Rule::import_item_symbol => ImportTreeNode::Symbol(pair.as_str().to_string(), Some(span)),
         Rule::import_item_capital_item => {
             let mut pairs = pair.into_inner();
-            let capital_name = pairs.next().unwrap().as_str().to_string();
+            let name_pair = pairs.next().unwrap();
+            let capital_name = name_pair.as_str().to_string();
             if let Some(pair) = pairs.next() {
-                ImportTreeNode::NameSpace(capital_name, parse_import_items(pair, ctx), Some(span))
+                let name_span = Span::from_pair(&ctx.source, &name_pair);
+                let items = parse_import_items(pair, ctx);
+                ImportTreeNode::NameSpace(capital_name, items, Some(name_span))
             } else {
                 ImportTreeNode::TypeOrTrait(capital_name, Some(span))
             }

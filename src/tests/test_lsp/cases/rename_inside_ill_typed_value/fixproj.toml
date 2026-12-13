@@ -1,0 +1,6 @@
+[general]
+name = "rename-inside-ill-typed-value"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]

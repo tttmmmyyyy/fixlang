@@ -46,6 +46,11 @@ fn uri_of(absolute_path: &Path) -> String {
     format!("file://{}", absolute_path.display())
 }
 
+/// The absolute path a `file://` URI names, the inverse of `uri_of`.
+pub(super) fn path_of_uri(uri: &str) -> Option<PathBuf> {
+    uri.strip_prefix("file://").map(PathBuf::from)
+}
+
 /// Shared state between `LspClient` and the background reader thread.
 /// Each field is an `Arc<Mutex<T>>` so `SharedState` can be cheaply cloned
 /// to share the same data across threads.
@@ -145,11 +150,9 @@ fn process_message(message: Value, shared: &SharedState) {
         let Some(uri_str) = params.get("uri").and_then(|u| u.as_str()) else {
             return;
         };
-        // Extract file path from URI (file:///path/to/file)
-        let Some(path_str) = uri_str.strip_prefix("file://") else {
+        let Some(file_path) = path_of_uri(uri_str) else {
             return;
         };
-        let file_path = PathBuf::from(path_str);
         let Some(diagnostics_value) = params.get("diagnostics") else {
             return;
         };
@@ -433,8 +436,8 @@ impl LspClient {
         });
     }
 
-    /// The `file://` URI the server knows `file` by, `file` being taken as relative to the
-    /// project root.
+    /// The `file://` URI the server knows `file` by. A relative `file` is resolved against the
+    /// project root, and an absolute one is used as it is.
     pub fn file_uri(&self, file: &Path) -> String {
         uri_of(&self.working_dir.join(file))
     }
@@ -521,8 +524,8 @@ impl LspClient {
     }
 
     /// Tell the server that the client now holds `file_path`, whose content it reads from disk and
-    /// sends along. `file_path` is taken as relative to the project root, and the version the
-    /// client counts its changes from starts here.
+    /// sends along. A relative `file_path` is resolved against the project root, and an absolute
+    /// one is used as it is. The version the client counts its changes from starts here.
     pub fn open_document(&mut self, file_path: &Path) -> Result<(), String> {
         /// The version the protocol counts an opened document from.
         const INITIAL_VERSION_NUMBER: i32 = 1;

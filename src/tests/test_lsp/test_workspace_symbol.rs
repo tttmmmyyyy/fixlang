@@ -1,6 +1,6 @@
 // LSP integration tests for "workspace/symbol" feature.
 //
-// Verifies that user-defined symbols (types, type aliases, traits, trait
+// Verifies that the symbols defined in the project (types, type aliases, traits, trait
 // aliases, trait members, global values, trait instances) appear in the
 // workspace symbol picker, that std-library symbols don't pollute the
 // list, and that the `query` field filters by name.
@@ -75,10 +75,10 @@ mod tests {
             .collect()
     }
 
-    /// Empty query should return all user-defined symbols, covering each
+    /// Empty query should return all the symbols defined in the project, covering each
     /// entity kind defined by the `completion` test project.
     #[test]
-    fn test_workspace_symbol_empty_query_returns_all_user_symbols() {
+    fn test_workspace_symbol_empty_query_returns_all_project_symbols() {
         let mut ctx = LspWorkspaceSymbolCtx::setup("completion", &["lib.fix", "main.fix"]);
 
         let symbols = ctx.workspace_symbols("");

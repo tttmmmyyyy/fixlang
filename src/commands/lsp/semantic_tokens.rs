@@ -432,7 +432,7 @@ impl<'a> Overlay<'a> {
     /// Collect tokens for a predicate: the trait name and the constrained type.
     fn collect_pred(&mut self, p: &Predicate) {
         if let Some(s) = &p.trait_src {
-            self.push_type(s, T_INTERFACE);
+            self.push_type(&s.name, T_INTERFACE);
         }
         self.collect_type(&p.ty);
     }
@@ -440,6 +440,10 @@ impl<'a> Overlay<'a> {
     /// Walk a type tree, emitting a token per source-backed node: type
     /// constructors as type/struct/enum, type variables as typeParameter.
     fn collect_type(&mut self, ty: &Arc<TypeNode>) {
+        // A type an alias expansion produced is read as written.
+        if let Some(written) = &ty.info.as_written {
+            return self.collect_type(written);
+        }
         match &ty.ty {
             Type::TyVar(_) => {
                 if let Some(s) = ty.get_source() {
@@ -447,7 +451,11 @@ impl<'a> Overlay<'a> {
                 }
             }
             Type::TyCon(tc) => {
-                if let Some(s) = ty.get_source() {
+                let name_span = match &ty.info.name_src {
+                    Some(name_src) => Some(&name_src.name),
+                    None => ty.get_source().as_ref(),
+                };
+                if let Some(s) = name_span {
                     let token_type = self.classify_tycon(tc);
                     self.push_type(s, token_type);
                 }
@@ -467,8 +475,13 @@ impl<'a> Overlay<'a> {
     /// Walk an expression tree, emitting a token per identifier occurrence and
     /// recursing into subexpressions.
     fn collect_expr(&mut self, expr: &Arc<ExprNode>) {
+        // The `x` of the index syntax `[^x]` names the accessor `act_x`, and the base layer colors
+        // `^x` as a field.
         if let Expr::Var(v) = &*expr.expr {
-            if let Some(span) = &expr.source {
+            let span = expr
+                .var_name_src()
+                .filter(|_| !expr.struct_act_func_in_index_syntax);
+            if let Some(span) = span {
                 let token_type = if v.name.is_local() {
                     T_VARIABLE
                 } else {
@@ -511,10 +524,9 @@ impl<'a> Overlay<'a> {
                 self.collect_type(ty);
             }
             Expr::MakeStruct(tc, fields) => {
-                // The struct type-constructor name is in `aux_src`.
-                if let Some(aux) = &expr.aux_src {
+                if let Some(tc_src) = &expr.name_src {
                     let token_type = self.classify_tycon(tc);
-                    self.push_type(aux, token_type);
+                    self.push_type(&tc_src.name, token_type);
                 }
                 for (_name, field_src, e) in fields {
                     self.push_field_name(field_src);
@@ -543,29 +555,27 @@ impl<'a> Overlay<'a> {
     fn collect_pattern(&mut self, pat: &PatternNode) {
         match &pat.pattern {
             Pattern::Var(_v, ty) => {
-                // The pattern span covers `name : Type`; color only the name.
-                if let Some(span) = &pat.info.source {
-                    let (s, e) = self.leading_name_range(span.start, span.end);
-                    self.push_value_range(s, e, T_VARIABLE);
+                // The variable's name alone (`info.var_name_src`), leaving out its annotation.
+                if let Some(name_src) = &pat.info.var_name_src {
+                    self.push_value(name_src, T_VARIABLE);
                 }
                 if let Some(ty) = ty {
                     self.collect_type(ty);
                 }
             }
             Pattern::Struct(tc, fields, _) => {
-                // The struct type-constructor name (`info.aux_src`).
-                if let Some(aux) = &pat.info.aux_src {
+                if let Some(tc_src) = &pat.info.name_src {
                     let token_type = self.classify_tycon(tc);
-                    self.push_type(aux, token_type);
+                    self.push_type(&tc_src.name, token_type);
                 }
                 for (_name, field_src, sub) in fields {
                     self.push_field_name(field_src);
                     self.collect_pattern(sub);
                 }
             }
-            Pattern::Union(_full, name_span, sub) => {
-                if let Some(s) = name_span {
-                    self.push_value(s, T_ENUM_MEMBER);
+            Pattern::Union(_full, variant_src, sub) => {
+                if let Some(s) = variant_src {
+                    self.push_value(&s.name, T_ENUM_MEMBER);
                 }
                 self.collect_pattern(sub);
             }
@@ -598,43 +608,15 @@ impl<'a> Overlay<'a> {
     /// Emit a token for a value name — one headed by a lowercase letter, `@`, or a `_` not followed
     /// by a capital letter. Field accessors are skipped: the base layer already colors them.
     fn push_value(&mut self, span: &Span, token_type: u32) {
-        self.push_value_range(span.start, span.end, token_type);
-    }
-
-    /// Emit a token for the byte range `[start, end)`, when it covers a value name and nothing
-    /// else. Field accessors are skipped: the base layer already colors them.
-    fn push_value_range(&mut self, start: usize, end: usize, token_type: u32) {
-        if let Some(text) = self.span_text(start, end) {
+        if let Some(text) = self.span_text(span.start, span.end) {
             if !is_token_of(text, TokenCategory::Name) {
                 return;
             }
             if is_accessor_name(text) {
                 return;
             }
-            self.out.push((start, end, token_type));
+            self.out.push((span.start, span.end, token_type));
         }
-    }
-
-    /// The byte range of the leading identifier within `[start, end)` — used to
-    /// color only the name of a binder whose span also covers a `: Type`
-    /// annotation. Returns the original range if it does not start with an
-    /// identifier character.
-    fn leading_name_range(&self, start: usize, end: usize) -> (usize, usize) {
-        let Some(text) = self.span_text(start, end) else {
-            return (start, end);
-        };
-        let mut name_end = start;
-        for (i, c) in text.char_indices() {
-            let is_name = c.is_ascii_alphanumeric() || c == '_' || c == '@';
-            if i == 0 && !is_name {
-                return (start, end);
-            }
-            if !is_name {
-                return (start, name_end);
-            }
-            name_end = start + i + c.len_utf8();
-        }
-        (start, end)
     }
 
     /// The source text of `[start, end)`, or `None` if it is empty or out of
@@ -684,7 +666,7 @@ pub(super) fn handle_semantic_tokens_full(
     // Look up the elaborated snapshot for this file (if any) and overlay it.
     let overlay = last_diag.and_then(|diag| {
         let abs_file = to_absolute_path(&latest.path).ok()?;
-        let snapshot = diag.user_source_contents.get(&abs_file)?;
+        let snapshot = diag.project_source_contents.get(&abs_file)?;
         let mut raw = vec![];
         collect_overlay(&diag.program, &abs_file, snapshot, &mut raw);
         let snapshot_pieces = raw_to_positioned_tokens(snapshot, raw);

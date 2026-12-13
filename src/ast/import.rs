@@ -272,8 +272,8 @@ impl ImportStatement {
 }
 
 /// A node of the tree an import path spells out under the imported module, as `Lib::{f, Ns::g}`
-/// does. Each node carries the source span of the token that named it; the nodes of a statement the
-/// compiler added carry none.
+/// does. Each node carries the source span of the token that named it — for a namespace, its name
+/// alone, `Ns` in `Ns::g` — and the nodes of a statement the compiler added carry none.
 #[derive(Clone)]
 pub enum ImportTreeNode {
     /// The `*` of `import Lib::*`, standing for every item of the namespace the node sits in.
@@ -296,36 +296,15 @@ impl ImportTreeNode {
         match self {
             ImportTreeNode::Any(_span) => {}
             ImportTreeNode::Symbol(name, span) => {
-                if span.is_none() {
-                    return None;
-                }
-                let span = span.as_ref().unwrap();
-                if !span.includes_pos_lsp(pos) {
-                    return None;
-                }
-                let name = FullName::new(namespace, name);
-                let var = Var::create(name);
+                span.as_ref().filter(|span| span.includes_pos_lsp(pos))?;
+                let var = Var::create(FullName::new(namespace, name));
                 return Some(EndNode::Expr(var, None));
             }
             ImportTreeNode::TypeOrTrait(name, span) => {
-                if span.is_none() {
-                    return None;
-                }
-                let span = span.as_ref().unwrap();
-                if !span.includes_pos_lsp(pos) {
-                    return None;
-                }
-                let name = FullName::new(namespace, name);
-                return Some(EndNode::TypeOrTrait(name));
+                span.as_ref().filter(|span| span.includes_pos_lsp(pos))?;
+                return Some(EndNode::TypeOrTrait(FullName::new(namespace, name)));
             }
-            ImportTreeNode::NameSpace(name, items, span) => {
-                if span.is_none() {
-                    return None;
-                }
-                let span = span.as_ref().unwrap();
-                if !span.includes_pos_lsp(pos) {
-                    return None;
-                }
+            ImportTreeNode::NameSpace(name, items, _name_span) => {
                 let mut namespace = namespace.clone();
                 namespace.push_back(name.clone());
                 for item in items {

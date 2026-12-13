@@ -11,6 +11,7 @@ mod tests {
     use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
     use crate::ast::name::FullName;
     use serde_json::{json, Value};
+    use std::os::unix::fs::symlink;
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -380,6 +381,27 @@ mod tests {
         // re-elaborate can take longer than the five seconds `complete` waits
         // on a cold cache, so the wait here is given longer.
         let items = ctx.complete_with_timeout("main.fix", 13, 7, Duration::from_secs(60));
+
+        assert_myfunc2_outranks_myfunc1(&items);
+
+        ctx.shutdown();
+    }
+
+    /// The editor opens `main.fix` through a symbolic link to the project directory, so the URI it
+    /// names the buffer by differs from the path the program's spans carry. The two lead to one
+    /// file, and dot completion still finds the hole it inserted and ranks by the receiver's type.
+    #[test]
+    fn test_completion_dot_sort_through_a_symlinked_project_directory() {
+        let mut ctx = LspCompletionCtx::setup("completion-dot-sort", &["main.fix"]);
+        let link = ctx.project_dir.with_file_name("completion-dot-sort-link");
+        symlink(&ctx.project_dir, &link).unwrap();
+        let path = link.join("main.fix");
+        ctx.client
+            .open_document(&path)
+            .expect("Failed to open main.fix through the link");
+
+        let items =
+            ctx.complete_with_timeout(path.to_str().unwrap(), 13, 7, Duration::from_secs(60));
 
         assert_myfunc2_outranks_myfunc1(&items);
 

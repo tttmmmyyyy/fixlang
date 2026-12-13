@@ -317,4 +317,36 @@ mod tests {
         }
         ctx.shutdown();
     }
+
+    /// Go to definition on a use of a type alias jumps to the name the alias is declared under.
+    #[test]
+    fn test_goto_type_alias() {
+        let mut ctx = LspTestCtx::setup("rename_type_alias_uses", &["main.fix"]);
+        // `MyS` of `f : MyS -> S;` at line 25, col 4.
+        let result = ctx.goto_definition("main.fix", 25, 4);
+        assert_location(&result, &ctx, "main.fix", 3, 5, "MyS");
+        ctx.shutdown();
+    }
+
+    /// Go to definition on the type written as the namespace of an accessor (`Point` of
+    /// `::Lib::Point::@x`) jumps to the type.
+    #[test]
+    fn test_goto_type_written_as_the_namespace_of_an_accessor() {
+        let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
+        let result = ctx.goto_definition("main.fix", 12, 23);
+        assert_location(&result, &ctx, "lib.fix", 2, 5, "Point");
+        ctx.shutdown();
+    }
+
+    /// Go to definition on a use of a trait member (`mark` of `::Lib::Marker::mark`) and of an
+    /// associated type (`Held` of `::Lib::Holder::Held`) jumps to where the trait declares it.
+    #[test]
+    fn test_goto_trait_member_and_associated_type_jumps_to_the_trait() {
+        let mut ctx = LspTestCtx::setup("rename_qualified_types", &["lib.fix", "main.fix"]);
+        let result = ctx.goto_definition("main.fix", 6, 28);
+        assert_location(&result, &ctx, "lib.fix", 5, 4, "mark");
+        let result = ctx.goto_definition("main.fix", 8, 22);
+        assert_location(&result, &ctx, "lib.fix", 13, 9, "Held");
+        ctx.shutdown();
+    }
 }

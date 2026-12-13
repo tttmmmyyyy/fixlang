@@ -1,0 +1,7 @@
+module Main;
+
+bar : I64 = 1;
+
+g : String = foo;
+
+main : IO () = println(bar.to_string);

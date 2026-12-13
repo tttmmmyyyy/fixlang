@@ -1,0 +1,9 @@
+module Lib;
+
+trait a : ToQ {
+    to_q : a -> I64;
+}
+
+impl I64 : ToQ {
+    to_q = |x| x + 1;
+}

@@ -1,5 +1,5 @@
 use crate::ast::expr::{var_var, FieldSrc, Var};
-use crate::ast::name::{FullName, Name};
+use crate::ast::name::{FullName, Name, NameSrc};
 use crate::ast::program::EndNode;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
@@ -258,10 +258,13 @@ impl PatternNode {
                         }
                     }
                 }
-                Some(EndNode::Pattern(
-                    v.as_ref().clone(),
-                    self.info.type_.clone(),
-                ))
+                // The variable is written at its name alone; the rest of the span is the
+                // annotation.
+                self.info
+                    .var_name_src
+                    .as_ref()
+                    .filter(|name_src| name_src.includes_pos_lsp(pos))
+                    .map(|_| EndNode::Pattern(v.as_ref().clone(), self.info.type_.clone()))
             }
             Pattern::Struct(tc, field_to_pat, _) => field_to_pat
                 .iter()
@@ -278,14 +281,14 @@ impl PatternNode {
                 // The type is written only at the type constructor name; a tuple writes no name.
                 .or_else(|| {
                     self.info
-                        .aux_src
+                        .name_src
                         .as_ref()
-                        .filter(|tc_src| tc_src.includes_pos_lsp(pos))
+                        .filter(|tc_src| tc_src.whole().includes_pos_lsp(pos))
                         .map(|_| EndNode::Type(tc.as_ref().clone()))
                 }),
             Pattern::Union(variant, variant_src, subpat) => {
-                if let Some(variant_name_span) = variant_src {
-                    if variant_name_span.includes_pos_lsp(pos) {
+                if let Some(variant_src) = variant_src {
+                    if variant_src.name.includes_pos_lsp(pos) {
                         if let Some(tc) = Pattern::variant_union_tycon(variant) {
                             return Some(EndNode::Variant(tc, variant.name.clone()));
                         }
@@ -495,11 +498,17 @@ impl PatternNode {
         Arc::new(node)
     }
 
-    /// A copy of this pattern carrying `src` as its auxiliary span, which covers the part of the
-    /// pattern named by `PatternInfo::aux_src`.
-    pub fn set_aux_src(self: &PatternNode, src: Span) -> Arc<PatternNode> {
+    /// A copy of this variable pattern whose variable's name is written at `src`.
+    pub fn set_var_name_src(self: &PatternNode, src: Span) -> Arc<PatternNode> {
         let mut node = self.clone();
-        node.info.aux_src = Some(src);
+        node.info.var_name_src = Some(src);
+        Arc::new(node)
+    }
+
+    /// A copy of this struct pattern whose type name is written at `name_src`.
+    pub fn set_name_src(self: &PatternNode, name_src: NameSrc) -> Arc<PatternNode> {
+        let mut node = self.clone();
+        node.info.name_src = Some(Arc::new(name_src));
         Arc::new(node)
     }
 
@@ -560,11 +569,10 @@ impl PatternNode {
     /// A pattern matching the `variant` of a union and its payload against `subpat`.
     ///
     /// # Arguments
-    /// * `variant_src` — the span of the bare variant name in the source, without any namespace
-    ///   prefix written before it.
-    pub fn make_union_with_span(
+    /// * `variant_src` — where the variant name is written.
+    pub fn make_union_with_src(
         variant: FullName,
-        variant_src: Option<Span>,
+        variant_src: Option<NameSrc>,
         subpat: Arc<PatternNode>,
     ) -> Arc<PatternNode> {
         Arc::new(PatternNode {
@@ -594,7 +602,7 @@ impl PatternNode {
             Pattern::Union(variant, variant_src, subpat) => {
                 // Check the variant name.
                 let is_ns_ok = variant.namespace.is_suffix_of(&union_namespace);
-                let is_name_ok = cond_ti.fields.iter().any(|f| &f.name == &variant.name);
+                let is_name_ok = cond_ti.declares_variant(&variant.name);
                 if !is_ns_ok || !is_name_ok {
                     return Err(Errors::from_msg_srcs(
                         format!(
@@ -657,9 +665,12 @@ pub struct PatternInfo {
     pub type_: Option<Arc<TypeNode>>,
     /// The span the pattern occupies in the source.
     pub source: Option<Span>,
-    /// A second span covering one part of the pattern, the part depending on the pattern's form.
-    /// For a struct pattern it covers the type constructor name alone.
-    pub aux_src: Option<Span>,
+    /// For a variable pattern: the span of the variable's name alone, leaving out a type annotation
+    /// written after it: `y` in `y : I64`.
+    pub var_name_src: Option<Span>,
+    /// For a struct pattern written with a type name: where the type name is written. A tuple
+    /// pattern writes no name.
+    pub name_src: Option<Arc<NameSrc>>,
 }
 
 /// The forms a pattern can take, each holding its sub-patterns.
@@ -676,9 +687,9 @@ pub enum Pattern {
         Vec<(Name, Option<FieldSrc>, Arc<PatternNode>)>,
         bool,
     ),
-    /// Matches one variant of a union and its payload against the sub-pattern. The span covers the
-    /// bare variant name, without any namespace prefix written before it.
-    Union(FullName, Option<Span>, Arc<PatternNode>),
+    /// Matches one variant of a union and its payload against the sub-pattern, with where the
+    /// variant name is written: `Maybe::some` of `Maybe::some(v)`.
+    Union(FullName, Option<NameSrc>, Arc<PatternNode>),
 }
 
 impl Pattern {

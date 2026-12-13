@@ -1,4 +1,5 @@
 use super::check_holes::collect_hole_errors;
+use crate::ast::traverse::{EndVisitResult, ExprVisitor, StartVisitResult, VisitState};
 use crate::{
     ast::{
         equality::{Equality, EqualityScheme},
@@ -800,9 +801,10 @@ impl TypeCheckContext {
     /// failed, and every later tree walk relies on each node carrying a type
     /// (see `fix_types`), so the substitute is typed throughout.
     fn set_fallback_types(&mut self, ei: &Arc<ExprNode>, ty: Arc<TypeNode>) -> Arc<ExprNode> {
+        let ei = self.resolve_names_by_scope(ei);
         let expr = self
             .map_types(
-                ei,
+                &ei,
                 &mut |tc, e| Ok(tc.fresh_ty_with_src(&e.source)),
                 &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)),
             )
@@ -813,8 +815,59 @@ impl TypeCheckContext {
     /// Pattern counterpart of `set_fallback_types`: a fresh type variable at
     /// the pattern and at each of its sub-patterns.
     fn set_fallback_types_for_pattern(&mut self, pat: &Arc<PatternNode>) -> Arc<PatternNode> {
-        self.map_types_for_pattern(pat, &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)))
+        let pat = self.resolve_variants_by_scope(pat);
+        self.map_types_for_pattern(&pat, &mut |tc, p| Ok(tc.fresh_ty_with_src(&p.info.source)))
             .unwrap_or_else(|_| unreachable!("fresh-type callbacks cannot fail"))
+    }
+
+    /// `ei`, a subtree whose elaboration failed, with each name in it resolved that one entity
+    /// alone can stand for whatever the types are: a variable with one candidate, and the variant
+    /// of a union pattern that one union in scope declares. The language server reads what the
+    /// names of the subtree refer to from the result.
+    pub fn resolve_names_by_scope(&self, ei: &Arc<ExprNode>) -> Arc<ExprNode> {
+        ScopeNameResolver { tc: self }
+            .visit_expr(ei, &mut VisitState::default())
+            .expr
+    }
+
+    /// `pat`, a pattern whose elaboration failed or was skipped, with each variant of a union
+    /// pattern in it resolved that one union in scope declares.
+    fn resolve_variants_by_scope(&self, pat: &Arc<PatternNode>) -> Arc<PatternNode> {
+        match &pat.pattern {
+            Pattern::Var(_, _) => pat.clone(),
+            Pattern::Struct(_, fields, _) => pat.set_struct_field_to_pat(
+                fields
+                    .iter()
+                    .map(|(name, field_src, sub)| {
+                        (
+                            name.clone(),
+                            field_src.clone(),
+                            self.resolve_variants_by_scope(sub),
+                        )
+                    })
+                    .collect(),
+            ),
+            Pattern::Union(variant, _, sub) => {
+                let mut unions = self.type_env.tycons().iter().filter(|(tc, ti)| {
+                    ti.declares_variant(&variant.name)
+                        && variant.namespace.is_suffix_of(&tc.name.to_namespace())
+                        && import::is_accessible(self.imported_statements(), &tc.name)
+                });
+                let pat = pat.set_union_pat(self.resolve_variants_by_scope(sub));
+                match (unions.next(), unions.next()) {
+                    (Some((tc, ti)), None) => {
+                        pat.validate_variant_name(tc, ti).unwrap_or_else(|_| {
+                            unreachable!(
+                                "`{}` declares the variant `{}`",
+                                tc.to_string(),
+                                variant.to_string()
+                            )
+                        })
+                    }
+                    _ => pat,
+                }
+            }
+        }
     }
 
     /// Resolve `tc`, the head of a struct literal or of a struct
@@ -1486,7 +1539,7 @@ impl TypeCheckContext {
                 let arg = args[0].clone();
 
                 let arg_tv = self.new_tyvar_star();
-                self.add_tyvar_source(arg_tv.name.clone(), ei.aux_src.clone());
+                self.add_tyvar_source(arg_tv.name.clone(), ei.param_src.clone());
                 let arg_ty = type_from_tyvar(arg_tv);
 
                 let body_tv = self.new_tyvar_star();
@@ -3990,6 +4043,56 @@ impl From<UnificationErr> for UnifOrOtherErr {
     }
 }
 
+/// The walk that resolves each variable of a subtree to the one global value in scope it can stand
+/// for, and each variant of a union pattern to the one union in scope that declares it.
+struct ScopeNameResolver<'a> {
+    /// The context the failed subtree was checked in, whose scope holds the local variables bound
+    /// around the subtree and the global values.
+    tc: &'a TypeCheckContext,
+}
+
+impl<'a> ExprVisitor for ScopeNameResolver<'a> {
+    fn start_visit_var(&mut self, ei: &Arc<ExprNode>, state: &mut VisitState) -> StartVisitResult {
+        let Expr::Var(var) = &*ei.expr else {
+            unreachable!()
+        };
+        let name = &var.name;
+        let is_bound = name.is_local()
+            && (state.scope.has_value(&name.name) || self.tc.scope.has_value(&name.name));
+        if is_bound || name.is_generated() {
+            return StartVisitResult::Return;
+        }
+        let mut candidates = self
+            .tc
+            .scope
+            .overloaded_candidates(name, self.tc.imported_statements());
+        match candidates.pop() {
+            Some((ns, _)) if candidates.is_empty() => {
+                StartVisitResult::ReplaceAndReturn(ei.set_var_namespace(ns))
+            }
+            _ => StartVisitResult::Return,
+        }
+    }
+
+    fn end_visit_let(&mut self, ei: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        let Expr::Let(pat, _, _) = &*ei.expr else {
+            unreachable!()
+        };
+        EndVisitResult::changed(ei.set_let_pat(self.tc.resolve_variants_by_scope(pat)))
+    }
+
+    fn end_visit_match(&mut self, ei: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        let Expr::Match(cond, arms) = &*ei.expr else {
+            unreachable!()
+        };
+        let arms = arms
+            .iter()
+            .map(|(pat, val)| (self.tc.resolve_variants_by_scope(pat), val.clone()))
+            .collect();
+        EndVisitResult::changed(ei.set_match_cond(cond.clone()).set_match_pat_vals(arms))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::TypeCheckContext;
@@ -4000,24 +4103,41 @@ mod tests {
     use crate::ast::kind_scope::KindEnv;
     use crate::ast::name::FullName;
     use crate::ast::pattern::PatternNode;
+    use crate::ast::program::ModuleInfo;
     use crate::ast::traits::TraitEnv;
     use crate::ast::type_env::TypeEnv;
     use crate::ast::types::TyCon;
     use crate::fixstd::builtin::make_bool_ty;
     use crate::misc::Map;
+    use crate::parse::sourcefile::{SourceFile, Span};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// Context over empty environments: the fallback typing reads only the
-    /// fresh-type-variable counter, so no program state is needed.
+    /// Context over empty environments, checking a body of the module `Main`, which imports nothing
+    /// and declares nothing: the fallback typing resolves the names of the subtree against what is
+    /// in scope, and finds no candidate for any of them.
     fn empty_context() -> TypeCheckContext {
-        TypeCheckContext::new(
+        let module = ModuleInfo::new(
+            "Main".to_string(),
+            Span {
+                input: SourceFile::from_file_path_and_content(
+                    PathBuf::from("main.fix"),
+                    "module Main;\n".to_string(),
+                ),
+                start: 0,
+                end: 12,
+            },
+        );
+        let mut tc = TypeCheckContext::new(
             TraitEnv::default(),
             TypeEnv::default(),
             KindEnv::default(),
-            Map::default(),
+            Map::from_iter([(module.name.clone(), vec![])]),
             1,
             true,
-        )
+        );
+        tc.current_module = Some(module);
+        tc
     }
 
     /// Unelaborated variable expression, as the parser would produce it.
@@ -4048,7 +4168,7 @@ mod tests {
                 ("a".to_string(), var_pat("a")),
                 (
                     "b".to_string(),
-                    PatternNode::make_union_with_span(
+                    PatternNode::make_union_with_src(
                         FullName::from_strs(&["Main"], "some"),
                         None,
                         var_pat("c"),

@@ -1,0 +1,28 @@
+module Main;
+
+type S = struct { f : I64 };
+
+annotated : I64;
+annotated = (
+    let y : I64 = 10;
+    y + y
+);
+
+infield : I64;
+infield = (
+    let s = S { f : 1 };
+    let S { f : a : I64 } = s;
+    a + a
+);
+
+inlambda : I64 -> I64;
+inlambda = |q : I64| q + 1;
+
+inmatch : Option I64 -> I64;
+inmatch = |o| match o {
+    some(v : I64) => v + v,
+    none(_) => 0
+};
+
+main : IO ();
+main = println((annotated + infield + inlambda(1) + inmatch(some(2))).to_string);

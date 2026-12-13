@@ -4,6 +4,7 @@ use super::document_symbol;
 use super::goto_definition;
 use super::hover;
 use super::inbox::{DiagnosticsResultSender, Inbox, Incoming};
+use super::occurrences::OccurrenceIndex;
 use super::references;
 use super::rename;
 use super::semantic_tokens;
@@ -20,6 +21,7 @@ use crate::error::{any_to_string, Error, Errors, Severity, WARN_DEPRECATED};
 use crate::metafiles::project_file::ProjectFile;
 use crate::misc::{spawn_compiler_thread, to_absolute_path, Map, Set};
 use crate::parse::parser::{parse_str_import_statements, parse_str_module_defn};
+use crate::parse::sourcefile::Span;
 use crate::write_log;
 use lsp_types::error_codes::{REQUEST_CANCELLED, REQUEST_FAILED};
 use lsp_types::{
@@ -42,19 +44,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
+use std::io::{stdout, Write};
 use std::mem;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
-use std::{
-    io::{stdout, Write},
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc,
-    },
-};
 
 /// A message of the JSON-RPC protocol the client and the server speak. One shape carries every
 /// kind of message: a request names a `method` and carries an `id`, a notification names a
@@ -111,17 +108,38 @@ enum DiagnosticsMessage {
     Stop,
 }
 
-/// The result of one diagnostics run.
+/// The result of one diagnostics run. The LSP requests about the program are answered from it.
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
-    /// Absolute paths of the source files that belong to this project (i.e.
-    /// listed in `fixproj.toml`'s `files` section, excluding dependencies),
-    /// mapped to their exact textual content as captured when `program` was
-    /// elaborated. The keys identify which symbols are user-defined; the
-    /// values record the source as the AST saw it, so a comparison against
-    /// the current editor buffer detects drift.
-    pub user_source_contents: Map<PathBuf, String>,
+    /// The project's source files, mapped from their absolute paths to the text `program` was
+    /// elaborated from. They are the files the project's `fixproj.toml` lists for a test build:
+    /// those of the `[build]` section and those of the `[build.test]` section. The keys tell which
+    /// symbols the project defines, and the values let a request compare that text with the
+    /// current editor buffer.
+    pub project_source_contents: Map<PathBuf, String>,
+    /// How many diagnostics of error severity the run found. The diagnostics themselves leave
+    /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
+    /// here for a rename to compare with.
+    pub error_count: usize,
+    /// The occurrence index of `program`, built once per run: building it walks the whole program,
+    /// Std and the dependencies included.
+    pub(super) index: OccurrenceIndex,
+}
+
+impl DiagnosticsResult {
+    /// The text of the project's source file `span` lies in, or `None` when the file is not one of
+    /// the project's.
+    pub fn project_source_of(&self, span: &Span) -> Option<&str> {
+        self.project_source_contents
+            .get(&to_absolute_path(&span.input.file_path).ok()?)
+            .map(String::as_str)
+    }
+
+    /// Whether `span` lies in one of the project's source files.
+    pub fn is_in_project(&self, span: &Span) -> bool {
+        self.project_source_of(span).is_some()
+    }
 }
 
 /// A request that waits for an analysis to yield a program, and is then answered from it. If the
@@ -295,79 +313,74 @@ pub fn launch_language_server() {
                 };
                 handle_initialize(id, &params);
             } else if method == "initialized" {
-                let params: Option<InitializedParams> = parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) = parse_params::<InitializedParams>(message.params.unwrap())
+                else {
                     continue;
-                }
-                if diag_req_recv.is_none() {
+                };
+                let Some(diag_req_recv) = diag_req_recv.take() else {
                     let msg = "\"initialized\" method is sent twice.".to_string();
                     write_log!("{}", msg);
                     continue;
-                }
+                };
                 handle_initialized(
-                    &params.unwrap(),
+                    &params,
                     diag_req_send.clone(),
-                    diag_req_recv.take().unwrap(),
+                    diag_req_recv,
                     inbox.diagnostics_result_sender(),
                     typecheck_cache.clone(),
                     analyze_debounce_ms.clone(),
                 );
             } else if method == "shutdown" {
-                let id = parse_id(&message, method);
-                if id.is_none() {
+                let Some(id) = parse_id(&message, method) else {
                     continue;
-                }
-                handle_shutdown(id.unwrap(), &diag_req_send, &mut pending_requests);
+                };
+                handle_shutdown(id, &diag_req_send, &mut pending_requests);
                 answer_until_exit(&mut inbox);
                 break;
             } else if method == "exit" {
                 write_log!("Exiting the language server.");
                 break;
             } else if method == "textDocument/didOpen" {
-                let params: Option<DidOpenTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) =
+                    parse_params::<DidOpenTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
-                }
-                handle_textdocument_did_open(&params.unwrap(), &mut uri_to_latest_content);
+                };
+                handle_textdocument_did_open(&params, &mut uri_to_latest_content);
             } else if method == "textDocument/didChange" {
-                let params: Option<DidChangeTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) =
+                    parse_params::<DidChangeTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
-                }
+                };
                 // `delayMs == 0` disables on-type analysis (analysis then
                 // runs only on save / initial load).
                 let analyze_on_type = analyze_debounce_ms.load(Ordering::Relaxed) != 0;
                 handle_textdocument_did_change(
                     diag_req_send.clone(),
-                    &params.unwrap(),
+                    &params,
                     &mut uri_to_latest_content,
                     analyze_on_type,
                 );
             } else if method == "textDocument/didSave" {
-                let params: Option<DidSaveTextDocumentParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) =
+                    parse_params::<DidSaveTextDocumentParams>(message.params.unwrap())
+                else {
                     continue;
-                }
+                };
                 handle_textdocument_did_save(
                     diag_req_send.clone(),
-                    &params.unwrap(),
+                    &params,
                     &mut uri_to_latest_content,
                     analyze_on_save,
                 );
             } else if method == "workspace/didChangeConfiguration" {
-                let params: Option<DidChangeConfigurationParams> =
-                    parse_params(message.params.unwrap());
-                if params.is_none() {
+                let Some(params) =
+                    parse_params::<DidChangeConfigurationParams>(message.params.unwrap())
+                else {
                     continue;
-                }
-                apply_analyze_config(
-                    &params.unwrap().settings,
-                    &analyze_debounce_ms,
-                    &mut analyze_on_save,
-                );
+                };
+                apply_analyze_config(&params.settings, &analyze_debounce_ms, &mut analyze_on_save);
             } else if method == "textDocument/completion" {
                 // Answered whether or not `last_diag` is set; `handle_completion` states what it
                 // answers without a program.
@@ -382,10 +395,9 @@ pub fn launch_language_server() {
                     typecheck_cache.clone(),
                 );
             } else if method == "completionItem/resolve" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<CompletionItem>(&message, method) else {
                     continue;
                 };
@@ -393,53 +405,44 @@ pub fn launch_language_server() {
                     id,
                     &params,
                     &mut uri_to_latest_content,
-                    program,
+                    &diag.program,
                 );
             } else if method == "textDocument/hover" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<HoverParams>(&message, method) else {
                     continue;
                 };
-                hover::handle_hover(id, &params, program, &uri_to_latest_content);
+                hover::handle_hover(id, &params, &diag.program, &uri_to_latest_content);
             } else if method == "textDocument/definition" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<GotoDefinitionParams>(&message, method)
                 else {
                     continue;
                 };
-                goto_definition::handle_goto_definition(
-                    id,
-                    &params,
-                    program,
-                    &uri_to_latest_content,
-                );
+                goto_definition::handle_goto_definition(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/documentSymbol" {
                 let Some((id, params)) = parse_request::<DocumentSymbolParams>(&message, method)
                 else {
                     continue;
                 };
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     pending_requests.push_back(PendingRequest::DocumentSymbol { id, params });
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
-                document_symbol::handle_document_symbol(id, &params, program);
+                };
+                document_symbol::handle_document_symbol(id, &params, &diag.program);
             } else if method == "workspace/symbol" {
                 let Some((id, params)) = parse_request::<WorkspaceSymbolParams>(&message, method)
                 else {
                     continue;
                 };
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     pending_requests.push_back(PendingRequest::WorkspaceSymbol { id, params });
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 workspace_symbol::handle_workspace_symbol(id, &params, diag);
             } else if method == "textDocument/codeAction" {
                 let Some((id, params)) = parse_request::<CodeActionParams>(&message, method) else {
@@ -448,28 +451,31 @@ pub fn launch_language_server() {
                 let program = last_diag.as_ref().map(|d| &d.program);
                 code_action::handle_code_action(id, &params, program, &mut uri_to_latest_content);
             } else if method == "textDocument/references" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) = parse_request::<ReferenceParams>(&message, method) else {
                     continue;
                 };
-                references::handle_references(id, &params, program, &uri_to_latest_content);
+                references::handle_references(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/rename" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) = parse_request::<RenameParams>(&message, method) else {
                     continue;
                 };
-                rename::handle_rename(id, &params, diag, &uri_to_latest_content);
+                rename::handle_rename(
+                    id,
+                    &params,
+                    diag,
+                    &uri_to_latest_content,
+                    typecheck_cache.clone(),
+                );
             } else if method == "textDocument/prepareRename" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let diag = last_diag.as_ref().unwrap();
+                };
                 let Some((id, params)) =
                     parse_request::<TextDocumentPositionParams>(&message, method)
                 else {
@@ -477,10 +483,9 @@ pub fn launch_language_server() {
                 };
                 rename::handle_prepare_rename(id, &params, diag, &uri_to_latest_content);
             } else if method == "textDocument/prepareCallHierarchy" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyPrepareParams>(&message, method)
                 else {
@@ -489,31 +494,29 @@ pub fn launch_language_server() {
                 references::handle_call_hierarchy_prepare(
                     id,
                     &params,
-                    program,
+                    diag,
                     &uri_to_latest_content,
                 );
             } else if method == "callHierarchy/incomingCalls" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyIncomingCallsParams>(&message, method)
                 else {
                     continue;
                 };
-                references::handle_call_hierarchy_incoming(id, &params, program);
+                references::handle_call_hierarchy_incoming(id, &params, diag);
             } else if method == "callHierarchy/outgoingCalls" {
-                if last_diag.is_none() {
+                let Some(diag) = last_diag.as_ref() else {
                     continue;
-                }
-                let program = &last_diag.as_ref().unwrap().program;
+                };
                 let Some((id, params)) =
                     parse_request::<CallHierarchyOutgoingCallsParams>(&message, method)
                 else {
                     continue;
                 };
-                references::handle_call_hierarchy_outgoing(id, &params, program);
+                references::handle_call_hierarchy_outgoing(id, &params, diag);
             } else if method == "textDocument/semanticTokens/full" {
                 // Answered whether or not `last_diag` is set: semantic tokens are
                 // produced by a never-failing lexer over the live buffer, so
@@ -1257,24 +1260,21 @@ pub fn run_diagnostics(
     // Determine the source files for which diagnostics are run.
     let files = proj_file.get_files(BuildConfigType::Test);
 
-    // Capture the absolute paths and current contents of user source files
-    // before elaboration, so the resulting `DiagnosticsResult` can support
-    // stale-buffer detection and "is this symbol user-defined?" queries.
-    // Prefer the live (possibly unsaved) buffer over the on-disk content
-    // so the captured snapshot matches exactly what elaboration sees. A
-    // file with neither a live override nor readable on-disk content is
-    // omitted entirely (no entry for it), so the user-defined membership
-    // check and the stale check stay consistent.
-    let mut user_source_contents: Map<PathBuf, String> = Default::default();
+    // Capture the absolute path and current text of each source file of the project before
+    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the
+    // project defines a symbol. A live (possibly unsaved) buffer takes precedence over the file on
+    // disk, so the captured text is what elaboration reads. A file with neither a live buffer nor
+    // readable content on disk gets no entry, so both checks see the same set of files.
+    let mut project_source_contents: Map<PathBuf, String> = Default::default();
     for file_path in &files {
         let abs = match to_absolute_path(file_path) {
             Ok(p) => p,
             Err(_) => continue,
         };
         if let Some(content) = live_overrides.get(&abs) {
-            user_source_contents.insert(abs, content.clone());
+            project_source_contents.insert(abs, content.clone());
         } else if let Ok(content) = fs::read_to_string(&abs) {
-            user_source_contents.insert(abs, content);
+            project_source_contents.insert(abs, content);
         }
     }
 
@@ -1299,9 +1299,13 @@ pub fn run_diagnostics(
     // Build the file and get the errors.
     let program = elaborate_via_config(&config)?;
 
+    let error_count = program.deferred_errors.errors().count();
+    let index = OccurrenceIndex::new(&program);
     Ok(DiagnosticsResult {
         program,
-        user_source_contents,
+        project_source_contents,
+        error_count,
+        index,
     })
 }
 

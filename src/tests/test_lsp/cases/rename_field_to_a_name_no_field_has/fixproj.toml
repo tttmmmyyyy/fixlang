@@ -1,0 +1,6 @@
+[general]
+name = "rename-field-to-a-name-no-field-has"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]

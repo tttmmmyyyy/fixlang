@@ -1,0 +1,13 @@
+module Main;
+
+origin : ::Lib::Point;
+origin = ::Lib::Point { x : 0 };
+
+marked : [a : ::Lib::Marker] a -> I64;
+marked = |v| ::Lib::Marker::mark(v);
+
+held : ::Lib::Holder::Held I64;
+held = ::Lib::Holder::hold(1);
+
+main : IO ();
+main = println((::Lib::Point::@x(origin) + marked(1)).to_string + held.to_string);

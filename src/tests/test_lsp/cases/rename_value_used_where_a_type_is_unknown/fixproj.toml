@@ -1,0 +1,6 @@
+[general]
+name = "rename-value-used-where-a-type-is-unknown"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]

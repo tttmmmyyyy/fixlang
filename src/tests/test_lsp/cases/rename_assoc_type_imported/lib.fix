@@ -1,0 +1,11 @@
+module Lib;
+
+trait a : Holder {
+    type Held a;
+    hold : a -> Holder::Held a;
+}
+
+impl I64 : Holder {
+    type Held I64 = Bool;
+    hold = |x| x == 0;
+}
