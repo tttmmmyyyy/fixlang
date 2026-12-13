@@ -325,10 +325,10 @@ impl<'a, 'b> Validator<'a, 'b> {
     /// takes the one argument of its arrow type, and a func-ABI function the arguments of its func
     /// type.
     fn check_signature(&self, func: &RcFunc) {
-        let params: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
+        let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
         self.agree_all(
             &func.fn_ty.get_lambda_srcs(),
-            &params,
+            &param_tys,
             "the arguments of the function's type and its parameters",
         );
         self.agree(
@@ -704,12 +704,12 @@ impl<'a, 'b> Validator<'a, 'b> {
                     if let Some(binder) = &arm.binder {
                         // A variant arm binds the payload of its variant, and a catch-all arm the
                         // whole scrutinee.
-                        let received = match arm.tag {
+                        let received_ty = match arm.tag {
                             Some(tag) => scrutinee.ty.field_types(self.type_env)[tag].clone(),
                             None => scrutinee.ty.clone(),
                         };
                         self.agree(
-                            &received,
+                            &received_ty,
                             &binder.ty,
                             "the value a match arm receives and the variable it binds",
                         );
@@ -1435,7 +1435,7 @@ mod tests {
     /// A call whose argument has another type than its callee takes is caught.
     #[test]
     #[should_panic(expected = "takes and those it is applied to differ")]
-    fn rejects_a_call_of_an_argument_of_another_type() {
+    fn rejects_a_call_with_an_argument_of_another_type() {
         // let r = f(q); ret r   (f : I64 -> I64, q : Ptr)
         let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
         let body = node(RcExpr::Let(
