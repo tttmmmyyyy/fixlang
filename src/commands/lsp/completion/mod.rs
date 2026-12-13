@@ -120,7 +120,7 @@ pub(super) fn handle_completion(
             let items = import_completion_items(
                 &import_ctx,
                 &diag.program,
-                &root_project_modules(&diag.program, &diagnosed_root_files(diag)),
+                &root_project_modules(&diag.program, diag.root_project_source_contents.keys()),
                 &latest.path,
                 text_document_position,
             );
@@ -149,10 +149,18 @@ pub(super) fn handle_completion(
     // server. A dot context elaborates the live buffer on its own (`error_tolerant`), so it still
     // has candidates; any other context has none until a pass builds a program.
     let active = match &dot_extract {
-        Some(d) => Some((&d.program, d.root_files.clone())),
-        None => diag.map(|diag| (&diag.program, diagnosed_root_files(diag))),
+        Some(d) => Some((
+            &d.program,
+            root_project_modules(&d.program, &d.root_project_files),
+        )),
+        None => diag.map(|diag| {
+            (
+                &diag.program,
+                root_project_modules(&diag.program, diag.root_project_source_contents.keys()),
+            )
+        }),
     };
-    let Some((active_program, root_files)) = active else {
+    let Some((active_program, root_modules)) = active else {
         reply_empty_and_incomplete(id);
         return;
     };
@@ -177,7 +185,6 @@ pub(super) fn handle_completion(
 
     let namespace = extract_namespace_from_typing_text(&typing_text);
     let is_in_namespace = |name: &FullName| namespace.is_suffix_of(&name.namespace);
-    let root_modules = root_project_modules(active_program, &root_files);
     // The item offering `symbol` in an expression, sorted by `sort_text` unless `symbol` is a
     // private item of a module outside the root project, which ranks below every other candidate.
     let expression_item = |symbol: CompletionSymbol, sort_text: Option<String>| {
@@ -346,7 +353,7 @@ pub(super) struct DotExtraction {
     pub receiver_type: Arc<TypeNode>,
     pub program: Program,
     /// The source files of the root project that `program` was elaborated from.
-    pub root_files: Vec<PathBuf>,
+    pub root_project_files: Vec<PathBuf>,
 }
 
 /// Run the dot-completion type-extraction pipeline for a single
@@ -370,7 +377,7 @@ pub(super) fn extract_receiver_type_and_program_for_dot_completion(
     let cursor_byte = position_to_bytes(live_buffer, text_document_position.position);
     let repaired = repair_for_completion(live_buffer, cursor_byte)?;
     let abs_path = to_absolute_path(&latest.path).ok()?;
-    let (program, root_files) = run_completion_elaborate(
+    let (program, root_project_files) = run_completion_elaborate(
         &abs_path,
         repaired.source,
         typecheck_cache,
@@ -388,7 +395,7 @@ pub(super) fn extract_receiver_type_and_program_for_dot_completion(
     Some(DotExtraction {
         receiver_type,
         program,
-        root_files,
+        root_project_files,
     })
 }
 
@@ -583,12 +590,15 @@ fn is_dot_function(typing_text: &str) -> bool {
     typing_text[..typing_text.len() - typed_name(typing_text).len()].ends_with('.')
 }
 
-/// The modules of `program` defined in `root_files`, the source files of the root project that
-/// `program` was elaborated from. Completion ranks the private items of the other modules, which
+/// The modules of `program` defined in `root_project_files`, the source files of the root project
+/// that `program` was elaborated from. Completion ranks the private items of the other modules, which
 /// belong to dependencies or to `Std`, below every other candidate.
-fn root_project_modules(program: &Program, root_files: &[PathBuf]) -> Set<Name> {
-    let root_files: Set<PathBuf> = root_files
-        .iter()
+fn root_project_modules<'a>(
+    program: &Program,
+    root_project_files: impl IntoIterator<Item = &'a PathBuf>,
+) -> Set<Name> {
+    let root_project_files: Set<PathBuf> = root_project_files
+        .into_iter()
         .filter_map(|file| to_absolute_path(file).ok())
         .collect();
     program
@@ -596,15 +606,10 @@ fn root_project_modules(program: &Program, root_files: &[PathBuf]) -> Set<Name> 
         .iter()
         .filter(|mi| {
             mi.absolute_source_path()
-                .is_ok_and(|path| root_files.contains(&path))
+                .is_ok_and(|path| root_project_files.contains(&path))
         })
         .map(|mi| mi.name.clone())
         .collect()
-}
-
-/// The source files of the root project that the program of `diag` was elaborated from.
-fn diagnosed_root_files(diag: &DiagnosticsResult) -> Vec<PathBuf> {
-    diag.project_source_contents.keys().cloned().collect()
 }
 
 /// Returns the trailing `Ns1::Ns2:`-shaped portion of the typing text as a
