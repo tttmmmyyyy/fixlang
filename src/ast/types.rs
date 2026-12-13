@@ -806,6 +806,11 @@ impl TypeNode {
         matches!(&self.ty, Type::TyVar(_))
     }
 
+    /// Whether this type is an opaque type variable, one whose name starts with `?`.
+    pub fn is_opaque_tyvar(&self) -> bool {
+        matches!(&self.ty, Type::TyVar(tv) if is_opaque_tyvar(&tv.name))
+    }
+
     /// Whether this type is a type constructor standing on its own, with no argument applied.
     pub fn is_tycon(&self) -> bool {
         matches!(&self.ty, Type::TyCon(_))
@@ -2684,7 +2689,7 @@ impl Scheme {
             }
             outside_vars.extend(param_set);
         }
-        // We do not allow there are two equality constraints with the same left side.
+        // Two equality constraints with the same left side are rejected.
         //
         // We should check if two left sides are not unifiable, but this syntactic check is sufficient for now.
         // Since type variables in the type scheme of a global value are fixed during type checking,
