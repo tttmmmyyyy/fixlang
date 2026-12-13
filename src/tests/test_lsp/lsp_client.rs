@@ -516,7 +516,7 @@ impl LspClient {
         ))
     }
 
-    /// The content of the document at `absolute_path`.
+    /// Reads the file at `absolute_path` from disk, failing with a message that names the file.
     fn read_document(absolute_path: &Path) -> Result<String, String> {
         fs::read_to_string(absolute_path)
             .map_err(|e| format!("Failed to read file {:?}: {:?}", absolute_path, e))
