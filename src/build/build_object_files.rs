@@ -74,8 +74,8 @@ pub struct BuildObjFilesResult {
     pub obj_paths: Vec<PathBuf>,
 }
 
-/// Check the well-formedness of `prog`, the RC IR the pass `stage` names has just left
-/// (`validate::validate`), when `config` is in development mode.
+/// In development mode, checks that `prog` is well-formed RC IR, and panics if it is not. `stage`
+/// names the pass that has just produced `prog`, for the failure message.
 fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, stage: &str) {
     if config.develop_mode {
         validate::validate(prog, type_env, stage);

@@ -24,7 +24,8 @@
 //! arm of a match ends in a value of the match's type, the variable an arm binds has the type of the
 //! payload it receives, the fields a `DestructureUnboxed` binds have the types of the container's
 //! fields, and a function's parameters and body and a global's initializer have the types the
-//! function or global declares. The types of builtin operations are trusted as written.
+//! function or global declares. The result types of builtin operations and the types of capture
+//! parameters are trusted as written.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -778,9 +779,9 @@ mod tests {
     };
     use std::sync::Arc;
 
-    /// A type environment holding the built-in type constructors, which a check consults to tell a
-    /// boxed type from an unboxed one, `Test::Pair`, an unboxed struct of an `Array I64` and an
-    /// `I64`, and `Test::Either`, an unboxed union of the same two.
+    /// A type environment holding the built-in type constructors and two unboxed types: `Test::Pair`,
+    /// a struct of an `Array I64` and an `I64`, and `Test::Either`, a union of the same two. A check
+    /// consults it to tell a boxed type from an unboxed one.
     fn type_env() -> TypeEnv {
         let mut tycons = builtin_tycons();
         tycons.insert(
@@ -1672,8 +1673,7 @@ mod tests {
         check(&body, &[var_of("e", either_ty()), var("c")]);
     }
 
-    /// A call of a variable of a type that is no function type is caught, with the stage and the
-    /// location in the message.
+    /// A call of a variable whose type is no function type is caught.
     #[test]
     #[should_panic(expected = "the type of the callee `f`, `Std::I64`, is no function type")]
     fn rejects_a_call_of_a_value_of_no_function_type() {
