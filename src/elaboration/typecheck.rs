@@ -2429,6 +2429,12 @@ impl TypeCheckContext {
         if let Err(e) = UnifOrOtherErr::extract_others(self.reduce_predicates())? {
             return Err(Errors::from_err(self.undeducible_error(e, src)));
         }
+        // An instance whose context states an equality asks for one on a variable the scheme does
+        // not generalize, which the scheme cannot state.
+        if let Some(eq) = self.equalities.first() {
+            let e = UnificationErr::Disjoint(eq.lhs(), eq.value.clone());
+            return Err(Errors::from_err(self.undeducible_error(e, src)));
+        }
         let mut predicates = kept;
         predicates.append(&mut self.predicates);
         for pred in &mut predicates {

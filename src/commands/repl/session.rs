@@ -791,8 +791,8 @@ fn add_value_of_type(
 
 /// The type a definition declares to have the scheme `scheme`: its generalized variables renamed
 /// `a`, `b`, ..., each type variable of a kind other than `*` that no trait constraint is on with
-/// its kind signed, every name in it written by absolute path, and its constraints sorted, so that
-/// `QualType::to_string` writes one type in one way.
+/// its kind signed, every name in it written by absolute path, and its constraints sorted and each
+/// stated once, so that `QualType::to_string` writes one type in one way.
 fn declared_type(scheme: &Scheme) -> QualType {
     // A trait constraint on a variable gives it the kind the trait demands.
     let kind_signs = scheme
@@ -815,7 +815,8 @@ fn declared_type(scheme: &Scheme) -> QualType {
         kind_signs,
         ..scheme.to_qual_type()
     };
-    // The variables are named in the order they first stand in the type, then in the constraints.
+    // The variables are named in the order they first stand in the type, then in the order
+    // `gen_vars` lists the others.
     let mut vars = scheme.ty.free_vars_vec();
     vars.retain(|var| scheme.generalizes(&var.name));
     for var in &scheme.gen_vars {
@@ -825,8 +826,15 @@ fn declared_type(scheme: &Scheme) -> QualType {
     }
     normalizing_substitution(&vars).substitute_qualtype(&mut qual_type);
     let mut qual_type = qual_type.global_to_absolute();
+    // An inferred scheme can state one constraint more than once.
     qual_type.preds.sort_by_cached_key(|pred| pred.to_string());
+    qual_type
+        .preds
+        .dedup_by(|a, b| a.to_string() == b.to_string());
     qual_type.eqs.sort_by_cached_key(|eq| eq.to_string());
+    qual_type
+        .eqs
+        .dedup_by(|a, b| a.to_string() == b.to_string());
     qual_type
 }
 

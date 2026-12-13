@@ -1522,6 +1522,30 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "0\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that a definition written without its type, a constraint of which the equalities
+    /// of its type settle on a type whose instance states an equality, is reported as an equality
+    /// that cannot be deduced, in the names the report gives type variables.
+    #[test]
+    fn test_repl_reports_an_equality_an_instance_asks_for_under_the_equalities_of_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "f = |x, out| let e = x.advance.as_some.@1; let j : Format::Joined _ = e; \
+             (j, out.write_text(e));\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "`Std::Iterator::Item #1 = #2` is required in the type inference of this expression \
+                 but cannot be deduced from assumptions."
+            ),
+            "{}",
+            stderr
+        );
+    }
+
     /// Verifies that the type printed for a definition written without its type signs the kind of
     /// a type variable whose kind no trait constraint gives, so that writing the printed type back
     /// declares the same type.
