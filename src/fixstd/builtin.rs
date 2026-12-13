@@ -3524,13 +3524,17 @@ fn realloc_array<'c, 'm>(
     let storage = get_array_storage(gc, &array);
     let storage_ptr = storage.value(gc).into_pointer_value();
     build_capacity_check(gc, &elem_ty, new_cap, capacity_check);
+    let sizeof = storage
+        .ty
+        .get_object_type(&vec![], gc.type_env())
+        .size_of(gc, Some(new_cap));
     let len = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
     let grow_fn = grow_array_storage_function(gc, &storage.ty);
     let storage_ptr = gc
         .builder()
         .build_call(
             grow_fn,
-            &[storage_ptr.into(), new_cap.into(), len.into()],
+            &[storage_ptr.into(), sizeof.into(), len.into()],
             "grown_storage",
         )
         .unwrap()
@@ -3541,8 +3545,9 @@ fn realloc_array<'c, 'm>(
 }
 
 /// The function that gives a uniquely held `#ArrayStorage` of type `storage_ty` a block of a larger
-/// capacity, defined in the module the first time it is asked for. It takes the storage, the new
-/// capacity and the number of elements the storage holds, and returns the storage's new address.
+/// capacity, defined in the module the first time it is asked for. It takes the storage, the size
+/// in bytes of the storage at the new capacity (see `ObjectType::size_of`) and the number of
+/// elements the storage holds, and returns the storage's new address.
 ///
 /// The whole block goes to `realloc`, base and all, so that it can resize in place -- for a block
 /// large enough to have its own pages, by remapping them, which costs nothing per element. What
@@ -3579,14 +3584,8 @@ fn grow_array_storage_function<'c, 'm>(
     let entry_bb = gc.context.append_basic_block(func, "entry");
     gc.builder().position_at_end(entry_bb);
     let storage_ptr = func.get_nth_param(0).unwrap().into_pointer_value();
-    let new_cap = func.get_nth_param(1).unwrap().into_int_value();
+    let sizeof = func.get_nth_param(1).unwrap().into_int_value();
     let len = func.get_nth_param(2).unwrap().into_int_value();
-
-    let bytes_for = |gc: &mut Generator<'c, 'm>, count, name: &str| {
-        let elems = gc.builder().build_int_mul(elem_stride, count, name).unwrap();
-        gc.builder().build_int_add(header_size, elems, name).unwrap()
-    };
-    let sizeof = bytes_for(gc, new_cap, "sizeof");
 
     let old_alloc_offset = read_alloc_offset(gc, storage_ptr);
     let neg_old_alloc_offset = gc
@@ -3655,7 +3654,14 @@ fn grow_array_storage_function<'c, 'm>(
     gc.builder().position_at_end(move_bb);
     let old_ptr = build_gep_within_allocation(gc, new_base, old_alloc_offset, "old_ptr");
     let new_ptr = build_gep_within_allocation(gc, new_base, new_alloc_offset, "new_ptr");
-    let live_bytes = bytes_for(gc, len, "live_bytes");
+    let elems_bytes = gc
+        .builder()
+        .build_int_mul(elem_stride, len, "elems_bytes")
+        .unwrap();
+    let live_bytes = gc
+        .builder()
+        .build_int_add(header_size, elems_bytes, "live_bytes")
+        .unwrap();
     gc.builder()
         .build_memmove(new_ptr, 1, old_ptr, 1, live_bytes)
         .unwrap();
