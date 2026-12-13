@@ -400,6 +400,21 @@ impl PatternNode {
         Arc::new(node)
     }
 
+    /// A copy of this pattern with the type annotations of its variables removed.
+    pub fn without_annotations(self: &Arc<PatternNode>) -> Arc<PatternNode> {
+        match &self.pattern {
+            Pattern::Var(_, None) => self.clone(),
+            Pattern::Var(_, Some(_)) => self.set_var_tyanno(None),
+            Pattern::Struct(_, fields, _) => self.set_struct_field_to_pat(
+                fields
+                    .iter()
+                    .map(|(name, src, sub)| (name.clone(), src.clone(), sub.without_annotations()))
+                    .collect(),
+            ),
+            Pattern::Union(_, _, sub) => self.set_union_pat(sub.without_annotations()),
+        }
+    }
+
     /// A copy of this variable pattern carrying `tyanno` as the type the user
     /// wrote for the bound variable. Panics unless this is a variable pattern.
     pub fn set_var_tyanno(self: &PatternNode, tyanno: Option<Arc<TypeNode>>) -> Arc<PatternNode> {

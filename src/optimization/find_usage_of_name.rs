@@ -16,7 +16,7 @@ pub enum UsageType {
     EnvFunctionOperand,
     /// The name stands where none of the above receives it: an argument of a call, a field of a
     /// struct being built, the bound value of a `let`, a branch of an `if` or a `match`, an element
-    /// of an array literal, under a type annotation, either side of an `eval`, or another operand
+    /// of an array literal, either side of an `eval`, or another operand
     /// of a builtin operation. What holds it there passes it on whole, so the position says nothing
     /// about the name beyond its being there.
     Elsewhere,
@@ -143,7 +143,7 @@ mod tests {
     use super::{run, Arc, ExprNode, FullName, UsageType};
     use crate::ast::expr::{
         expr_abs, expr_app, expr_array_lit, expr_builtin, expr_eval, expr_ffi_call, expr_if,
-        expr_let, expr_make_struct, expr_match, expr_tyanno, expr_var, var_var, Var,
+        expr_let, expr_make_struct, expr_match, expr_var, var_var, Var,
     };
     use crate::ast::pattern::PatternNode;
     use crate::ast::types::{tycon, type_tycon};
@@ -250,11 +250,6 @@ mod tests {
                     None,
                 ),
                 3,
-            ),
-            (
-                "under a type annotation",
-                expr_tyanno(here(), ty.clone(), None),
-                1,
             ),
             (
                 "two elements of an array literal",

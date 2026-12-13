@@ -444,7 +444,7 @@ struct InlineCost {
     /// The number of times the program names the symbol.
     use_count: usize,
     /// What a copy of the symbol's expression costs the program that runs: one for each node that
-    /// generates code. A local variable, a type annotation, an `eval`, a `let` whose pattern is one
+    /// generates code. A local variable, an `eval`, a `let` whose pattern is one
     /// local name, and a `match` that only renames a local count nothing.
     complexity: usize,
     /// The number of nodes the expression holds, which is what a copy of it costs the compiler.
@@ -703,14 +703,13 @@ impl ExprVisitor for InlineCostCalculator {
         EndVisitResult::unchanged(expr)
     }
 
-    /// A type annotation generates no code, so it counts nothing.
+    /// Panics: instantiation removes the type annotations.
     fn end_visit_tyanno(
         &mut self,
         expr: &Arc<ExprNode>,
         _state: &mut VisitState,
     ) -> EndVisitResult {
-        // A type annotation counts nothing.
-        EndVisitResult::unchanged(expr)
+        expr.panic_annotation_remains()
     }
 
     /// Counts the struct construction as one unit of `complexity`.

@@ -18,7 +18,6 @@ mod move_bodies;
 pub mod optimization;
 mod optimize_act;
 mod pull_let;
-mod remove_tyanno;
 pub mod rename;
 mod simplify_symbol_names;
 mod skip_eval;
