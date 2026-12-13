@@ -175,21 +175,19 @@ fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> V
             occurrence_edit(occ, &source[occ.span.start..occ.span.end], new_name)
         })
         .collect();
-    if let Symbol::Type(tc) = symbol {
-        if diag.program.is_struct_or_union(tc) {
-            let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
-            for stmt in &rebuilt {
-                assert!(
-                    diag.is_in_project(&stmt.span),
-                    "an import statement rebuilt for the renamed type lies in `{}`, outside the \
-                     project's source files",
-                    stmt.span.input.file_path.display()
-                );
-            }
-            // A rebuilt statement carries the edits inside it.
-            edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
-            edits.extend(rebuilt);
+    if let Some(tc) = struct_or_union_of(&diag.program, symbol) {
+        let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
+        for stmt in &rebuilt {
+            assert!(
+                diag.is_in_project(&stmt.span),
+                "an import statement rebuilt for the renamed type lies in `{}`, outside the \
+                 project's source files",
+                stmt.span.input.file_path.display()
+            );
         }
+        // A rebuilt statement carries the edits inside it.
+        edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
+        edits.extend(rebuilt);
     }
     edits
 }
@@ -263,12 +261,8 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
     if !declared_in_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    let mixed_imports = match symbol {
-        Symbol::Type(tc) if diag.program.is_struct_or_union(tc) => {
-            mixed_imports_of_type(&diag.program, tc)
-        }
-        _ => vec![],
-    };
+    let mixed_imports = struct_or_union_of(&diag.program, symbol)
+        .map_or(vec![], |tc| mixed_imports_of_type(&diag.program, tc));
     let mut referring_spans = diag
         .index
         .occurrences_of(symbol)
@@ -662,6 +656,15 @@ fn rebuild_mixed_imports_for_type(
             }
         })
         .collect()
+}
+
+/// The struct or union `symbol` names, where it names one. Renaming it also renames the accessors
+/// the compiler defines for it.
+fn struct_or_union_of<'a>(program: &Program, symbol: &'a Symbol) -> Option<&'a TyCon> {
+    match symbol {
+        Symbol::Type(tc) if program.is_struct_or_union(tc) => Some(tc),
+        _ => None,
+    }
 }
 
 /// The import statements written in source, in every module of `program`, that import both
