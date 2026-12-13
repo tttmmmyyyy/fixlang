@@ -10,7 +10,10 @@ use crate::metafiles::config_file::ConfigFile;
 use crate::misc::to_absolute_path;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
 use input::{parse_input, Input};
-use reedline::{Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal};
+use reedline::{
+    default_emacs_keybindings, EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode,
+    PromptHistorySearch, Reedline, ReedlineEvent, Signal,
+};
 pub use session::ReplBuild;
 use session::Session;
 use std::borrow::Cow;
@@ -336,8 +339,17 @@ impl LineReader {
     /// otherwise.
     fn new() -> LineReader {
         if io::stdin().is_terminal() {
+            // A terminal that tells Shift+Enter from Enter also tells Shift+Backspace from
+            // Backspace, which the default bindings leave unbound.
+            let mut keybindings = default_emacs_keybindings();
+            keybindings.add_binding(
+                KeyModifiers::SHIFT,
+                KeyCode::Backspace,
+                ReedlineEvent::Edit(vec![EditCommand::Backspace]),
+            );
             LineReader::Terminal(Box::new(
                 Reedline::create()
+                    .with_edit_mode(Box::new(Emacs::new(keybindings)))
                     .use_bracketed_paste(true)
                     .use_kitty_keyboard_enhancement(true),
             ))
