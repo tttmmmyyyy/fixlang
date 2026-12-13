@@ -2031,7 +2031,9 @@ impl Program {
                 }
                 expr.set_match_cond(cond).set_match_pat_vals(new_pat_vals)
             }
-            Expr::TyAnno(e, _) => self.instantiate_expr(e, tc)?,
+            // The expression takes the annotation's span, which covers what the user wrote for it,
+            // so that a diagnostic about it underlines the annotation too.
+            Expr::TyAnno(e, _) => self.instantiate_expr(e, tc)?.set_source(expr.source.clone()),
             Expr::MakeStruct(_, fields) => expr.set_make_struct_fields(
                 fields
                     .iter()
