@@ -479,55 +479,8 @@ mod tests {
         // so byte-after-dot is column 27).
         let items = ctx.complete("main.fix", 3, 27);
 
-        // Dump the [completion] log lines so we can see what the
-        // dot-context extractor actually observed as the receiver
-        // type (it logs `dot-context receiver type: <ty>`).
-        let log_path = ctx.project_dir.join(".fixlang/fix.log");
-        if let Ok(log_content) = fs::read_to_string(&log_path) {
-            let completion_log: String = log_content
-                .lines()
-                .filter(|l| l.contains("[completion]"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            eprintln!(
-                "===== [completion] log lines =====\n{}\n==================================",
-                if completion_log.is_empty() {
-                    "<none>".to_string()
-                } else {
-                    completion_log
-                }
-            );
-        } else {
-            eprintln!(
-                "===== [completion] log =====\n<no log file at {}>\n=============================",
-                log_path.display()
-            );
-        }
-
-        let dump_top: Vec<String> = items
-            .iter()
-            .filter_map(|it| {
-                let label = it.get("label")?.as_str()?;
-                let sort = it
-                    .get("sortText")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("<none>");
-                Some(format!("{:>50}  sort={}", label, sort))
-            })
-            .take(20)
-            .collect();
-        eprintln!(
-            "===== first 20 completion items =====\n{}\n=====================================",
-            dump_top.join("\n")
-        );
-
         let sort_fold = find_sort_text(&items, "Std::Iterator::fold");
         let sort_add = find_sort_text(&items, "Std::Add::add");
-        eprintln!(
-            "Std::Iterator::fold sort = {:?}, Std::Add::add sort = {:?}",
-            sort_fold, sort_add
-        );
-
         let s_fold = sort_fold.expect("Std::Iterator::fold should be a candidate");
         let s_add = sort_add.expect("Std::Add::add should be a candidate");
         assert!(
@@ -1595,15 +1548,10 @@ mod tests {
         )
     }
 
-    /// Send the completion request with `params`, and assert that it is answered with an empty
-    /// list marked incomplete.
-    fn assert_completion_is_empty_and_incomplete(client: &mut LspClient, params: Value) {
-        let id = client
-            .send_request("textDocument/completion", params)
-            .unwrap();
-        let response = client
-            .wait_for_response(id, Duration::from_secs(60))
-            .expect("completion should respond");
+    /// Ask for completion in `main.fix` at `line` and `col`, and assert that it is answered with
+    /// an empty list marked incomplete.
+    fn assert_completion_is_empty_and_incomplete(ctx: &mut LspCompletionCtx, line: u32, col: u32) {
+        let response = ctx.request_completion("main.fix", line, col, Duration::from_secs(60));
         assert_eq!(
             response.get("result"),
             Some(&json!({"isIncomplete": true, "items": []})),
@@ -1622,11 +1570,7 @@ mod tests {
 
         // The blank line before `main : IO ();`, a non-dot context: line 4 (0-indexed) of the
         // broken `main.fix`, and line 3 once the line importing `Nowhere` is gone.
-        let uri = ctx.file_uri("main.fix");
-        assert_completion_is_empty_and_incomplete(
-            &mut ctx.client,
-            json!({"textDocument": {"uri": uri}, "position": {"line": 4, "character": 0}}),
-        );
+        assert_completion_is_empty_and_incomplete(&mut ctx, 4, 0);
 
         fs::write(ctx.project_dir.join("main.fix"), &original).unwrap();
         ctx.client.change_document(Path::new("main.fix")).unwrap();
@@ -1652,11 +1596,7 @@ mod tests {
         let (mut ctx, _) = open_session_without_a_program("completion");
 
         // Line 3 (0-indexed) is `import Lib;`; the cursor sits after `import `.
-        let uri = ctx.file_uri("main.fix");
-        assert_completion_is_empty_and_incomplete(
-            &mut ctx.client,
-            json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 7}}),
-        );
+        assert_completion_is_empty_and_incomplete(&mut ctx, 3, 7);
 
         ctx.shutdown();
     }

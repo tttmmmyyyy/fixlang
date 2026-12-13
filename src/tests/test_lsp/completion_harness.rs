@@ -37,17 +37,6 @@ pub fn completion_items(response: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// The completion items the answer to the request `request_id` carries, waited for until it
-/// arrives or `timeout` runs out. `None` says the wait ran out.
-pub fn wait_for_completion_items(
-    client: &mut LspClient,
-    request_id: u32,
-    timeout: Duration,
-) -> Option<Vec<Value>> {
-    let response = client.wait_for_response(request_id, timeout)?;
-    Some(completion_items(&response))
-}
-
 /// A language server running over a private copy of one test project,
 /// ready to answer completion requests against that copy's files.
 pub struct LspCompletionCtx {
@@ -103,6 +92,18 @@ impl LspCompletionCtx {
         col: u32,
         timeout: Duration,
     ) -> Vec<Value> {
+        completion_items(&self.request_completion(file, line, col, timeout))
+    }
+
+    /// Send `textDocument/completion` and return the response, waiting up to `timeout` for it.
+    /// A wait that runs out fails the test with the lines the server logged about completion.
+    pub fn request_completion(
+        &mut self,
+        file: &str,
+        line: u32,
+        col: u32,
+        timeout: Duration,
+    ) -> Value {
         let uri = self.file_uri(file);
         let id = self
             .client
@@ -114,13 +115,15 @@ impl LspCompletionCtx {
                 }),
             )
             .expect("Failed to send completion request");
-        wait_for_completion_items(&mut self.client, id, timeout).unwrap_or_else(|| {
-            panic!(
-                "completion did not respond within {:?}.\n[completion] log lines:\n{}",
-                timeout,
-                self.completion_log_lines()
-            )
-        })
+        self.client
+            .wait_for_response(id, timeout)
+            .unwrap_or_else(|| {
+                panic!(
+                    "completion did not respond within {:?}.\n[completion] log lines:\n{}",
+                    timeout,
+                    self.completion_log_lines()
+                )
+            })
     }
 
     /// The lines the server wrote to its log file about completion, joined by newlines.
