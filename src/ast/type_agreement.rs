@@ -77,6 +77,19 @@ impl<'p> Check<'p> {
         }
     }
 
+    /// The index of the field `name` of the struct or union type `ty`, in the symbol `at`. Panics
+    /// when `ty` has no such field.
+    fn field_index(&self, ty: &Arc<TypeNode>, name: &str, at: &str) -> usize {
+        ty.field_index(self.type_env, name).unwrap_or_else(|| {
+            self.fail(format!(
+                "in `{}`, the type `{}` has no field `{}`",
+                at,
+                ty.to_string(),
+                name
+            ))
+        })
+    }
+
     /// Panics unless `a` and `b` are the same type. `what` names the two types in the message, and
     /// `e` is the node of the symbol `at` where they meet.
     fn same(&self, a: &Arc<TypeNode>, b: &Arc<TypeNode>, at: &str, e: &ExprNode, what: &str) {
@@ -141,14 +154,14 @@ impl<'p> Check<'p> {
                         ty(e).clone(),
                     )
                 } else {
-                    assert_eq!(
-                        args.len(),
-                        1,
-                        "in `{}`, a function of an arrow type is applied to {} arguments at once, at `{}`",
-                        at,
-                        args.len(),
-                        e.expr.stringify().to_string()
-                    );
+                    self.require(args.len() == 1, || {
+                        format!(
+                            "in `{}`, a function of an arrow type is applied to {} arguments at once, at `{}`",
+                            at,
+                            args.len(),
+                            e.expr.stringify().to_string()
+                        )
+                    });
                     type_arrow(ty(&args[0]).clone(), ty(e).clone())
                 };
                 self.same(
@@ -161,13 +174,13 @@ impl<'p> Check<'p> {
             }
             Expr::Lam(params, body) => {
                 let param_tys = ty(e).get_lambda_srcs();
-                assert_eq!(
-                    params.len(),
-                    param_tys.len(),
-                    "in `{}`, a lambda's parameters and its type's differ in number, at `{}`",
-                    at,
-                    e.expr.stringify().to_string()
-                );
+                self.require(params.len() == param_tys.len(), || {
+                    format!(
+                        "in `{}`, a lambda's parameters and its type's differ in number, at `{}`",
+                        at,
+                        e.expr.stringify().to_string()
+                    )
+                });
                 for (param, param_ty) in params.iter().zip(param_tys) {
                     scope.push(&param.name.name, param_ty);
                 }
@@ -258,7 +271,7 @@ impl<'p> Check<'p> {
                 let field_tys = ty(e).field_types(self.type_env);
                 for (name, _, value) in fields {
                     self.expr(value, at, scope);
-                    let i = ty(e).field_index(self.type_env, name).unwrap();
+                    let i = self.field_index(ty(e), name, at);
                     self.same(
                         &field_tys[i],
                         ty(value),
@@ -325,12 +338,18 @@ impl<'p> Check<'p> {
                 );
                 let field_tys = pat_ty.field_types(self.type_env);
                 for (name, _, sub) in fields {
-                    let i = pat_ty.field_index(self.type_env, name).unwrap();
+                    let i = self.field_index(pat_ty, name, at);
                     self.pattern(sub, &field_tys[i], at, e, scope);
                 }
             }
             Pattern::Union(variant, _, sub) => {
-                let union = Pattern::variant_union_tycon(variant).unwrap();
+                let union = Pattern::variant_union_tycon(variant).unwrap_or_else(|| {
+                    self.fail(format!(
+                        "in `{}`, the variant `{}` names no union",
+                        at,
+                        variant.to_string()
+                    ))
+                });
                 self.require(pat_ty.toplevel_tycon().as_deref() == Some(&union), || {
                     format!(
                         "in `{}`, the variant `{}` is matched against the type `{}`",
@@ -339,7 +358,7 @@ impl<'p> Check<'p> {
                         pat_ty.to_string()
                     )
                 });
-                let i = pat_ty.field_index(self.type_env, &variant.name).unwrap();
+                let i = self.field_index(pat_ty, &variant.name, at);
                 self.pattern(sub, &pat_ty.field_types(self.type_env)[i], at, e, scope);
             }
         }
@@ -425,5 +444,44 @@ main = eval to_abs(-3_I32); pure();
         let annotated = expr_tyanno(body, ty.clone(), None).set_type(ty);
         symbol.expr = Some(lam.set_lam_body(annotated));
         validate_types(&prg, "the test's program");
+    }
+
+    /// A disagreement reported by an arity check names the stage of the program checked, like the
+    /// rest of the checks.
+    #[test]
+    fn test_an_arity_disagreement_names_the_stage() {
+        let source = r#"
+module Main;
+
+to_abs : I32 -> I32;
+to_abs = |x| FFI_CALL[I32 abs(I32), x];
+
+main : IO ();
+main = eval to_abs(-3_I32); pure();
+"#;
+        let (mut prg, _) = elaborate_at_max(source, "type_agreement", 0);
+        let name = prg
+            .symbols
+            .values()
+            .find(|s| s.generic_name.is(&["Main"], "to_abs"))
+            .unwrap()
+            .name
+            .clone();
+        let symbol = prg.symbols.get_mut(&name).unwrap();
+        let lam = symbol.expr.clone().unwrap();
+        let mut params = lam.get_lam_params();
+        params.push(params[0].clone());
+        symbol.expr = Some(lam.set_lam_params(params));
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            validate_types(&prg, "the test's program")
+        }))
+        .expect_err("the disagreement is reported");
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(
+            message.starts_with("type check of the test's program: in `Main::to_abs")
+                && message.contains("a lambda's parameters and its type's differ in number"),
+            "{}",
+            message
+        );
     }
 }
