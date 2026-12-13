@@ -1,5 +1,5 @@
-// A check that the types of a program agree where its expressions meet. Under develop mode,
-// `optimization::run` runs it on the program the passes receive and on the output of each pass.
+//! A check that the types of a program agree where its expressions meet. Under develop mode,
+//! `optimization::run` runs it on the program the passes receive and on the output of each pass.
 
 use crate::ast::{
     expr::{Expr, ExprNode},
