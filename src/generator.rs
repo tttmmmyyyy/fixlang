@@ -72,6 +72,7 @@ use inkwell::values::GlobalValue;
 use inkwell::values::InstructionOpcode;
 use inkwell::values::InstructionValue;
 use inkwell::values::IntValue;
+use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
 use inkwell::values::ValueKind;
 use inkwell::AddressSpace;
@@ -668,6 +669,9 @@ pub struct Generator<'c, 'm> {
     embedded_types: Map<Arc<TypeNode>, BasicTypeEnum<'c>>,
     /// The out-pointer buffer of each Fix type returned through one.
     out_pointer_buffers: Map<Arc<TypeNode>, StructType<'c>>,
+    /// The RC function whose body is being generated. Set while `implement_rc_function` runs, and
+    /// `None` everywhere else.
+    rc_function_frame: Option<RcFunctionFrame<'c>>,
     /// While a builtin op is being generated in develop mode, that op's name and whether it
     /// declared that it applies one of its operands (`BuiltinOp::applies_a_function_operand`).
     /// `None` outside such an op, and outside develop mode, where nothing is checked.
@@ -725,9 +729,11 @@ pub const OUT_POINTER_BUFFER_NAME: &str = "out@call_lambda";
 /// The pointer a call's wide result is written through, and which frame the buffer it names
 /// belongs to (see `return_abi`).
 ///
-/// The two differ in what the caller may do with the buffer. One it allocated itself, so it reads
-/// the result back out of it and bounds how long it holds one; one it inherited names an ancestor's
-/// buffer, which outlives this frame and whose contents that ancestor takes.
+/// They differ in what the caller may do with the buffer. One it allocated itself, so it reads the
+/// result back out of it and bounds how long it holds one. One it inherited names an ancestor's
+/// buffer, which outlives this frame: forwarded to a tail call, its contents are the ancestor's to
+/// take; lent to any other call, this function reads the result back and later writes its own
+/// result over it.
 #[derive(Clone, Copy)]
 enum OutPointer<'c> {
     /// A buffer this function allocated in its entry block.
@@ -739,6 +745,18 @@ enum OutPointer<'c> {
     },
     /// This function's own out-pointer, forwarded to a call in tail position.
     Inherited(PointerValue<'c>),
+    /// This function's own out-pointer, lent to a call in another position whose result has this
+    /// function's result type.
+    ///
+    /// The buffer holds nothing this function still needs: its in-out parameter, if it has one, is
+    /// read out of the buffer on entry (see `implement_rc_function`), before any call is made, and
+    /// its own result is written there only as it returns.
+    Lent {
+        /// The address of the buffer.
+        ptr: PointerValue<'c>,
+        /// The layout the result's parts are written in (see `out_pointer_buffer_type`).
+        buf_ty: StructType<'c>,
+    },
 }
 
 impl<'c> OutPointer<'c> {
@@ -747,8 +765,28 @@ impl<'c> OutPointer<'c> {
         match self {
             OutPointer::Own { ptr, .. } => *ptr,
             OutPointer::Inherited(ptr) => *ptr,
+            OutPointer::Lent { ptr, .. } => *ptr,
         }
     }
+}
+
+/// What code generation in the body of an RC function needs to know about that function.
+#[derive(Clone)]
+struct RcFunctionFrame<'c> {
+    /// The LLVM function the body is generated into.
+    function: FunctionValue<'c>,
+    /// The Fix type of the function's result.
+    result_ty: Arc<TypeNode>,
+    /// Where a self tail call goes instead of calling, for a function with an in-out parameter (see
+    /// `Generator::in_out_param_index`): the block after the entry, and the phis there that carry
+    /// the parts of every parameter in order, then the capture pointer of a closure.
+    ///
+    /// A self tail call of any other function passes its arguments as parts, and LLVM's
+    /// `tailcallelim` turns it into a loop carrying them. An in-out argument travels through the
+    /// buffer instead, so the loop `tailcallelim` makes would store it to the buffer and load it
+    /// back on every turn, and LLVM moves those accesses out of the loop only where it can tell
+    /// the buffer from every array the loop writes.
+    self_tail_call_loop: Option<(BasicBlock<'c>, Vec<PhiValue<'c>>)>,
 }
 
 impl<'c, 'm> Generator<'c, 'm> {
@@ -1165,6 +1203,7 @@ impl<'c, 'm> Generator<'c, 'm> {
             struct_types: Map::default(),
             embedded_types: Map::default(),
             out_pointer_buffers: Map::default(),
+            rc_function_frame: None,
             generating_builtin_op: None,
             tbaa: TbaaTags::new(ctx),
         };
@@ -1821,6 +1860,10 @@ impl<'c, 'm> Generator<'c, 'm> {
         let func_ptr = self.get_lambda_func_ptr(fun.clone());
         let func_ty = lambda_function_type(&fun.ty, self);
 
+        if tail && self.build_self_tail_call_branch(func_ptr, &fun, &args) {
+            return None;
+        }
+
         // A tail call returns what this function returns, so the two signatures agree on how the
         // result travels: both return it by value, or both take an out-pointer and return `void`.
         // Everything below leans on that — the forwarded out-pointer names this function's own
@@ -1839,22 +1882,33 @@ impl<'c, 'm> Generator<'c, 'm> {
         // Call function pointer with the out-pointer if the result is too wide for the return
         // registers, then the arguments, then CAP if closure. Each unbox-struct argument is
         // split into its parts to match the signature (see
-        // `lambda_function_type`).
+        // `lambda_function_type`), except the in-out argument, which is stored into the buffer
+        // the out-pointer names.
         let ret_part_tys = lambda_return_part_types(&fun.ty, self);
+        let in_out = self.in_out_param_index(&fun.ty);
         let out_ptr = self
             .returns_through_out_pointer(&ret_part_tys)
-            .then(|| self.build_out_pointer_argument(&ret_ty, &ret_part_tys, tail));
+            .then(|| {
+                self.build_out_pointer_argument(&ret_ty, &ret_part_tys, tail, in_out.is_some())
+            });
         if let Some(OutPointer::Own { ptr, .. }) = out_ptr {
             // The buffer holds the result from the call that writes it to the read that takes it
             // back out, and no longer. Saying so is what keeps a caller that reaches this call on
             // every turn of a loop from carrying the buffer's contents into the next turn.
             self.build_lifetime_start(ptr);
         }
+        if let Some(i) = in_out {
+            let out_ptr = out_ptr.expect("a lambda with an in-out parameter returns through an out-pointer");
+            self.store_out_pointer_buffer(out_ptr.ptr(), &args[i]);
+        }
         let mut call_args: Vec<BasicMetadataValueEnum> = vec![];
         if let Some(out_ptr) = out_ptr {
             call_args.push(out_ptr.ptr().into());
         }
-        for arg in args {
+        for (i, arg) in args.iter().enumerate() {
+            if Some(i) == in_out {
+                continue;
+            }
             for part in arg.parts() {
                 call_args.push((*part).into());
             }
@@ -1884,29 +1938,90 @@ impl<'c, 'm> Generator<'c, 'm> {
             };
             return None;
         }
-        if let Some(OutPointer::Own { ptr, buf_ty }) = out_ptr {
-            let ret_obj = self.load_out_pointer_buffer(ptr, buf_ty, &ret_part_tys, ret_ty);
-            self.build_lifetime_end(ptr);
-            return Some(ret_obj);
+        match out_ptr {
+            Some(OutPointer::Own { ptr, buf_ty }) => {
+                let ret_obj = self.load_out_pointer_buffer(ptr, buf_ty, &ret_part_tys, ret_ty);
+                self.build_lifetime_end(ptr);
+                Some(ret_obj)
+            }
+            Some(OutPointer::Lent { ptr, buf_ty }) => {
+                Some(self.load_out_pointer_buffer(ptr, buf_ty, &ret_part_tys, ret_ty))
+            }
+            Some(OutPointer::Inherited(_)) => {
+                unreachable!("a forwarded out-pointer is passed to a tail call alone")
+            }
+            None => Some(self.unpack_return(call_result, ret_ty)),
         }
-        Some(self.unpack_return(call_result, ret_ty))
+    }
+
+    /// Generate a self tail call of an RC function with an in-out parameter as a branch back to the
+    /// head of its body (see `RcFunctionFrame::self_tail_call_loop`), and say whether it did.
+    /// `func_ptr` is the function `fun` calls, and `args` the arguments.
+    fn build_self_tail_call_branch(
+        &mut self,
+        func_ptr: PointerValue<'c>,
+        fun: &Object<'c>,
+        args: &[Object<'c>],
+    ) -> bool {
+        let Some(frame) = self.current_rc_function_frame() else {
+            return false;
+        };
+        let Some((head, phis)) = &frame.self_tail_call_loop else {
+            return false;
+        };
+        if func_ptr != frame.function.as_global_value().as_pointer_value() {
+            return false;
+        }
+        let mut values: Vec<BasicValueEnum<'c>> =
+            args.iter().flat_map(|arg| arg.parts().to_vec()).collect();
+        if fun.ty.is_arrow() {
+            values.push(fun.extract_field(self, CLOSURE_CAPTURE_IDX));
+        }
+        assert_eq!(
+            values.len(),
+            phis.len(),
+            "a self tail call of `{}` passes other values than the function takes",
+            frame.function.get_name().to_str().unwrap()
+        );
+        let from = self.builder().get_insert_block().unwrap();
+        for (phi, value) in phis.iter().zip(values.iter()) {
+            phi.add_incoming(&[(value, from)]);
+        }
+        self.builder().build_unconditional_branch(*head).unwrap();
+        true
     }
 
     /// The pointer to pass as a call's out-pointer argument, and which frame the buffer it names
     /// belongs to. In tail position it is this function's own out-pointer: a tail call returns what
     /// its caller returns, so the two share a return type and hence this ABI, and the buffer belongs
-    /// to an ancestor frame that outlives the frame being replaced. Elsewhere it is a fresh buffer
-    /// in this function's entry block, which the caller reads back with `load_out_pointer_buffer`.
+    /// to an ancestor frame that outlives the frame being replaced.
+    ///
+    /// Elsewhere it is a buffer the caller reads back with `load_out_pointer_buffer`. A call taking
+    /// an in-out argument (`has_in_out`) whose result has the type of this function's result gets
+    /// this function's own out-pointer, so that a value updated down a chain of calls stays in the
+    /// one buffer the outermost caller made. Any other call gets a fresh buffer in this function's
+    /// entry block: once the call is inlined, LLVM replaces a buffer of this frame with registers,
+    /// while it has to keep an inherited one in memory.
     fn build_out_pointer_argument(
         &mut self,
         ret_ty: &Arc<TypeNode>,
         ret_part_tys: &[BasicTypeEnum<'c>],
         tail: bool,
+        has_in_out: bool,
     ) -> OutPointer<'c> {
         if tail {
             return OutPointer::Inherited(self.own_out_pointer());
         }
         let buf_ty = self.out_pointer_buffer_type(ret_ty, ret_part_tys);
+        let returns_own_result_ty = self
+            .current_rc_function_frame()
+            .is_some_and(|frame| frame.result_ty == *ret_ty);
+        if has_in_out && returns_own_result_ty {
+            return OutPointer::Lent {
+                ptr: self.own_out_pointer(),
+                buf_ty,
+            };
+        }
         OutPointer::Own {
             ptr: self.build_alloca_at_entry(buf_ty, OUT_POINTER_BUFFER_NAME),
             buf_ty,
@@ -1947,10 +2062,174 @@ impl<'c, 'm> Generator<'c, 'm> {
                     .builder()
                     .build_struct_gep(buf_ty, out_ptr, i as u32, "out_part_ptr")
                     .unwrap();
-                self.build_load(MemoryRegion::Data, *part_ty, part_ptr, "load_out_part")
+                self.build_load(MemoryRegion::OutBuffer, *part_ty, part_ptr, "load_out_part")
             })
             .collect();
         Object::from_parts(parts, ret_ty, self)
+    }
+
+    /// Write the parts of `obj` into the out-pointer buffer of its type at `out_ptr`, as a result
+    /// is written there for the caller to read back (see `out_pointer_buffer_type`).
+    fn store_out_pointer_buffer(&mut self, out_ptr: PointerValue<'c>, obj: &Object<'c>) {
+        let parts: Vec<BasicValueEnum<'c>> = obj.parts().to_vec();
+        let part_tys: Vec<BasicTypeEnum<'c>> = parts.iter().map(|p| p.get_type()).collect();
+        let buf_ty = self.out_pointer_buffer_type(&obj.ty, &part_tys);
+        for (i, part) in parts.iter().enumerate() {
+            let part_ptr = self
+                .builder()
+                .build_struct_gep(buf_ty, out_ptr, i as u32, "out_part_ptr")
+                .unwrap();
+            self.build_store(MemoryRegion::OutBuffer, part_ptr, *part);
+        }
+    }
+
+    /// The fewest parts a parameter must have to be passed in place (see `in_out_param_index`).
+    ///
+    /// Passing in place costs the callee a load per part on entry, which LLVM counts against
+    /// inlining the callee, and saves the copies a chain of calls makes of the parts. At 12, the
+    /// eight-part loop states of LangArena's `Compress::ArithEncode` and `Maze::Generator` are
+    /// passed as parts again, and the two lose the 8% and 2.5% of their instructions passing them
+    /// in place saves.
+    const IN_OUT_MIN_PARTS: usize = 8;
+
+    /// The parameter of a lambda of type `fn_ty` that is passed in place, through the buffer its
+    /// result is written to: the first parameter of the result's type with at least
+    /// `IN_OUT_MIN_PARTS` parts, when the result is returned through an out-pointer.
+    ///
+    /// The caller stores the argument into the buffer it passes as the out-pointer, the callee
+    /// reads it from there on entry, and the callee's result is written over it. A function that
+    /// updates a wide value and hands it on then passes one pointer down a chain of calls, where
+    /// passing the parts would copy each of them into every callee and back out of its result.
+    ///
+    /// The choice reads the type alone, so that a call through a function value, which knows
+    /// nothing of the function but its type, passes the arguments as the function takes them.
+    pub fn in_out_param_index(&mut self, fn_ty: &Arc<TypeNode>) -> Option<usize> {
+        let ret_part_tys = lambda_return_part_types(fn_ty, self);
+        if !self.returns_through_out_pointer(&ret_part_tys) {
+            return None;
+        }
+        let ret_ty = fn_ty.get_lambda_dst();
+        fn_ty.get_lambda_srcs().iter().position(|src| {
+            *src == ret_ty && {
+                let embedded = src.get_embedded_type(self);
+                self.type_parts(embedded).len() >= Self::IN_OUT_MIN_PARTS
+            }
+        })
+    }
+
+    /// Start the body of the RC function `fn_val`, of type `fn_ty` with parameters of types
+    /// `param_tys`, in its entry block, and return what the body binds its parameters to: one
+    /// object per parameter, then the capture pointer of a closure (`has_capture`).
+    ///
+    /// Each parameter arrives as its parts (see `lambda_function_type`), which are exactly an
+    /// object's parts and become its `Object` directly. The capture pointer follows all of them,
+    /// and the out-pointer of a wide result precedes them. The in-out parameter is read out of the
+    /// buffer the out-pointer names (see `in_out_param_index`); a function with one then branches to
+    /// the head of its body, where self tail calls come back to (see
+    /// `RcFunctionFrame::self_tail_call_loop`).
+    ///
+    /// The body ends with `leave_rc_function`.
+    pub(crate) fn enter_rc_function(
+        &mut self,
+        fn_val: FunctionValue<'c>,
+        fn_ty: &Arc<TypeNode>,
+        param_tys: &[Arc<TypeNode>],
+        has_capture: bool,
+    ) -> (Vec<Object<'c>>, Option<BasicValueEnum<'c>>) {
+        assert!(
+            self.rc_function_frame.is_none(),
+            "the body of an RC function started inside another"
+        );
+        let ret_part_tys = lambda_return_part_types(fn_ty, self);
+        let in_out = self.in_out_param_index(fn_ty);
+        let mut next_param = if self.returns_through_out_pointer(&ret_part_tys) {
+            1u32
+        } else {
+            0u32
+        };
+        let mut param_parts: Vec<Vec<BasicValueEnum<'c>>> = vec![];
+        for (i, ty) in param_tys.iter().enumerate() {
+            let embedded = ty.get_embedded_type(self);
+            let part_tys = self.type_parts(embedded);
+            if Some(i) == in_out {
+                let buf_ty = self.out_pointer_buffer_type(ty, &part_tys);
+                let out_ptr = self.own_out_pointer();
+                let obj = self.load_out_pointer_buffer(out_ptr, buf_ty, &part_tys, ty.clone());
+                param_parts.push(obj.parts().to_vec());
+                continue;
+            }
+            let part_count = part_tys.len() as u32;
+            param_parts.push(
+                (0..part_count)
+                    .map(|k| fn_val.get_nth_param(next_param + k).unwrap())
+                    .collect(),
+            );
+            next_param += part_count;
+        }
+        let mut capture = has_capture.then(|| fn_val.get_nth_param(next_param).unwrap());
+
+        // The parameters consumed here must exhaust the function's parameters. A mismatch means
+        // the call site (`apply_lambda`) and the signature (`lambda_function_type`) disagree on
+        // the split. Checked under develop mode (the unit tests).
+        if self.config.develop_mode {
+            let expected = next_param + if has_capture { 1 } else { 0 };
+            assert_eq!(
+                expected,
+                fn_val.count_params(),
+                "the parameters of `{}` disagree with the split of its arguments",
+                fn_val.get_name().to_str().unwrap()
+            );
+        }
+
+        let self_tail_call_loop =
+            in_out.map(|_| self.build_self_tail_call_head(&mut param_parts, &mut capture));
+        self.rc_function_frame = Some(RcFunctionFrame {
+            function: fn_val,
+            result_ty: fn_ty.get_lambda_dst(),
+            self_tail_call_loop,
+        });
+        let params = param_parts
+            .into_iter()
+            .zip(param_tys)
+            .map(|(parts, ty)| Object::from_parts(parts, ty.clone(), self))
+            .collect();
+        (params, capture)
+    }
+
+    /// End the body `enter_rc_function` started.
+    pub(crate) fn leave_rc_function(&mut self) {
+        self.rc_function_frame = None;
+    }
+
+    /// Branch from the entry block to a new block heading the body, where a phi stands in for each
+    /// of `param_parts` and for `capture`, and return that block and the phis in the same order.
+    /// The values are replaced by their phis, which take them as their value from the entry block.
+    fn build_self_tail_call_head(
+        &mut self,
+        param_parts: &mut [Vec<BasicValueEnum<'c>>],
+        capture: &mut Option<BasicValueEnum<'c>>,
+    ) -> (BasicBlock<'c>, Vec<PhiValue<'c>>) {
+        let entry = self.builder().get_insert_block().unwrap();
+        let head = self
+            .context
+            .append_basic_block(self.current_function(), "self_tail_call_head");
+        self.builder().build_unconditional_branch(head).unwrap();
+        self.builder().position_at_end(head);
+        let mut phis = vec![];
+        for value in param_parts.iter_mut().flatten().chain(capture.iter_mut()) {
+            let phi = self.builder().build_phi(value.get_type(), "param").unwrap();
+            phi.add_incoming(&[(&*value, entry)]);
+            *value = phi.as_basic_value();
+            phis.push(phi);
+        }
+        (head, phis)
+    }
+
+    /// The frame of the RC function whose body the builder is in, or `None` where it is in no such
+    /// body, such as a function a builtin op generates for itself.
+    fn current_rc_function_frame(&self) -> Option<RcFunctionFrame<'c>> {
+        let frame = self.rc_function_frame.as_ref()?;
+        (frame.function == self.current_function()).then(|| frame.clone())
     }
 
     /// Whether a function returning `part_tys` takes an out-pointer for its result on this module's
@@ -2973,14 +3252,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         let part_tys: Vec<BasicTypeEnum<'c>> = parts.iter().map(|p| p.get_type()).collect();
         if self.returns_through_out_pointer(&part_tys) {
             let out_ptr = self.own_out_pointer();
-            let buf_ty = self.out_pointer_buffer_type(&obj.ty, &part_tys);
-            for (i, part) in parts.iter().enumerate() {
-                let part_ptr = self
-                    .builder()
-                    .build_struct_gep(buf_ty, out_ptr, i as u32, "out_part_ptr")
-                    .unwrap();
-                self.build_store(MemoryRegion::Data, part_ptr, *part);
-            }
+            self.store_out_pointer_buffer(out_ptr, &obj);
             self.builder().build_return(None).unwrap();
             return;
         }
@@ -3081,10 +3353,39 @@ impl<'c, 'm> Generator<'c, 'm> {
             self.module
                 .add_function(&object_file_symbol_name(name), llvm_fn_ty, Some(linkage));
         func.set_call_conventions(self.lambda_calling_convention());
+        self.add_out_pointer_attributes(func, fn_ty);
         if fn_ty.is_func() {
             self.add_global_object(name.clone(), func, fn_ty.clone());
         }
         func
+    }
+
+    /// State what the out-pointer of `func`, a lambda of type `fn_ty`, names, if its result is
+    /// returned through one: a buffer of the result's size that no other pointer reaches while the
+    /// function runs (`noalias`, `dereferenceable`), and that the function may write at any time
+    /// because the caller reads it only once the function has returned (`writable`,
+    /// `dead_on_unwind`).
+    ///
+    /// The buffer is a stack slot of the caller or of an ancestor that passed the pointer on, and
+    /// nothing but the callee chain that pointer was handed to touches it until the call returns.
+    /// With these, LLVM moves the stores of a loop that writes the result through the pointer out of
+    /// the loop.
+    fn add_out_pointer_attributes(&mut self, func: FunctionValue<'c>, fn_ty: &Arc<TypeNode>) {
+        let ret_part_tys = lambda_return_part_types(fn_ty, self);
+        if !self.returns_through_out_pointer(&ret_part_tys) {
+            return;
+        }
+        let buf_ty = self.out_pointer_buffer_type(&fn_ty.get_lambda_dst(), &ret_part_tys);
+        let out_ptr = AttributeLoc::Param(0);
+        for name in ["noalias", "writable", "dead_on_unwind"] {
+            self.add_enum_attribute(func, name, out_ptr);
+        }
+        let size = self.target_data.get_abi_size(&buf_ty);
+        func.add_attribute(
+            out_ptr,
+            self.context
+                .create_enum_attribute(enum_attribute_kind_id("dereferenceable"), size),
+        );
     }
 
     /// Declare the function the program's global `name` is obtained through, register it as that

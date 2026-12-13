@@ -20,7 +20,7 @@ use crate::generator::{
     Generator, Object,
 };
 use crate::misc::{grow_stack, Map};
-use crate::object::{create_obj, lambda_return_part_types, union_tag_value, ObjectFieldType};
+use crate::object::{create_obj, union_tag_value, ObjectFieldType};
 use crate::rc_ir::ast::{
     FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
 };
@@ -107,9 +107,9 @@ impl<'c, 'm> Generator<'c, 'm> {
     }
 
     /// Implement an `RcFunc` body: bind the parameters (and the capture pointer, for a closure) onto
-    /// the scope as plain objects, then evaluate the body in tail position. Capture read-back and the
-    /// release of unused parameters/captures are already explicit in the body, so nothing extra is
-    /// done here.
+    /// the scope as plain objects (see `enter_rc_function`), then evaluate the body in tail
+    /// position. Capture read-back and the release of unused parameters/captures are already
+    /// explicit in the body, so nothing extra is done here.
     fn implement_rc_function(
         &mut self,
         func: &RcFunc,
@@ -124,46 +124,19 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         let _scope_guard = self.push_scope();
 
-        // Each parameter arrives as its parts (see `lambda_function_type`), which are exactly an
-        // object's parts and become its `Object` directly. The CAP pointer follows all
-        // of them, and the out-pointer of a wide result precedes them.
-        let ret_part_tys = lambda_return_part_types(&func.fn_ty, self);
-        let mut next_param = if self.returns_through_out_pointer(&ret_part_tys) {
-            1u32
-        } else {
-            0u32
-        };
-        for param in func.params.iter() {
-            let embedded = param.ty.get_embedded_type(self);
-            let part_count = self.type_parts(embedded).len() as u32;
-            let part_vals: Vec<_> = (0..part_count)
-                .map(|k| fn_val.get_nth_param(next_param + k).unwrap())
-                .collect();
-            next_param += part_count;
-            let obj = Object::from_parts(part_vals, param.ty.clone(), self);
+        let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
+        let (params, capture) =
+            self.enter_rc_function(fn_val, &func.fn_ty, &param_tys, func.capture.is_some());
+        for (param, obj) in func.params.iter().zip(params) {
             self.scope_push(&param.name, &obj);
         }
-        if let Some(cap) = &func.capture {
-            let val = fn_val.get_nth_param(next_param).unwrap();
+        if let (Some(cap), Some(val)) = (&func.capture, capture) {
             let obj = Object::new(val, cap.ty.clone(), self);
             self.scope_push(&cap.name, &obj);
         }
 
-        // The parameters consumed here must exhaust the function's parameters: the parts of every
-        // argument, plus the capture pointer for a closure. A mismatch means the call site
-        // (`apply_lambda`) and the signature (`lambda_function_type`) disagree on the split.
-        // Checked under develop mode (the unit tests).
-        if self.config.develop_mode {
-            let expected = next_param + if func.capture.is_some() { 1 } else { 0 };
-            assert_eq!(
-                expected,
-                fn_val.count_params(),
-                "the parameters of `{}` disagree with the split of its arguments",
-                func.name.name.to_string()
-            );
-        }
-
         self.eval_rc_expr(&func.body, true, func_vals);
+        self.leave_rc_function();
     }
 
     /// Evaluate an RC IR expression. Returns the produced object when `tail` is false; when `tail` is
