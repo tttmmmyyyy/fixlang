@@ -6,6 +6,7 @@ use super::case_project::open_analyzed_session;
 use super::lsp_client::LspClient;
 use serde_json::{json, Value};
 use std::{
+    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -66,6 +67,12 @@ impl LspCompletionCtx {
     /// them, so the project has been type-checked.
     pub fn setup(project_name: &str, files: &[&str]) -> Self {
         let (temp_dir, project_dir, client) = open_analyzed_session(project_name, files);
+        Self::from_session(temp_dir, project_dir, client)
+    }
+
+    /// The context over a server `client` already started over `project_dir`, the project copy
+    /// that `temp_dir` holds.
+    pub fn from_session(temp_dir: TempDir, project_dir: PathBuf, client: LspClient) -> Self {
         Self {
             client,
             project_dir,
@@ -107,8 +114,22 @@ impl LspCompletionCtx {
                 }),
             )
             .expect("Failed to send completion request");
-        wait_for_completion_items(&mut self.client, id, timeout)
-            .unwrap_or_else(|| panic!("completion did not respond within {:?}", timeout))
+        wait_for_completion_items(&mut self.client, id, timeout).unwrap_or_else(|| {
+            panic!(
+                "completion did not respond within {:?}.\n[completion] log lines:\n{}",
+                timeout,
+                self.completion_log_lines()
+            )
+        })
+    }
+
+    /// The lines the server wrote to its log file about completion, joined by newlines.
+    fn completion_log_lines(&self) -> String {
+        let log = fs::read_to_string(self.project_dir.join(".fixlang/fix.log")).unwrap_or_default();
+        log.lines()
+            .filter(|line| line.contains("[completion]"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Send completionItem/resolve and return the resolved item.
