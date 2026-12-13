@@ -2749,7 +2749,7 @@ impl Scheme {
     /// `[b : ToString, a : Iterator, Item a = b] a -> Option String`, and
     /// `[a : Iterator, b : Iterator, Item (Item a) = I64, Item a = b] a -> Item (Item a)` gives
     /// `[a : Iterator, b : Iterator, Item a = b, Item b = I64] a -> I64`.
-    pub fn with_constraints_on_tyvars(&self) -> Arc<Scheme> {
+    pub fn with_assoc_types_named_by_tyvars(&self) -> Arc<Scheme> {
         let mut namer = AssocTypeNamer {
             gen_vars: self.gen_vars.clone(),
             equalities: vec![],
@@ -2990,7 +2990,7 @@ impl Scheme {
 }
 
 /// The associated type applications of a scheme being named by type variables, for
-/// `Scheme::with_constraints_on_tyvars`.
+/// `Scheme::with_assoc_types_named_by_tyvars`.
 struct AssocTypeNamer {
     /// The generalized variables of the scheme, the ones made for an application included.
     gen_vars: Vec<Arc<TyVar>>,
@@ -3015,7 +3015,7 @@ impl AssocTypeNamer {
     /// The type an equality gives `application`, an associated type applied to arguments holding
     /// no associated type, made a new generalized variable by a new equality where none does. An
     /// application on an opaque type variable that no equality gives a type stays as it is (see
-    /// `Scheme::with_constraints_on_tyvars`).
+    /// `Scheme::with_assoc_types_named_by_tyvars`).
     fn name(&mut self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
         if let Some(value) = self.value_of(application) {
             return value;

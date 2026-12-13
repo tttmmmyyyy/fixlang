@@ -361,7 +361,7 @@ impl Program {
     /// by the type those constraints give it. A generalized variable that stood only in the
     /// arguments of a replaced application is no longer generalized. Each associated type
     /// application is then named by a type variable where a type signature requires one (see
-    /// `Scheme::with_constraints_on_tyvars`).
+    /// `Scheme::with_assoc_types_named_by_tyvars`).
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.
@@ -429,7 +429,7 @@ impl Program {
             .cloned()
             .collect();
         let scheme = Scheme::new_arc(gen_vars, kind_signs, predicates, equalities, ty);
-        scheme.with_constraints_on_tyvars()
+        scheme.with_assoc_types_named_by_tyvars()
     }
 
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.

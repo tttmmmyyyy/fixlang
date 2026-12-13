@@ -848,11 +848,11 @@ fn assemble_idle(program: Program, source: SourceFile) -> Result<Arc<Assembled>,
     assemble_running(program, source, ENTRY_NAME.to_string(), body)
 }
 
-/// Checks that `program`, parsed from an input defining a global value, defines `values` global
-/// values and nothing else, so that the module holds no more than the session records of it.
-fn check_defines_only(program: &Program, values: usize) -> Result<(), Errors> {
+/// Checks that `program`, parsed from an input defining a global value, defines `value_count`
+/// global values and nothing else, so that the module holds no more than the session records of it.
+fn check_defines_only(program: &Program, value_count: usize) -> Result<(), Errors> {
     let trait_env = &program.trait_env;
-    if program.global_values.len() == values
+    if program.global_values.len() == value_count
         && program.type_defns.is_empty()
         && trait_env.traits.is_empty()
         && trait_env.impls.is_empty()
