@@ -434,8 +434,8 @@ impl LspClient {
             .expect("the request that waits the main loop out is expected to be answered");
     }
 
-    /// The `file://` URI the server knows `file` by, `file` being taken as relative to the
-    /// project root, or as it is when it is absolute.
+    /// The `file://` URI the server knows `file` by. A relative `file` is resolved against the
+    /// project root, and an absolute one is used as it is.
     pub fn file_uri(&self, file: &Path) -> String {
         uri_of(&self.working_dir.join(file))
     }
@@ -522,8 +522,8 @@ impl LspClient {
     }
 
     /// Tell the server that the client now holds `file_path`, whose content it reads from disk and
-    /// sends along. `file_path` is taken as relative to the project root, or as it is when it is
-    /// absolute, and the version the client counts its changes from starts here.
+    /// sends along. A relative `file_path` is resolved against the project root, and an absolute
+    /// one is used as it is. The version the client counts its changes from starts here.
     pub fn open_document(&mut self, file_path: &Path) -> Result<(), String> {
         /// The version the protocol counts an opened document from.
         const INITIAL_VERSION_NUMBER: i32 = 1;
