@@ -11,6 +11,7 @@ mod tests {
     use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
     use crate::ast::name::FullName;
     use serde_json::{json, Value};
+    use std::os::unix::fs::symlink;
     use std::{fs, path::Path, time::Duration};
 
     /// Test that associated types appear in completion candidates.
@@ -388,7 +389,7 @@ mod tests {
     fn test_completion_dot_sort_through_a_symlinked_project_directory() {
         let mut ctx = LspCompletionCtx::setup("completion-dot-sort", &["main.fix"]);
         let link = ctx.project_dir.with_file_name("completion-dot-sort-link");
-        std::os::unix::fs::symlink(&ctx.project_dir, &link).unwrap();
+        symlink(&ctx.project_dir, &link).unwrap();
         let path = link.join("main.fix");
         ctx.client
             .open_document(&path)
