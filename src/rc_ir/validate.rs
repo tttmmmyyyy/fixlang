@@ -41,22 +41,11 @@ use std::sync::Arc;
 /// violation is an internal compiler error — the RC IR is malformed — so it aborts rather than
 /// returns. `stage` names the pass just run, so a failure points at the culprit.
 ///
-/// `symbol_names` is every symbol name in the whole program. A use naming one refers to a global
-/// function or value (a direct call's callee, a func atom, or a global operand) — one this
-/// compilation unit may not define, since separated compilation splits the program across units — and
-/// code generation materializes it, so it is always in scope. Local names are globally-unique fresh
-/// names, so admitting the symbol names never masks a dangling local.
-pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeEnv, stage: &str) {
-    // The globally-referenceable names: every program symbol, plus this program's own functions and
-    // globals — which include the clones borrow-ification and specialization mint (not program
-    // symbols) and any unit-local function.
-    let mut globals = symbol_names.clone();
-    for f in prog.funcs.keys() {
-        globals.insert(f.name.clone());
-    }
-    for g in &prog.globals {
-        globals.insert(g.symbol.clone());
-    }
+/// `prog` is the whole program: a use that no local binding provides names one of its functions or
+/// global values (a direct call's callee, a func atom, or a global operand). Local names are
+/// globally-unique fresh names, so admitting the names of the functions and globals never masks a
+/// dangling local.
+pub fn validate(prog: &RcProgram, type_env: &TypeEnv, stage: &str) {
     let capture_layouts = capture_layouts(prog, stage);
     let mut global_types: Map<FullName, Arc<TypeNode>> = Map::default();
     for f in prog.funcs.values() {
@@ -68,21 +57,8 @@ pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeE
     let mut bound_in: Map<FullName, String> = Map::default();
 
     for func in prog.funcs.values() {
-        // A capture parameter is present exactly for the closure ABI: it is the trailing capture-
-        // pointer parameter a closure projects its captures from, and the func ABI has none. A
-        // clone that copies the function's type but sets the wrong capture would mis-lower the ABI.
-        if func.capture.is_some() != func.fn_ty.is_arrow() {
-            panic!(
-                "[RC IR validate] {}: `{}` capture-present={} disagrees with closure-ABI={}",
-                stage,
-                func.name.name.to_string(),
-                func.capture.is_some(),
-                func.fn_ty.is_arrow(),
-            );
-        }
         let mut v = Validator::new(
             stage,
-            &globals,
             &global_types,
             prog,
             &capture_layouts,
@@ -95,12 +71,15 @@ pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeE
             v.bind(p);
         }
         v.check_expr(&func.body);
-        v.agree(&func.ret_ty, &returned_var(&func.body).ty, "the function's result type and its body's");
+        v.agree(
+            &func.ret_ty,
+            &returned_var(&func.body).ty,
+            "the function's result type and its body's",
+        );
     }
     for g in &prog.globals {
         let mut v = Validator::new(
             stage,
-            &globals,
             &global_types,
             prog,
             &capture_layouts,
@@ -109,7 +88,11 @@ pub fn validate(prog: &RcProgram, symbol_names: &Set<FullName>, type_env: &TypeE
             &mut bound_in,
         );
         v.check_expr(&g.init);
-        v.agree(&g.ty, &returned_var(&g.init).ty, "the global's type and its initializer's");
+        v.agree(
+            &g.ty,
+            &returned_var(&g.init).ty,
+            "the global's type and its initializer's",
+        );
     }
 }
 
@@ -204,10 +187,8 @@ fn for_each_rhs(node: &RcExprNode, f: &mut impl FnMut(&RcRhs)) {
 struct Validator<'a, 'b> {
     /// The pass whose output is being checked, named in a failure message.
     stage: &'a str,
-    /// The names a use may resolve to without a binding: the program's functions and global values.
-    globals: &'a Set<FullName>,
-    /// The type of each function and global value this program defines, which a use naming it
-    /// carries. A program symbol another compilation unit defines has no entry.
+    /// The names a use may resolve to without a binding — the program's functions and global
+    /// values — each with the type a use naming it carries.
     global_types: &'a Map<FullName, Arc<TypeNode>>,
     /// The program being checked, in which a closure's target function must be defined.
     prog: &'a RcProgram,
@@ -252,7 +233,6 @@ impl<'a, 'b> Validator<'a, 'b> {
     ///   global that binds it. The validator adds this body's bindings to it.
     fn new(
         stage: &'a str,
-        globals: &'a Set<FullName>,
         global_types: &'a Map<FullName, Arc<TypeNode>>,
         prog: &'a RcProgram,
         capture_layouts: &'a Map<FuncRef, Vec<Arc<TypeNode>>>,
@@ -262,7 +242,6 @@ impl<'a, 'b> Validator<'a, 'b> {
     ) -> Self {
         Validator {
             stage,
-            globals,
             global_types,
             prog,
             capture_layouts,
@@ -321,10 +300,22 @@ impl<'a, 'b> Validator<'a, 'b> {
         }
     }
 
-    /// The parameters of `func` and its result type agree with its type: a closure-ABI function
-    /// takes the one argument of its arrow type, and a func-ABI function the arguments of its func
-    /// type.
+    /// The function's signature agrees with its type `fn_ty`, which is an arrow type or a func
+    /// type. A closure-ABI function — one of an arrow type — takes the one argument of its type and
+    /// a capture parameter, from which it projects the captured values; a func-ABI function takes
+    /// the arguments of its func type and no capture parameter. A clone that copied the function's
+    /// type but set the wrong capture would mis-lower the ABI.
     fn check_signature(&self, func: &RcFunc) {
+        self.check_lambda_type(&func.fn_ty, &format!("the type of `{}`", self.location));
+        if func.capture.is_some() != func.fn_ty.is_arrow() {
+            panic!(
+                "[RC IR validate] {}: `{}` capture-present={} disagrees with closure-ABI={}",
+                self.stage,
+                self.location,
+                func.capture.is_some(),
+                func.fn_ty.is_arrow(),
+            );
+        }
         let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
         self.agree_all(
             &func.fn_ty.get_lambda_srcs(),
@@ -336,6 +327,19 @@ impl<'a, 'b> Validator<'a, 'b> {
             &func.fn_ty.get_lambda_dst(),
             "the function's result type and its type's",
         );
+    }
+
+    /// `ty`, which `what` names in the message, is an arrow type or a func type.
+    fn check_lambda_type(&self, ty: &Arc<TypeNode>, what: &str) {
+        if !ty.is_arrow() && !ty.is_func() {
+            panic!(
+                "[RC IR validate] {}: {}, `{}`, is no function type, in `{}`",
+                self.stage,
+                what,
+                ty.to_string(),
+                self.location,
+            );
+        }
     }
 
     /// A `Retain`/`Release` path stops at or above a reference-counting unit of its variable — at one
@@ -369,23 +373,19 @@ impl<'a, 'b> Validator<'a, 'b> {
     /// and carries the type it resolves to.
     fn use_callee(&self, var: &RcVar) {
         let name = &var.name;
-        let bound_ty = match self.scope.get(name) {
-            Some(ty) => Some(ty),
-            None if self.globals.contains(name) => self.global_types.get(name),
-            None => panic!(
+        let Some(bound_ty) = self.scope.get(name).or_else(|| self.global_types.get(name)) else {
+            panic!(
                 "[RC IR validate] {}: use of unbound variable `{}` in `{}`",
                 self.stage,
                 name.to_string(),
                 self.location
-            ),
-        };
-        if let Some(bound_ty) = bound_ty {
-            self.agree(
-                bound_ty,
-                &var.ty,
-                &format!("the type `{}` is bound at and used at", name.to_string()),
             );
-        }
+        };
+        self.agree(
+            bound_ty,
+            &var.ty,
+            &format!("the type `{}` is bound at and used at", name.to_string()),
+        );
     }
 
     /// A function whose address becomes a value is reached by an indirect call, which resolves to no
@@ -519,6 +519,10 @@ impl<'a, 'b> Validator<'a, 'b> {
                 }
                 // A closure takes the one argument of its arrow type, and a func the arguments of
                 // its func type, all at once.
+                self.check_lambda_type(
+                    &callee.ty,
+                    &format!("the type of the callee `{}`", callee.name.to_string()),
+                );
                 let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
                 self.agree_all(
                     &callee.ty.get_lambda_srcs(),
@@ -705,7 +709,20 @@ impl<'a, 'b> Validator<'a, 'b> {
                         // A variant arm binds the payload of its variant, and a catch-all arm the
                         // whole scrutinee.
                         let received_ty = match arm.tag {
-                            Some(tag) => scrutinee.ty.field_types(self.type_env)[tag].clone(),
+                            Some(tag) => {
+                                let payload_tys = scrutinee.ty.field_types(self.type_env);
+                                payload_tys.get(tag).cloned().unwrap_or_else(|| {
+                                    panic!(
+                                        "[RC IR validate] {}: a match arm selects variant {} of `{}`, \
+                                         which has {} variants, in `{}`",
+                                        self.stage,
+                                        tag,
+                                        scrutinee.ty.to_string(),
+                                        payload_tys.len(),
+                                        self.location,
+                                    )
+                                })
+                            }
                             None => scrutinee.ty.clone(),
                         };
                         self.agree(
@@ -889,7 +906,7 @@ mod tests {
             roots: [root].into_iter().collect(),
             retains_sunk: false,
         };
-        validate(&prog, &Set::default(), &type_env(), "test");
+        validate(&prog, &type_env(), "test");
     }
 
     /// Check `body` as a function whose only bindings in scope on entry are `params`.
@@ -898,17 +915,18 @@ mod tests {
     }
 
     /// Check `body` as a function whose only bindings in scope on entry are `params`, with `globals`
-    /// as the program's global names.
-    fn check_with_globals(body: &RcExprNode, params: &[RcVar], globals: &[&str]) {
-        let globals: Set<FullName> = globals.iter().map(|g| FullName::local(g)).collect();
+    /// as the program's functions and global values.
+    fn check_with_globals(body: &RcExprNode, params: &[RcVar], globals: &[RcVar]) {
+        let global_types: Map<FullName, Arc<TypeNode>> = globals
+            .iter()
+            .map(|g| (g.name.clone(), g.ty.clone()))
+            .collect();
         let type_env = type_env();
         let prog = empty_prog();
         let capture_layouts = Map::default();
-        let global_types = Map::default();
         let mut bound_in = Map::default();
         let mut v = Validator::new(
             "test",
-            &globals,
             &global_types,
             &prog,
             &capture_layouts,
@@ -988,7 +1006,7 @@ mod tests {
             RcRhs::Var(var("g")),
             node(RcExpr::Ret(var("r"))),
         ));
-        check_with_globals(&body, &[], &["g"]);
+        check_with_globals(&body, &[], &[var("g")]);
     }
 
     /// A closure-ABI function without the capture parameter is caught, one direction of the
@@ -1499,7 +1517,9 @@ mod tests {
     /// A `DestructureUnboxed` binding a field to a variable of another type than the field is
     /// caught.
     #[test]
-    #[should_panic(expected = "a field's type and the variable `DestructureUnboxed` binds it to differ")]
+    #[should_panic(
+        expected = "a field's type and the variable `DestructureUnboxed` binds it to differ"
+    )]
     fn rejects_destructure_binding_a_field_at_another_type() {
         // destructure p { 0 -> a : I64, 1 -> s }; ret s   (field 0 of Test::Pair is Array I64)
         let body = node(RcExpr::DestructureUnboxed(
@@ -1587,7 +1607,7 @@ mod tests {
             roots: Set::default(),
             retains_sunk: false,
         };
-        validate(&prog, &Set::default(), &type_env(), "test");
+        validate(&prog, &type_env(), "test");
     }
 
     /// A use of a function at another type than the one it is defined with is caught.
@@ -1650,5 +1670,19 @@ mod tests {
             node(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("e", either_ty()), var("c")]);
+    }
+
+    /// A call of a variable of a type that is no function type is caught, with the stage and the
+    /// location in the message.
+    #[test]
+    #[should_panic(expected = "the type of the callee `f`, `Std::I64`, is no function type")]
+    fn rejects_a_call_of_a_value_of_no_function_type() {
+        // let r = f(p); ret r   (f : I64)
+        let body = node(RcExpr::Let(
+            var("r"),
+            RcRhs::App(var("f"), vec![var("p")]),
+            node(RcExpr::Ret(var("r"))),
+        ));
+        check(&body, &[var("f"), var("p")]);
     }
 }

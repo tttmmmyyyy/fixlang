@@ -13,17 +13,16 @@ valgrind と uniqueness assert は「その入力でその経路を踏んで初�
 
 ## 走る場所と gate
 
-`optimize_rc_program`（`src/build/build_object_files.rs`）が各パスの直後に呼ぶ:
-insert_rc / split_rc_units / borrow_ify / cancel / specialize。
+`lower_and_insert_rc` と `optimize_rc_program`（`src/build/build_object_files.rs`）が、`validate_rc_ir`
+を通して、lowering と各パスの直後に呼ぶ: lower_program / simplify / insert_rc / split_rc_units /
+borrow_ify / cancel / specialize / locality / sink_retains / lend_reads と、その間の到達しない関数の除去。
 
-`config.develop_mode` gate の中にあり、`develop_mode` を true にするのは `Configuration::develop_mode()`
-だけである。CLI 引数のパス（`Configuration::new` / `release_mode`）からは到達しないので、通常の `fix`
-ビルドでは走らず、検査用の `symbol_names` 収集コストも掛からない。
+`validate_rc_ir` は `config.develop_mode` のときだけ検査する。通常の `fix` ビルドでは走らない。
 
-`symbol_names` は**全プログラム**のシンボル名で、`optimize_rc_program` が受け取って渡す。RcProgram は
-コンパイル単位ごとなので、他の単位が定義するグローバルへの参照（funptr atom・グローバルオペランド）を
-「未束縛」と誤判定しないためにこれが要る。ローカル名は大域一意な fresh 名なので、シンボル名を許しても
-ぶら下がったローカルを見逃すことはない。
+RC IR はプログラム全体で作って最適化し、コンパイル単位はその後で切り出す。そのため、グローバルへの参照
+（直接呼び出しの callee・funptr atom・グローバルオペランド）は、どれもそのプログラムの関数かグローバル
+値に解決される。ローカル名は大域一意な fresh 名なので、関数とグローバル値の名前を許しても、ぶら下がった
+ローカルを見逃すことはない。
 
 外部プロジェクト（fixlang_minilib / project_euler 等）で試すときは、`optimize_rc_program` の gate を
 一時的に無条件 true にしてビルドする。**この一時パッチはコミットしない。**
@@ -45,6 +44,23 @@ insert_rc / split_rc_units / borrow_ify / cancel / specialize。
   片方だけ書き換えた rewrite は全射影を別スロットに向ける。射影自身についても、その関数の capture
   パラメータを読むこと・レイアウトにあるスロットを指すこと・関数内の他の射影とレイアウトが一致する
   ことを見る。
+
+## 型の一致の検査
+
+2 つの型が突き合わさる場所ごとに、両者が等しいことを見る。
+
+- 変数の使用の型が、その束縛の型と等しいこと。関数とグローバル値を名指す使用は、その定義の型と等しい
+  こと。
+- move の結果の型が、元の値の型と等しいこと。
+- 呼び出しの callee が関数の型を持ち、引数の型と結果の型が callee の型の示すものと等しいこと。closure
+  は arrow 型の 1 引数を、func は func 型の引数をまとめて受け取る。
+- closure 値の型が、対象の関数の型と等しいこと。
+- match の各アームが、match の型の値で終わること。アームが束縛する変数の型が、受け取る値の型と等しい
+  こと。variant のアームは variant の payload を、catch-all のアームは scrutinee 全体を受け取る。
+- `DestructureUnboxed` が束縛する変数の型が、container のフィールドの型と等しいこと。
+- 関数の引数・結果・本体と、グローバル値の初期化式の型が、宣言の型と等しいこと。
+
+builtin 演算 (`RcRhs::Builtin`) の結果の型と、capture パラメータの型は、書かれたとおりに信用する。
 
 ## 参照カウントの検査（未マージ）
 
