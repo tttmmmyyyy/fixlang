@@ -11,10 +11,10 @@ on:
       first_seed:
         description: "The first seed (default: the one the date gives)"
         required: false
-      seeds:
-        description: "The number of seeds"
+      minutes:
+        description: "The minutes after which no seed starts"
         required: false
-        default: "2000"
+        default: "165"
 
 permissions:
   contents: read
@@ -51,23 +51,27 @@ jobs:
       - name: Build the compiler
         run: cargo build --release
 
-      # The compiler under test is its own reference: the outputs at `-O none` and `-O basic` are
-      # compared with the output at `-O max`.
       # The CPU decides which instructions the builds can contain, so it is the first thing to look at
       # when a program under Valgrind dies of SIGILL.
       - name: Show the CPU
         run: lscpu | grep 'Model name' | tee -a $GITHUB_STEP_SUMMARY
 
+      # The fuzzer starts seeds from the first one for the given minutes. Each day owns a range of
+      # a million seeds, far more than the minutes reach, so the date decides where a run starts
+      # and no two days try the same program. A seed started just before the minutes run out may
+      # take up to 64 minutes more (4 builds of 600 s and 12 runs of 120 s, `common.py`), and the
+      # job's timeout leaves room for that. The compiler under test is its own reference: the
+      # outputs at `-O none` and `-O basic` are compared with the output at `-O max`.
       - name: Run the fuzzer
         env:
           FIRST_SEED: ${{ inputs.first_seed }}
-          SEEDS: ${{ inputs.seeds || 2000 }}
+          MINUTES: ${{ inputs.minutes || 165 }}
         run: |
-          first=${FIRST_SEED:-$(( $(date -u +%s) / 86400 * SEEDS ))}
-          echo "Seeds $first to $(( first + SEEDS - 1 ))" | tee -a $GITHUB_STEP_SUMMARY
+          first=${FIRST_SEED:-$(( $(date -u +%s) / 86400 * 1000000 ))}
           set -o pipefail
-          python3 tools/fuzz/run.py target/release/fix $first $(( first + SEEDS )) \
+          python3 tools/fuzz/run.py target/release/fix $first $(( first + 1000000 )) \
             --reference target/release/fix --out $RUNNER_TEMP/fuzz-out --jobs $(nproc) \
+            --minutes $MINUTES \
             | tee -a $GITHUB_STEP_SUMMARY
 
       - name: Collect the failing seeds
