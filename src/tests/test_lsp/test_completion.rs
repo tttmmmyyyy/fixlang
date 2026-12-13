@@ -381,6 +381,48 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// The editor opens `main.fix` through a symbolic link to the project directory, so the URI it
+    /// names the buffer by differs from the path the program's spans carry. The two lead to one
+    /// file, and dot completion still finds the hole it inserted and ranks by the receiver's type.
+    #[test]
+    fn test_completion_dot_sort_through_a_symlinked_project_directory() {
+        let mut ctx = LspCompletionCtx::setup("completion-dot-sort", &["main.fix"]);
+        let link = ctx.project_dir.with_file_name("completion-dot-sort-link");
+        std::os::unix::fs::symlink(&ctx.project_dir, &link).unwrap();
+        let path = link.join("main.fix");
+        let uri = format!("file://{}", path.display());
+        ctx.client
+            .send_notification(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": "fix",
+                        "version": 1,
+                        "text": fs::read_to_string(&path).unwrap(),
+                    }
+                }),
+            )
+            .unwrap();
+
+        let id = ctx
+            .client
+            .send_request(
+                "textDocument/completion",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 13, "character": 7 }
+                }),
+            )
+            .unwrap();
+        let items = wait_for_completion_items(&mut ctx.client, id, Duration::from_secs(60))
+            .expect("completion did not respond within 60 seconds");
+
+        assert_myfunc2_outranks_myfunc1(&items);
+
+        ctx.shutdown();
+    }
+
     /// The on-disk file has a parse error (`42` with no dot inside
     /// `(...)`), so the snapshot Program built at LSP startup may be
     /// missing the user's module entirely. The user then types `.`
