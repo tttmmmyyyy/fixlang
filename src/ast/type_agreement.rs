@@ -80,17 +80,16 @@ impl<'p> Check<'p> {
     /// Panics unless `a` and `b` are the same type. `what` names the two types in the message, and
     /// `e` is the node of the symbol `at` where they meet.
     fn same(&self, a: &Arc<TypeNode>, b: &Arc<TypeNode>, at: &str, e: &ExprNode, what: &str) {
-        self.require(
-            a == b,
-            || format!(
+        self.require(a == b, || {
+            format!(
                 "in `{}`, {} differ: `{}` and `{}`, at `{}`",
                 at,
                 what,
                 a.to_string(),
                 b.to_string(),
                 e.expr.stringify().to_string()
-            ),
-        );
+            )
+        });
     }
 
     /// Checks the node `e` of `at` and the nodes under it, `scope` holding the locals in scope at
@@ -225,14 +224,13 @@ impl<'p> Check<'p> {
                 e.expr.stringify().to_string()
             )),
             Expr::ArrayLit(elems) => {
-                self.require(
-                    ty(e).is_array(),
-                    || format!(
+                self.require(ty(e).is_array(), || {
+                    format!(
                         "in `{}`, an array literal has the type `{}`",
                         at,
                         ty(e).to_string()
-                    ),
-                );
+                    )
+                });
                 let elem_ty = ty(e).collect_type_arguments()[0].clone();
                 for elem in elems {
                     self.expr(elem, at, scope);
@@ -248,12 +246,14 @@ impl<'p> Check<'p> {
             Expr::MakeStruct(tc, fields) => {
                 self.require(
                     ty(e).toplevel_tycon().as_deref() == Some(tc.as_ref()),
-                    || format!(
-                        "in `{}`, a struct built as `{}` has the type `{}`",
-                        at,
-                        tc.to_string(),
-                        ty(e).to_string()
-                    ),
+                    || {
+                        format!(
+                            "in `{}`, a struct built as `{}` has the type `{}`",
+                            at,
+                            tc.to_string(),
+                            ty(e).to_string()
+                        )
+                    },
                 );
                 let field_tys = ty(e).field_types(self.type_env);
                 for (name, _, value) in fields {
@@ -314,12 +314,14 @@ impl<'p> Check<'p> {
             Pattern::Struct(tc, fields, _) => {
                 self.require(
                     pat_ty.toplevel_tycon().as_deref() == Some(tc.as_ref()),
-                    || format!(
-                        "in `{}`, a struct taken apart as `{}` has the type `{}`",
-                        at,
-                        tc.to_string(),
-                        pat_ty.to_string()
-                    ),
+                    || {
+                        format!(
+                            "in `{}`, a struct taken apart as `{}` has the type `{}`",
+                            at,
+                            tc.to_string(),
+                            pat_ty.to_string()
+                        )
+                    },
                 );
                 let field_tys = pat_ty.field_types(self.type_env);
                 for (name, _, sub) in fields {
@@ -329,15 +331,14 @@ impl<'p> Check<'p> {
             }
             Pattern::Union(variant, _, sub) => {
                 let union = Pattern::variant_union_tycon(variant).unwrap();
-                self.require(
-                    pat_ty.toplevel_tycon().as_deref() == Some(&union),
-                    || format!(
+                self.require(pat_ty.toplevel_tycon().as_deref() == Some(&union), || {
+                    format!(
                         "in `{}`, the variant `{}` is matched against the type `{}`",
                         at,
                         variant.to_string(),
                         pat_ty.to_string()
-                    ),
-                );
+                    )
+                });
                 let i = pat_ty.field_index(self.type_env, &variant.name).unwrap();
                 self.pattern(sub, &pat_ty.field_types(self.type_env)[i], at, e, scope);
             }
@@ -355,7 +356,9 @@ impl<'p> Check<'p> {
 #[cfg(test)]
 mod tests {
     use super::validate_types;
-    use crate::{ast::expr::expr_tyanno, elaboration::elaborate_at_max, fixstd::builtin::make_i64_ty};
+    use crate::{
+        ast::expr::expr_tyanno, elaboration::elaborate_at_max, fixstd::builtin::make_i64_ty,
+    };
 
     /// A read of a local whose type differs from the one its `let` binding gives it is reported.
     /// The read is the argument of a call of a C function, whose argument types are trusted as

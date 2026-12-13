@@ -1152,7 +1152,8 @@ main = println(FFI_CALL[CInt c_report(CInt, ...), 1.c_int, ("hi" : String)].to_s
     );
     let errmsg = run_source_assert_failed(&source, Configuration::develop_mode());
     assert!(
-        errmsg.contains("`Std::String` cannot be passed through the `...`") && errmsg.contains(&span),
+        errmsg.contains("`Std::String` cannot be passed through the `...`")
+            && errmsg.contains(&span),
         "the argument is reported at `{}`\n{}",
         span,
         errmsg
