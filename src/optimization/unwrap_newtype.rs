@@ -87,12 +87,11 @@ fn unwrap_inferred_type(expr: &Arc<ExprNode>, type_env: &TypeEnv) -> Arc<ExprNod
 /// This is supposed to be called after type aliases are resolved.
 fn unwrap_pattern(pat: &Arc<PatternNode>, type_env: &TypeEnv) -> Arc<PatternNode> {
     match &pat.pattern {
-        Pattern::Var(v, ty) => {
-            // Ignore user-provided type annotation for variable patterns
+        Pattern::Var(_, _) => {
             let mut info = pat.info.clone();
             unwrap_pattern_info(&mut info, type_env);
             Arc::new(PatternNode {
-                pattern: Pattern::Var(v.clone(), ty.clone()),
+                pattern: pat.pattern.clone(),
                 info,
             })
         }
@@ -190,13 +189,13 @@ impl<'a> ExprUnwrapper<'a> {
 }
 
 impl<'a> ExprVisitor for ExprUnwrapper<'a> {
+    /// Panics: instantiation removes the type annotations.
     fn end_visit_tyanno(
         &mut self,
         expr: &Arc<ExprNode>,
         _state: &mut VisitState,
     ) -> EndVisitResult {
-        let expr = unwrap_inferred_type(expr, self.type_env);
-        EndVisitResult::changed(expr)
+        expr.panic_annotation_remains()
     }
 
     fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
