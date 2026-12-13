@@ -24,8 +24,8 @@ RC IR はプログラム全体で作って最適化し、コンパイル単位�
 値に解決される。ローカル名は大域一意な fresh 名なので、関数とグローバル値の名前を許しても、ぶら下がった
 ローカルを見逃すことはない。
 
-外部プロジェクト（fixlang_minilib / project_euler 等）で試すときは、`validate_rc_ir` の gate を
-一時的に無条件 true にしてビルドする。**この一時パッチはコミットしない。**
+外部プロジェクト（fixlang_minilib / project_euler 等）で試すときは、`fix build --develop-mode` または
+`fix test --develop-mode` でビルドする。
 
 ## 構造の検査
 
