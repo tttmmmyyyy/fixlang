@@ -54,8 +54,8 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 The compiler under test builds each program at `-O none`, `-O basic` and `-O max`, with
 `--develop-mode`, so that the compiler's own checks — the validation of the RC IR between passes,
 the checks of the reference-counting optimizations — stop a build or a run where they fail. The
-reference compiler builds it at `-O max`. All builds disable AVX-512 and GFNI, since Valgrind does not
-implement those instructions. Each program of the compiler under test runs under MemCheck, and the
+reference compiler builds it at `-O max`. All builds disable AVX-512, GFNI, and the AMD extensions SSE4a,
+XOP, FMA4 and TBM, since Valgrind does not implement those instructions. Each program of the compiler under test runs under MemCheck, and the
 reference compiler's runs natively.
 
 ## Running

@@ -13,8 +13,10 @@ DEFAULT_SUPPRESSIONS = os.path.join(REPO_ROOT, 'valgrind.supp')
 # baseline of the uniqueness judgment.
 LEVELS = ['none', 'basic', 'max']
 
-# Valgrind does not implement AVX-512 or GFNI, so a program using them dies of SIGILL under it.
-CPU_FLAGS = ['--disable-cpu-feature', 'avx512.*', '--disable-cpu-feature', 'gfni']
+# Valgrind does not implement AVX-512, GFNI, or the AMD extensions SSE4a, XOP, FMA4 and TBM, so a
+# program using them dies of SIGILL under it.
+CPU_FLAGS = [flag for feature in ['avx512.*', 'gfni', 'sse4a', 'xop', 'fma4', 'tbm']
+             for flag in ['--disable-cpu-feature', feature]]
 BUILD_TIMEOUT = 600
 RUN_TIMEOUT = 120
 
