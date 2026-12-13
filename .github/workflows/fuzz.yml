@@ -53,6 +53,11 @@ jobs:
 
       # The compiler under test is its own reference: the outputs at `-O none` and `-O basic` are
       # compared with the output at `-O max`.
+      # The CPU decides which instructions the builds can contain, so it is the first thing to look at
+      # when a program under Valgrind dies of SIGILL.
+      - name: Show the CPU
+        run: lscpu | grep 'Model name' | tee -a $GITHUB_STEP_SUMMARY
+
       - name: Run the fuzzer
         env:
           FIRST_SEED: ${{ inputs.first_seed }}

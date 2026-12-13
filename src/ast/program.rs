@@ -4,7 +4,7 @@ use crate::ast::export_statement::{ExportStatement, ExportedFunctionType, IOType
 use crate::ast::expr::{expr_var_typed, Expr, ExprNode, Var};
 use crate::ast::import::{ImportItem, ImportOrigin, ImportStatement};
 use crate::ast::kind_scope::KindEnv;
-use crate::ast::name::{is_private_name, FullName, Name, NameSpace};
+use crate::ast::name::{is_private_name, FullName, Name, NameSpace, NameSrc};
 use crate::ast::pattern::PatternNode;
 use crate::ast::pragma_target::PragmaTarget;
 use crate::ast::qual_type::QualType;
@@ -22,10 +22,10 @@ use crate::configuration::{
 use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
-    STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
+    STRUCT_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
     STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
-    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_AS_SYMBOL, UNION_IS_SYMBOL,
-    UNION_MOD_SYMBOL,
+    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES,
+    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
 use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
@@ -350,7 +350,7 @@ impl SymbolExpr {
     }
 
     /// Visit every `Expr::Var` occurrence inside this symbol's expressions.
-    pub fn walk_var_uses<F: FnMut(&Var, &Option<Span>)>(&self, f: &mut F) {
+    pub fn walk_var_uses<F: FnMut(&Var, &ExprNode)>(&self, f: &mut F) {
         for expr in self.exprs() {
             expr.walk_var_uses(f);
         }
@@ -543,6 +543,20 @@ pub fn impl_signature_mismatch_error(
     )
 }
 
+/// The field of a struct or the variant of a union an accessor the compiler defines accesses, as
+/// `Program::field_of_accessor` answers it.
+pub struct AccessedField {
+    /// The struct or the union.
+    pub tycon: TyCon,
+    /// The name of the field or the variant.
+    pub field: Name,
+    /// Whether `field` is a variant of a union. Otherwise it is a field of a struct.
+    pub is_variant: bool,
+    /// What the accessor's name writes before `field`: `set_` for `set_x`, the empty string for a
+    /// union's constructor.
+    pub prefix: &'static str,
+}
+
 /// A module of the program, and the sources it is made of.
 #[derive(Clone)]
 pub struct ModuleInfo {
@@ -728,38 +742,101 @@ impl Program {
     /// Whether `name` is an accessor the compiler defines for a field of a struct or a variant of a
     /// union whose name starts with `_`.
     fn is_private_field_accessor(&self, name: &FullName) -> bool {
+        self.field_of_accessor(name)
+            .is_some_and(|accessed| is_private_name(&accessed.field))
+    }
+
+    /// Whether `name` is a global value the compiler defines for a struct or a union: an accessor of
+    /// a field or a variant, or one the compiler uses itself.
+    pub fn is_compiler_defined_method(&self, name: &FullName) -> bool {
+        self.global_values
+            .get(name)
+            .is_some_and(|gv| gv.compiler_defined_method)
+    }
+
+    /// The trait `name` is a member of, where it is one: `Std::ToString` for
+    /// `Std::ToString::to_string`.
+    pub fn trait_of_member(&self, name: &FullName) -> Option<TraitId> {
+        let (trait_id, member) = TraitId::split_member_fullname(name)?;
+        self.trait_env
+            .traits
+            .get(&trait_id)?
+            .declares_member(&member)
+            .then_some(trait_id)
+    }
+
+    /// The trait that declares the associated type `name`, where one does: `Std::Iterator` for
+    /// `Std::Iterator::Item`.
+    pub fn trait_of_assoc_type(&self, name: &FullName) -> Option<TraitId> {
+        let (trait_id, assoc_name) = TraitId::split_member_fullname(name)?;
+        self.trait_env
+            .traits
+            .get(&trait_id)?
+            .declares_assoc_type(&assoc_name)
+            .then_some(trait_id)
+    }
+
+    /// Whether `tc` is a struct declaring the field `name`.
+    pub fn struct_declares_field(&self, tc: &TyCon, name: &Name) -> bool {
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_field(name))
+    }
+
+    /// Whether `tc` is a union declaring the variant `name`.
+    pub fn union_declares_variant(&self, tc: &TyCon, name: &Name) -> bool {
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| ti.declares_variant(name))
+    }
+
+    /// Whether `tc` is a struct or a union.
+    pub fn is_struct_or_union(&self, tc: &TyCon) -> bool {
+        self.type_env
+            .tycons()
+            .get(tc)
+            .is_some_and(|ti| matches!(ti.variant, TyConVariant::Struct | TyConVariant::Union))
+    }
+
+    /// For the name of an accessor the compiler defines for a field of a struct or a variant of a
+    /// union, the field or the variant it accesses. A name lying in the namespace of a struct or a
+    /// union is an accessor where it is a field's or a variant's name written after one of the
+    /// prefixes of `STRUCT_ACCESSOR_PREFIXES` or `UNION_ACCESSOR_PREFIXES`.
+    ///
+    /// # Examples
+    /// `Lib::Point::set_x` accesses the field `x` of `Lib::Point`, written after `set_`.
+    pub fn field_of_accessor(&self, name: &FullName) -> Option<AccessedField> {
         if name.namespace.is_local() {
-            return false;
+            return None;
         }
-        // The namespace of a field accessor is the full name of its owning struct/union.
+        // The namespace of an accessor is the full name of the struct or the union.
         let tycon = TyCon::new(name.namespace.clone().to_fullname());
-        let Some(ty_info) = self.type_env.tycons().get(&tycon) else {
-            return false;
-        };
-        let accessor_prefixes: &[&str] = match ty_info.variant {
-            TyConVariant::Struct => &[
-                STRUCT_GETTER_SYMBOL,
-                STRUCT_SETTER_SYMBOL,
-                STRUCT_MODIFIER_SYMBOL,
-                STRUCT_ACT_SYMBOL,
-            ],
-            TyConVariant::Union => &[UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL],
+        let ty_info = self.type_env.tycons().get(&tycon)?;
+        let prefixes: &[&'static str] = match ty_info.variant {
+            TyConVariant::Struct => &STRUCT_ACCESSOR_PREFIXES,
+            TyConVariant::Union => &UNION_ACCESSOR_PREFIXES,
             TyConVariant::Primitive
             | TyConVariant::Arrow
             | TyConVariant::Array
             | TyConVariant::DynamicObject
             | TyConVariant::ArrayStorage
-            | TyConVariant::Opaque => return false,
+            | TyConVariant::Opaque => return None,
         };
-        ty_info
-            .fields
-            .iter()
-            .filter(|field| is_private_name(&field.name))
-            .any(|field| {
-                accessor_prefixes
-                    .iter()
-                    .any(|prefix| name.name == format!("{}{}", prefix, field.name))
-            })
+        prefixes.iter().find_map(|prefix| {
+            let field = name.name.strip_prefix(prefix)?;
+            ty_info
+                .fields
+                .iter()
+                .any(|f| f.name == field)
+                .then(|| AccessedField {
+                    is_variant: ty_info.variant == TyConVariant::Union,
+                    tycon: tycon.clone(),
+                    field: field.to_string(),
+                    prefix,
+                })
+        })
     }
 
     /// The modules declared in `files`, compared by absolute path, in the order of
@@ -1460,14 +1537,18 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
-        let def_mod = self.find_mod(def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
+        let mut nrctx = NameResolutionContext::new(def_mod.clone(), nrenv.clone());
         let mut te = te.clone();
         te.expr = te.expr.resolve_namespace(&mut nrctx)?;
         te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
+        Ok((te, nrctx, self.context_for_module(tc, def_mod)))
+    }
+
+    /// A copy of `tc` that checks a body of the module `def_mod`.
+    fn context_for_module(&self, tc: &TypeCheckContext, def_mod: &Name) -> TypeCheckContext {
         let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
-        Ok((te, nrctx, tc))
+        tc.current_module = Some(self.find_mod(def_mod).unwrap());
+        tc
     }
 
     /// Checks the bodies at `locs` on the compiler threads, answering with the result of each in
@@ -1492,13 +1573,37 @@ impl Program {
     pub fn install_checked_body(&mut self, loc: &BodyLocation, checked: CheckedBody) -> Errors {
         self.add_opaque_types(checked.opaque_types);
         self.merge_import_required(checked.import_required);
+        self.replace_body(loc, checked.te);
+        checked.diagnostics
+    }
+
+    /// Puts `te` in place of the body at `loc`.
+    fn replace_body(&mut self, loc: &BodyLocation, te: TypedExpr) {
         let gv = self.global_values.get_mut(&loc.val_name).unwrap();
         match (&mut gv.expr, loc.impl_idx) {
-            (SymbolExpr::Simple(e), None) => *e = checked.te,
-            (SymbolExpr::Method(impls), Some(i)) => impls[i].expr = checked.te,
+            (SymbolExpr::Simple(e), None) => *e = te,
+            (SymbolExpr::Method(impls), Some(i)) => impls[i].expr = te,
             _ => unreachable!(),
         }
-        checked.diagnostics
+    }
+
+    /// The body at `loc` with its names resolved as far as that goes without a type check. The
+    /// names of its types are resolved and its type aliases expanded, or, where either fails, the
+    /// body is kept as written. Then each variable and union variant that one entity alone in scope
+    /// can stand for is resolved to it.
+    fn body_with_names_resolved(
+        &self,
+        loc: &BodyLocation,
+        nrenv: &Arc<NameResolutionEnv>,
+        tc: &TypeCheckContext,
+    ) -> TypedExpr {
+        let (body, _req_scm, def_mod) = self.body_at(loc);
+        let (mut te, tc) = match self.resolve_body(body, &def_mod, nrenv, tc) {
+            Ok((te, _nrctx, tc)) => (te, tc),
+            Err(_) => (body.clone(), self.context_for_module(tc, &def_mod)),
+        };
+        te.expr = tc.resolve_names_by_scope(&te.expr);
+        te
     }
 
     /// Adds the concrete types the opaque type constructors of one body stand for to
@@ -1572,6 +1677,7 @@ impl Program {
         // Check the rest, and store what passes.
         let locs = to_check.iter().map(|(loc, _)| loc.clone()).collect();
         let results = self.check_bodies(locs, tc);
+        let mut nrenv: Option<Arc<NameResolutionEnv>> = None;
         for ((loc, module_hash), (checked_loc, checked)) in to_check.into_iter().zip(results) {
             assert!(loc == checked_loc, "a check answered for another body");
             match checked {
@@ -1588,7 +1694,14 @@ impl Program {
                     // install the typed expression so the LSP can hover on its sub-expressions.
                     errors.append(self.install_checked_body(&loc, checked));
                 }
-                Err(e) => errors.append(e),
+                Err(e) => {
+                    errors.append(e);
+                    // A body that fails its check keeps the names it writes resolved, so that the
+                    // language server finds what they refer to.
+                    let nrenv = nrenv.get_or_insert_with(|| self.create_name_resolution_env());
+                    let te = self.body_with_names_resolved(&loc, nrenv, tc);
+                    self.replace_body(&loc, te);
+                }
             }
         }
 
@@ -2395,9 +2508,9 @@ impl Program {
                 continue;
             }
             let expr = symbol.expr.as_ref().unwrap();
-            expr.walk_var_uses(&mut |var, src| {
+            expr.walk_var_uses(&mut |var, node| {
                 if instances.contains(&var.name) {
-                    uses.push((&symbol.name, src.clone()));
+                    uses.push((&symbol.name, node.source.clone()));
                 }
             });
         }
@@ -2799,9 +2912,9 @@ impl Program {
     }
 
     /// The global value each `FFI_EXPORT[...]`, `DEPRECATED[...]` and `TEST[...]` pragma names, with
-    /// the span of the last name of the path the pragma writes. A `DEPRECATED[...]` pragma naming a
-    /// trait member is listed with the name of the member.
-    pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &Span)> {
+    /// where the pragma writes its path. A `DEPRECATED[...]` pragma naming a trait member is listed
+    /// with the name of the member.
+    pub fn pragma_value_names(&self) -> impl Iterator<Item = (&FullName, &NameSrc)> {
         let exports = self.export_statements.iter().map(|stmt| &stmt.target);
         let deprecations = self.deprecation_statements.iter().map(|stmt| &stmt.target);
         let tests = self.test_statements.iter().map(|stmt| &stmt.target);
@@ -3544,8 +3657,8 @@ impl Program {
             return node;
         }
         // Cursor on the name token of a pragma.
-        for (name, span) in self.pragma_value_names() {
-            if span.includes_pos_lsp(pos) {
+        for (name, name_src) in self.pragma_value_names() {
+            if name_src.whole().includes_pos_lsp(pos) {
                 return Some(EndNode::Expr(Var::create(name.clone()), None));
             }
         }

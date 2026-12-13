@@ -1,9 +1,7 @@
-// Utility functions shared across LSP feature modules.
+//! Utility functions shared across LSP feature modules.
 
 use super::server::{get_file_content_at_previous_diagnostics, LatestContent};
-use crate::ast::expr::{Expr, ExprNode};
-use crate::ast::name::{FullName, Name};
-use crate::ast::pattern::PatternNode;
+use crate::ast::name::FullName;
 use crate::ast::program::{EndNode, Program};
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
@@ -21,7 +19,6 @@ use lsp_types::{
 use std::env;
 use std::path::{Component, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
 
 /// The path a `lsp_types::Uri` names. `None` says the percent-escapes of the URI decode to bytes
 /// that are not UTF-8.
@@ -77,7 +74,7 @@ fn calculate_corresponding_line(content0: &str, content1: &str, line0: u32) -> O
         .flatten()
 }
 
-// Convert a `lsp_types::Position` into a byte offset in a string.
+/// Convert a `lsp_types::Position` into a byte offset in a string.
 pub(super) fn position_to_bytes(string: &str, position: Position) -> usize {
     let mut bytes = 0;
     let mut line = 0;
@@ -242,9 +239,9 @@ pub(super) fn scan_outside_comments(
     state
 }
 
-// Translate an LSP cursor position into a `SourcePos` anchored to the
-// diagnostics-time snapshot of the source file (which is what the AST was
-// elaborated from).
+/// Translate an LSP cursor position into a `SourcePos` anchored to the
+/// diagnostics-time snapshot of the source file (which is what the AST was
+/// elaborated from).
 pub(super) fn resolve_source_pos(
     text_position: &TextDocumentPositionParams,
     program: &Program,
@@ -280,330 +277,6 @@ pub(super) fn resolve_source_pos(
     })
 }
 
-// Source spans of one specific local binding: its definition site, plus
-// every use that resolves to it.
-pub(super) struct LocalOccurrences {
-    // The binder's source span (e.g. `x` in `let x = ...`).
-    pub definition: Span,
-    // Every use of the binder's name within its scope that still resolves
-    // to this binder. Uses captured by an inner re-binding of the same
-    // name are excluded.
-    pub uses: Vec<Span>,
-}
-
-/// At cursor position `pos`, resolve the local name `target` to its
-/// enclosing binding — the innermost `let` / lambda / match-arm binder of
-/// `target` whose scope contains `pos` — and return that binding's
-/// definition span together with every use that resolves to the *same*
-/// binding. Uses captured by an inner re-binding of `target` are excluded.
-pub(super) fn find_local_occurrences(
-    program: &Program,
-    pos: &SourcePos,
-    target: &FullName,
-) -> Option<LocalOccurrences> {
-    // Locate the global value whose body contains `pos`, then search its tree.
-    for (name, gv) in &program.global_values {
-        if gv.find_node_at(name, pos).is_none() {
-            continue;
-        }
-        for root in gv.expr.exprs() {
-            let mut stack: Vec<(FullName, Span)> = vec![];
-            let Some(def_span) = find_enclosing_binder(root, pos, target, &mut stack) else {
-                continue;
-            };
-            let mut uses = vec![];
-            let mut uses_stack: Vec<(FullName, Span)> = vec![];
-            collect_uses_of_binding(root, target, &def_span, &mut uses_stack, &mut uses);
-            return Some(LocalOccurrences {
-                definition: def_span,
-                uses,
-            });
-        }
-    }
-    None
-}
-
-// For each variable bound by `pat`, return its name paired with the
-// source span of the binder. Variables from synthetic / desugared
-// patterns (no source span) are omitted — a missing span cannot be the
-// target of a jump-to-definition.
-fn pat_name_spans(pat: &PatternNode) -> Vec<(FullName, Span)> {
-    pat.var_infos()
-        .into_iter()
-        .filter_map(|(n, info)| info.source.map(|s| (n, s)))
-        .collect()
-}
-
-// Descend into `expr` along the path that contains `pos`, maintaining a scope
-// stack of `(name, span)` bindings. When the cursor is inside a subtree whose
-// scope binds `target`, return the innermost match from the stack.
-fn find_enclosing_binder(
-    expr: &Arc<ExprNode>,
-    pos: &SourcePos,
-    target: &FullName,
-    stack: &mut Vec<(FullName, Span)>,
-) -> Option<Span> {
-    let span = expr.source.as_ref()?;
-    if !span.includes_pos_lsp(pos) {
-        return None;
-    }
-
-    // Look up the innermost binding for `target` that is currently in scope.
-    let lookup = |stack: &Vec<(FullName, Span)>| -> Option<Span> {
-        stack
-            .iter()
-            .rev()
-            .find(|(n, _)| n == target)
-            .map(|(_, s)| s.clone())
-    };
-
-    match &*expr.expr {
-        Expr::Var(_) | Expr::Builtin(_) => lookup(stack),
-        Expr::App(func, args) => {
-            if let Some(s) = find_enclosing_binder(func, pos, target, stack) {
-                return Some(s);
-            }
-            for a in args {
-                if let Some(s) = find_enclosing_binder(a, pos, target, stack) {
-                    return Some(s);
-                }
-            }
-            lookup(stack)
-        }
-        Expr::Lam(args, body) => {
-            // Lambdas are desugared to `\#param. let pat = #param in body`, so
-            // the user-visible binders appear inside the body's `let`. The Lam
-            // itself binds only the synthesized `#param`; we still push it to
-            // keep the scope stack faithful, using the body's own span as a
-            // placeholder (never user-visible).
-            let body_span = body.source.clone();
-            let pushed = args.len();
-            for v in args {
-                let span = body_span
-                    .clone()
-                    .unwrap_or_else(|| expr.source.clone().unwrap());
-                stack.push((v.name.clone(), span));
-            }
-            let res = find_enclosing_binder(body, pos, target, stack);
-            for _ in 0..pushed {
-                stack.pop();
-            }
-            res.or_else(|| lookup(stack))
-        }
-        Expr::Let(pat, bound, val) => {
-            // `let` is non-recursive: `bound` is outside the new scope.
-            if let Some(s) = find_enclosing_binder(bound, pos, target, stack) {
-                return Some(s);
-            }
-            // Cursor directly on the binder pattern: if the pattern itself binds
-            // `target`, return that binder's span. Otherwise fall back to any
-            // outer binding.
-            if let Some(pat_span) = &pat.info.source {
-                if pat_span.includes_pos_lsp(pos) {
-                    for (n, info) in pat.var_infos() {
-                        if &n == target {
-                            if let Some(s) = info.source {
-                                return Some(s);
-                            }
-                        }
-                    }
-                    return lookup(stack);
-                }
-            }
-            let bindings = pat_name_spans(pat);
-            let pushed = bindings.len();
-            stack.extend(bindings);
-            let res = find_enclosing_binder(val, pos, target, stack);
-            for _ in 0..pushed {
-                stack.pop();
-            }
-            res.or_else(|| lookup(stack))
-        }
-        Expr::If(cond, then_e, else_e) => {
-            if let Some(s) = find_enclosing_binder(cond, pos, target, stack) {
-                return Some(s);
-            }
-            if let Some(s) = find_enclosing_binder(then_e, pos, target, stack) {
-                return Some(s);
-            }
-            if let Some(s) = find_enclosing_binder(else_e, pos, target, stack) {
-                return Some(s);
-            }
-            lookup(stack)
-        }
-        Expr::Match(cond, arms) => {
-            if let Some(s) = find_enclosing_binder(cond, pos, target, stack) {
-                return Some(s);
-            }
-            for (pat, val) in arms {
-                if let Some(pat_span) = &pat.info.source {
-                    if pat_span.includes_pos_lsp(pos) {
-                        for (n, info) in pat.var_infos() {
-                            if &n == target {
-                                if let Some(s) = info.source {
-                                    return Some(s);
-                                }
-                            }
-                        }
-                        return lookup(stack);
-                    }
-                }
-                let bindings = pat_name_spans(pat);
-                let pushed = bindings.len();
-                stack.extend(bindings);
-                let res = find_enclosing_binder(val, pos, target, stack);
-                for _ in 0..pushed {
-                    stack.pop();
-                }
-                if let Some(s) = res {
-                    return Some(s);
-                }
-            }
-            lookup(stack)
-        }
-        Expr::TyAnno(e, _) => {
-            find_enclosing_binder(e, pos, target, stack).or_else(|| lookup(stack))
-        }
-        Expr::MakeStruct(_, fields) => {
-            for (_, _, e) in fields {
-                if let Some(s) = find_enclosing_binder(e, pos, target, stack) {
-                    return Some(s);
-                }
-            }
-            lookup(stack)
-        }
-        Expr::ArrayLit(elems) => {
-            for e in elems {
-                if let Some(s) = find_enclosing_binder(e, pos, target, stack) {
-                    return Some(s);
-                }
-            }
-            lookup(stack)
-        }
-        Expr::FFICall(_, _, _, _, args, _) => {
-            for e in args {
-                if let Some(s) = find_enclosing_binder(e, pos, target, stack) {
-                    return Some(s);
-                }
-            }
-            lookup(stack)
-        }
-        Expr::Eval(side, main) => {
-            if let Some(s) = find_enclosing_binder(side, pos, target, stack) {
-                return Some(s);
-            }
-            find_enclosing_binder(main, pos, target, stack).or_else(|| lookup(stack))
-        }
-    }
-}
-
-// Walk `expr` collecting source spans of every `Expr::Var(target)` whose
-// innermost enclosing binding equals `def_span`. Uses shadowed by a nested
-// binder of the same name are excluded. The scope stack is threaded in the
-// same way as `find_enclosing_binder`.
-fn collect_uses_of_binding(
-    expr: &Arc<ExprNode>,
-    target: &FullName,
-    def_span: &Span,
-    stack: &mut Vec<(FullName, Span)>,
-    out: &mut Vec<Span>,
-) {
-    let current_binder = |stack: &Vec<(FullName, Span)>| -> Option<Span> {
-        stack
-            .iter()
-            .rev()
-            .find(|(n, _)| n == target)
-            .map(|(_, s)| s.clone())
-    };
-
-    match &*expr.expr {
-        Expr::Var(v) => {
-            if &v.name == target {
-                if let Some(binder) = current_binder(stack) {
-                    if &binder == def_span {
-                        if let Some(src) = &expr.source {
-                            out.push(src.clone());
-                        }
-                    }
-                }
-            }
-        }
-        Expr::Builtin(_) => {}
-        Expr::App(func, args) => {
-            collect_uses_of_binding(func, target, def_span, stack, out);
-            for a in args {
-                collect_uses_of_binding(a, target, def_span, stack, out);
-            }
-        }
-        Expr::Lam(args, body) => {
-            // See `find_enclosing_binder` for why we push synthetic `#param`
-            // entries using the body's span.
-            let body_span = body.source.clone();
-            let pushed = args.len();
-            for v in args {
-                let span = body_span
-                    .clone()
-                    .unwrap_or_else(|| expr.source.clone().unwrap());
-                stack.push((v.name.clone(), span));
-            }
-            collect_uses_of_binding(body, target, def_span, stack, out);
-            for _ in 0..pushed {
-                stack.pop();
-            }
-        }
-        Expr::Let(pat, bound, val) => {
-            // Non-recursive `let`: bound sees the outer scope.
-            collect_uses_of_binding(bound, target, def_span, stack, out);
-            let bindings = pat_name_spans(pat);
-            let pushed = bindings.len();
-            stack.extend(bindings);
-            collect_uses_of_binding(val, target, def_span, stack, out);
-            for _ in 0..pushed {
-                stack.pop();
-            }
-        }
-        Expr::If(cond, then_e, else_e) => {
-            collect_uses_of_binding(cond, target, def_span, stack, out);
-            collect_uses_of_binding(then_e, target, def_span, stack, out);
-            collect_uses_of_binding(else_e, target, def_span, stack, out);
-        }
-        Expr::Match(cond, arms) => {
-            collect_uses_of_binding(cond, target, def_span, stack, out);
-            for (pat, val) in arms {
-                let bindings = pat_name_spans(pat);
-                let pushed = bindings.len();
-                stack.extend(bindings);
-                collect_uses_of_binding(val, target, def_span, stack, out);
-                for _ in 0..pushed {
-                    stack.pop();
-                }
-            }
-        }
-        Expr::TyAnno(e, _) => {
-            collect_uses_of_binding(e, target, def_span, stack, out);
-        }
-        Expr::MakeStruct(_, fields) => {
-            for (_, _, e) in fields {
-                collect_uses_of_binding(e, target, def_span, stack, out);
-            }
-        }
-        Expr::ArrayLit(elems) => {
-            for e in elems {
-                collect_uses_of_binding(e, target, def_span, stack, out);
-            }
-        }
-        Expr::FFICall(_, _, _, _, args, _) => {
-            for a in args {
-                collect_uses_of_binding(a, target, def_span, stack, out);
-            }
-        }
-        Expr::Eval(side, main) => {
-            collect_uses_of_binding(side, target, def_span, stack, out);
-            collect_uses_of_binding(main, target, def_span, stack, out);
-        }
-    }
-}
-
 /// Get the current directory, logging an error if it fails.
 pub(super) fn get_current_dir() -> Option<PathBuf> {
     match env::current_dir() {
@@ -615,7 +288,7 @@ pub(super) fn get_current_dir() -> Option<PathBuf> {
     }
 }
 
-// Convert a `Span` into an LSP `Range`.
+/// Convert a `Span` into an LSP `Range`.
 pub(super) fn span_to_range(span: &Span) -> Range {
     fn pair_to_zero_indexed((x, y): (usize, usize)) -> (usize, usize) {
         (x - 1, y - 1)
@@ -662,8 +335,8 @@ pub(super) fn span_to_location(span: &Span, cdir: &PathBuf) -> Option<Location> 
     }
 }
 
-// Convert a collection of `Span`s into `lsp_types::Location`s using `cdir` as the base directory.
-// Spans that cannot be converted are silently dropped (with a log message).
+/// Convert a collection of `Span`s into `lsp_types::Location`s using `cdir` as the base directory.
+/// Spans that cannot be converted are silently dropped (with a log message).
 pub(super) fn spans_to_locations(spans: Vec<Span>, cdir: &PathBuf) -> Vec<Location> {
     spans
         .into_iter()
@@ -671,7 +344,7 @@ pub(super) fn spans_to_locations(spans: Vec<Span>, cdir: &PathBuf) -> Vec<Locati
         .collect()
 }
 
-// Convert a file path into an LSP URI.
+/// Convert a file path into an LSP URI.
 pub(super) fn path_to_uri(path: &PathBuf) -> Result<Uri, String> {
     // URI-encode each component of the path.
     let path = to_absolute_path(path).map_err(|_| {
@@ -711,9 +384,9 @@ pub(super) fn path_to_uri(path: &PathBuf) -> Result<Uri, String> {
     Ok(uri.unwrap())
 }
 
-// Given a `TextDocumentPositionParams`, get the line string and the byte position in that line.
-// `uri_to_content` is a map to get the source string from the uri of the source file.
-// The returned byte position is converted from the UTF-16 code unit position in the text_position.
+/// Given a `TextDocumentPositionParams`, get the line string and the byte position in that line.
+/// `uri_to_content` is a map to get the source string from the uri of the source file.
+/// The returned byte position is converted from the UTF-16 code unit position in the text_position.
 pub(super) fn get_line_string_from_position(
     uri_to_content: &Map<Uri, LatestContent>,
     text_position: &TextDocumentPositionParams,
@@ -739,7 +412,7 @@ pub(super) fn get_line_string_from_position(
     Some((line_str, byte_pos))
 }
 
-// Get the parameters of a global value from its documentation.
+/// Get the parameters of a global value from its documentation.
 pub(super) fn parameters_of_global_value(
     full_name: &FullName,
     program: &Program,
@@ -822,45 +495,6 @@ pub(super) fn parameters_in_document(docs: &str) -> Option<Vec<String>> {
     }
 
     Some(params)
-}
-
-pub(super) fn find_trait_or_alias_def_src(program: &Program, trait_: TraitId) -> Option<Span> {
-    let mut def_src = program
-        .trait_env
-        .traits
-        .get(&trait_)
-        .and_then(|ti| ti.source.clone());
-    if def_src.is_none() {
-        def_src = program
-            .trait_env
-            .aliases
-            .data
-            .get(&trait_)
-            .and_then(|ta| ta.source.clone());
-    }
-    def_src
-}
-
-// Find the source location where the type constructor is defined.
-pub(super) fn find_tycon_def_src(program: &Program, tycon: TyCon) -> Option<Span> {
-    program
-        .type_env
-        .tycons()
-        .get(&tycon)
-        .and_then(|ti| ti.source.clone())
-}
-
-// Find the source location of a struct field or union variant declaration
-// (the bare name span in the type definition).
-pub(super) fn find_field_def_src(program: &Program, tc: &TyCon, name: &Name) -> Option<Span> {
-    let td = program.type_defns.iter().find(|td| td.tycon() == *tc)?;
-    let fields = match &td.value {
-        TypeDeclValue::Struct(s) => &s.fields,
-        TypeDeclValue::Union(u) => &u.fields,
-        TypeDeclValue::Alias(_) => return None,
-    };
-    let field = fields.iter().find(|f| &f.name == name)?;
-    field.name_src.clone()
 }
 
 pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> MarkupContent {

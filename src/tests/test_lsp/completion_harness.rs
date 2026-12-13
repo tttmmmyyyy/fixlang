@@ -74,7 +74,7 @@ impl LspCompletionCtx {
     }
 
     /// The `file://` URI the server knows `file` by, `file` being a path
-    /// relative to the project root.
+    /// relative to the project root, or an absolute path.
     pub fn file_uri(&self, file: &str) -> String {
         self.client.file_uri(Path::new(file))
     }

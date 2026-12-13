@@ -1,0 +1,6 @@
+[general]
+name = "rename-assoc-type-of-two-traits"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]

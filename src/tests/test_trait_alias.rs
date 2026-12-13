@@ -67,7 +67,7 @@ mod tests {
 /// along one path of several -- and holds `TraitAliasEnv::resolve_alias` to that substitution.
 #[cfg(test)]
 mod expansion_matches_substitution {
-    use crate::ast::name::FullName;
+    use crate::ast::name::{FullName, NameSrc};
     use crate::ast::traits::{TraitAlias, TraitAliasEnv, TraitId};
     use crate::ast::types::kind_star;
     use crate::misc::{Map, Set};
@@ -144,7 +144,7 @@ mod expansion_matches_substitution {
                 } else {
                     trait_id(picked - ALIASES)
                 };
-                value.push((named, span()));
+                value.push((named, NameSrc::bare(span())));
             }
             data.insert(
                 alias_id(i),

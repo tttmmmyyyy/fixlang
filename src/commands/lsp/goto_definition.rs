@@ -1,24 +1,22 @@
-// LSP "textDocument/definition" handler.
+//! LSP "textDocument/definition" handler.
 
-use super::server::{send_response, LatestContent};
-use super::util::{
-    find_field_def_src, find_local_occurrences, find_trait_or_alias_def_src, find_tycon_def_src,
-    get_current_dir, resolve_source_pos, span_to_location,
-};
-use crate::ast::program::{EndNode, Program};
-use crate::ast::traits::TraitId;
-use crate::ast::types::TyCon;
+use super::occurrences::Symbol;
+use super::server::{send_response, DiagnosticsResult, LatestContent};
+use super::util::{get_current_dir, resolve_source_pos, span_to_location};
 use crate::misc::Map;
-use lsp_types::GotoDefinitionParams;
+use lsp_types::{GotoDefinitionParams, Uri};
 
-// Handle "textDocument/definition" method.
+/// Answers a `textDocument/definition` request with where the name at the cursor is declared: the
+/// binder of a local variable, the `module` declaration of a module, and the declaration of anything
+/// else, or its definition where nothing declares it apart from its definition. A name written
+/// where a global value, a type or a trait is declared or defined is answered with no location.
 pub(super) fn handle_goto_definition(
     id: u32,
     params: &GotoDefinitionParams,
-    program: &Program,
-    uri_to_content: &Map<lsp_types::Uri, LatestContent>,
+    diag: &DiagnosticsResult,
+    uri_to_content: &Map<Uri, LatestContent>,
 ) {
-    // Resolve the cursor into a source position, then look up the AST node.
+    let program = &diag.program;
     let Some(pos) = resolve_source_pos(
         &params.text_document_position_params,
         program,
@@ -27,67 +25,28 @@ pub(super) fn handle_goto_definition(
         send_response(id, Ok::<_, ()>(None::<()>));
         return;
     };
-    let Some(node) = program.find_node_at(&pos) else {
-        send_response(id, Ok::<_, ()>(None::<()>));
-        return;
-    };
-
-    // The source location the name at the cursor is defined at. Every node the cursor can land on
-    // is answered here, and a node that names nothing to jump to answers with `None`.
-    let def_src = match node {
-        EndNode::Expr(var, _) | EndNode::Pattern(var, _) => {
-            let full_name = &var.name;
-            if full_name.is_local() {
-                find_local_occurrences(program, &pos, full_name).map(|o| o.definition)
-            } else {
-                program
-                    .global_values
-                    .get(full_name)
-                    .and_then(|gv| gv.decl_src.clone())
-            }
-        }
-        EndNode::Type(tycon) => find_tycon_def_src(program, tycon),
-        EndNode::Trait(trait_) => find_trait_or_alias_def_src(program, trait_),
-        EndNode::TypeOrTrait(name) => find_tycon_def_src(program, TyCon { name: name.clone() })
-            .or_else(|| find_trait_or_alias_def_src(program, TraitId::from_fullname(name))),
-        EndNode::Module(mod_name) => program
-            .modules
-            .iter()
-            .find(|mi| mi.name == mod_name)
-            .map(|mi| mi.source.clone()),
-        EndNode::AssocType(assoc_type) => {
-            // The associated type is declared by the trait it belongs to.
-            let trait_id = assoc_type.trait_id();
-            program
-                .trait_env
-                .traits
-                .get(&trait_id)
-                .and_then(|ti| ti.assoc_types.get(&assoc_type.name.name))
-                .and_then(|atd| atd.name_src.clone())
-        }
-        EndNode::Field(tc, name) | EndNode::Variant(tc, name) => {
-            find_field_def_src(program, &tc, &name)
-        }
-        // The cursor is on the declaration name itself, or on a `_` the compiler filled in.
-        // Neither names a definition elsewhere.
-        EndNode::ValueDecl(_) | EndNode::InferredType(_) => None,
-    };
-
-    // If the source is not found, respond with None.
-    let Some(def_src) = def_src else {
-        send_response(id, Ok::<_, ()>(None::<()>));
-        return;
-    };
-
-    // Create response value.
-    let Some(cdir) = get_current_dir() else {
-        send_response(id, Ok::<_, ()>(None::<()>));
-        return;
-    };
-    let location = span_to_location(&def_src, &cdir);
-    if location.is_none() {
-        send_response(id, Ok::<_, ()>(None::<()>));
-        return;
+    let index = &diag.index;
+    let def_src = index
+        .occurrence_at(&pos)
+        .and_then(|target| match &target.symbol {
+            Symbol::Local(binder) => Some(binder.clone()),
+            // Where a global value, a type or a trait is declared or defined, there is no other
+            // place to jump to.
+            _ if target.declaration.is_some() => None,
+            Symbol::Module(mod_name) => program
+                .modules
+                .iter()
+                .find(|mi| &mi.name == mod_name)
+                .map(|mi| mi.source.clone()),
+            symbol => index
+                .occurrences_of(symbol)
+                .filter(|occ| occ.declaration.is_some())
+                .max_by_key(|occ| occ.declaration)
+                .map(|occ| occ.span.clone()),
+        });
+    let location = def_src.and_then(|span| span_to_location(&span, &get_current_dir()?));
+    match location {
+        Some(location) => send_response(id, Ok::<_, ()>(location)),
+        None => send_response(id, Ok::<_, ()>(None::<()>)),
     }
-    send_response(id, Ok::<_, ()>(location.unwrap()));
 }

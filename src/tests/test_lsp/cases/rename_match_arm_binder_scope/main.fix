@@ -1,0 +1,7 @@
+module Main;
+
+f : I64 -> I64;
+f = |v| (let r = match some(v) { some(v) => v * 2, none(_) => 0 }; r + v);
+
+main : IO ();
+main = println(f(1).to_string);

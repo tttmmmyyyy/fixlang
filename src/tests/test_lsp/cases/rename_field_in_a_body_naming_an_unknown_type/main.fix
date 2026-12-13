@@ -1,0 +1,9 @@
+module Main;
+
+type Point = struct { x : I64, y : I64 };
+
+mk : I64 -> Point;
+mk = |n| let q : Nope = n in Point { x : n, y : 0 };
+
+main : IO ();
+main = println(Point { x : 1, y : 2 }.@x.to_string);

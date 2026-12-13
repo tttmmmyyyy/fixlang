@@ -1,0 +1,9 @@
+module Main;
+
+type U = union { v : I64, w : Bool };
+
+f : U -> I64;
+f = |u| match u { U::v(n) => n, w(_) => 0 };
+
+main : IO ();
+main = println(f(U::v(3)).to_string);

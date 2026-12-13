@@ -1,0 +1,13 @@
+module Main;
+
+helper : I64 -> I64;
+helper = |x| x + 100;
+
+f : I64 -> I64;
+f = |a| let b = 10; a + b;
+
+g : I64 -> I64;
+g = |c| helper(c);
+
+main : IO ();
+main = println((f(1) + g(1)).to_string);

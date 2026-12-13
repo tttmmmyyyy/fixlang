@@ -1,0 +1,10 @@
+module Main;
+
+type Point = struct { x : I64 };
+
+impl Point : ToString {
+    to_string = |p| p.@x.to_string;
+}
+
+main : IO ();
+main = println(Point { x : 1 }.to_string);

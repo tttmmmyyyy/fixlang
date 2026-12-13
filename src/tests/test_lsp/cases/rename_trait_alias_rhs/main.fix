@@ -1,0 +1,31 @@
+module Main;
+
+trait a : Describable {
+    describe : a -> String;
+}
+
+impl I64 : Describable {
+    describe = |x| "int";
+}
+
+trait Printable = ToString + Describable;
+
+trait a : Greeting {
+    greet : a -> String;
+}
+
+impl I64 : Greeting {
+    greet = |x| "hello";
+}
+
+trait Both = Greeting + ToString;
+trait Wrapper = Both;
+
+show : [a : Printable] a -> String;
+show = |x| x.to_string + x.describe;
+
+wrap : [a : Wrapper] a -> String;
+wrap = |x| x.greet + x.to_string;
+
+main : IO ();
+main = println(show(1) + wrap(2));

@@ -1,0 +1,8 @@
+module Main;
+import Lib::{Holder, Holder::Held, Holder::hold};
+
+f : Holder::Held I64;
+f = true;
+
+main : IO ();
+main = println(f.to_string + hold(1).to_string);

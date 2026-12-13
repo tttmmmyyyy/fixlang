@@ -1,0 +1,6 @@
+[general]
+name = "rename-new-name-resolving-an-unknown-name"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]

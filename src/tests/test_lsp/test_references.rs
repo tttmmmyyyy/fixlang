@@ -359,6 +359,39 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// GV-6: a call written with its namespace, `Lib::helper(x)` on main.fix line 6, is reported
+    /// over the callee's name alone (`helper`, cols 22-28), by the incoming calls of `helper` and
+    /// by the outgoing calls of `use_helper` alike.
+    #[test]
+    fn test_call_hierarchy_ranges_cover_the_name_of_a_qualified_call() {
+        let mut ctx = LspTestCtx::setup("refs_gv", &["lib.fix", "main.fix"]);
+        let expected = vec![json!({
+            "start": { "line": 6, "character": 22 },
+            "end": { "line": 6, "character": 28 },
+        })];
+        let from_ranges = |calls: &[Value], direction: &str, name: &str| -> Vec<Value> {
+            calls
+                .iter()
+                .find(|call| call[direction]["name"].as_str().unwrap().contains(name))
+                .unwrap_or_else(|| panic!("no call {} `{}` in {:?}", direction, name, calls))
+                ["fromRanges"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+
+        let callee = ctx.prepare_call_hierarchy("main.fix", 6, 22);
+        assert_eq!(callee.len(), 1);
+        let incoming = ctx.incoming_calls(&callee[0]);
+        assert_eq!(from_ranges(&incoming, "from", "use_helper"), expected);
+
+        let caller = ctx.prepare_call_hierarchy("main.fix", 6, 0);
+        assert_eq!(caller.len(), 1);
+        let outgoing = ctx.outgoing_calls(&caller[0]);
+        assert_eq!(from_ranges(&outgoing, "to", "helper"), expected);
+        ctx.shutdown();
+    }
+
     // =======================================================================
     // TM: Trait Member tests (project: refs_tm)
     // =======================================================================
@@ -367,23 +400,35 @@ mod tests {
     //   4: describe : a -> String;          (trait member declaration)
     //   9: describe = |n| n.to_string;      (impl member definition)
     //  14: show = |x| x.describe;           (usage in GV RHS)
-    //  29: describe = |v| v.@x.my_format..  (my_format usage in impl RHS)
+    //  22: my_format = |x| x.to_string;     (impl member definition of `my_format`)
+    //  29: describe = |v| v.@x.my_format..  (impl member definition, my_format usage in impl RHS)
     //
     // main.fix lines (0-indexed):
     //   6: show_i64 = |n| n.describe;       (cross-file usage)
+    //
+    // `describe` has 5 references: the declaration, the definitions in the two implementations,
+    // and the two usages. `my_format` has 4: the declaration, the definition in its
+    // implementation, and the two usages on line 29.
 
     /// TM-1: refs from trait member declaration
     #[test]
     fn test_refs_tm1_trait_member_declaration() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 4, 4, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
         assert_has_ref_in_file(&locs, "main.fix");
 
         let items = ctx.prepare_call_hierarchy("lib.fix", 4, 4);
         assert_eq!(items.len(), 1);
         let incoming = ctx.incoming_calls(&items[0]);
         assert_has_caller(&incoming, "show");
+        // The definitions in the implementations name the member without calling it.
+        let callers = call_names(&incoming, "from");
+        assert!(
+            !callers.contains(&"Lib::Describable::describe".to_string()),
+            "the member is not its own caller: {:?}",
+            callers
+        );
         ctx.shutdown();
     }
 
@@ -392,7 +437,7 @@ mod tests {
     fn test_refs_tm2_impl_member_definition() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 9, 4, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -402,7 +447,7 @@ mod tests {
     fn test_refs_tm3_usage_in_gv_rhs() {
         let mut ctx = LspTestCtx::setup("refs_tm", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 14, 14, true);
-        ctx.assert_refs(&locs, 3, "Lib::Describable::describe");
+        ctx.assert_refs(&locs, 5, "Lib::Describable::describe");
 
         let items = ctx.prepare_call_hierarchy("lib.fix", 14, 14);
         assert_eq!(items.len(), 1);
@@ -418,7 +463,7 @@ mod tests {
         // `    describe = |v| v.@x.my_format + ", " + v.@y.my_format;`
         //  col:                        ^--- col 24 = start of `my_format`
         let locs = ctx.find_refs("lib.fix", 29, 24, true);
-        ctx.assert_refs(&locs, 3, "Lib::Formatter::my_format");
+        ctx.assert_refs(&locs, 4, "Lib::Formatter::my_format");
         ctx.shutdown();
     }
 
@@ -446,7 +491,7 @@ mod tests {
     fn test_refs_ty1_type_definition() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 3, 5, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -456,7 +501,7 @@ mod tests {
     fn test_refs_ty2_gv_type_sig() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 6, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -465,7 +510,7 @@ mod tests {
     fn test_refs_ty3_make_struct() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 7, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -474,7 +519,7 @@ mod tests {
     fn test_refs_ty4_struct_pattern() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 14, 9, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -483,7 +528,7 @@ mod tests {
     fn test_refs_ty5_expr_annotation() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 18, 20, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -492,7 +537,7 @@ mod tests {
     fn test_refs_ty6_pattern_annotation() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 23, 12, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -501,7 +546,7 @@ mod tests {
     fn test_refs_ty7_type_def_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 28, 34, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -510,7 +555,7 @@ mod tests {
     fn test_refs_ty8_type_alias_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 31, 13, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -519,7 +564,7 @@ mod tests {
     fn test_refs_ty9_impl_declaration() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 39, 5, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -532,7 +577,7 @@ mod tests {
         //       0123456789012345678901234
         //  Vec2 starts at col 20
         let locs = ctx.find_refs("lib.fix", 36, 20, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -541,7 +586,7 @@ mod tests {
     fn test_refs_ty11_tm_impl_type_sig() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 41, 15, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -550,7 +595,7 @@ mod tests {
     fn test_refs_ty12_equality_constraint_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 52, 48, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -559,7 +604,7 @@ mod tests {
     fn test_refs_ty13_assoc_type_impl_rhs() {
         let mut ctx = LspTestCtx::setup("refs_ty", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 59, 25, true);
-        ctx.assert_refs(&locs, 22, "Lib::Vec2");
+        ctx.assert_refs(&locs, 23, "Lib::Vec2");
         ctx.shutdown();
     }
 
@@ -582,7 +627,7 @@ mod tests {
     fn test_refs_tr1_trait_definition() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 3, 10, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         assert_has_ref_in_file(&locs, "main.fix");
         ctx.shutdown();
     }
@@ -592,7 +637,7 @@ mod tests {
     fn test_refs_tr2_gv_type_sig_constraint() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 12, 12, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -601,7 +646,7 @@ mod tests {
     fn test_refs_tr3_impl_declaration() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 7, 11, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -628,7 +673,7 @@ mod tests {
     fn test_refs_tr6_trait_alias_rhs() {
         let mut ctx = LspTestCtx::setup("refs_tr", &["lib.fix", "main.fix"]);
         let locs = ctx.find_refs("lib.fix", 35, 29, true);
-        ctx.assert_refs(&locs, 4, "Lib::Describable");
+        ctx.assert_refs(&locs, 5, "Lib::Describable");
         ctx.shutdown();
     }
 
@@ -868,24 +913,23 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// FV-4: an `[^x]` index-syntax span reports as a reference to field `x`.
+    /// FV-4: the `x` of an `[^x]` index syntax reports as a reference to field `x`.
     #[test]
     fn test_refs_fv4_index_syntax_in_field_refs() {
         let mut ctx = LspTestCtx::setup("refs_field_variant", &["lib.fix"]);
         let locs = ctx.find_refs("lib.fix", 4, 28, true);
-        let mut found_caret_x = false;
-        for loc in &locs {
+        let found_caret_x = locs.iter().any(|loc| {
             let uri = loc["uri"].as_str().unwrap();
             let file_path = PathBuf::from(uri.strip_prefix("file://").unwrap());
-            let text = read_text_at_range(&file_path, loc.get("range").unwrap());
-            if text == "^x" {
-                found_caret_x = true;
-                break;
-            }
-        }
+            let mut range = loc.get("range").unwrap().clone();
+            // Take in the character before the reference, which the index syntax writes as `^`.
+            let start = range["start"]["character"].as_u64().unwrap();
+            range["start"]["character"] = json!(start - 1);
+            read_text_at_range(&file_path, &range) == "^x"
+        });
         assert!(
             found_caret_x,
-            "Expected `^x` (index syntax span) among field refs, got: {:?}",
+            "Expected the `x` of `[^x]` among field refs, got: {:?}",
             locs
         );
         ctx.shutdown();
@@ -1045,6 +1089,19 @@ mod tests {
             items
         );
 
+        ctx.shutdown();
+    }
+
+    /// In a value whose body fails its type check, a variable an arm or a lambda binds hides the
+    /// global value of the same name: the references to the global `w` are its declaration, its
+    /// definition and the `w` of the `none()` arm.
+    #[test]
+    fn test_refs_global_hidden_by_locals_of_an_ill_typed_body() {
+        let mut ctx = LspTestCtx::setup("refs_locals_in_ill_typed_body", &["main.fix"]);
+        let locs = ctx.find_refs("main.fix", 2, 0, true);
+        ctx.assert_refs(&locs, 3, "Main::w");
+        let locs = ctx.find_refs("main.fix", 7, 29, true);
+        ctx.assert_refs(&locs, 2, "w");
         ctx.shutdown();
     }
 }

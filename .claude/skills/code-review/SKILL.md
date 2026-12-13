@@ -142,6 +142,7 @@ Read every finding the review produced — from the flag-only aspects and from t
 - a property the suite does not measure — performance, memory, concurrency, a platform this machine is not;
 - a redesign, where what the author settles is the direction rather than the risk: a rewritten pipeline, a different data structure carrying the same information, a rule imposed on the language;
 - a goal judged not worth its cost, with the proposal to reject it, narrow it, or reach it another way. Whether a change should exist is the author's decision, so this finding heads the summary.
+- a failure that only a program using an unsafe feature reaches, when *A counterexample that goes through an unsafe feature* below leaves it as a question.
 
 **Refactor it, on the cleanup branch**, when it is about existing code the change did not write, did not bend around, and did not make stale — code that would want the same edit had the change never happened — and the edit preserves behavior: a rename, a move, a split, a signature every caller reaches from inside this repository, a duplicate folded into one function, a comment or doc comment. It is improvement to code that was already there, so it goes in a pull request of its own, based on the branch under review, and the diff the author reads for the change stays the change. The cleanup candidates the aspects return start in this pile. That the code already existed is what sends a finding here; it is never the reason to leave one.
 
@@ -154,6 +155,20 @@ Read every finding the review produced — from the flag-only aspects and from t
 **An assertion the review turns on is not done until it has been shown to fire.** Break the invariant it states and confirm it aborts on an input that reaches it; the whole-suite run then shows which tests reach it. An assertion no test reaches has been moved, not enabled, and the summary says so — that is a coverage gap the review found, and it may be what a test is for.
 
 Commit these separately from the aspects' own commits, with a message naming what the review found and what the code now does.
+
+### A counterexample that goes through an unsafe feature
+
+Some failures appear only in a program that uses an unsafe feature: `Std::IO::unsafe_perform`, `FFI_CALL` and its variants, the functions of `Std::FFI`, or a standard-library function whose name begins with `unsafe_`. Each of these carries a contract the compiler cannot check, so such a failure has one more answer than the others: the program may lie outside what the feature promises, and the feature's contract can be extended to say so. Keep that answer in view. Without it, the only answers left are to complicate the mechanism until it survives the program, or to call the mechanism wrong, and both cost more than a sentence of contract when the program is one that nobody using the feature for its documented purpose would write.
+
+This applies to every failure the review meets: a finding of an aspect, and a counterexample the refutation of a correctness argument builds. Sort such a failure in three steps.
+
+1. **Take the unsafe feature out.** Rewrite the failing program without it, or with it used the way its documentation describes. The feature is often only the means of observing the failure. When the failure survives the rewrite, the finding is an ordinary one, and it is sorted like the rest.
+2. **Read the feature's contract**: its doc comment in `std.fix`, and the section of `Document.md` that covers it. When the contract already forbids what the program does, drop the finding, and name the sentence that forbids it.
+3. **Otherwise, leave it as a finding that offers both answers**, side by side:
+   - **Change the code** so that the mechanism survives the program: what to change, and what that costs — the lines, the special cases, the optimization given up.
+   - **Add a contract** to the feature: the sentence that forbids what the program does, where it is written (the doc comment, or the section of `Document.md`), which other uses of the feature it also rules out, and what it lets the mechanism keep.
+
+   Recommend one of the two, and give the reason. A program that uses the feature for the purpose its documentation states is one the contract has to keep working, so there the recommendation is to change the code. A contract is part of the language, so adding one is the author's decision: write neither answer into the code or the documentation until the author has chosen.
 
 ## Subagent Prompt Template
 

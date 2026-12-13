@@ -3,7 +3,7 @@ use crate::ast::deprecation::DeprecationInfo;
 use crate::ast::equality::{Equality, EqualityScheme};
 use crate::ast::expr::ExprNode;
 use crate::ast::kind_scope::{KindEnv, KindScope};
-use crate::ast::name::{FullName, Name};
+use crate::ast::name::{FullName, Name, NameSrc};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
@@ -226,7 +226,7 @@ impl AssocTypeImpl {
                 let full_name = FullName::new(&trait_id.name.to_namespace(), &self.name);
                 return Some(EndNode::AssocType(AssocType {
                     name: full_name,
-                    src: Some(ns.clone()),
+                    src: Some(NameSrc::bare(ns.clone())),
                 }));
             }
         }
@@ -361,6 +361,16 @@ pub struct TraitDefn {
 }
 
 impl TraitDefn {
+    /// Whether this trait declares the member `name`.
+    pub fn declares_member(&self, name: &Name) -> bool {
+        self.members.iter().any(|m| &m.name == name)
+    }
+
+    /// Whether this trait declares the associated type `name`.
+    pub fn declares_assoc_type(&self, name: &Name) -> bool {
+        self.assoc_types.contains_key(name)
+    }
+
     /// Find the minimum node which includes the specified source code position.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         // Check if cursor is on the trait name itself (LHS of the trait definition).
@@ -376,7 +386,7 @@ impl TraitDefn {
                     let full_name = FullName::new(&self.trait_.name.to_namespace(), assoc_name);
                     return Some(EndNode::AssocType(AssocType {
                         name: full_name,
-                        src: Some(ns.clone()),
+                        src: Some(NameSrc::bare(ns.clone())),
                     }));
                 }
             }
@@ -711,9 +721,9 @@ impl TraitImpl {
 pub struct TraitAlias {
     /// The name this alias is declared under.
     pub id: TraitId,
-    /// The traits the alias stands for, each with the span naming it: `Foo` and `Bar` above. A
-    /// trait named here may itself be an alias.
-    pub value: Vec<(TraitId, Span)>,
+    /// The traits the alias stands for, each with where its name is written: `Foo` and `Bar` above.
+    /// A trait named here may itself be an alias.
+    pub value: Vec<(TraitId, NameSrc)>,
     /// The source span of the whole declaration, from the `trait` keyword to the final semicolon.
     pub source: Option<Span>,
     /// The source span of the alias's name alone, e.g. `MyAlias` in `trait MyAlias = Foo + Bar;`.
@@ -737,7 +747,7 @@ impl TraitAlias {
             }
         }
         for (t, s) in &self.value {
-            if s.includes_pos_lsp(pos) {
+            if s.whole().includes_pos_lsp(pos) {
                 return Some(EndNode::Trait(t.clone()));
             }
         }
@@ -746,8 +756,8 @@ impl TraitAlias {
 
     /// Gives the traits the alias stands for the full names `ctx` resolves their names to.
     pub fn resolve_namespace(&mut self, ctx: &mut NameResolutionContext) -> Result<(), Errors> {
-        for (trait_id, _) in &mut self.value {
-            trait_id.resolve_namespace(ctx, &self.source)?;
+        for (trait_id, name_src) in &mut self.value {
+            trait_id.resolve_namespace(ctx, &Some(name_src.whole()))?;
         }
         Ok(())
     }
@@ -1465,7 +1475,7 @@ impl TraitEnv {
                     let equality = Equality {
                         assoc_type: AssocType {
                             name: assoc_type_fullname,
-                            src: assoc_type_impl.name_src.clone(),
+                            src: assoc_type_impl.name_src.clone().map(NameSrc::bare),
                         },
                         args,
                         value: assoc_type_impl.value.clone(),

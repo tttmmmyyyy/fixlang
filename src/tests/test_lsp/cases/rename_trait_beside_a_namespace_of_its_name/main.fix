@@ -1,0 +1,17 @@
+module Main;
+
+trait a : Tr {
+    tr_val : a -> I64;
+}
+
+impl I64 : Tr {
+    tr_val = |x| x;
+}
+
+namespace Tr {
+    helper : I64;
+    helper = 5;
+}
+
+main : IO ();
+main = println((Tr::helper + 1.tr_val).to_string);
