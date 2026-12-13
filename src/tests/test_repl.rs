@@ -1181,36 +1181,35 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "3\n", "{}", stderr);
     }
 
-    /// Verifies that a definition written without its type, whose inferred type takes an opaque
-    /// type of another value where a value flows in, is reported, and defines nothing, that
-    /// `:type` prints such a type as it is inferred, and that an opaque type in the argument of an
-    /// argument, where a value flows out, is declared.
+    /// Verifies that a definition written without its type declares an opaque type of another value
+    /// wherever it stands in the inferred type: in an argument, where a value flows in, in the
+    /// argument of an argument, where a value flows out, and in both at once, where the value the
+    /// definition gives out can be passed back to it. `:type` prints the type a definition declares.
     #[test]
-    fn test_repl_reports_a_definition_taking_an_opaque_type() {
+    fn test_repl_declares_an_opaque_type_in_an_argument() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
             env.path(),
             &["--no-project"],
-            "h = |x| [x, range(0, 3)].get_size;\n\
-             :type |x| [x, range(0, 3)].get_size\n\
+            "h = |x| [x, range(0, 3)].@size;\n\
+             :type |x| [x, range(0, 3)].@size\n\
              k = |f| f(range(0, 3));\n\
              k(|it| it.to_array)\n\
-             h\n",
+             p = let r = range(0, 3); (r, |x| (if true { x } else { r }).sum);\n\
+             let (it, sum) = p; sum(it)\n",
         );
         let stderr = stderr_of(&output);
-        assert!(
-            stderr.contains(
-                "The type of `h`, `Std::Iterator::range::?it -> Std::I64`, takes an opaque type as \
-                 an argument, so a definition cannot declare it."
-            ),
-            "{}",
-            stderr
-        );
-        assert!(stderr.contains("Unknown name `h`."), "{}", stderr);
+        for declared in [
+            "h : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a -> Std::I64",
+            "k : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] (?a -> a) -> a",
+            "p : [?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] (?a, ?a -> Std::I64)",
+        ] {
+            assert!(stderr.contains(declared), "{}", stderr);
+        }
         assert_eq!(
             stdout_of(&output),
-            "Std::Iterator::range::?it -> Std::I64\n[0, 1, 2]\n",
+            "[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a -> Std::I64\n[0, 1, 2]\n3\n",
             "{}",
             stderr
         );

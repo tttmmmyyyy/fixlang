@@ -20,7 +20,6 @@ use crate::configuration::{
     Configuration, DiagnosticsConfig, FixOptimizationLevel, GeneratedSources, SubCommand,
 };
 use crate::constants::{ERR_CANNOT_INFER_TYPE, FUNCTOR_NAME, IO_NAME, MONAD_BIND_NAME, MONAD_NAME};
-use crate::elaboration::desugar_opaque::SchemeToDeclare;
 use crate::elaboration::{elaborate_via_config, parse_source_files};
 use crate::error::{Error, Errors};
 use crate::fixstd::builtin::{expr_unit, make_io_unit_ty};
@@ -347,7 +346,7 @@ impl Session {
         Err(Errors::from_msg(format!(
             "A value of type `{}` cannot be evaluated. Only an `IO` action or a value whose type \
              implements `ToString` can be evaluated.",
-            scheme_to_print(&program, scheme).to_string_normalize()
+            program.scheme_to_declare(&scheme).to_string_normalize()
         )))
     }
 
@@ -358,10 +357,11 @@ impl Session {
         self.infer_entry(&assembled, None)
     }
 
-    /// The type `:type` prints of the expression `text` (see `scheme_to_print`).
+    /// The type `:type` prints of the expression `text`, written as a type signature writes it (see
+    /// `Program::scheme_to_declare`), so that it is the type a definition of the expression takes.
     pub fn type_to_print(&mut self, text: &str) -> Result<String, Errors> {
         let (program, scheme) = self.type_of(text)?;
-        Ok(scheme_to_print(&program, scheme).to_string_normalize())
+        Ok(program.scheme_to_declare(&scheme).to_string_normalize())
     }
 
     /// The scheme of the body of the entry of `assembled`, inferred as the body of `itself` where it
@@ -452,26 +452,16 @@ impl Session {
             parse_repl_untyped_definition(source.clone(), scope.module(module), &self.base_config)?;
         let assembled = assemble_running(program, source, entry_name(text), defn.expr)?;
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
-        let msg = match program.scheme_to_declare(&scheme) {
-            SchemeToDeclare::Writable(scheme) => {
-                match scheme.validate_constraints(&program.trait_env) {
-                    Ok(()) => return Ok(scheme),
-                    Err(e) => format!(
-                        "A type signature cannot declare the type of `{}`, `{}`: {}.",
-                        name,
-                        scheme.to_string_normalize(),
-                        e.messages()
-                    ),
-                }
-            }
-            SchemeToDeclare::TakesOpaqueType => format!(
-                "The type of `{}`, `{}`, takes an opaque type as an argument, so a definition \
-                 cannot declare it.",
+        let scheme = program.scheme_to_declare(&scheme);
+        scheme.validate_constraints(&program.trait_env).map_err(|e| {
+            Errors::from_msg(format!(
+                "A type signature cannot declare the type of `{}`, `{}`: {}.",
                 name,
-                scheme.to_string_normalize()
-            ),
-        };
-        Err(Errors::from_msg(msg))
+                scheme.to_string_normalize(),
+                e.messages()
+            ))
+        })?;
+        Ok(scheme)
     }
 
     /// Checks the import statement `text` and adds it to the session.
@@ -814,16 +804,6 @@ fn declared_type(scheme: &Scheme) -> QualType {
     };
     normalizing_substitution(&scheme.gen_vars).substitute_qualtype(&mut qual_type);
     qual_type.global_to_absolute()
-}
-
-/// `scheme`, inferred in `program`, written as a type signature writes it where one can (see
-/// `Program::scheme_to_declare`), so that the type the REPL prints of an expression is the type a
-/// definition of it takes.
-fn scheme_to_print(program: &Program, scheme: Arc<Scheme>) -> Arc<Scheme> {
-    match program.scheme_to_declare(&scheme) {
-        SchemeToDeclare::Writable(declared) => declared,
-        SchemeToDeclare::TakesOpaqueType => scheme,
-    }
 }
 
 /// The module of the program `program`, parsed from `source`, beside an entry that does nothing.
