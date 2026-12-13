@@ -19,7 +19,7 @@ use crate::ast::{
     },
 };
 use crate::constants::{
-    TraverserWorkType, ARRAY_CAP_IDX, ARRAY_NAME, ARRAY_SIZE_IDX,
+    TraverserWorkType, ARRAY_CAP_IDX, ARRAY_NAME, ARRAY_SIZE_IDX, ARRAY_STORAGE_ALLOC_SLACK,
     ARRAY_STORAGE_IDX, ARRAY_STORAGE_NAME, ARRAY_UNSAFE_EMPTY_NAME, ARROW_NAME, BOOL_NAME,
     BOXED_TRAIT_NAME, BOXED_TYPE_DATA_IDX, BOX_NAME, CAP_NAME, CLOSURE_CAPTURE_IDX,
     CLOSURE_FUNPTR_IDX, CONST_NAME, DESTRUCTOR_NAME, DESTRUCTOR_OBJECT_DTOR_FIELD_IDX,
@@ -32,16 +32,18 @@ use crate::constants::{
     TUPLE_UNBOX, U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
 };
 use crate::fixstd::runtime::{
-    RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_GROW_ARRAY_STORAGE, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
+    RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
     RUNTIME_SIGNED_OVERFLOW, RUNTIME_STOP,
 };
 use crate::generator::{Generator, Object};
 use crate::hash::HashSource;
 use crate::misc::{make_map, Map, Set};
 use crate::object::{
-    alloc_array_storage, build_abort_if, build_array_value, build_capacity_check,
-    build_elems_bytes, build_gep_array_elem, create_obj, get_array_storage, get_array_storage_buf,
-    union_tag_value, CapacityCheck, ObjectFieldType,
+    alloc_array_storage, build_abort_if, build_array_storage_alloc_offset,
+    build_array_storage_is_aligned, build_array_value, build_capacity_check, build_elems_bytes,
+    build_gep_array_elem, build_gep_within_allocation, create_obj, get_array_storage,
+    get_array_storage_buf, read_alloc_offset, union_tag_value, write_alloc_offset, CapacityCheck,
+    ObjectFieldType,
 };
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
@@ -51,10 +53,12 @@ use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
 use crate::tbaa::MemoryRegion;
+use inkwell::attributes::AttributeLoc;
 use inkwell::module::Linkage;
 use inkwell::types::IntType;
 use inkwell::values::{
-    ArrayValue, BasicMetadataValueEnum, BasicValue, FloatValue, IntValue, PointerValue,
+    ArrayValue, BasicMetadataValueEnum, BasicValue, FloatValue, FunctionValue, IntValue,
+    PointerValue,
 };
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate};
 use num_bigint::{BigInt, Sign};
@@ -3508,39 +3512,25 @@ pub fn array_append_value_capacity_unchecked() -> (Arc<ExprNode>, QualType) {
 
 /// Resize a uniquely owned array's storage to hold `new_cap` elements, then update its capacity
 /// field. The elements move as raw bytes, with their reference counts left alone: the caller must
-/// ensure the array is unique. The storage is resized by `fixruntime_grow_array_storage` (see
-/// `build_grow_array_storage_function`).
+/// ensure the array is unique. The storage is resized by the function
+/// `grow_array_storage_function` gives.
 fn realloc_array<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     array: Object<'c>,
     new_cap: IntValue<'c>,
     capacity_check: CapacityCheck,
 ) -> Object<'c> {
-    let i64_ty = gc.context.i64_type();
     let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
     let storage = get_array_storage(gc, &array);
     let storage_ptr = storage.value(gc).into_pointer_value();
-    let layout = storage
-        .ty
-        .get_object_type(&vec![], gc.type_env())
-        .element_buffer_layout(gc);
     build_capacity_check(gc, &elem_ty, new_cap, capacity_check);
     let len = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
-    let grow_fn = gc
-        .module
-        .get_function(RUNTIME_GROW_ARRAY_STORAGE)
-        .expect("fixruntime_grow_array_storage is not declared");
+    let grow_fn = grow_array_storage_function(gc, &storage.ty);
     let storage_ptr = gc
         .builder()
         .build_call(
             grow_fn,
-            &[
-                storage_ptr.into(),
-                new_cap.into(),
-                len.into(),
-                i64_ty.const_int(layout.header_size, false).into(),
-                i64_ty.const_int(layout.elem_stride, false).into(),
-            ],
+            &[storage_ptr.into(), new_cap.into(), len.into()],
             "grown_storage",
         )
         .unwrap()
@@ -3548,6 +3538,135 @@ fn realloc_array<'c, 'm>(
         .unwrap_basic();
     let array = array.insert_field(gc, ARRAY_STORAGE_IDX, storage_ptr);
     array.insert_field(gc, ARRAY_CAP_IDX, new_cap)
+}
+
+/// The function that gives a uniquely held `#ArrayStorage` of type `storage_ty` a block of a larger
+/// capacity, defined in the module the first time it is asked for. It takes the storage, the new
+/// capacity and the number of elements the storage holds, and returns the storage's new address.
+///
+/// The whole block goes to `realloc`, base and all, so that it can resize in place -- for a block
+/// large enough to have its own pages, by remapping them, which costs nothing per element. What
+/// comes back starts wherever the allocator put it, so the object is placed in it afresh, and the
+/// contents move only in the case where that lands the object somewhere other than `realloc` left
+/// it.
+///
+/// Growing is what `push_back` and the other functions that call `reserve` do once in a while.
+/// Kept in a function of its own, the work leaves the caller a comparison and a call, so a function
+/// appending to an array stays small enough for LLVM to inline it. The function is `cold`, which
+/// tells LLVM that the block calling it is rarely reached, and LLVM weighs the rest of the caller
+/// accordingly when it lays out the code and decides what to inline.
+fn grow_array_storage_function<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    storage_ty: &Arc<TypeNode>,
+) -> FunctionValue<'c> {
+    let name = format!("GrowArrayStorage#{}", storage_ty.to_string_normalize());
+    if let Some(func) = gc.module.get_function(&name) {
+        return func;
+    }
+    let i64_ty = gc.context.i64_type();
+    let ptr_ty = gc.context.ptr_type(AddressSpace::from(0));
+    let fn_ty = ptr_ty.fn_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
+    let func = gc.module.add_function(&name, fn_ty, Some(Linkage::Internal));
+    gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
+    gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
+
+    let object_type = storage_ty.get_object_type(&vec![], gc.type_env());
+    let layout = object_type.element_buffer_layout(gc);
+    let header_size = i64_ty.const_int(layout.header_size, false);
+    let elem_stride = i64_ty.const_int(layout.elem_stride, false);
+
+    let _builder_guard = gc.push_builder();
+    let entry_bb = gc.context.append_basic_block(func, "entry");
+    gc.builder().position_at_end(entry_bb);
+    let storage_ptr = func.get_nth_param(0).unwrap().into_pointer_value();
+    let new_cap = func.get_nth_param(1).unwrap().into_int_value();
+    let len = func.get_nth_param(2).unwrap().into_int_value();
+
+    let bytes_for = |gc: &mut Generator<'c, 'm>, count, name: &str| {
+        let elems = gc.builder().build_int_mul(elem_stride, count, name).unwrap();
+        gc.builder().build_int_add(header_size, elems, name).unwrap()
+    };
+    let sizeof = bytes_for(gc, new_cap, "sizeof");
+
+    let old_alloc_offset = read_alloc_offset(gc, storage_ptr);
+    let neg_old_alloc_offset = gc
+        .builder()
+        .build_int_neg(old_alloc_offset, "neg_old_alloc_offset")
+        .unwrap();
+    let old_base = build_gep_within_allocation(gc, storage_ptr, neg_old_alloc_offset, "old_base");
+
+    // A storage worth aligning keeps room to be placed off the base of its block; one below the
+    // threshold keeps the room it already has, so that its contents stay where `realloc` leaves them.
+    let is_aligned = build_array_storage_is_aligned(gc, sizeof);
+    let slack = gc
+        .builder()
+        .build_select(
+            is_aligned,
+            i64_ty.const_int(ARRAY_STORAGE_ALLOC_SLACK, false),
+            old_alloc_offset,
+            "slack",
+        )
+        .unwrap()
+        .into_int_value();
+    let alloc_size = gc
+        .builder()
+        .build_int_add(sizeof, slack, "alloc_size")
+        .unwrap();
+    let realloc_fn = gc
+        .module
+        .get_function(RUNTIME_REALLOC)
+        .expect("realloc is not declared");
+    let new_base = gc
+        .builder()
+        .build_call(realloc_fn, &[old_base.into(), alloc_size.into()], "new_base")
+        .unwrap()
+        .try_as_basic_value()
+        .unwrap_basic()
+        .into_pointer_value();
+    let aligned_alloc_offset = build_array_storage_alloc_offset(gc, header_size, new_base);
+    let new_alloc_offset = gc
+        .builder()
+        .build_select(
+            is_aligned,
+            aligned_alloc_offset,
+            old_alloc_offset,
+            "new_alloc_offset",
+        )
+        .unwrap()
+        .into_int_value();
+
+    let move_bb = gc.context.append_basic_block(func, "move");
+    let end_bb = gc.context.append_basic_block(func, "end");
+    let must_move = gc
+        .builder()
+        .build_int_compare(
+            IntPredicate::NE,
+            new_alloc_offset,
+            old_alloc_offset,
+            "must_move",
+        )
+        .unwrap();
+    gc.builder()
+        .build_conditional_branch(must_move, move_bb, end_bb)
+        .unwrap();
+
+    // Carry the control block and the live elements to where the object now sits. The two ranges
+    // overlap, being at most `ARRAY_BUF_ALIGNMENT` apart.
+    gc.builder().position_at_end(move_bb);
+    let old_ptr = build_gep_within_allocation(gc, new_base, old_alloc_offset, "old_ptr");
+    let new_ptr = build_gep_within_allocation(gc, new_base, new_alloc_offset, "new_ptr");
+    let live_bytes = bytes_for(gc, len, "live_bytes");
+    gc.builder()
+        .build_memmove(new_ptr, 1, old_ptr, 1, live_bytes)
+        .unwrap();
+    gc.builder().build_unconditional_branch(end_bb).unwrap();
+
+    gc.builder().position_at_end(end_bb);
+    let new_storage_ptr =
+        build_gep_within_allocation(gc, new_base, new_alloc_offset, "new_storage_ptr");
+    write_alloc_offset(gc, new_storage_ptr, new_alloc_offset);
+    gc.builder().build_return(Some(&new_storage_ptr)).unwrap();
+    func
 }
 
 /// Gives an array a storage of `cap_name` elements, keeping the elements it already holds, and
