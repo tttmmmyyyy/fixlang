@@ -4,7 +4,7 @@ use super::document_symbol;
 use super::goto_definition;
 use super::hover;
 use super::inbox::{Inbox, Incoming};
-use super::occurrences::{occurrence_index, OccurrenceIndex};
+use super::occurrences::OccurrenceIndex;
 use super::references;
 use super::rename;
 use super::semantic_tokens;
@@ -1267,7 +1267,7 @@ pub fn run_diagnostics(
     let program = elaborate_via_config(&config)?;
 
     let error_count = program.deferred_errors.errors().count();
-    let index = occurrence_index(&program);
+    let index = OccurrenceIndex::new(&program);
     Ok(DiagnosticsResult {
         program,
         user_source_contents,

@@ -88,50 +88,50 @@ pub(super) struct OccurrenceIndex {
     pub occurrences: Vec<Occurrence>,
 }
 
-/// The occurrence index of `program`.
-pub(super) fn occurrence_index(program: &Program) -> OccurrenceIndex {
-    let mut collector = Collector {
-        program,
-        occurrences: vec![],
-        enclosing_value: None,
-        scope: vec![],
-    };
-    collector.collect_program();
-    let mut occurrences = collector.occurrences;
-    // A span writing a field as its name alone also writes a variable or a global value.
-    let shorthand_spans: Set<Span> = occurrences
-        .iter()
-        .filter(|occ| occ.shorthand == Some(ShorthandRole::Field))
-        .map(|occ| occ.span.clone())
-        .collect();
-    for occ in &mut occurrences {
-        if occ.shorthand.is_none() && shorthand_spans.contains(&occ.span) {
-            occ.shorthand = Some(ShorthandRole::Value);
-        }
-    }
-    // The walk reaches some names twice, as a declaration and as written in a type: a trait's
-    // name in the constraint of its member's type, for one. Each name is listed once, as a
-    // declaration where one of its records says so.
-    let mut merged: Map<(Span, Symbol, &'static str), Occurrence> = Map::default();
-    for occ in occurrences {
-        let key = (occ.span.clone(), occ.symbol.clone(), occ.prefix);
-        match merged.get_mut(&key) {
-            Some(kept) => {
-                kept.declaration = kept.declaration.max(occ.declaration);
-                kept.is_cursor_target |= occ.is_cursor_target;
-                kept.shorthand = kept.shorthand.or(occ.shorthand);
-            }
-            None => {
-                merged.insert(key, occ);
-            }
-        }
-    }
-    OccurrenceIndex {
-        occurrences: merged.into_values().collect(),
-    }
-}
-
 impl OccurrenceIndex {
+    /// The occurrence index of `program`.
+    pub(super) fn new(program: &Program) -> Self {
+        let mut collector = Collector {
+            program,
+            occurrences: vec![],
+            enclosing_value: None,
+            scope: vec![],
+        };
+        collector.collect_program();
+        let mut occurrences = collector.occurrences;
+        // A span writing a field as its name alone also writes a variable or a global value.
+        let shorthand_spans: Set<Span> = occurrences
+            .iter()
+            .filter(|occ| occ.shorthand == Some(ShorthandRole::Field))
+            .map(|occ| occ.span.clone())
+            .collect();
+        for occ in &mut occurrences {
+            if occ.shorthand.is_none() && shorthand_spans.contains(&occ.span) {
+                occ.shorthand = Some(ShorthandRole::Value);
+            }
+        }
+        // The walk reaches some names twice, as a declaration and as written in a type: a trait's
+        // name in the constraint of its member's type, for one. Each name is listed once, as a
+        // declaration where one of its records says so.
+        let mut merged: Map<(Span, Symbol, &'static str), Occurrence> = Map::default();
+        for occ in occurrences {
+            let key = (occ.span.clone(), occ.symbol.clone(), occ.prefix);
+            match merged.get_mut(&key) {
+                Some(kept) => {
+                    kept.declaration = kept.declaration.max(occ.declaration);
+                    kept.is_cursor_target |= occ.is_cursor_target;
+                    kept.shorthand = kept.shorthand.or(occ.shorthand);
+                }
+                None => {
+                    merged.insert(key, occ);
+                }
+            }
+        }
+        OccurrenceIndex {
+            occurrences: merged.into_values().collect(),
+        }
+    }
+
     /// The occurrence a request at `pos` asks about: the innermost one whose span covers `pos`.
     pub(super) fn occurrence_at(&self, pos: &SourcePos) -> Option<&Occurrence> {
         self.occurrences
@@ -156,7 +156,7 @@ struct Collector<'a> {
     /// The program the walk reads.
     program: &'a Program,
     /// The occurrences found so far. A name the walk reaches twice is listed twice here, and
-    /// `occurrence_index` merges the two.
+    /// `OccurrenceIndex::new` merges the two.
     occurrences: Vec<Occurrence>,
     /// The global value whose body the walk is in.
     enclosing_value: Option<FullName>,
