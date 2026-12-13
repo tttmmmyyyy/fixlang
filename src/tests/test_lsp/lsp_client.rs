@@ -516,11 +516,10 @@ impl LspClient {
         ))
     }
 
-    /// The content of the document at `absolute_path`, and the URI naming it.
-    fn read_document(absolute_path: &Path) -> Result<(String, String), String> {
-        let text = fs::read_to_string(absolute_path)
-            .map_err(|e| format!("Failed to read file {:?}: {:?}", absolute_path, e))?;
-        Ok((text, uri_of(absolute_path)))
+    /// The content of the document at `absolute_path`.
+    fn read_document(absolute_path: &Path) -> Result<String, String> {
+        fs::read_to_string(absolute_path)
+            .map_err(|e| format!("Failed to read file {:?}: {:?}", absolute_path, e))
     }
 
     /// Tell the server that the client now holds `file_path`, whose content it reads from disk and
@@ -537,7 +536,8 @@ impl LspClient {
             return Err(format!("Document {:?} is already opened", file_path));
         }
 
-        let (text, uri) = Self::read_document(&absolute_path)?;
+        let text = Self::read_document(&absolute_path)?;
+        let uri = uri_of(&absolute_path);
 
         // Set initial version
         self.document_versions
@@ -560,7 +560,7 @@ impl LspClient {
     /// under the next version. `file_path` is taken as relative to the project root, and is
     /// expected to have been opened by `open_document`.
     pub fn change_document(&mut self, file_path: &Path) -> Result<(), String> {
-        let (text, _) = Self::read_document(&self.working_dir.join(file_path))?;
+        let text = Self::read_document(&self.working_dir.join(file_path))?;
         self.change_document_text(file_path, &text)
     }
 
@@ -597,7 +597,8 @@ impl LspClient {
     /// what asks it for a diagnostics pass. `file_path` is taken as relative to the project root.
     pub fn save_document(&mut self, file_path: &Path) -> Result<(), String> {
         let absolute_path = self.working_dir.join(file_path);
-        let (text, uri) = Self::read_document(&absolute_path)?;
+        let text = Self::read_document(&absolute_path)?;
+        let uri = uri_of(&absolute_path);
 
         self.send_notification(
             "textDocument/didSave",

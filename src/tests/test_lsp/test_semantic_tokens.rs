@@ -130,13 +130,6 @@ mod tests {
                 .collect()
         }
 
-        /// Replace the whole content of `file` via a `didChange` notification.
-        fn change_text(&mut self, file: &str, text: &str) {
-            self.client
-                .change_document_text(Path::new(file), text)
-                .expect("Failed to send didChange");
-        }
-
         /// Shut the server down, and fail the test if its reader thread met a protocol error.
         fn shutdown(mut self) {
             self.client.shutdown().expect("Failed to shutdown LSP");
@@ -267,10 +260,12 @@ mod tests {
 
         // Drift the buffer away from the elaborated snapshot, with broken
         // syntax (unbalanced paren, unterminated string).
-        ctx.change_text(
-            "main.fix",
-            "module Main;\nadd = |a, b| a + (\n  let q = \"unterminated\n",
-        );
+        ctx.client
+            .change_document_text(
+                Path::new("main.fix"),
+                "module Main;\nadd = |a, b| a + (\n  let q = \"unterminated\n",
+            )
+            .expect("Failed to send didChange");
         let types = ctx.token_types("main.fix");
 
         assert!(
@@ -305,7 +300,9 @@ mod tests {
         let original = fs::read_to_string(ctx.project_dir.join("main.fix")).expect("read main.fix");
         let edited = original.replace("let n = p.size;", "let n = p.size; // tweak");
         assert_ne!(original, edited, "the edit should change the buffer");
-        ctx.change_text("main.fix", &edited);
+        ctx.client
+            .change_document_text(Path::new("main.fix"), &edited)
+            .expect("Failed to send didChange");
 
         let types = ctx.token_types("main.fix");
         for (t, label) in [
