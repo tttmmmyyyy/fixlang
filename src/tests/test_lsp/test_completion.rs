@@ -1419,18 +1419,17 @@ mod tests {
     /// the protocol's UTF-16 column and the buffer's byte offset differ.
     #[test]
     fn test_completion_dot_sort_after_multibyte_text_on_the_line() {
-        let (_temp_dir, project_dir, mut client) =
-            open_analyzed_session("completion-dot-sort-array", &["main.fix"]);
+        let mut ctx = LspCompletionCtx::setup("completion-dot-sort-array", &["main.fix"]);
 
-        let abs_path = project_dir.join("main.fix");
+        let abs_path = ctx.project_dir.join("main.fix");
         let with_multibyte = fs::read_to_string(&abs_path)
             .expect("read main.fix")
             .replace(
                 "    let _ = arr.",
                 "    let _ = /* \u{65e5}\u{672c}\u{8a9e} */ arr.",
             );
-        let uri = client.file_uri(Path::new("main.fix"));
-        client
+        let uri = ctx.file_uri("main.fix");
+        ctx.client
             .send_notification(
                 "textDocument/didChange",
                 json!({
@@ -1452,17 +1451,7 @@ mod tests {
             .unwrap()
             .chars()
             .count() as u32;
-        let id = client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col }
-                }),
-            )
-            .expect("send completion");
-        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
-            .expect("completion did not respond within 60s");
+        let items = ctx.complete_with_timeout("main.fix", line, col, Duration::from_secs(60));
 
         let sort_push_back = find_sort_text(&items, "Std::Array::push_back")
             .expect("`Std::Array::push_back` is expected among the candidates");
@@ -1472,7 +1461,7 @@ mod tests {
             sort_push_back
         );
 
-        let _ = client.shutdown();
+        ctx.shutdown();
     }
 
     /// After a namespace whose name starts with `_` and a capital letter, the candidates are the
