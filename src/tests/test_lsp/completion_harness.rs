@@ -4,6 +4,7 @@
 
 use super::case_project::open_analyzed_session;
 use super::lsp_client::LspClient;
+use crate::constants::LOG_FILE_PATH;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -128,7 +129,7 @@ impl LspCompletionCtx {
 
     /// The lines the server wrote to its log file about completion, joined by newlines.
     fn completion_log_lines(&self) -> String {
-        let log = fs::read_to_string(self.project_dir.join(".fixlang/fix.log")).unwrap_or_default();
+        let log = fs::read_to_string(self.project_dir.join(LOG_FILE_PATH)).unwrap_or_default();
         log.lines()
             .filter(|line| line.contains("[completion]"))
             .collect::<Vec<_>>()
