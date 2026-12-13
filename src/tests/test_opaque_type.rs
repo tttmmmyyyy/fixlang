@@ -256,8 +256,9 @@ pub fn test_opaque_constraint_alone_does_not_fix_the_trait_variable() {
     );
 }
 
-/// A global value whose declared type has an opaque type variable only in an associated type. The
-/// body gives out no value of the opaque type, so nothing says which type it hides.
+/// A global value whose declared type has an opaque type variable only in an associated type is
+/// reported at the signature: the body gives out no value of the opaque type, so nothing says which
+/// type it hides.
 #[test]
 pub fn test_opaque_type_variable_only_in_an_associated_type_is_not_fixed() {
     let source = r##"

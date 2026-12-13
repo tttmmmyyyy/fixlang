@@ -1053,9 +1053,8 @@ mod integration_tests {
 
     /// Verifies that a name in the body of a definition written without its type is resolved among
     /// the definition itself and the other global values by type, as in a definition whose type is
-    /// written: `sum` reaches `Std::Iterator::sum`, which takes the iterator the definition itself
-    /// cannot, and `to_string`, which both fit, is ambiguous between them under the name the
-    /// definition would be defined by.
+    /// written: `sum` resolves to `Std::Iterator::sum`, since the definition itself cannot take an
+    /// iterator, and `to_string`, which both fit, is reported as ambiguous.
     #[test]
     fn test_repl_resolves_a_name_of_a_definition_without_its_type_among_the_globals() {
         let env = setup_test_env();
@@ -1232,8 +1231,8 @@ Input1::sum(4)
     }
 
     /// Verifies that a definition written without its type that calls itself, and whose inferred
-    /// type holds an opaque type of another value, declares that type where the call takes no
-    /// value of the opaque type from itself.
+    /// type holds an opaque type of another value, declares that type when the value of the opaque
+    /// type does not come from the recursive call.
     #[test]
     fn test_repl_lets_a_definition_calling_itself_hold_an_opaque_type() {
         let env = setup_test_env();
@@ -1256,9 +1255,9 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "[0, 1, 2]\n", "{}", stderr);
     }
 
-    /// Verifies that a definition written without its type that gives out, as the opaque type of
-    /// its inferred type, a value it takes from itself is reported as the same definition with its
-    /// type written is, and defines nothing.
+    /// Verifies that a definition written without its type, which returns as its opaque type the
+    /// value its recursive call returns, is reported with the error the same definition gets with
+    /// its type written, and defines nothing.
     #[test]
     fn test_repl_reports_a_definition_giving_out_its_own_opaque_type() {
         let env = setup_test_env();
@@ -1279,8 +1278,9 @@ Input1::sum(4)
 
     /// Verifies that a definition written without its type, whose inferred type breaks a rule of
     /// type signatures, is reported with the rule, and defines nothing: an opaque type variable
-    /// standing only in an associated type, and an equality naming an opaque type variable on a
-    /// type other than one.
+    /// standing only in an associated type, and an equality whose right side is an opaque type
+    /// variable while its left side applies the associated type to a type variable that is not
+    /// opaque.
     #[test]
     fn test_repl_reports_a_definition_whose_type_no_signature_can_declare() {
         let env = setup_test_env();

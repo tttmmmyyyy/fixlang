@@ -2693,8 +2693,9 @@ impl Scheme {
         // the main type or on the right-hand side of an equality constraint. A generalized variable
         // that only appears under an associated type application (or only in a class predicate)
         // would not be determined by unification at a use site, which would make the scheme
-        // ambiguous; an opaque one would not be determined by the body, which gives out a value of
-        // the type it hides at the positions it is fixed at.
+        // ambiguous. An opaque one would not be determined by the body either: the body determines
+        // the type it hides by unifying it with the type of a subexpression, which reaches the
+        // variable only at a position where it is fixed.
         let fixed_vars = self.fixed_vars();
         // First occurrence wins, which gives a useful span pointing at the
         // offending position.
