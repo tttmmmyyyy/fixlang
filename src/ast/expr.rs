@@ -651,28 +651,34 @@ impl ExprNode {
         )
     }
 
+    /// A copy of this type annotation with `expr` as the annotated expression. Panics unless this
+    /// is a type annotation.
     pub fn set_tyanno_expr(&self, expr: Arc<ExprNode>) -> Arc<Self> {
         let mut ret = self.clone_except_fvs();
         match &*self.expr {
             Expr::TyAnno(_, t) => {
                 ret.expr = Arc::new(Expr::TyAnno(expr, t.clone()));
             }
-            _ => {
-                panic!()
-            }
+            _ => panic!(
+                "`set_tyanno_expr` requires a type annotation, but got `{}`",
+                self.expr.stringify().to_string()
+            ),
         }
         Arc::new(ret)
     }
 
+    /// A copy of this type annotation with `ty` as the annotated type. Panics unless this is a type
+    /// annotation.
     pub fn set_tyanno_ty(&self, ty: Arc<TypeNode>) -> Arc<Self> {
         let mut ret = self.clone_all();
         match &*self.expr {
             Expr::TyAnno(e, _) => {
                 ret.expr = Arc::new(Expr::TyAnno(e.clone(), ty));
             }
-            _ => {
-                panic!()
-            }
+            _ => panic!(
+                "`set_tyanno_ty` requires a type annotation, but got `{}`",
+                self.expr.stringify().to_string()
+            ),
         }
         Arc::new(ret)
     }
