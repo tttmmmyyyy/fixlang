@@ -1107,7 +1107,7 @@ mod tests {
     /// preserves the LSP client's default alphabetical ordering for
     /// live symbols. Two kinds of items are the exceptions: deprecated
     /// items get a `~`-prefixed sortText so they drop below live
-    /// siblings, and the private items of modules outside the project
+    /// siblings, and the private items of modules outside the root project
     /// (`Std::Tuple1::_act_0_const`, `Std::IO::IOHandle::set__data`, ...) get a
     /// `~~`-prefixed one.
     #[test]
@@ -1492,8 +1492,8 @@ mod tests {
 
     /// The private items of a dependency rank below every other candidate, by a `~~`-prefixed
     /// sortText: `Lib::_Ns::helper` and the type `Lib::_Foo`. A public item of the dependency,
-    /// `Lib::outside`, and a private item of the project, `Main::_local`, keep the client's default
-    /// ordering.
+    /// `Lib::outside`, and a private item of the root project, `Main::_local`, keep the client's
+    /// default ordering.
     #[test]
     fn test_completion_ranks_private_items_of_dependencies_last() {
         let mut ctx = LspCompletionCtx::setup("underscore_names_dependency", &["main.fix"]);
@@ -1588,8 +1588,8 @@ mod tests {
 
     /// At the module position of an import statement, a dependency's module with a part starting
     /// with `_`, `Lib._Impl`, ranks last by a `~~`-prefixed sortText, while the dependency's
-    /// public module `Lib` and the project's own module `Main._Local` keep the client's default
-    /// ordering.
+    /// public module `Lib` and the root project's own module `Main._Local` keep the client's
+    /// default ordering.
     #[test]
     fn test_import_completion_ranks_private_modules_of_dependencies_last() {
         let mut ctx =
@@ -1624,7 +1624,7 @@ mod tests {
 
     /// A dot completion answered while no diagnostics pass has produced a program — the saved
     /// `main.fix` imports a module that does not exist, so every pass fails — still tells the
-    /// project's own private items from a dependency's: `Main::_local` gets no `~~`-prefixed
+    /// root project's own private items from a dependency's: `Main::_local` gets no `~~`-prefixed
     /// sortText, while `Lib::_Ns::helper` gets one.
     #[test]
     fn test_dot_completion_without_a_diagnostics_result_ranks_own_private_items_as_own() {

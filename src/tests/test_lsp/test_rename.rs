@@ -778,7 +778,7 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// Rename rejected on a Std symbol (defined outside the project).
+    /// Rename rejected on a Std symbol (defined outside the root project).
     /// The cursor on `I64` in `type MyInt = I64;` resolves to `Std::I64`,
     /// which is not in the diagnostics result's `root_project_source_contents`.
     #[test]
@@ -817,8 +817,9 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A rename is refused where a dependency of the project refers to the symbol: the dependency's
-    /// `Lib::twice` calls `Main::helper`, and the rename edits the project's files alone.
+    /// A rename is refused where a dependency of the root project refers to the symbol: the
+    /// dependency's `Lib::twice` calls `Main::helper`, and the rename edits the root project's
+    /// files alone.
     #[test]
     fn test_rename_reject_value_a_dependency_refers_to() {
         let mut ctx = LspTestCtx::setup("rename_value_used_by_a_dependency", &["main.fix"]);
@@ -832,8 +833,8 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A member of a Std trait is defined outside the project even where the project implements
-    /// it: renaming `to_string` in `impl Point : ToString` is refused as such.
+    /// A member of a Std trait is defined outside the root project even where the root project
+    /// implements it: renaming `to_string` in `impl Point : ToString` is refused as such.
     #[test]
     fn test_rename_reject_std_trait_member_in_project_impl() {
         let mut ctx = LspTestCtx::setup("rename_std_trait_member_in_impl", &["main.fix"]);
