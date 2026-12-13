@@ -130,7 +130,8 @@ impl<'c, 'm> Generator<'c, 'm> {
         for (param, obj) in func.params.iter().zip(params) {
             self.scope_push(&param.name, &obj);
         }
-        if let (Some(cap), Some(val)) = (&func.capture, capture) {
+        if let Some(cap) = &func.capture {
+            let val = capture.expect("`enter_rc_function` returns the capture pointer of a closure");
             let obj = Object::new(val, cap.ty.clone(), self);
             self.scope_push(&cap.name, &obj);
         }
