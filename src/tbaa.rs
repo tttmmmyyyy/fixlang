@@ -55,10 +55,9 @@ pub enum MemoryRegion {
     ///
     /// A buffer is a stack slot of the frame that makes the call, and an out-pointer an ancestor
     /// passes on names a slot of that ancestor's frame, so no buffer lies in a boxed object, an
-    /// array, or a global. That is what keeps a loop writing a result field by field apart from
-    /// the array elements it reads: LLVM cannot always tell the buffer from an element by tracing
-    /// the two pointers, and without this region it keeps every store to the buffer inside the
-    /// loop.
+    /// array, or a global. The region lets LLVM tell an access to a buffer from an access to an
+    /// element or a field where it cannot follow the two pointers to different objects, as when
+    /// the out-pointer was passed down from an ancestor and the array was grown by `realloc`.
     OutBuffer,
 }
 

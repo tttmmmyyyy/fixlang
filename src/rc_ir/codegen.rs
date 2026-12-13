@@ -124,19 +124,7 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         let _scope_guard = self.push_scope();
 
-        let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
-        let (params, capture) =
-            self.enter_rc_function(fn_val, &func.fn_ty, &param_tys, func.capture.is_some());
-        for (param, obj) in func.params.iter().zip(params) {
-            self.scope_push(&param.name, &obj);
-        }
-        if let Some(cap) = &func.capture {
-            let val =
-                capture.expect("`enter_rc_function` returns the capture pointer of a closure");
-            let obj = Object::new(val, cap.ty.clone(), self);
-            self.scope_push(&cap.name, &obj);
-        }
-
+        self.enter_rc_function(func, fn_val);
         self.eval_rc_expr(&func.body, true, func_vals);
         self.leave_rc_function();
     }
@@ -221,9 +209,12 @@ impl<'c, 'm> Generator<'c, 'm> {
             }
             RcExpr::Let(x, RcRhs::App(callee, args), k) => {
                 let app_tail = self.binding_fuses_into_return(x, k, tail);
-                let callee_obj = self.get_scoped_obj(&callee.name);
                 let arg_objs: Vec<Object<'c>> =
                     args.iter().map(|a| self.get_scoped_obj(&a.name)).collect();
+                if app_tail && self.build_self_tail_call_branch(&callee.name, &arg_objs) {
+                    return None;
+                }
+                let callee_obj = self.get_scoped_obj(&callee.name);
                 let obj = self.apply_lambda(callee_obj, arg_objs, app_tail);
                 if app_tail {
                     None
