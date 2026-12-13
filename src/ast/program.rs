@@ -1547,7 +1547,7 @@ impl Program {
     /// A copy of `tc` that checks a body of the module `def_mod`.
     fn context_for_module(&self, tc: &TypeCheckContext, def_mod: &Name) -> TypeCheckContext {
         let mut tc = tc.clone();
-        tc.current_module = Some(self.find_mod(def_mod).unwrap().clone());
+        tc.current_module = Some(self.find_mod(def_mod).unwrap());
         tc
     }
 
