@@ -6,7 +6,7 @@
 
 `fix repl` は、型を書かないグローバル値の定義 `name = expr;` を受け付ける (`Session::define` に `ty = None` を渡す場合)。定義を 1 つ受けると、`Session::define` は定義のモジュール名 `Repl.Input<n>` を 1 つ決め、次の 3 段で処理する。
 
-1. **推論。**`Session::definition_type` が、`expr` を本体とする値の型を `Program::infer_body_scheme` で推論する。推論は `TypeCheckContext::infer_scheme` が行う。推論の間、定義自身 `Repl.Input<n>::name` は、型変数 1 つ τ の型を持つグローバル値として、ほかのグローバル値と並べて名前の候補に入る。τ は `expr` の型と unify され、推論が終わってから一般化される (ML の再帰的な `let` と同じ)。本体の名前は、型を書いた定義と同じく、候補の中から型で選ばれる。一般化の後、推論は、推論で要った等式を仮定し一般化した型変数を固定して、各 trait の制約の型を簡約する (`generalize_inferred`)。型が変わった制約はインスタンスから導き直し、導けなければ型検査器と同じエラーで拒む。opaque type の構築子を頭に持つ型の関連型への制約が残った場合も、導けない制約として拒む。
+1. **推論。**`Session::definition_type` が、`expr` を本体とする値の型を `Program::infer_body_scheme` で推論する。推論は `TypeCheckContext::infer_scheme` が行う。推論の間、定義自身 `Repl.Input<n>::name` は、型変数 1 つ τ の型を持つグローバル値として、ほかのグローバル値と並べて名前の候補に入る。τ は `expr` の型と unify され、推論が終わってから一般化される (ML の再帰的な `let` と同じ)。本体の名前は、型を書いた定義と同じく、候補の中から型で選ばれる。一般化の後、推論は、推論で要った等式を仮定し一般化した型変数を固定して、各 trait の制約の型を簡約する (`generalize_inferred`)。型が変わった制約はインスタンスから導き直し、導けなければ型検査器と同じエラーで拒む。型構築子を頭に持つ型 (opaque type の構築子を含む) の関連型への制約が残った場合も、導けない制約として拒む。
 2. **書き直し。**`Program::scheme_to_declare` が、推論した型を型シグネチャに書ける形に直す。
    - ほかの値の opaque type の構築子を型引数に適用した形 `O ts` を、opaque type の型変数 `?a`、`?b`、... に置き換える。`?a` には、`O` の宣言が `trait_env.opaque_preds` と `trait_env.opaque_eqs` に置いた制約に `ts` を代入したものを付ける。
    - `O ts` に関連型を適用した形は、型変数に置き換えず、`O` の制約の等式で簡約する。
