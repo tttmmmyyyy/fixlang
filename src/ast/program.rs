@@ -1537,14 +1537,18 @@ impl Program {
         nrenv: &Arc<NameResolutionEnv>,
         tc: &TypeCheckContext,
     ) -> Result<(TypedExpr, NameResolutionContext, TypeCheckContext), Errors> {
-        let def_mod = self.find_mod(def_mod).unwrap();
-        let mut nrctx = NameResolutionContext::new(def_mod.name.clone(), nrenv.clone());
+        let mut nrctx = NameResolutionContext::new(def_mod.clone(), nrenv.clone());
         let mut te = te.clone();
         te.expr = te.expr.resolve_namespace(&mut nrctx)?;
         te.expr = te.expr.resolve_type_aliases(&tc.type_env)?;
+        Ok((te, nrctx, self.context_for_module(tc, def_mod)))
+    }
+
+    /// A copy of `tc` that checks a body of the module `def_mod`.
+    fn context_for_module(&self, tc: &TypeCheckContext, def_mod: &Name) -> TypeCheckContext {
         let mut tc = tc.clone();
-        tc.current_module = Some(def_mod.clone());
-        Ok((te, nrctx, tc))
+        tc.current_module = Some(self.find_mod(def_mod).unwrap().clone());
+        tc
     }
 
     /// Checks the bodies at `locs` on the compiler threads, answering with the result of each in
@@ -1596,11 +1600,7 @@ impl Program {
         let (body, _req_scm, def_mod) = self.body_at(loc);
         let (mut te, tc) = match self.resolve_body(body, &def_mod, nrenv, tc) {
             Ok((te, _nrctx, tc)) => (te, tc),
-            Err(_) => {
-                let mut tc = tc.clone();
-                tc.current_module = Some(self.find_mod(&def_mod).unwrap().clone());
-                (body.clone(), tc)
-            }
+            Err(_) => (body.clone(), self.context_for_module(tc, &def_mod)),
         };
         te.expr = tc.resolve_names_by_scope(&te.expr);
         te
