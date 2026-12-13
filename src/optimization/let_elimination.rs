@@ -324,7 +324,7 @@ impl FreeOccurrenceProbe {
             | Expr::Eval(_, _)
             | Expr::Lam(_, _)
             | Expr::Builtin(_) => false,
-            Expr::TyAnno(_, _) => func.unreachable_annotation(),
+            Expr::TyAnno(_, _) => func.panic_annotation_remains(),
             Expr::ArrayLit(_) | Expr::MakeStruct(_, _) | Expr::FFICall(_, _, _, _, _, _) => {
                 unreachable!(
                     "an expression whose type is never a function stands in the function position of an application: {}",

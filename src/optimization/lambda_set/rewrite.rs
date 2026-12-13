@@ -960,7 +960,7 @@ impl<'a, 'e> Rewriter<'a, 'e> {
                     .collect();
                 e.set_match_cond(cond).set_match_pat_vals(arms).set_type(ty)
             }
-            Expr::TyAnno(_, _) => e.unreachable_annotation(),
+            Expr::TyAnno(_, _) => e.panic_annotation_remains(),
             Expr::ArrayLit(elems) => {
                 let elems = elems
                     .iter()

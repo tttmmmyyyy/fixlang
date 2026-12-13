@@ -426,7 +426,7 @@ impl<'a> Lowerer<'a> {
             Expr::Let(pat, bound, val) => self.lower_let(pat, bound, val, bindings),
             Expr::If(c, t, e) => self.lower_if(c, t, e, ty, source, bindings),
             Expr::Match(cond, arms) => self.lower_match(cond, arms, ty, source, bindings),
-            Expr::TyAnno(_, _) => expr.unreachable_annotation(),
+            Expr::TyAnno(_, _) => expr.panic_annotation_remains(),
             Expr::MakeStruct(_, fields) => self.lower_make_struct(fields, ty, source, bindings),
             Expr::ArrayLit(elems) => self.lower_array_lit(elems, ty, source, bindings),
             Expr::FFICall(fun_name, ret_ty, param_tys, is_va, args, is_io) => self.lower_ffi_call(

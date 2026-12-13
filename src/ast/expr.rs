@@ -644,7 +644,7 @@ impl ExprNode {
 
     /// Panics at this type annotation, which a pass after instantiation never meets:
     /// `Program::instantiate_expr` removes every type annotation.
-    pub fn unreachable_annotation(&self) -> ! {
+    pub fn panic_annotation_remains(&self) -> ! {
         unreachable!(
             "instantiation removes the type annotations: {}",
             self.expr.stringify().to_string()

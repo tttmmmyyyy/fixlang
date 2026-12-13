@@ -684,7 +684,7 @@ impl<'a, 'p, 'e> Inferencer<'a, 'p, 'e> {
                 }
                 result
             }
-            Expr::TyAnno(_, _) => e.unreachable_annotation(),
+            Expr::TyAnno(_, _) => e.panic_annotation_remains(),
             Expr::ArrayLit(elems) => {
                 let result = self.layout.fresh(&ty, &mut self.analysis.solver);
                 let elem_ty = self.layout.type_arg(&result, 0);
