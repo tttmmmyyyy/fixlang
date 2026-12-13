@@ -10,7 +10,10 @@ use crate::metafiles::config_file::ConfigFile;
 use crate::misc::to_absolute_path;
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
 use input::{parse_input, Input};
-use reedline::{Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal};
+use reedline::{
+    default_emacs_keybindings, EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode,
+    PromptHistorySearch, Reedline, ReedlineEvent, Signal,
+};
 pub use session::ReplBuild;
 use session::Session;
 use std::borrow::Cow;
@@ -39,8 +42,8 @@ bindings in an expression hold for that expression alone:
   fix> let x = 10; x * x
   100
 
-Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over
-several lines is one input.
+Enter ends an input. To go on to a new line of the input, press Shift+Enter or Alt+Enter. Text
+pasted over several lines is one input.
 
 Type `name = expression;` or `name : type = expression;` to define a global value, and
 `import Module;` to import a module. Both hold for the inputs that follow.
@@ -320,8 +323,12 @@ enum ReadOutcome {
 /// Where the inputs come from: the terminal, edited at a prompt, or the standard input where it is
 /// not a terminal, one input on each line.
 enum LineReader {
-    /// A line editor that shows the prompt. Enter ends an input, and Alt+Enter goes on to a new
-    /// line of it. Text pasted over several lines is put into the input as it is.
+    /// A line editor that shows the prompt. Enter ends an input, and Shift+Enter or Alt+Enter goes
+    /// on to a new line of it. Text pasted over several lines is put into the input as it is.
+    ///
+    /// A terminal sends Shift+Enter as it sends Enter unless the program asks it to tell the two
+    /// apart. The program asks through the kitty keyboard protocol, which only some terminals
+    /// implement.
     Terminal(Box<Reedline>),
     /// The lines of the standard input, read without a prompt.
     Piped(io::Lines<io::StdinLock<'static>>),
@@ -332,7 +339,20 @@ impl LineReader {
     /// otherwise.
     fn new() -> LineReader {
         if io::stdin().is_terminal() {
-            LineReader::Terminal(Box::new(Reedline::create().use_bracketed_paste(true)))
+            // A terminal that tells Shift+Enter from Enter also tells Shift+Backspace from
+            // Backspace, which the default bindings leave unbound.
+            let mut keybindings = default_emacs_keybindings();
+            keybindings.add_binding(
+                KeyModifiers::SHIFT,
+                KeyCode::Backspace,
+                ReedlineEvent::Edit(vec![EditCommand::Backspace]),
+            );
+            LineReader::Terminal(Box::new(
+                Reedline::create()
+                    .with_edit_mode(Box::new(Emacs::new(keybindings)))
+                    .use_bracketed_paste(true)
+                    .use_kitty_keyboard_enhancement(true),
+            ))
         } else {
             LineReader::Piped(io::stdin().lock().lines())
         }
