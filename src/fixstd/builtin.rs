@@ -3574,7 +3574,9 @@ fn grow_array_storage_function<'c, 'm>(
     let i64_ty = gc.context.i64_type();
     let ptr_ty = gc.context.ptr_type(AddressSpace::from(0));
     let fn_ty = ptr_ty.fn_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
-    let func = gc.module.add_function(&name, fn_ty, Some(Linkage::Internal));
+    let func = gc
+        .module
+        .add_function(&name, fn_ty, Some(Linkage::Internal));
     gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
     gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
 
@@ -3618,7 +3620,11 @@ fn grow_array_storage_function<'c, 'm>(
         .expect("realloc is not declared");
     let new_base = gc
         .builder()
-        .build_call(realloc_fn, &[old_base.into(), alloc_size.into()], "new_base")
+        .build_call(
+            realloc_fn,
+            &[old_base.into(), alloc_size.into()],
+            "new_base",
+        )
         .unwrap()
         .try_as_basic_value()
         .unwrap_basic()

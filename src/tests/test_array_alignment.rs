@@ -280,7 +280,11 @@ main = (
             pure()
         );
         "#;
-        test_source_with_c(&source, ADDR_MOD_ALIGNMENT, "array_alignment_grow_every_layout");
+        test_source_with_c(
+            &source,
+            ADDR_MOD_ALIGNMENT,
+            "array_alignment_grow_every_layout",
+        );
     }
 
     /// A string literal's bytes land on the boundary at exactly the sizes a heap array lands on it.

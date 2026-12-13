@@ -1886,11 +1886,9 @@ impl<'c, 'm> Generator<'c, 'm> {
         // the out-pointer names.
         let ret_part_tys = lambda_return_part_types(&fun.ty, self);
         let in_out = self.in_out_param_index(&fun.ty);
-        let out_ptr = self
-            .returns_through_out_pointer(&ret_part_tys)
-            .then(|| {
-                self.build_out_pointer_argument(&ret_ty, &ret_part_tys, tail, in_out.is_some())
-            });
+        let out_ptr = self.returns_through_out_pointer(&ret_part_tys).then(|| {
+            self.build_out_pointer_argument(&ret_ty, &ret_part_tys, tail, in_out.is_some())
+        });
         if let Some(OutPointer::Own { ptr, .. }) = out_ptr {
             // The buffer holds the result from the call that writes it to the read that takes it
             // back out, and no longer. Saying so is what keeps a caller that reaches this call on
@@ -1898,7 +1896,8 @@ impl<'c, 'm> Generator<'c, 'm> {
             self.build_lifetime_start(ptr);
         }
         if let Some(i) = in_out {
-            let out_ptr = out_ptr.expect("a lambda with an in-out parameter returns through an out-pointer");
+            let out_ptr =
+                out_ptr.expect("a lambda with an in-out parameter returns through an out-pointer");
             self.store_out_pointer_buffer(out_ptr.ptr(), &args[i]);
         }
         let mut call_args: Vec<BasicMetadataValueEnum> = vec![];

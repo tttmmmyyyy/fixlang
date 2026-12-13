@@ -46,7 +46,10 @@ const WIDE_AND_BOXED: &str = r#"
 /// `Experimental`, both under valgrind's memcheck.
 fn test_with_wide_and_boxed(body: &str) {
     let source = format!("module Main;\n{}\n{}", WIDE_AND_BOXED, body);
-    for opt_level in [FixOptimizationLevel::None, FixOptimizationLevel::Experimental] {
+    for opt_level in [
+        FixOptimizationLevel::None,
+        FixOptimizationLevel::Experimental,
+    ] {
         let mut config = Configuration::develop_mode();
         config.set_fix_opt_level(opt_level);
         test_source(&source, config);
