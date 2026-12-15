@@ -1512,27 +1512,25 @@ impl<'c, 'm> Generator<'c, 'm> {
 
     /// The place in the program's own source the code being generated comes from, as
     /// `<file>:<line>`, which names a place in the uniqueness trace
-    /// (`Configuration::trace_uniqueness`): the innermost source being generated that lies in one of
-    /// the program's own files. `None` where no such source is being generated, as in a function
-    /// of the standard library.
+    /// (`Configuration::trace_uniqueness`). `None` where that code comes from the standard library,
+    /// whose functions are named by the place of the program calling them
+    /// (`build_trace_call_place`).
     ///
-    /// Code of the standard library is named by the place of the program that asked for it. Which
-    /// library function does the work for a call can differ with the optimization level — `act`
-    /// is specialized to the functor at a high one — so a place in the library would name one
-    /// operation differently at two levels. A place is a line, so that a call written over one line
+    /// The code being generated is the innermost expression with a source. In a build that traces
+    /// uniqueness, the inliner gives the body of a library function it inlines the source of the
+    /// call (`inline::Inliner::body_inlined_at`), so code with a source in the library is in a
+    /// library function the program calls. A place is a line, so that a call written over one line
     /// names one place however the optimizations break it into expressions.
     fn trace_place(&mut self) -> Option<String> {
-        let spans: Vec<Span> = self.debug_location.iter().rev().flatten().cloned().collect();
-        for span in spans {
-            if self.is_program_source(span.input.reported_path()) {
-                return Some(format!(
-                    "{}:{}",
-                    span.input.reported_path().to_string_lossy(),
-                    span.start_line_no()
-                ));
-            }
+        let span = self.debug_location.iter().rev().flatten().next()?.clone();
+        if !self.is_program_source(span.input.reported_path()) {
+            return None;
         }
-        None
+        Some(format!(
+            "{}:{}",
+            span.input.reported_path().to_string_lossy(),
+            span.start_line_no()
+        ))
     }
 
     /// Under `Configuration::trace_uniqueness`, count one answer of a check of whether a value is

@@ -89,7 +89,14 @@ pub fn run(prg: &mut Program, config: &Configuration) {
         config,
         config.enable_inline_optimization(),
         "inline",
-        |prg| inline::run(prg, config.develop_mode, config.num_worker_thread),
+        |prg| {
+            inline::run(
+                prg,
+                config.develop_mode,
+                config.trace_uniqueness,
+                config.num_worker_thread,
+            )
+        },
     );
 
     run_pass(
@@ -153,7 +160,14 @@ pub fn run(prg: &mut Program, config: &Configuration) {
         config,
         config.enable_lambda_set_specialization() && config.enable_inline_optimization(),
         "inline",
-        |prg| inline::run(prg, config.develop_mode, config.num_worker_thread),
+        |prg| {
+            inline::run(
+                prg,
+                config.develop_mode,
+                config.trace_uniqueness,
+                config.num_worker_thread,
+            )
+        },
     );
 
     // Uncurry again, since the passes after the first run make new global functions and calls

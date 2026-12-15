@@ -22,6 +22,7 @@ use crate::{
         type_env::TypeEnv,
         types::TypeNode,
     },
+    constants::STD_NAME,
     fixstd::stdlib::is_std_fix,
     misc::{map_on_compiler_threads, Map, Set},
     optimization::{
@@ -111,8 +112,10 @@ const MAX_ROUNDS: usize = 10;
 /// itself stays where it is.
 ///
 /// Under `develop_mode`, each round also substitutes into the symbols it passes through untouched,
-/// and fails where that would change one.
-pub fn run(prg: &mut Program, develop_mode: bool, num_threads: usize) {
+/// and fails where that would change one. Under `trace_uniqueness`, the body of a standard-library
+/// function put at a name takes the source of the expression naming it
+/// (`Inliner::body_inlined_at`).
+pub fn run(prg: &mut Program, develop_mode: bool, trace_uniqueness: bool, num_threads: usize) {
     let mut stable_symbols = Set::default();
     let mut rewritten = Set::default();
     for _ in 0..MAX_ROUNDS {
@@ -121,6 +124,7 @@ pub fn run(prg: &mut Program, develop_mode: bool, num_threads: usize) {
         if !run_one(
             prg,
             develop_mode,
+            trace_uniqueness,
             &mut stable_symbols,
             &mut rewritten,
             num_threads,
@@ -160,6 +164,8 @@ fn unmark_stable_symbols_naming(
 /// # Arguments
 /// * `develop_mode` — whether to substitute into each symbol of `stable_symbols` too, and fail where
 ///   that would change it.
+/// * `trace_uniqueness` — whether the body of a standard-library function put at a name takes the
+///   source of the expression naming it.
 /// * `stable_symbols` — the symbols with nothing to substitute into them until a symbol they name
 ///   gets a new expression, carried from round to round: a symbol listed here is passed through
 ///   untouched, and a symbol this round leaves unchanged joins it.
@@ -168,6 +174,7 @@ fn unmark_stable_symbols_naming(
 fn run_one(
     prg: &mut Program,
     develop_mode: bool,
+    trace_uniqueness: bool,
     stable_symbols: &mut Set<FullName>,
     rewritten: &mut Set<FullName>,
     num_threads: usize,
@@ -183,6 +190,7 @@ fn run_one(
         root_value_names: &root_value_names,
         stable_symbols,
         develop_mode,
+        trace_uniqueness,
     };
     let outcomes = map_on_compiler_threads(symbols.iter().collect(), num_threads, |(name, sym)| {
         (name, round.run_on_symbol(name, sym))
@@ -230,6 +238,9 @@ struct InlineRound<'r> {
     /// Whether to substitute into each symbol of `stable_symbols` too, and fail where that would
     /// change it.
     develop_mode: bool,
+    /// Whether the body of a standard-library function put at a name takes the source of the
+    /// expression naming it (`Inliner::body_inlined_at`).
+    trace_uniqueness: bool,
 }
 
 /// What one round of `run` did with one symbol.
@@ -255,6 +266,7 @@ impl<'r> InlineRound<'r> {
         Inliner {
             costs: self.costs,
             symbols: self.symbols,
+            trace_uniqueness: self.trace_uniqueness,
             budget: 0,
             refused_for_budget: false,
         }
@@ -757,6 +769,9 @@ struct Inliner<'c> {
     costs: &'c InlineCosts,
     /// The symbols of the program, holding the bodies to put at the names.
     symbols: &'c Map<FullName, Symbol>,
+    /// Whether the body of a standard-library function put at a name takes the source of the
+    /// expression naming it (`Inliner::body_inlined_at`).
+    trace_uniqueness: bool,
     /// How many nodes the symbol being traversed may still gain this round. `substitute_into` sets
     /// it to `MAX_NODES_SUBSTITUTED_PER_ROUND` before each symbol, every substitution spends the
     /// nodes of the body it copies, and a body larger than what is left is refused.
@@ -814,20 +829,24 @@ impl<'c> Inliner<'c> {
     }
 
     /// The expression of the symbol `name` names, as it is put in the place of `site`, the
-    /// expression naming the symbol. An expression the compiler wrote, as the body of a
-    /// standard-library function it defines, has no source; once inlined there, it is the code of
-    /// `site`, and it takes the source of `site`.
+    /// expression naming the symbol.
+    ///
+    /// Under `trace_uniqueness`, the body of a standard-library function takes the source of `site`
+    /// in place of its own, so that a check of whether a value is uniquely owned in that body is
+    /// named by the place of the program that asked for it, as it is where the function is called
+    /// rather than inlined (`Generator::build_trace_uniqueness`). The source of the library is
+    /// what the debug information of the inlined code shows otherwise.
     fn body_inlined_at(&self, name: &FullName, site: &ExprNode) -> Arc<ExprNode> {
         let body = self.body_of(name);
         match &site.source {
-            Some(source) => {
-                SourceFiller {
+            Some(source) if self.trace_uniqueness && name.module() == STD_NAME => {
+                SourceSetter {
                     source: source.clone(),
                 }
                 .traverse(&body)
                 .expr
             }
-            None => body,
+            _ => body,
         }
     }
 
@@ -899,23 +918,20 @@ impl<'c> ExprVisitor for Inliner<'c> {
     }
 }
 
-/// Gives `source` to each expression of a tree that has no source of its own.
-struct SourceFiller {
+/// Gives `source` to each expression of a tree, in place of its own.
+struct SourceSetter {
     /// The source given.
     source: Span,
 }
 
-impl SourceFiller {
-    /// `expr`, given `source` where it has none.
+impl SourceSetter {
+    /// `expr`, given `source`.
     fn fill(&self, expr: &Arc<ExprNode>) -> EndVisitResult {
-        match expr.source {
-            Some(_) => EndVisitResult::unchanged(expr),
-            None => EndVisitResult::changed(expr.set_source(Some(self.source.clone()))),
-        }
+        EndVisitResult::changed(expr.set_source(Some(self.source.clone())))
     }
 }
 
-impl ExprVisitor for SourceFiller {
+impl ExprVisitor for SourceSetter {
     fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
         self.fill(expr)
     }
