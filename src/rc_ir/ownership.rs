@@ -25,7 +25,7 @@ use crate::ast::types::TypeNode;
 use crate::constants::{CLOSURE_CAPTURE_IDX, CLOSURE_FIELD_COUNT};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
+    returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
 };
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -158,20 +158,6 @@ fn collect_bindings(node: &RcExprNode, vars: &mut VarTable) {
             collect_bindings(k, vars)
         }
     }
-}
-
-/// The variable an expression returns: the one that its final `Ret` names. Every construct of the RC
-/// IR has a single continuation, so a body has exactly one such `Ret` (a match's arms each have their
-/// own, which return the arm's value to the match binding).
-fn returned_var(node: &RcExprNode) -> &RcVar {
-    grow_stack(|| match node.expr.as_ref() {
-        RcExpr::Ret(v) => v,
-        RcExpr::Let(_, _, k)
-        | RcExpr::DestructureUnboxed(_, _, k)
-        | RcExpr::Retain(_, _, _, k)
-        | RcExpr::Release(_, _, _, k)
-        | RcExpr::Eval(_, k) => returned_var(k),
-    })
 }
 
 /// Where the object at a leaf comes from.
