@@ -62,19 +62,6 @@ mod tests {
         (completion_id, tokens_id)
     }
 
-    /// Tell the server that the client now holds `text` for `file` under `version`.
-    fn change(client: &mut LspClient, file: &Path, version: i32, text: &str) {
-        client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": client.file_uri(file), "version": version },
-                    "contentChanges": [ { "text": text } ]
-                }),
-            )
-            .expect("Failed to send didChange");
-    }
-
     /// Send a semantic-tokens request for `main.fix`, and return its id.
     fn request_tokens(client: &mut LspClient) -> u32 {
         client
@@ -106,7 +93,9 @@ mod tests {
         let text = fs::read_to_string(project_dir.join(main_fix)).unwrap();
 
         let (_, tokens_id) = send_behind_a_completion(&mut client, |client, _| {
-            change(client, main_fix, 2, &format!("{}\n", text));
+            client
+                .change_document_text(main_fix, &format!("{}\n", text))
+                .expect("Failed to send didChange");
         });
 
         let response = client.expect_response(tokens_id);

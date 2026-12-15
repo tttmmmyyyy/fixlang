@@ -74,15 +74,22 @@ pub struct BuildObjFilesResult {
     pub obj_paths: Vec<PathBuf>,
 }
 
+/// In development mode, checks that `prog` is well-formed RC IR, and panics if it is not. `stage`
+/// names the pass that has just produced `prog`, for the failure message.
+fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, stage: &str) {
+    if config.develop_mode {
+        validate::validate(prog, type_env, stage);
+    }
+}
+
 /// Lower `symbols` to the RC IR and insert reference counting. Reference counting is what the
 /// lowered program needs to run at all; the optimizations over it are separate
 /// (`optimize_rc_program`).
 ///
 /// # Arguments
-/// * `symbols` — the set to lower and generate code for: one compilation unit, or the whole program.
-/// * `global_types` — the type of a global that a lowered function references as an operand of a
-///   builtin operation. Such a global may be defined in another unit, so this covers the whole
-///   program.
+/// * `symbols` — the symbols of the whole program, which are lowered together.
+/// * `global_types` — the type of each global of the program, which a lowered function reads when
+///   it references the global as an operand of a builtin operation.
 /// * `roots` — the names code generation reaches the lowered program through from outside it.
 fn lower_and_insert_rc(
     type_env: &TypeEnv,
@@ -92,10 +99,13 @@ fn lower_and_insert_rc(
     config: &Configuration,
 ) -> RcProgram {
     let mut prog = lower_program(type_env, symbols, global_types, roots);
+    let validate = |prog: &RcProgram, stage: &str| validate_rc_ir(prog, type_env, config, stage);
+    validate(&prog, "after lower_program");
     // Simplify the plain lowered term (case-of-known-constructor / case-of-case) before reference
     // counting is inserted, so `insert_rc` computes optimal counts over the already-simplified code.
     if config.enable_simplify() {
         simplify(&mut prog, config);
+        validate(&prog, "after simplify");
     }
     insert_rc(&mut prog, type_env);
     prog
@@ -113,22 +123,10 @@ fn lower_and_insert_rc(
 fn optimize_rc_program(
     mut prog: RcProgram,
     type_env: &TypeEnv,
-    global_types: &Map<FullName, Arc<TypeNode>>,
     config: &Configuration,
     before_sinking: impl FnOnce(&RcProgram),
 ) -> RcProgram {
-    // The whole program's symbol names, for the debug-only validator to recognize global references
-    // (a unit may reference a symbol another unit defines). Built only when the validator runs.
-    let symbol_names: Set<FullName> = if config.develop_mode {
-        global_types.keys().cloned().collect()
-    } else {
-        Set::default()
-    };
-    let validate = |prog: &RcProgram, stage: &str| {
-        if config.develop_mode {
-            validate::validate(prog, &symbol_names, type_env, stage);
-        }
-    };
+    let validate = |prog: &RcProgram, stage: &str| validate_rc_ir(prog, type_env, config, stage);
     // Drop what nothing reaches, after `stage` and before the pass that follows it runs. Each pass
     // this guards sends a call to a new version of its callee, leaving the version it moved off with
     // one caller fewer, and the last such call leaves it with none — along with every function only
@@ -264,7 +262,7 @@ fn dump_rc_ir_stages(program: &Program, config: &Configuration) {
     // carries them. The provenance is the one the passes deciding uniqueness read, which can be read
     // only before `sink_retains` moves the retains.
     let mut provs = None;
-    let optimized = optimize_rc_program(base, &type_env, &global_types, config, |prog| {
+    let optimized = optimize_rc_program(base, &type_env, config, |prog| {
         provs = Some(analyze_program(prog, &type_env).bindings)
     });
     let param_ownerships = config
@@ -327,7 +325,7 @@ pub fn build_object_files<'c>(
         root_value_names.clone(),
         config,
     );
-    let rc_prog = optimize_rc_program(rc_prog, &type_env, &global_types, config, |_| {});
+    let rc_prog = optimize_rc_program(rc_prog, &type_env, config, |_| {});
     let mut units = divide_into_units(&rc_prog, config);
     let division = divide_among_units(rc_prog, &units, &global_types, root_value_names);
 

@@ -555,6 +555,20 @@ pub(crate) fn continuation_of(node: &RcExprNode) -> &RcExprNode {
     }
 }
 
+/// The variable an expression returns: the one that its final `Ret` names. Every construct of the RC
+/// IR has a single continuation, so a body has exactly one such `Ret` (a match's arms each have their
+/// own, which return the arm's value to the match binding).
+pub(crate) fn returned_var(node: &RcExprNode) -> &RcVar {
+    grow_stack(|| match node.expr.as_ref() {
+        RcExpr::Ret(v) => v,
+        RcExpr::Let(_, _, k)
+        | RcExpr::DestructureUnboxed(_, _, k)
+        | RcExpr::Retain(_, _, _, k)
+        | RcExpr::Release(_, _, _, k)
+        | RcExpr::Eval(_, k) => returned_var(k),
+    })
+}
+
 /// `node` with its continuation replaced by what `f` makes of it. A `Ret` has no continuation and
 /// comes back as it is.
 pub(crate) fn map_continuation(

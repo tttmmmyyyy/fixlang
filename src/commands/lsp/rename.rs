@@ -4,8 +4,8 @@
 //! cursor: a local variable, a global value, a type or a type alias, a trait or a trait alias, an
 //! associated type, a struct field or a union variant. Renaming a struct or a union also moves the
 //! namespace of the accessors the compiler defines for it. Rename is refused on a stale buffer, on a
-//! module, on an accessor the compiler defines, on a symbol declared outside the project or
-//! referred to from outside it, and where the edits would change what a name refers to or add an
+//! module, on an accessor the compiler defines, on a symbol declared outside the root project
+//! or referred to from outside it, and where the edits would change what a name refers to or add an
 //! error.
 
 use super::occurrences::{
@@ -42,9 +42,9 @@ use std::sync::Arc;
 /// - `ResponseError { message }` => the message verbatim, in a popup
 /// - `DefaultBehavior { true }` => proceed to the rename input box
 ///
-/// So a refusal with a reason the user can act on, such as a stale buffer, a symbol declared outside
-/// the project or an accessor the compiler defines, is answered with `ResponseError`, and a position
-/// that names nothing that can be renamed with `null`.
+/// So a refusal with a reason the user can act on, such as a stale buffer, a symbol declared
+/// outside the root project or an accessor the compiler defines, is answered with `ResponseError`,
+/// and a position that names nothing that can be renamed with `null`.
 pub(super) fn handle_prepare_rename(
     id: u32,
     params: &TextDocumentPositionParams,
@@ -55,7 +55,7 @@ pub(super) fn handle_prepare_rename(
 
     // Stale-buffer check first: if the editor buffer has drifted from the AST the program was built
     // against, the position can land on the wrong name.
-    if let Err(msg) = check_buffer_in_sync(&diag.project_source_contents, uri_to_content) {
+    if let Err(msg) = check_buffer_in_sync(&diag.root_project_source_contents, uri_to_content) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -84,7 +84,8 @@ pub(super) fn handle_prepare_rename(
 }
 
 /// Answers a `textDocument/rename` request with the `WorkspaceEdit` that renames the symbol at the
-/// cursor across the project, or with the error message the client shows when it cannot be renamed.
+/// cursor across the root project, or with the error message the client shows when it cannot be
+/// renamed.
 pub(super) fn handle_rename(
     id: u32,
     params: &RenameParams,
@@ -97,7 +98,7 @@ pub(super) fn handle_rename(
 
     // Stale-buffer check first: if the editor buffer has drifted from the AST the program was built
     // against, the position can land on the wrong name, and the edits on the wrong text.
-    if let Err(msg) = check_buffer_in_sync(&diag.project_source_contents, uri_to_content) {
+    if let Err(msg) = check_buffer_in_sync(&diag.root_project_source_contents, uri_to_content) {
         send_response(id, Err::<(), _>(ResponseError::invalid_request(msg)));
         return;
     }
@@ -158,17 +159,17 @@ struct RenameEdit {
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
 ///
-/// Every occurrence of `symbol`, and every import statement rebuilt for it, must lie in the
+/// Every occurrence of `symbol`, and every import statement rebuilt for it, must lie in the root
 /// project's source files. `check_rename_allowed` refuses any other rename.
 fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> Vec<RenameEdit> {
     let mut edits: Vec<RenameEdit> = diag
         .index
         .occurrences_of(symbol)
         .map(|occ| {
-            let source = diag.project_source_of(&occ.span).unwrap_or_else(|| {
+            let source = diag.root_project_source_of(&occ.span).unwrap_or_else(|| {
                 panic!(
-                    "an occurrence of the renamed symbol lies in `{}`, outside the project's \
-                     source files",
+                    "an occurrence of the renamed symbol lies in `{}`, outside the root \
+                     project's source files",
                     occ.span.input.file_path.display()
                 )
             });
@@ -179,8 +180,8 @@ fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> V
         let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
         for stmt in &rebuilt {
             assert!(
-                diag.is_in_project(&stmt.span),
-                "an import statement rebuilt for the renamed type lies in `{}`, outside the \
+                diag.is_in_root_project(&stmt.span),
+                "an import statement rebuilt for the renamed type lies in `{}`, outside the root \
                  project's source files",
                 stmt.span.input.file_path.display()
             );
@@ -234,10 +235,10 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 
 /// Refuses a rename of:
 /// - an accessor the compiler defines;
-/// - a symbol declared outside this project's source files (those `fixproj.toml`'s `files`
-///   section lists);
+/// - a symbol declared outside the root project's source files (the files its `fixproj.toml`
+///   lists);
 /// - a symbol that code outside those files refers to, such as a dependency that imports a module
-///   of the project;
+///   of the root project;
 /// - a struct or a union whose accessors code outside those files imports together with other
 ///   items under the type's namespace, since the rename rewrites that import statement.
 ///
@@ -253,13 +254,12 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
                 .to_string());
         }
     }
-    // Only a declaration makes the symbol the project's. An implementation of a Std trait in the
-    // project defines the trait's member, which Std declares.
-    let declared_in_project = diag
-        .index
-        .occurrences_of(symbol)
-        .any(|occ| occ.declaration == Some(Declaration::Declares) && diag.is_in_project(&occ.span));
-    if !declared_in_project {
+    // Only a declaration makes the symbol the root project's. An implementation of a Std trait in
+    // the root project defines the trait's member, which Std declares.
+    let declared_in_root_project = diag.index.occurrences_of(symbol).any(|occ| {
+        occ.declaration == Some(Declaration::Declares) && diag.is_in_root_project(&occ.span)
+    });
+    if !declared_in_root_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
     let mixed_imports = struct_or_union_of(&diag.program, symbol)
@@ -269,7 +269,7 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
         .occurrences_of(symbol)
         .map(|occ| &occ.span)
         .chain(mixed_imports.iter().map(|(_, span)| *span));
-    if let Some(span) = referring_spans.find(|span| !diag.is_in_project(span)) {
+    if let Some(span) = referring_spans.find(|span| !diag.is_in_root_project(span)) {
         return Err(format!(
             "Cannot rename: `{}`, outside this project, refers to this symbol.",
             span.input.file_path.display()
@@ -278,12 +278,12 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
     Ok(())
 }
 
-/// Refuses a rename whose edits would change what a name of the project refers to, or would add an
-/// error. The edits are applied to the project's sources and the result is elaborated as a
-/// diagnostics run does. Then the names the project writes after the rename have to be the names
-/// it wrote before, each at the place the edits move it to and referring to what it referred to,
-/// with `symbol` under `new_name`: a name that refers to something else, one that stops referring
-/// to anything, and one that comes to refer to something are each refused.
+/// Refuses a rename whose edits would change what a name of the root project refers to, or would
+/// add an error. The edits are applied to the root project's sources and the result is elaborated
+/// as a diagnostics run does. Then the names the root project writes after the rename have to be
+/// the names it wrote before, each at the place the edits move it to and referring to what it
+/// referred to, with `symbol` under `new_name`: a name that refers to something else, one that
+/// stops referring to anything, and one that comes to refer to something are each refused.
 fn check_meanings_kept(
     diag: &DiagnosticsResult,
     typecheck_cache: SharedTypeCheckCache,
@@ -299,7 +299,7 @@ fn check_meanings_kept(
         new_name,
         moves: &moves,
     };
-    let overrides = moves.edited_sources(&diag.project_source_contents);
+    let overrides = moves.edited_sources(&diag.root_project_source_contents);
     let after = catch_unwind(AssertUnwindSafe(|| {
         run_diagnostics(typecheck_cache, Arc::new(overrides))
     }))
@@ -330,7 +330,7 @@ fn check_meanings_kept(
         .index
         .occurrences
         .iter()
-        .filter(|occ| diag.is_in_project(&occ.span))
+        .filter(|occ| diag.is_in_root_project(&occ.span))
     {
         // A name in an import statement the rename writes anew is not followed.
         if let Some((start, end)) = moves.moved_range(&occ.span, occ.shorthand) {
@@ -342,7 +342,7 @@ fn check_meanings_kept(
     let mut found: Set<Key> = Set::default();
     for occ in after.index.occurrences.iter() {
         let span = &occ.span;
-        if !diag.is_in_project(span) || moves.is_in_rebuilt_import(span) {
+        if !diag.is_in_root_project(span) || moves.is_in_rebuilt_import(span) {
             continue;
         }
         let key = (
@@ -376,14 +376,14 @@ fn meaning_changed_message(span: &Span) -> String {
     )
 }
 
-/// Where the edits of a rename move the text of each source file of the project.
+/// Where the edits of a rename move the text of each source file of the root project.
 struct EditMoves<'a> {
     /// The edits of each file, ordered by position.
     edits: Map<PathBuf, Vec<&'a RenameEdit>>,
 }
 
 impl<'a> EditMoves<'a> {
-    /// The moves of `edits`, each of which has to lie in a source file of the project.
+    /// The moves of `edits`, each of which has to lie in a source file of the root project.
     fn new(edits: &'a [RenameEdit]) -> Self {
         let mut by_file: Map<PathBuf, Vec<&RenameEdit>> = Map::default();
         for edit in edits {
@@ -398,9 +398,9 @@ impl<'a> EditMoves<'a> {
         EditMoves { edits: by_file }
     }
 
-    /// The text of every source file of the project with the edits applied, by absolute path.
-    fn edited_sources(&self, project_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
-        let mut sources = project_sources.clone();
+    /// The text of every source file of the root project with the edits applied, by absolute path.
+    fn edited_sources(&self, root_project_sources: &Map<PathBuf, String>) -> Map<PathBuf, String> {
+        let mut sources = root_project_sources.clone();
         for (file, edits) in &self.edits {
             let source = sources.get_mut(&to_absolute_path(file).unwrap()).unwrap();
             for edit in edits.iter().rev() {
@@ -798,17 +798,17 @@ fn split_children_auto_user(
     (auto_children, user_children)
 }
 
-/// Compares the current content of each source file of the project, from the editor buffer where
-/// the file is open and from disk otherwise, with the content the program was elaborated from. A
-/// mismatch is answered with the message the client shows the user.
+/// Compares the current content of each source file of the root project, from the editor buffer
+/// where the file is open and from disk otherwise, with the content the program was elaborated
+/// from. A mismatch is answered with the message the client shows the user.
 ///
-/// The check covers the whole project because rename edits spans in every file, and a buffer that
+/// The check covers the whole root project because a rename can edit every file, and a buffer that
 /// has drifted from the AST would receive corrupt edits.
 fn check_buffer_in_sync(
-    project_source_contents: &Map<PathBuf, String>,
+    root_project_source_contents: &Map<PathBuf, String>,
     uri_to_content: &Map<Uri, LatestContent>,
 ) -> Result<(), String> {
-    if project_source_contents.is_empty() {
+    if root_project_source_contents.is_empty() {
         // With no recorded content, no edit can be checked against the buffers, so the rename is
         // refused.
         return Err(
@@ -826,7 +826,7 @@ fn check_buffer_in_sync(
         }
     }
 
-    for (path, elaborated) in project_source_contents {
+    for (path, elaborated) in root_project_source_contents {
         let current_owned: String;
         let current: &str = if let Some(buf) = buffer_by_path.get(path) {
             buf.as_str()
