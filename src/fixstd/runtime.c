@@ -17,6 +17,8 @@ The C functions and values the Fix standard library is implemented with.
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 // Marks a function that stops the program. `cold` places it in `.text.unlikely`, apart from the
 // code the program runs, so that the size of such a function does not shift the addresses of that
@@ -348,4 +350,153 @@ static FIXRUNTIME_STOPS void fixruntime_stop_with_line(const char *format, ...)
 FIXRUNTIME_STOPS void fixruntime_stop(const char *message)
 {
     fixruntime_stopf("%s", message);
+}
+
+// The counts a program built with `--trace-uniqueness` keeps: for each place a check of whether a
+// value is uniquely owned is written at, how often the value was unique and how often shared. A
+// place is named by the C string the compiler wrote for it. The entries are keyed by the address
+// of that string, so two compilation units that wrote one place each carry an entry of their own,
+// and the reader of the trace adds up the lines that name one place.
+typedef struct
+{
+    const char *place;
+    uint64_t unique;
+    uint64_t shared;
+} UniquenessCount;
+
+// An open-addressing table of the counts, keyed by `place`. A slot whose `place` is NULL is free.
+static UniquenessCount *uniqueness_counts = NULL;
+static size_t uniqueness_counts_capacity = 0;
+static size_t uniqueness_counts_size = 0;
+// Held while the table is read or written, since threads of the program count at once.
+static char uniqueness_counts_lock = 0;
+
+// The slot of `place` in `table` of `capacity` slots, a power of two: the one holding it, or the
+// free slot it goes into.
+static UniquenessCount *uniqueness_count_slot(UniquenessCount *table, size_t capacity, const char *place)
+{
+    size_t i = ((uintptr_t)place >> 3) & (capacity - 1);
+    while (table[i].place != NULL && table[i].place != place)
+    {
+        i = (i + 1) & (capacity - 1);
+    }
+    return &table[i];
+}
+
+// Appends the counts to the file `FIX_UNIQUENESS_TRACE` names, one line per place: the number of
+// unique answers, the number of shared answers and the place, separated by tabs. The lines go out
+// in one `write` on a file opened for appending, so programs writing to one file at once leave the
+// lines of each whole. Nothing is written where the variable is unset.
+static void fixruntime_write_uniqueness_trace(void)
+{
+    const char *path = getenv("FIX_UNIQUENESS_TRACE");
+    if (path == NULL)
+    {
+        return;
+    }
+    // Threads of the program may still be counting while it exits.
+    while (__atomic_test_and_set(&uniqueness_counts_lock, __ATOMIC_ACQUIRE))
+    {
+    }
+    size_t length = 0;
+    for (size_t i = 0; i < uniqueness_counts_capacity; i++)
+    {
+        if (uniqueness_counts[i].place != NULL)
+        {
+            length += strlen(uniqueness_counts[i].place) + 2 * 21 + 3;
+        }
+    }
+    char *text = malloc(length + 1);
+    if (text == NULL)
+    {
+        __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
+        return;
+    }
+    size_t written = 0;
+    for (size_t i = 0; i < uniqueness_counts_capacity; i++)
+    {
+        const UniquenessCount *count = &uniqueness_counts[i];
+        if (count->place != NULL)
+        {
+            written += sprintf(text + written, "%" PRIu64 "\t%" PRIu64 "\t%s\n", count->unique, count->shared, count->place);
+        }
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0)
+    {
+        if (write(fd, text, written) < 0)
+        {
+            fprintf(stderr, "Failed to write the uniqueness trace to %s.\n", path);
+        }
+        close(fd);
+    }
+    else
+    {
+        fprintf(stderr, "Failed to open %s for the uniqueness trace.\n", path);
+    }
+    free(text);
+    __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
+}
+
+// The place of the call the thread made last from code with a source, which a check with no source
+// of its own is counted for.
+static __thread const char *uniqueness_call_place = NULL;
+
+// Records `place` as the place of the call the thread is about to make.
+void fixruntime_trace_call_place(const char *place)
+{
+    uniqueness_call_place = place;
+}
+
+// Counts one answer of the check of whether a value is uniquely owned that is written at `place`:
+// `unique` is 1 where the value was unique and 0 where it was shared. A null `place` stands for the
+// place of the call that reached the check. The first count has the counts written out when the
+// program exits.
+void fixruntime_trace_uniqueness(const char *place, int8_t unique)
+{
+    if (place == NULL)
+    {
+        place = uniqueness_call_place != NULL ? uniqueness_call_place : "<unknown>";
+    }
+    while (__atomic_test_and_set(&uniqueness_counts_lock, __ATOMIC_ACQUIRE))
+    {
+    }
+    if (uniqueness_counts_capacity == 0)
+    {
+        atexit(fixruntime_write_uniqueness_trace);
+    }
+    if (2 * (uniqueness_counts_size + 1) > uniqueness_counts_capacity)
+    {
+        size_t capacity = uniqueness_counts_capacity == 0 ? 64 : 2 * uniqueness_counts_capacity;
+        UniquenessCount *table = calloc(capacity, sizeof(UniquenessCount));
+        if (table == NULL)
+        {
+            fixruntime_stop("Failed to allocate memory for the uniqueness trace.");
+        }
+        for (size_t i = 0; i < uniqueness_counts_capacity; i++)
+        {
+            if (uniqueness_counts[i].place != NULL)
+            {
+                *uniqueness_count_slot(table, capacity, uniqueness_counts[i].place) = uniqueness_counts[i];
+            }
+        }
+        free(uniqueness_counts);
+        uniqueness_counts = table;
+        uniqueness_counts_capacity = capacity;
+    }
+    UniquenessCount *count = uniqueness_count_slot(uniqueness_counts, uniqueness_counts_capacity, place);
+    if (count->place == NULL)
+    {
+        count->place = place;
+        uniqueness_counts_size++;
+    }
+    if (unique)
+    {
+        count->unique++;
+    }
+    else
+    {
+        count->shared++;
+    }
+    __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
 }

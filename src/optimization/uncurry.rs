@@ -327,7 +327,8 @@ fn replace_closure_call_with_func_call(
                 .collect::<Vec<_>>();
             let func_ty = type_func(arg_tys, result_ty.clone());
             let f_func = expr_var_typed(func.clone(), func_ty);
-            expr_app(f_func, args, None).set_type(result_ty)
+            // The call is the one the program wrote, so it keeps that call's source.
+            expr_app(f_func, args, expr.source.clone()).set_type(result_ty)
         }
         _ => expr.clone(),
     }

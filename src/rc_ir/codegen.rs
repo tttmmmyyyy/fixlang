@@ -249,6 +249,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                 let callee_obj = self.get_scoped_obj(&callee.name);
                 let arg_objs: Vec<Object<'c>> =
                     args.iter().map(|a| self.get_scoped_obj(&a.name)).collect();
+                self.build_trace_call_place();
                 let obj = self.apply_lambda(callee_obj, arg_objs, app_tail);
                 if app_tail {
                     None

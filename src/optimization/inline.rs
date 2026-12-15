@@ -28,6 +28,7 @@ use crate::{
         inline_local, let_elimination::create_global_lambda_to_arity_map,
         rename::substitute_free_names,
     },
+    parse::sourcefile::Span,
     rc_ir::locality::ExtShape,
 };
 use std::{mem, sync::Arc};
@@ -794,8 +795,12 @@ impl<'c> Inliner<'c> {
     /// Returns the expression of the symbol `name` names, to put where the program names it
     /// outside a call. Returns it where `name` is global, its symbol may be inlined wherever it is
     /// named, and the round's budget covers a copy of it; the copy's nodes are then taken out of
-    /// `budget`.
-    fn take_body_for_non_call_site(&mut self, name: &FullName) -> Option<Arc<ExprNode>> {
+    /// `budget`. `site` is the expression naming the symbol.
+    fn take_body_for_non_call_site(
+        &mut self,
+        name: &FullName,
+        site: &ExprNode,
+    ) -> Option<Arc<ExprNode>> {
         if name.is_local() {
             return None;
         }
@@ -805,7 +810,25 @@ impl<'c> Inliner<'c> {
         if !self.take_budget_for(name) {
             return None;
         }
-        Some(self.body_of(name))
+        Some(self.body_inlined_at(name, site))
+    }
+
+    /// The expression of the symbol `name` names, as it is put in the place of `site`, the
+    /// expression naming the symbol. An expression the compiler wrote, as the body of a
+    /// standard-library function it defines, has no source; once inlined there, it is the code of
+    /// `site`, and it takes the source of `site`.
+    fn body_inlined_at(&self, name: &FullName, site: &ExprNode) -> Arc<ExprNode> {
+        let body = self.body_of(name);
+        match &site.source {
+            Some(source) => {
+                SourceFiller {
+                    source: source.clone(),
+                }
+                .traverse(&body)
+                .expr
+            }
+            None => body,
+        }
     }
 
     /// The expression of the symbol `name` names, a symbol of the program being rewritten.
@@ -824,7 +847,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
     /// Replaces a global name with the expression of the symbol it names, where that symbol may be
     /// inlined wherever it is named and the round's budget covers a copy of it.
     fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        match self.take_body_for_non_call_site(&expr.get_var().name) {
+        match self.take_body_for_non_call_site(&expr.get_var().name, expr) {
             Some(body) => EndVisitResult::changed(body),
             None => EndVisitResult::unchanged(expr),
         }
@@ -848,7 +871,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
         if !self.take_budget_for(func_name) {
             return EndVisitResult::unchanged(expr);
         }
-        EndVisitResult::changed(expr.set_app_func(self.body_of(func_name)))
+        EndVisitResult::changed(expr.set_app_func(self.body_inlined_at(func_name, expr)))
     }
 
     /// Replaces each global name a builtin operation reads with the expression of the symbol it
@@ -865,7 +888,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
             if bodies.contains_key(&name) {
                 continue;
             }
-            if let Some(body) = self.take_body_for_non_call_site(&name) {
+            if let Some(body) = self.take_body_for_non_call_site(&name, expr) {
                 bodies.insert(name, body);
             }
         }
@@ -873,5 +896,83 @@ impl<'c> ExprVisitor for Inliner<'c> {
             return EndVisitResult::unchanged(expr);
         }
         EndVisitResult::changed(substitute_free_names(expr, bodies))
+    }
+}
+
+/// Gives `source` to each expression of a tree that has no source of its own.
+struct SourceFiller {
+    /// The source given.
+    source: Span,
+}
+
+impl SourceFiller {
+    /// `expr`, given `source` where it has none.
+    fn fill(&self, expr: &Arc<ExprNode>) -> EndVisitResult {
+        match expr.source {
+            Some(_) => EndVisitResult::unchanged(expr),
+            None => EndVisitResult::changed(expr.set_source(Some(self.source.clone()))),
+        }
+    }
+}
+
+impl ExprVisitor for SourceFiller {
+    fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_builtin(
+        &mut self,
+        expr: &Arc<ExprNode>,
+        _state: &mut VisitState,
+    ) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_app(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_lam(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_let(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_if(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_match(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_make_struct(
+        &mut self,
+        expr: &Arc<ExprNode>,
+        _state: &mut VisitState,
+    ) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_array_lit(
+        &mut self,
+        expr: &Arc<ExprNode>,
+        _state: &mut VisitState,
+    ) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_ffi_call(
+        &mut self,
+        expr: &Arc<ExprNode>,
+        _state: &mut VisitState,
+    ) -> EndVisitResult {
+        self.fill(expr)
+    }
+
+    fn end_visit_eval(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
+        self.fill(expr)
     }
 }

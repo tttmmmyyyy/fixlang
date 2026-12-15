@@ -8590,6 +8590,7 @@ impl BuiltinOp for IsUniqueOp {
         let is_unique = if self.assume_unique {
             // The caller proved the argument unique, so the flag is the constant `true`.
             gc.build_assert_unique(obj_ptr);
+            gc.build_trace_uniqueness(true);
             bool_ty.const_int(1, false)
         } else {
             let current_func = gc.current_function();
@@ -8813,6 +8814,7 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         } else {
             // Where the caller proved the array unique, the check is known to succeed.
             assert_array_storage_unique(gc, &array);
+            gc.build_trace_uniqueness(true);
             bool_ty.const_int(1, false)
         };
         let bool_val = make_bool_ty().get_struct_type(gc).get_poison();
@@ -9445,11 +9447,14 @@ fn force_unique_or_assert_with_hole<'c, 'm>(
             return make_array_unique_with_hole(gc, val, hole, state);
         }
         assert_array_storage_unique(gc, &val);
+        gc.build_trace_uniqueness(true);
         return val;
     }
     if force_unique {
         return make_struct_union_unique(gc, val, state);
     }
+    // The check was dropped where the value was proven unique, so it counts as unique.
+    gc.build_trace_uniqueness(true);
     if !val.is_box(gc.type_env()) {
         // `act_x` punches and plugs with the check already dropped, so an unboxed struct reaches
         // here. Such a value carries no reference count, and is unique by being held in registers.

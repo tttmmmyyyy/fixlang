@@ -25,7 +25,7 @@ use crate::ffi::{c_abi_extends_narrow_integers, promote_through_ellipsis, CSigna
 use crate::fixstd::builtin::make_array_storage_ty;
 use crate::fixstd::builtin::make_dynamic_object_ty;
 use crate::fixstd::builtin::run_io_or_ios_runner;
-use crate::fixstd::runtime::RUNTIME_STOP;
+use crate::fixstd::runtime::{RUNTIME_STOP, RUNTIME_TRACE_CALL_PLACE, RUNTIME_TRACE_UNIQUENESS};
 use crate::hash::HashSource;
 use crate::misc::flatten_opt;
 use crate::misc::Map;
@@ -1482,6 +1482,58 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap()
     }
 
+    /// The place the code being generated comes from, as `<file>:<line>`, which names a place in
+    /// the uniqueness trace (`Configuration::trace_uniqueness`). `None` where that code has no
+    /// source, as the body of a standard-library function the compiler writes has none.
+    ///
+    /// A place is a line, so that a call written over one line names one place however the
+    /// optimizations break it into expressions.
+    fn trace_place(&self) -> Option<String> {
+        let span = flatten_opt(self.debug_location.last().cloned())?;
+        Some(format!(
+            "{}:{}",
+            span.input.reported_path().to_string_lossy(),
+            span.start_line_no()
+        ))
+    }
+
+    /// Under `Configuration::trace_uniqueness`, count one answer of a check of whether a value is
+    /// uniquely owned: `unique` where the value was unique, which is where the operation writes in
+    /// place, and its negation where it was shared, which is where it copies.
+    ///
+    /// The answer is counted for the place the code being generated comes from (`trace_place`).
+    /// Code with no source counts it for the place of the call that reached it, which the program
+    /// keeps as it runs (`build_trace_call_place`): at a low optimization level, a function of the
+    /// standard library is called rather than inlined, and the place of the call is where the
+    /// program asked for the operation. That is the place the inliner gives the same code once it
+    /// inlines the function into the call, so a program built at two levels names the operation by
+    /// one place at both.
+    pub fn build_trace_uniqueness(&mut self, unique: bool) {
+        if !self.config.trace_uniqueness {
+            return;
+        }
+        let place = match self.trace_place() {
+            Some(place) => self.add_global_string(&place).as_pointer_value(),
+            None => self.context.ptr_type(AddressSpace::from(0)).const_null(),
+        };
+        let unique = self.context.i8_type().const_int(unique as u64, false);
+        self.call_runtime(RUNTIME_TRACE_UNIQUENESS, &[place.into(), unique.into()]);
+    }
+
+    /// Under `Configuration::trace_uniqueness`, have the program remember the place of the call it
+    /// is about to make (`trace_place`), for a check with no source of its own that the callee
+    /// reaches (`build_trace_uniqueness`). Code with no source leaves the place it was reached from.
+    pub fn build_trace_call_place(&mut self) {
+        if !self.config.trace_uniqueness {
+            return;
+        }
+        let Some(place) = self.trace_place() else {
+            return;
+        };
+        let place = self.add_global_string(&place).as_pointer_value();
+        self.call_runtime(RUNTIME_TRACE_CALL_PLACE, &[place.into()]);
+    }
+
     /// Branch on whether the object's reference count is one, returning the block for each answer.
     ///
     /// A global object is never unique, so the count is read only after the state says the object
@@ -1542,6 +1594,12 @@ impl<'c, 'm> Generator<'c, 'm> {
                 .build_unconditional_branch(shared_bb)
                 .unwrap();
         }
+
+        // Count each answer at the head of its block, which the caller goes on to fill.
+        self.builder().position_at_end(unique_bb);
+        self.build_trace_uniqueness(true);
+        self.builder().position_at_end(shared_bb);
+        self.build_trace_uniqueness(false);
 
         (unique_bb, shared_bb)
     }
