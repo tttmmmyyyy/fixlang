@@ -783,6 +783,71 @@ TEST[fails];
     );
 }
 
+/// `--show-output` shows what each passed test wrote under a heading naming it, in the order the
+/// failures are shown in, and then lists every passed test under `successes:`, before the failures;
+/// a passed test that wrote nothing gets no heading. Without the option, what a passed test wrote
+/// is not shown.
+#[test]
+fn test_show_output_shows_what_the_passed_tests_wrote_before_the_failures() {
+    let lib = r#"module Lib;
+
+// ```fix
+// println("the example writes")
+// ```
+value : I64;
+value = 1;
+
+writes : IO ();
+writes = (println("first line");; println("second line"));
+TEST[writes];
+
+silent : IO ();
+silent = pure();
+TEST[silent];
+
+fails : IO ();
+fails = (println("before failing");; assert_eq(|_|"fails", value, 2));
+TEST[fails];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--show-output"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains(
+                "\n---- Lib::writes (lib.fix:11) ----\n\
+                 first line\n\
+                 second line\n\
+                 \n\
+                 ---- lib.fix:3 ----\n\
+                 the example writes\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n    \
+                 Lib::silent\n    \
+                 lib.fix:3\n\
+                 \n\
+                 ---- Lib::fails (lib.fix:19) ----\n"
+            )
+            && stderr.contains("before failing")
+            && stderr.contains("failures:\n    Lib::fails\n")
+            && !stderr.contains("---- Lib::silent"),
+        "the passed tests are shown before the failures\n{}",
+        streams(&output)
+    );
+
+    let output = fix_test(&dir, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("before failing")
+            && !stderr.contains("first line")
+            && !stderr.contains("the example writes")
+            && !stderr.contains("successes:"),
+        "without `--show-output`, what the passed tests wrote is not shown\n{}",
+        streams(&output)
+    );
+}
+
 /// The values the `TEST[...]` pragmas name are ordered by the paths of their files, whatever order
 /// the project file lists the files in, and within a file by where their pragmas are written.
 #[test]

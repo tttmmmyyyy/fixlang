@@ -55,6 +55,8 @@ pub struct TestOptions {
     pub exact: bool,
     /// How many tests run at once.
     pub threads: usize,
+    /// Whether what the passed tests wrote is shown as well, as `--show-output` asks.
+    pub show_output: bool,
 }
 
 impl TestOptions {
@@ -165,23 +167,13 @@ impl TestCase {
 /// What became of a test `fix test` tested.
 pub enum TestOutcome {
     /// The test did what its task asks: it compiled, and where it was run, it exited with status 0.
-    Passed,
+    /// The string is what the test wrote, which is empty where it was not run.
+    Passed(String),
     /// The test failed, for the reason given: the compile errors, or how the program ended and
     /// what it wrote.
     Failed(String),
     /// The test is marked `ignore`, so nothing was done with it.
     Ignored,
-}
-
-impl TestOutcome {
-    /// The outcome of a test that failed for the reason `failure` gives, or passed where it gives
-    /// none.
-    fn of_failure(failure: Option<String>) -> Self {
-        match failure {
-            None => TestOutcome::Passed,
-            Some(failure) => TestOutcome::Failed(failure),
-        }
-    }
 }
 
 /// Runs the tests `options` select and exits the `fix` process, with a status other than 0 when a
@@ -190,8 +182,9 @@ impl TestOutcome {
 /// The tests are those of the files the user writes (see `Configuration::root_source_files`):
 /// `Test::test`, the values the `TEST[...]` pragmas name, and the Fix examples of the comments.
 /// Each test runs in a process of its own, given the arguments `config.run_program_args` carries,
-/// and what it writes is collected and shown where it fails. A progress line reports each test as
-/// it ends, and the failures and the counts follow once every test has ended.
+/// and what it writes is collected and shown where it fails, or wherever it ends where
+/// `options.show_output` holds. A progress line reports each test as it ends, and what the tests
+/// wrote and the counts follow once every test has ended.
 ///
 /// Where `config.out_file_path` names a path, the one test the options select is built alone, and
 /// its executable is kept at that path.
@@ -220,7 +213,7 @@ pub fn test_command(mut config: Configuration, options: TestOptions) {
         }),
     };
     panic_if_err(result);
-    let passed = report.finish(options.selection);
+    let passed = report.finish(options.selection, options.show_output);
     process::exit(if passed { 0 } else { 1 });
 }
 
@@ -368,7 +361,7 @@ pub fn run_tests(
                     dispatch_index: Some(dispatch_index),
                 });
             } else {
-                report(index, TestOutcome::Passed);
+                report(index, TestOutcome::Passed(String::new()));
             }
         }
         Ok(())
@@ -400,7 +393,7 @@ pub fn run_tests(
                     config.with_test_build(TestBuild::of_example(source, false)),
                 ) {
                     Err(errors) => report(index, TestOutcome::Failed(errors.to_string())),
-                    Ok(_) if !to_run => report(index, TestOutcome::Passed),
+                    Ok(_) if !to_run => report(index, TestOutcome::Passed(String::new())),
                     Ok(executable) => {
                         executables.push(executable);
                         runs.push(Run {
@@ -463,12 +456,12 @@ fn run_in_parallel(
                 let Some((index, command)) = commands.lock().unwrap().next() else {
                     break;
                 };
-                let failure = match command {
-                    Ok(command) => run_failure(command),
-                    Err(failure) => Some(failure),
+                let outcome = match command {
+                    Ok(command) => run_outcome(command),
+                    Err(failure) => TestOutcome::Failed(failure),
                 };
                 sender
-                    .send((index, TestOutcome::of_failure(failure)))
+                    .send((index, outcome))
                     .expect("the outcomes are received until every run has ended");
             });
         }
@@ -495,17 +488,20 @@ fn run_command(
     Ok(command)
 }
 
-/// Runs `command` and tells what went wrong with the run, including what the program wrote, or
-/// `None` where it exited with status 0.
-fn run_failure(command: Command) -> Option<String> {
+/// Runs the test `command` runs, and returns its outcome with what the program wrote: passed where
+/// the program exited with status 0, and failed otherwise, with how it ended.
+fn run_outcome(command: Command) -> TestOutcome {
     match run_collecting_output(command) {
-        Err(e) => Some(program_run_failure_report(&e)),
-        Ok((status, _)) if status.success() => None,
-        Ok((status, output)) => Some(format!(
-            "{}\n{}",
-            program_end_report(status),
-            String::from_utf8_lossy(&output)
-        )),
+        Err(e) => TestOutcome::Failed(program_run_failure_report(&e)),
+        Ok((status, output)) => {
+            let output = String::from_utf8_lossy(&output).into_owned();
+            match status.success() {
+                true => TestOutcome::Passed(output),
+                false => {
+                    TestOutcome::Failed(format!("{}\n{}", program_end_report(status), output))
+                }
+            }
+        }
     }
 }
 
@@ -613,11 +609,11 @@ fn test_keeping_executable(
         }
     };
     let outcome = match to_run {
-        false => TestOutcome::Passed,
-        true => TestOutcome::of_failure(match run_command(&executable, None, args) {
-            Ok(command) => run_failure(command),
-            Err(errors) => Some(errors.to_string()),
-        }),
+        false => TestOutcome::Passed(String::new()),
+        true => match run_command(&executable, None, args) {
+            Ok(command) => run_outcome(command),
+            Err(errors) => TestOutcome::Failed(errors.to_string()),
+        },
     };
     executable.keep_at(out_path);
     report(0, outcome);
@@ -647,7 +643,7 @@ impl Counts {
         let mut counts = Counts::default();
         for outcome in outcomes {
             match outcome {
-                TestOutcome::Passed => counts.passed += 1,
+                TestOutcome::Passed(_) => counts.passed += 1,
                 TestOutcome::Failed(_) => counts.failed += 1,
                 TestOutcome::Ignored => counts.ignored += 1,
             }
@@ -726,7 +722,7 @@ impl<'a> Report<'a> {
     fn add(&mut self, index: usize, outcome: TestOutcome) {
         let test = &self.tests[index];
         let status = match &outcome {
-            TestOutcome::Passed => "ok".green(),
+            TestOutcome::Passed(_) => "ok".green(),
             TestOutcome::Failed(_) => "FAILED".red(),
             TestOutcome::Ignored => "ignored".normal(),
         };
@@ -739,9 +735,11 @@ impl<'a> Report<'a> {
         self.outcomes[index] = Some(outcome);
     }
 
-    /// Writes what each failed test wrote, the names of the failed tests, and the counts of the
-    /// tests: all of them, and those of each kind `selection` runs. Returns whether no test failed.
-    fn finish(self, selection: TestSelection) -> bool {
+    /// Writes what each failed test wrote and the names of the failed tests, after what each passed
+    /// test wrote and the names of the passed tests where `show_output` holds, and then the counts
+    /// of the tests: all of them, and those of each kind `selection` runs. Returns whether no test
+    /// failed.
+    fn finish(self, selection: TestSelection, show_output: bool) -> bool {
         let outcomes = self
             .tests
             .iter()
@@ -753,6 +751,16 @@ impl<'a> Report<'a> {
                 (test, outcome)
             })
             .collect::<Vec<_>>();
+        if show_output {
+            let successes = outcomes
+                .iter()
+                .filter_map(|(test, outcome)| match outcome {
+                    TestOutcome::Passed(output) => Some((*test, output)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            write_results("successes", &successes);
+        }
         let failures = outcomes
             .iter()
             .filter_map(|(test, outcome)| match outcome {
@@ -760,21 +768,7 @@ impl<'a> Report<'a> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        for (test, failure) in &failures {
-            eprintln!();
-            match &test.declared_at {
-                Some(declared_at) => eprintln!("---- {} ({}) ----", test.name, declared_at),
-                None => eprintln!("---- {} ----", test.name),
-            }
-            eprintln!("{}", failure.trim_end());
-        }
-        if !failures.is_empty() {
-            eprintln!();
-            eprintln!("failures:");
-            for (test, _) in &failures {
-                eprintln!("    {}", test.name);
-            }
-        }
+        write_results("failures", &failures);
         eprintln!();
         let total = Counts::of(outcomes.iter().map(|(_, outcome)| *outcome));
         let counts_by_kind = TestKind::ALL
@@ -792,5 +786,38 @@ impl<'a> Report<'a> {
             .collect::<Vec<_>>();
         eprint!("{}", summary(&total, &counts_by_kind));
         failures.is_empty()
+    }
+}
+
+/// Writes the section of the tests of `results`, each paired with the text to show for it: a block
+/// headed by the name of the test for each nonempty text, and then the line `<heading>:` and the
+/// names of all the tests. Writes nothing where `results` is empty.
+///
+/// # Examples
+/// ```text
+///
+/// ---- Lib::parse_empty (lib.fix:40) ----
+/// The program ended with signal: 6 (SIGABRT) (core dumped).
+/// Assertion failed!: parse("")
+///
+/// failures:
+///     Lib::parse_empty
+/// ```
+fn write_results(heading: &str, results: &[(&TestCase, &String)]) {
+    if results.is_empty() {
+        return;
+    }
+    for (test, text) in results.iter().filter(|(_, text)| !text.is_empty()) {
+        eprintln!();
+        match &test.declared_at {
+            Some(declared_at) => eprintln!("---- {} ({}) ----", test.name, declared_at),
+            None => eprintln!("---- {} ----", test.name),
+        }
+        eprintln!("{}", text.trim_end());
+    }
+    eprintln!();
+    eprintln!("{}:", heading);
+    for (test, _) in results {
+        eprintln!("    {}", test.name);
     }
 }

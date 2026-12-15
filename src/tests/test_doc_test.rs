@@ -50,7 +50,7 @@ fn test_std_doc_examples() {
         threads,
         |index, outcome| match outcome {
             TestOutcome::Ignored => {}
-            TestOutcome::Passed => tested += 1,
+            TestOutcome::Passed(_) => tested += 1,
             TestOutcome::Failed(failure) => {
                 tested += 1;
                 failures.push(format!("{}:\n{}", examples[index].location(), failure));

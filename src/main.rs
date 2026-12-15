@@ -452,6 +452,12 @@ fn run_cli() {
             .value_name("N")
             .value_parser(value_parser!(u64).range(1..))
             .help("Run up to N tests in parallel. The default is the number of CPUs."),
+    )
+    .arg(
+        Arg::new("show-output")
+            .long("show-output")
+            .takes_value(false)
+            .help("Show what the passed tests wrote as well as what the failed tests wrote."),
     );
 
     // "fix deps" subcommand
@@ -989,6 +995,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
                 filters,
                 exact: args.contains_id("exact"),
                 threads,
+                show_output: args.contains_id("show-output"),
             };
             test::test_command(create_config(SubCommand::Test, args), options);
         }
