@@ -159,8 +159,8 @@ struct RenameEdit {
 /// the import statements rebuilt where they import the type's accessors together with other items
 /// of the namespace the type's name also names.
 ///
-/// Every occurrence of `symbol` must lie in the root project's source files. `check_rename_allowed`
-/// refuses any other rename.
+/// Every occurrence of `symbol`, and every import statement rebuilt for it, must lie in the root
+/// project's source files. `check_rename_allowed` refuses any other rename.
 fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> Vec<RenameEdit> {
     let mut edits: Vec<RenameEdit> = diag
         .index
@@ -176,13 +176,19 @@ fn rename_edits(diag: &DiagnosticsResult, symbol: &Symbol, new_name: &Name) -> V
             occurrence_edit(occ, &source[occ.span.start..occ.span.end], new_name)
         })
         .collect();
-    if let Symbol::Type(tc) = symbol {
-        if diag.program.is_struct_or_union(tc) {
-            let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
-            // A rebuilt statement carries the edits inside it.
-            edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
-            edits.extend(rebuilt);
+    if let Some(tc) = struct_or_union_of(&diag.program, symbol) {
+        let rebuilt = rebuild_mixed_imports_for_type(&diag.program, tc, new_name);
+        for stmt in &rebuilt {
+            assert!(
+                diag.is_in_root_project(&stmt.span),
+                "an import statement rebuilt for the renamed type lies in `{}`, outside the root \
+                 project's source files",
+                stmt.span.input.file_path.display()
+            );
         }
+        // A rebuilt statement carries the edits inside it.
+        edits.retain(|edit| !rebuilt.iter().any(|stmt| stmt.span.includes(&edit.span)));
+        edits.extend(rebuilt);
     }
     edits
 }
@@ -232,7 +238,9 @@ fn field_written_with_value(field: &Name, value: &Name) -> String {
 /// - a symbol declared outside the root project's source files (the files its `fixproj.toml`
 ///   lists);
 /// - a symbol that code outside those files refers to, such as a dependency that imports a module
-///   of the root project.
+///   of the root project;
+/// - a struct or a union whose accessors code outside those files imports together with other
+///   items under the type's namespace, since the rename rewrites that import statement.
 ///
 /// The error is the message the client shows the user.
 ///
@@ -254,14 +262,17 @@ fn check_rename_allowed(diag: &DiagnosticsResult, symbol: &Symbol) -> Result<(),
     if !declared_in_root_project {
         return Err("Cannot rename a symbol defined outside this project.".to_string());
     }
-    if let Some(occ) = diag
+    let mixed_imports = struct_or_union_of(&diag.program, symbol)
+        .map_or(vec![], |tc| mixed_imports_of_type(&diag.program, tc));
+    let mut referring_spans = diag
         .index
         .occurrences_of(symbol)
-        .find(|occ| !diag.is_in_root_project(&occ.span))
-    {
+        .map(|occ| &occ.span)
+        .chain(mixed_imports.iter().map(|(_, span)| *span));
+    if let Some(span) = referring_spans.find(|span| !diag.is_in_root_project(span)) {
         return Err(format!(
             "Cannot rename: `{}`, outside this project, refers to this symbol.",
-            occ.span.input.file_path.display()
+            span.input.file_path.display()
         ));
     }
     Ok(())
@@ -620,24 +631,10 @@ fn rebuild_mixed_imports_for_type(
     new_name: &Name,
 ) -> Vec<RenameEdit> {
     let type_ns = tc.name.to_namespace();
-    let mut rebuilt = vec![];
-    for stmts in program.mod_to_import_stmts.values() {
-        for stmt in stmts {
-            if stmt.origin != ImportOrigin::Written {
-                continue;
-            }
-            let Some(stmt_span) = &stmt.source else {
-                continue;
-            };
+    mixed_imports_of_type(program, tc)
+        .into_iter()
+        .map(|(stmt, stmt_span)| {
             let module_ns = NameSpace::new(vec![stmt.module_name.clone()]);
-            let has_mixed = stmt
-                .items
-                .iter()
-                .chain(stmt.hiding.iter())
-                .any(|node| has_mixed_namespace(program, &type_ns, &module_ns, node));
-            if !has_mixed {
-                continue;
-            }
             let mut new_stmt: ImportStatement = stmt.clone();
             rewrite_import_tree_for_type(
                 program,
@@ -653,14 +650,46 @@ fn rebuild_mixed_imports_for_type(
                 &module_ns,
                 &mut new_stmt.hiding,
             );
-            rebuilt.push(RenameEdit {
+            RenameEdit {
                 span: stmt_span.clone(),
                 text: new_stmt.stringify(),
                 name_ranges: None,
-            });
-        }
+            }
+        })
+        .collect()
+}
+
+/// The struct or union `symbol` names, where it names one. Renaming it also renames the accessors
+/// the compiler defines for it.
+fn struct_or_union_of<'a>(program: &Program, symbol: &'a Symbol) -> Option<&'a TyCon> {
+    match symbol {
+        Symbol::Type(tc) if program.is_struct_or_union(tc) => Some(tc),
+        _ => None,
     }
-    rebuilt
+}
+
+/// The import statements written in source, in every module of `program`, that import both
+/// accessors the compiler defines for the struct or union `tc` and other items under the
+/// namespace `tc` names, each with its span.
+fn mixed_imports_of_type<'a>(
+    program: &'a Program,
+    tc: &TyCon,
+) -> Vec<(&'a ImportStatement, &'a Span)> {
+    let type_ns = tc.name.to_namespace();
+    program
+        .mod_to_import_stmts
+        .values()
+        .flatten()
+        .filter(|stmt| stmt.origin == ImportOrigin::Written)
+        .filter_map(|stmt| Some((stmt, stmt.source.as_ref()?)))
+        .filter(|(stmt, _)| {
+            let module_ns = NameSpace::new(vec![stmt.module_name.clone()]);
+            stmt.items
+                .iter()
+                .chain(stmt.hiding.iter())
+                .any(|node| has_mixed_namespace(program, &type_ns, &module_ns, node))
+        })
+        .collect()
 }
 
 /// Whether `node`, written under `parent`, holds a namespace whose path is `type_ns` and whose
