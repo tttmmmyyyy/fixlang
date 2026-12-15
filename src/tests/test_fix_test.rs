@@ -848,6 +848,33 @@ TEST[fails];
     );
 }
 
+/// With `-o`, `--show-output` shows what the one test wrote where it passes, as it does without
+/// `-o`.
+#[test]
+fn test_show_output_with_output_option_shows_what_the_passed_test_wrote() {
+    let lib = r#"module Lib;
+
+writes : IO ();
+writes = println("the test writes");
+TEST[writes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let kept = dir.path().join("kept.out");
+    let output = fix_test(&dir, &["--show-output", "-o", kept.to_str().unwrap()]);
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains(
+                "\n---- Lib::writes (lib.fix:5) ----\n\
+                 the test writes\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n"
+            ),
+        "the passed test is shown with what it wrote\n{}",
+        streams(&output)
+    );
+}
+
 /// The values the `TEST[...]` pragmas name are ordered by the paths of their files, whatever order
 /// the project file lists the files in, and within a file by where their pragmas are written.
 #[test]
