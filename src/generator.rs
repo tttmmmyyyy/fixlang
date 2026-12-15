@@ -93,7 +93,13 @@ use inkwell::{
     values::{BasicMetadataValueEnum, CallSiteValue},
 };
 use std::ffi::CString;
-use std::{cell::RefCell, iter::successors, sync::Arc};
+use std::{
+    cell::RefCell,
+    fs,
+    iter::successors,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// A value bound to a name in the current scope.
 #[derive(Clone)]
@@ -648,6 +654,10 @@ pub struct Generator<'c, 'm> {
     /// The global constant emitted for each Rust string embedded in the module, keyed by the string,
     /// so that one string is emitted once.
     global_strings: Map<String, GlobalValue<'c>>,
+    /// Under `Configuration::trace_uniqueness`, whether each source file a span of the generated code
+    /// lies in is one of the program's own, keyed by the file's reported path
+    /// (`Generator::is_program_source`).
+    program_sources: Map<PathBuf, bool>,
     /// The constant `#ArrayStorage` emitted for each array of elements a literal asks for, keyed by
     /// its name, with the elements it holds, so that literals of equal elements name one storage.
     global_array_storages: Map<String, (ArrayValue<'c>, PointerValue<'c>)>,
@@ -1159,6 +1169,7 @@ impl<'c, 'm> Generator<'c, 'm> {
             c_abi_extends_narrow_integers: c_abi_extends_narrow_integers(&triple),
             config,
             global_strings: Map::default(),
+            program_sources: Map::default(),
             global_array_storages: Map::default(),
             di_type_cache: Map::default(),
             di_type_placeholders: Map::default(),
@@ -1482,32 +1493,58 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap()
     }
 
-    /// The place the code being generated comes from, as `<file>:<line>`, which names a place in
-    /// the uniqueness trace (`Configuration::trace_uniqueness`). `None` where that code has no
-    /// source, as the body of a standard-library function the compiler writes has none.
+    /// Whether `path`, the reported path of a source file, is one of the program's own source files
+    /// (`Configuration::source_files`), as opposed to the standard library, which the compiler
+    /// writes out to a file of its own.
+    fn is_program_source(&mut self, path: &Path) -> bool {
+        if let Some(answer) = self.program_sources.get(path) {
+            return *answer;
+        }
+        let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let target = canonical(path);
+        let answer = self
+            .config
+            .source_files()
+            .any(|file| canonical(file) == target);
+        self.program_sources.insert(path.to_path_buf(), answer);
+        answer
+    }
+
+    /// The place in the program's own source the code being generated comes from, as
+    /// `<file>:<line>`, which names a place in the uniqueness trace
+    /// (`Configuration::trace_uniqueness`): the innermost source being generated that lies in one of
+    /// the program's own files. `None` where no such source is being generated, as in a function
+    /// of the standard library.
     ///
-    /// A place is a line, so that a call written over one line names one place however the
-    /// optimizations break it into expressions.
-    fn trace_place(&self) -> Option<String> {
-        let span = flatten_opt(self.debug_location.last().cloned())?;
-        Some(format!(
-            "{}:{}",
-            span.input.reported_path().to_string_lossy(),
-            span.start_line_no()
-        ))
+    /// Code of the standard library is named by the place of the program that asked for it. Which
+    /// library function does the work for a call can differ with the optimization level — `act`
+    /// is specialized to the functor at a high one — so a place in the library would name one
+    /// operation differently at two levels. A place is a line, so that a call written over one line
+    /// names one place however the optimizations break it into expressions.
+    fn trace_place(&mut self) -> Option<String> {
+        let spans: Vec<Span> = self.debug_location.iter().rev().flatten().cloned().collect();
+        for span in spans {
+            if self.is_program_source(span.input.reported_path()) {
+                return Some(format!(
+                    "{}:{}",
+                    span.input.reported_path().to_string_lossy(),
+                    span.start_line_no()
+                ));
+            }
+        }
+        None
     }
 
     /// Under `Configuration::trace_uniqueness`, count one answer of a check of whether a value is
     /// uniquely owned: `unique` where the value was unique, which is where the operation writes in
     /// place, and its negation where it was shared, which is where it copies.
     ///
-    /// The answer is counted for the place the code being generated comes from (`trace_place`).
-    /// Code with no source counts it for the place of the call that reached it, which the program
-    /// keeps as it runs (`build_trace_call_place`): at a low optimization level, a function of the
-    /// standard library is called rather than inlined, and the place of the call is where the
-    /// program asked for the operation. That is the place the inliner gives the same code once it
-    /// inlines the function into the call, so a program built at two levels names the operation by
-    /// one place at both.
+    /// The answer is counted for the place of the program the code being generated comes from
+    /// (`trace_place`). Code with no such place, a function of the standard library called rather
+    /// than inlined, counts it for the place of the call from the program that reached it, which
+    /// the program keeps as it runs (`build_trace_call_place`). That is the place the code takes
+    /// once the function is inlined into the call, so a program built at two levels names the
+    /// operation by one place at both.
     pub fn build_trace_uniqueness(&mut self, unique: bool) {
         if !self.config.trace_uniqueness {
             return;
@@ -1521,8 +1558,9 @@ impl<'c, 'm> Generator<'c, 'm> {
     }
 
     /// Under `Configuration::trace_uniqueness`, have the program remember the place of the call it
-    /// is about to make (`trace_place`), for a check with no source of its own that the callee
-    /// reaches (`build_trace_uniqueness`). Code with no source leaves the place it was reached from.
+    /// is about to make (`trace_place`), for a check in the standard library that the callee
+    /// reaches (`build_trace_uniqueness`). Code with no such place leaves the place it was reached
+    /// from.
     pub fn build_trace_call_place(&mut self) {
         if !self.config.trace_uniqueness {
             return;
