@@ -282,7 +282,7 @@ fn run_cli() {
         .help("Build the program with the compiler's own checks turned on, which cost run time and abort where one fails (intended for compiler development).");
     let trace_uniqueness = Arg::new("trace-uniqueness")
         .long("trace-uniqueness")
-        .help("Build the program to count, for each value whose unique ownership an operation checks, how often it was unique and how often shared, keyed by a fingerprint of the value's contents. When the program exits, it appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names (intended for compiler development).");
+        .help("Build the program to count, for each value an operation writes into, how often it was unique, so that the operation wrote in place, and how often shared, so that it copied the value, keyed by a fingerprint of the value's contents. When the program exits, it appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names (intended for compiler development).");
     let emit_symbols = Arg::new("emit-symbols")
         .long("emit-symbols")
         .help("Output symbols of the Fix program (intended for compiler development).");

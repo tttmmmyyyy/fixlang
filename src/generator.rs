@@ -1492,18 +1492,21 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// # Arguments
     /// * `obj_ptr` — the boxed object carrying the reference count: the value itself, or the storage
     ///   of an array.
-    /// * `checked` and `written` — the value whose unique ownership the operation asks for, and the
-    ///   part of it the operation overwrites, which name the check in the uniqueness trace
-    ///   (`build_uniqueness_fingerprint`).
+    /// * `written_into` — for an operation that writes into the value, or moves out of it, where it
+    ///   is unique and copies it where it is shared: the value, and the part of it the operation
+    ///   overwrites, which name the check in the uniqueness trace (`build_uniqueness_fingerprint`).
+    ///   `None` for a check that only answers whether the value is unique, which the trace leaves
+    ///   out: an optimization may drop such a question where it rewrites the code around it, while
+    ///   the write that follows stays.
     pub fn build_branch_by_is_unique(
         self: &mut Generator<'c, 'm>,
         obj_ptr: PointerValue<'c>,
         state: RcState,
-        checked: &Object<'c>,
-        written: WrittenPart<'c>,
+        written_into: Option<(&Object<'c>, WrittenPart<'c>)>,
     ) -> (BasicBlock<'c>, BasicBlock<'c>) {
         let current_func = self.current_function();
-        let fingerprint = self.build_uniqueness_fingerprint(checked, written);
+        let fingerprint = written_into
+            .and_then(|(value, written)| self.build_uniqueness_fingerprint(value, written));
 
         let unique_bb = self.context.append_basic_block(current_func, "unique_bb");
         let shared_bb = self.context.append_basic_block(current_func, "shared_bb");

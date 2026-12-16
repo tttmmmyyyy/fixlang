@@ -3686,8 +3686,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
             storage_ptr,
             self.assumed_state,
-            &array,
-            WrittenPart::Nothing,
+            Some((&array, WrittenPart::Nothing)),
         );
         let current_func = unique_bb.get_parent().unwrap();
         let end_bb = gc
@@ -3879,7 +3878,11 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
         // `unique_check_operand` declares the check on `dst`; this one is `src`'s, and stands
         // whatever `force_unique` says. Nothing proved `src` local, so it reads the state.
         let (src_unique_bb, src_shared_bb) =
-            gc.build_branch_by_is_unique(src_ptr, RcState::Unknown, &src, WrittenPart::Nothing);
+            gc.build_branch_by_is_unique(
+                src_ptr,
+                RcState::Unknown,
+                Some((&src, WrittenPart::Nothing)),
+            );
 
         // Unique `src`: memcpy the elements and zero `src`'s length so releasing it frees the block
         // without touching the moved-out elements. No reference counting.
@@ -4458,7 +4461,7 @@ fn make_array_unique_with_hole<'c, 'm>(
     let current_func = gc.current_function();
 
     // Branch by whether the storage, which carries the reference count, is unique.
-    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(storage_ptr, state, &array, written);
+    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(storage_ptr, state, Some((&array, written)));
     let end_bb = gc.context.append_basic_block(current_func, "end_bb");
 
     // Implement shared_bb: allocate a new storage, copy the elements into it, and drop the reference
@@ -7327,7 +7330,7 @@ fn make_struct_union_unique<'c, 'm>(
 
     // Branch by if refcnt is one.
     let obj_ptr = obj.value(gc).into_pointer_value();
-    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(obj_ptr, state, &obj, written);
+    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(obj_ptr, state, Some((&obj, written)));
     let end_bb = gc
         .context
         .append_basic_block(unique_bb.get_parent().unwrap(), "end_bb");
@@ -8614,17 +8617,12 @@ impl BuiltinOp for IsUniqueOp {
         let is_unique = if self.assume_unique {
             // The caller proved the argument unique, so the flag is the constant `true`.
             gc.build_assert_unique(obj_ptr);
-            gc.build_trace_proven_unique(&obj, WrittenPart::Nothing);
             bool_ty.const_int(1, false)
         } else {
             let current_func = gc.current_function();
 
-            let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
-                obj_ptr,
-                self.assumed_state,
-                &obj,
-                WrittenPart::Nothing,
-            );
+            let (unique_bb, shared_bb) =
+                gc.build_branch_by_is_unique(obj_ptr, self.assumed_state, None);
             // Add continuing basic block.
             let cont_bb = gc.context.append_basic_block(current_func, "cont_bb");
 
@@ -8822,7 +8820,7 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
             let current_func = gc.current_function();
 
             let (unique_bb, shared_bb) =
-                gc.build_branch_by_is_unique(storage_ptr, self.assumed_state, &array, WrittenPart::Nothing);
+                gc.build_branch_by_is_unique(storage_ptr, self.assumed_state, None);
             let cont_bb = gc.context.append_basic_block(current_func, "cont_bb");
 
             gc.builder().position_at_end(unique_bb);
@@ -8843,7 +8841,6 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         } else {
             // Where the caller proved the array unique, the check is known to succeed.
             assert_array_storage_unique(gc, &array);
-            gc.build_trace_proven_unique(&array, WrittenPart::Nothing);
             bool_ty.const_int(1, false)
         };
         let bool_val = make_bool_ty().get_struct_type(gc).get_poison();

@@ -602,8 +602,9 @@ pub struct Configuration {
     /// Run the compiler's own consistency checks — the RC IR validator and the assertions in the
     /// code generator — and turn an internal error into a panic.
     pub develop_mode: bool,
-    /// Build the program to count, for each value whose unique ownership an operation checks, how
-    /// often it was unique and how often shared, keyed by a fingerprint of the value's contents
+    /// Build the program to count, for each value an operation writes into, how often it was unique,
+    /// so that the operation wrote in place, and how often shared, so that it copied the value,
+    /// keyed by a fingerprint of the value's contents
     /// (`Generator::build_trace_uniqueness`). The program appends the counts to the file the
     /// environment variable `FIX_UNIQUENESS_TRACE` names when it exits. Used only for compiler
     /// development.

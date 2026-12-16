@@ -1,6 +1,7 @@
 //! The uniqueness trace: a program built with `Configuration::trace_uniqueness` counts, for each
-//! check of whether a value is uniquely owned, whether the value was unique, which is where the
-//! operation writes in place, or shared, which is where it copies.
+//! operation writing into a value, whether the value was unique, where the operation writes in
+//! place, or shared, where it copies the value first. A check that only answers whether a value is
+//! unique is left out (`Generator::build_branch_by_is_unique`).
 //!
 //! An answer is counted for a fingerprint of the value checked, computed from the value's contents.
 //! Built at two optimization levels and run on one input, a program checks values of the same

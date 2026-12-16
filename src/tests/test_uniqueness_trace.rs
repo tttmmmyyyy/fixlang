@@ -1,5 +1,5 @@
-//! `--trace-uniqueness` builds a program that counts, for each value whose unique ownership an
-//! operation checks, how often the value was unique, shared or a global value, keyed by a
+//! `--trace-uniqueness` builds a program that counts, for each value an operation writes into, how
+//! often the value was unique, shared or a global value, keyed by a
 //! fingerprint of the value's contents, and appends the counts to the file `FIX_UNIQUENESS_TRACE`
 //! names.
 //!
