@@ -182,7 +182,7 @@ pub enum TestOutcome {
 /// The tests are those of the files the user writes (see `Configuration::root_source_files`):
 /// `Test::test`, the values the `TEST[...]` pragmas name, and the Fix examples of the comments.
 /// Each test runs in a process of its own, given the arguments `config.run_program_args` carries,
-/// and what it writes is collected and shown where it fails, or wherever it ends where
+/// and what it writes is collected and shown where it fails, and also where it passes when
 /// `options.show_output` holds. A progress line reports each test as it ends, and what the tests
 /// wrote and the counts follow once every test has ended.
 ///
@@ -488,8 +488,8 @@ fn run_command(
     Ok(command)
 }
 
-/// Runs the test `command` runs, and returns its outcome with what the program wrote: passed where
-/// the program exited with status 0, and failed otherwise, with how it ended.
+/// Runs `command`, the program of a test, and returns its outcome with what the program wrote:
+/// passed where the program exited with status 0, and failed otherwise, with how it ended.
 fn run_outcome(command: Command) -> TestOutcome {
     match run_collecting_output(command) {
         Err(e) => TestOutcome::Failed(program_run_failure_report(&e)),
@@ -735,10 +735,10 @@ impl<'a> Report<'a> {
         self.outcomes[index] = Some(outcome);
     }
 
-    /// Writes what each failed test wrote and the names of the failed tests, after what each passed
-    /// test wrote and the names of the passed tests where `show_output` holds, and then the counts
-    /// of the tests: all of them, and those of each kind `selection` runs. Returns whether no test
-    /// failed.
+    /// Writes, where `show_output` holds, what each passed test wrote and the names of the passed
+    /// tests; then what each failed test wrote and the names of the failed tests; and then the
+    /// counts of the tests: all of them, and those of each kind `selection` runs. Returns whether no
+    /// test failed.
     fn finish(self, selection: TestSelection, show_output: bool) -> bool {
         let outcomes = self
             .tests
