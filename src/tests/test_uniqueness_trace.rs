@@ -31,8 +31,12 @@ fn run_traced(program_path: &Path, trace_path: &Path, extra_env: &[(&str, &str)]
         .expect("Failed to run the compiled program")
 }
 
-/// The trace at `path`, keyed by fingerprint.
+/// The trace at `path`, keyed by fingerprint. A program that counted nothing writes no trace, which
+/// reads as an empty one.
 fn read_trace(path: &Path) -> Map<String, Counts> {
+    if !path.exists() {
+        return Map::default();
+    }
     let text = fs::read_to_string(path).expect("Failed to read the uniqueness trace");
     let mut trace: Map<String, Counts> = Map::default();
     for line in text.lines() {
@@ -208,5 +212,133 @@ main = (
         stderr.contains(&format!("The value of fingerprint {} was shared", fingerprint)),
         "the program says which value was shared too often: {}",
         stderr
+    );
+}
+
+/// A check that only answers whether a value is unique, as `Std::unsafe_is_unique` makes, is left
+/// out of the trace.
+#[test]
+pub fn test_a_check_that_only_asks_is_left_out() {
+    let source = r#"
+module Main;
+
+type Cell = box struct { x : I64 };
+
+main : IO () = (
+    let x = *pure(1);
+    let c = Cell { x : x };
+    let kept = c;
+    let (unique, c) = c.unsafe_is_unique;
+    println $ unique.to_string + " " + (c.@x + kept.@x).to_string
+);
+"#;
+    let (output, trace) = build_and_trace(source, "none");
+    assert_eq!(output.trim(), "false 2");
+    assert!(
+        trace.values().all(|counts| counts.shared == 0),
+        "the question on the shared cell is not counted: {:?}",
+        trace
+    );
+}
+
+/// A write whose check the compiler drops, having proved the value unique, is counted as a unique
+/// answer, under the fingerprint the check counts it for where the check stays.
+#[test]
+pub fn test_a_write_proven_unique_is_counted_as_unique() {
+    let source = r#"
+module Main;
+
+main : IO () = (
+    let n = *pure(20);
+    let arr = Array::from_map(n, |i| i * 3);
+    let arr = arr.set(2, 7);
+    println $ arr.to_iter.sum.to_string
+);
+"#;
+    let (none_output, none_trace) = build_and_trace(source, "none");
+    let (max_output, max_trace) = build_and_trace(source, "max");
+    assert_eq!(none_output, max_output, "the two levels print the same");
+    assert!(
+        none_trace.iter().any(|(fingerprint, none_counts)| {
+            none_counts.unique > 0
+                && max_trace
+                    .get(fingerprint)
+                    .is_some_and(|max_counts| max_counts.unique > 0)
+        }),
+        "the write into the fresh array is counted as unique at both levels: -O none {:?}, -O max \
+         {:?}",
+        none_trace,
+        max_trace
+    );
+}
+
+/// A write that finds a value shared between threads shared is counted as a shared answer.
+#[test]
+pub fn test_a_threaded_value_found_shared_is_counted() {
+    let source = r#"
+module Main;
+
+main : IO () = (
+    let n = *pure(3);
+    let ptr = *FFI::pack_for_thread(Array::from_map(n, |i| i + 1));
+    let arr : Array I64 = *FFI::unpack_from_thread(ptr);
+    let kept = arr;
+    let arr = arr.set(0, 5);
+    println $ (arr.to_iter.sum + kept.to_iter.sum).to_string
+);
+"#;
+    let (temp_dir, program_path) = build_program(
+        source,
+        "none",
+        &["--threaded", "--trace-uniqueness"],
+        None,
+        "a program copying a shared threaded array",
+    );
+    let trace_path = temp_dir.path().join("trace");
+    let output = run_traced(&program_path, &trace_path, &[]);
+    assert!(output.status.success(), "the program runs: {:?}", output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "16");
+    let trace = read_trace(&trace_path);
+    assert!(
+        trace.values().any(|counts| counts.shared == 1),
+        "the copy of the shared threaded array is counted: {:?}",
+        trace
+    );
+}
+
+/// Values that differ only in a number they hold are counted under different fingerprints.
+#[test]
+pub fn test_values_differing_in_a_number_have_different_fingerprints() {
+    let source = r#"
+module Main;
+
+type Cell = box struct { x : I64, y : I64 };
+
+main : IO () = (
+    let x = *pure(1);
+    let a = Cell { x : x, y : 0 };
+    let b = Cell { x : x + 1, y : 0 };
+    let kept_a = a;
+    let kept_b = b;
+    let a = a.set_y(5);
+    let b = b.set_y(5);
+    println $ [a.@x, b.@x, kept_a.@x, kept_b.@x].to_string
+);
+"#;
+    let (output, trace) = build_and_trace(source, "none");
+    assert_eq!(output.trim(), "[1, 2, 1, 2]");
+    let shared = trace
+        .values()
+        .filter(|counts| counts.shared > 0)
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shared,
+        vec![
+            Counts { unique: 0, shared: 1, global: 0 },
+            Counts { unique: 0, shared: 1, global: 0 }
+        ],
+        "each of the two shared cells is counted under a fingerprint of its own: {:?}",
+        trace
     );
 }
