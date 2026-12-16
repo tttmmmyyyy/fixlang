@@ -409,8 +409,8 @@ main : IO () = (
     println $ [p.@x, p.@y, kept.@x].to_string
 );
 "#;
-    let (none_output, none_trace) = build_and_trace(source, "none");
-    let (max_output, max_trace) = build_and_trace(source, "max");
+    let (none_output, none_trace) = build_and_trace(source, "none", &[]);
+    let (max_output, max_trace) = build_and_trace(source, "max", &[]);
     assert_eq!(none_output, max_output, "the two levels print the same");
     for (fingerprint, max_counts) in &max_trace {
         assert!(
