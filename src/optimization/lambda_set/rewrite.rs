@@ -960,12 +960,7 @@ impl<'a, 'e> Rewriter<'a, 'e> {
                     .collect();
                 e.set_match_cond(cond).set_match_pat_vals(arms).set_type(ty)
             }
-            Expr::TyAnno(expr, _) => {
-                let expr = self.walk_expr(walk, expr, false);
-                e.set_tyanno_expr(expr)
-                    .set_tyanno_ty(ty.clone())
-                    .set_type(ty)
-            }
+            Expr::TyAnno(_, _) => e.panic_annotation_remains(),
             Expr::ArrayLit(elems) => {
                 let elems = elems
                     .iter()
@@ -1007,10 +1002,11 @@ impl<'a, 'e> Rewriter<'a, 'e> {
     fn walk_pattern(&mut self, walk: &mut Walk, pat: &Arc<PatternNode>) -> Arc<PatternNode> {
         let ty = self.rewrite_type(walk.instance, &walk.take_pattern(pat).ty);
         let pat = match &pat.pattern {
-            Pattern::Var(_, anno) => match anno {
-                Some(_) => pat.set_var_tyanno(Some(ty.clone())),
-                None => pat.clone(),
-            },
+            Pattern::Var(_, None) => pat.clone(),
+            Pattern::Var(_, Some(_)) => unreachable!(
+                "instantiation removes the type annotations: {}",
+                pat.to_string()
+            ),
             Pattern::Struct(_, fields, _) => {
                 let fields = fields
                     .iter()

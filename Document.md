@@ -3482,7 +3482,7 @@ fix> println("hello")
 hello
 ```
 
-Enter ends an input. To go on to a new line of the input, press Alt+Enter. Text pasted over several lines is one input. When the standard input is not a terminal, each of its lines is an input.
+Enter ends an input. To go on to a new line of the input, press Shift+Enter or Alt+Enter. Text pasted over several lines is one input. When the standard input is not a terminal, each of its lines is an input.
 
 Each input is one of the following, written as in a source file.
 

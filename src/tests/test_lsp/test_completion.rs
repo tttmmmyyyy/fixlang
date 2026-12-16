@@ -3,21 +3,14 @@
 
 #[cfg(test)]
 mod tests {
-    use super::super::case_project::{open_analyzed_session, setup_test_env};
-    use super::super::completion_harness::{
-        find_sort_text, wait_for_completion_items, LspCompletionCtx,
-    };
+    use super::super::case_project::setup_test_env;
+    use super::super::completion_harness::{find_sort_text, LspCompletionCtx};
     use super::super::lsp_client::LspClient;
     use super::super::text_edit::{apply_lsp_edits, parse_text_edits};
     use crate::ast::name::FullName;
     use serde_json::{json, Value};
     use std::os::unix::fs::symlink;
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        time::Duration,
-    };
-    use tempfile::TempDir;
+    use std::{fs, path::Path, time::Duration};
 
     /// Test that associated types appear in completion candidates.
     /// The completion project defines various entities:
@@ -417,30 +410,18 @@ mod tests {
     /// startup snapshot lacks the module.
     #[test]
     fn test_completion_dot_sort_stale_snapshot_after_dot_added() {
-        let (temp_dir, project_dir, mut client) =
-            open_analyzed_session("completion-dot-sort-stale", &["main.fix"]);
+        let mut ctx = LspCompletionCtx::setup("completion-dot-sort-stale", &["main.fix"]);
 
-        // Replay: the user types `.` after `42`, turning the line
-        // into `    42.`. didChange notifications carry the full text
-        // (the LSP capability advertised `change: 1` = full sync).
-        let abs_path = project_dir.join("main.fix");
-        let dot_added = fs::read_to_string(&abs_path)
+        // Replay: the user types `.` after `42`, turning the line into `    42.`.
+        let dot_added = fs::read_to_string(ctx.project_dir.join("main.fix"))
             .expect("read main.fix")
             .replace("    42\n", "    42.\n");
-        let uri = client.file_uri(Path::new("main.fix"));
-        client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 2 },
-                    "contentChanges": [ { "text": dot_added } ]
-                }),
-            )
+        ctx.client
+            .change_document_text(Path::new("main.fix"), &dot_added)
             .expect("send didChange");
 
-        // Trigger completion right after the inserted dot. Find the
-        // line that ends with `42.` so the test stays robust to fixture
-        // edits.
+        // Trigger completion right after the inserted dot. Find the line that ends with `42.` so
+        // the test stays robust to fixture edits.
         let line = dot_added
             .lines()
             .position(|l| l.trim_end().ends_with("42."))
@@ -450,77 +431,10 @@ mod tests {
             .nth(line as usize)
             .map(|l| l.find('.').unwrap() as u32 + 1)
             .expect("find `.` column");
+        let items = ctx.complete_with_timeout("main.fix", line, col, Duration::from_secs(60));
 
-        let id = client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col }
-                }),
-            )
-            .expect("send completion");
-
-        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
-            .unwrap_or_else(|| {
-                let log_path = project_dir.join(".fixlang/fix.log");
-                let log_content =
-                    fs::read_to_string(&log_path).unwrap_or_else(|_| "<no log>".into());
-                let completion_log: String = log_content
-                    .lines()
-                    .filter(|l| l.contains("[completion]"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                panic!(
-                    "completion did not respond within 60s.\n\
-                     [completion] log lines:\n{}",
-                    if completion_log.is_empty() {
-                        "<none>".to_string()
-                    } else {
-                        completion_log
-                    }
-                );
-            });
-
-        let log_path = project_dir.join(".fixlang/fix.log");
-        let log_content = fs::read_to_string(&log_path).unwrap_or_default();
-        let completion_log: String = log_content
-            .lines()
-            .filter(|l| l.contains("[completion]"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        eprintln!(
-            "===== [completion] log lines (scenario B) =====\n{}\n=========================================",
-            if completion_log.is_empty() {
-                "<none>".to_string()
-            } else {
-                completion_log
-            }
-        );
-
-        let item_summary: Vec<String> = items
-            .iter()
-            .filter_map(|it| {
-                let label = it.get("label")?.as_str()?;
-                let sort = it
-                    .get("sortText")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("<none>");
-                Some(format!("{:>40}  sort={}", label, sort))
-            })
-            .filter(|s| s.contains("Main::") || s.contains("myfunc"))
-            .collect();
-        eprintln!(
-            "===== Main:: items (scenario B) =====\n{}\n=====================================",
-            item_summary.join("\n")
-        );
-
-        let _ = client.shutdown();
-        let _ = client.verify_no_protocol_error();
-        drop(temp_dir);
-
-        // Assertion: myfunc2 should out-rank myfunc1 even when the
-        // snapshot Program was built from a parse-erroring source.
+        // myfunc2 should out-rank myfunc1 even when the snapshot Program was built from a
+        // parse-erroring source.
         match (
             find_sort_text(&items, "Main::myfunc1"),
             find_sort_text(&items, "Main::myfunc2"),
@@ -528,15 +442,18 @@ mod tests {
             (Some(s1), Some(s2)) => {
                 assert!(
                     s2 < s1,
-                    "scenario B: myfunc2 should sort before myfunc1; got myfunc2={:?}, myfunc1={:?}",
-                    s2, s1
+                    "myfunc2 should sort before myfunc1; got myfunc2={:?}, myfunc1={:?}",
+                    s2,
+                    s1
                 );
             }
             (s1, s2) => panic!(
-                "scenario B: missing sortText for Main::myfunc1 ({:?}) or Main::myfunc2 ({:?})",
+                "missing sortText for Main::myfunc1 ({:?}) or Main::myfunc2 ({:?})",
                 s1, s2
             ),
         }
+
+        ctx.shutdown();
     }
 
     /// `let n = range(50, 101).<cursor>` with the cursor right after
@@ -562,55 +479,8 @@ mod tests {
         // so byte-after-dot is column 27).
         let items = ctx.complete("main.fix", 3, 27);
 
-        // Dump the [completion] log lines so we can see what the
-        // dot-context extractor actually observed as the receiver
-        // type (it logs `dot-context receiver type: <ty>`).
-        let log_path = ctx.project_dir.join(".fixlang/fix.log");
-        if let Ok(log_content) = fs::read_to_string(&log_path) {
-            let completion_log: String = log_content
-                .lines()
-                .filter(|l| l.contains("[completion]"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            eprintln!(
-                "===== [completion] log lines =====\n{}\n==================================",
-                if completion_log.is_empty() {
-                    "<none>".to_string()
-                } else {
-                    completion_log
-                }
-            );
-        } else {
-            eprintln!(
-                "===== [completion] log =====\n<no log file at {}>\n=============================",
-                log_path.display()
-            );
-        }
-
-        let dump_top: Vec<String> = items
-            .iter()
-            .filter_map(|it| {
-                let label = it.get("label")?.as_str()?;
-                let sort = it
-                    .get("sortText")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("<none>");
-                Some(format!("{:>50}  sort={}", label, sort))
-            })
-            .take(20)
-            .collect();
-        eprintln!(
-            "===== first 20 completion items =====\n{}\n=====================================",
-            dump_top.join("\n")
-        );
-
         let sort_fold = find_sort_text(&items, "Std::Iterator::fold");
         let sort_add = find_sort_text(&items, "Std::Add::add");
-        eprintln!(
-            "Std::Iterator::fold sort = {:?}, Std::Add::add sort = {:?}",
-            sort_fold, sort_add
-        );
-
         let s_fold = sort_fold.expect("Std::Iterator::fold should be a candidate");
         let s_add = sort_add.expect("Std::Add::add should be a candidate");
         assert!(
@@ -1107,7 +977,7 @@ mod tests {
     /// preserves the LSP client's default alphabetical ordering for
     /// live symbols. Two kinds of items are the exceptions: deprecated
     /// items get a `~`-prefixed sortText so they drop below live
-    /// siblings, and the private items of modules outside the project
+    /// siblings, and the private items of modules outside the root project
     /// (`Std::Tuple1::_act_0_const`, `Std::IO::IOHandle::set__data`, ...) get a
     /// `~~`-prefixed one.
     #[test]
@@ -1419,25 +1289,17 @@ mod tests {
     /// the protocol's UTF-16 column and the buffer's byte offset differ.
     #[test]
     fn test_completion_dot_sort_after_multibyte_text_on_the_line() {
-        let (_temp_dir, project_dir, mut client) =
-            open_analyzed_session("completion-dot-sort-array", &["main.fix"]);
+        let mut ctx = LspCompletionCtx::setup("completion-dot-sort-array", &["main.fix"]);
 
-        let abs_path = project_dir.join("main.fix");
+        let abs_path = ctx.project_dir.join("main.fix");
         let with_multibyte = fs::read_to_string(&abs_path)
             .expect("read main.fix")
             .replace(
                 "    let _ = arr.",
                 "    let _ = /* \u{65e5}\u{672c}\u{8a9e} */ arr.",
             );
-        let uri = client.file_uri(Path::new("main.fix"));
-        client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 2 },
-                    "contentChanges": [ { "text": with_multibyte } ]
-                }),
-            )
+        ctx.client
+            .change_document_text(Path::new("main.fix"), &with_multibyte)
             .expect("send didChange");
 
         // The cursor sits right after the dot, whose UTF-16 column is six less than its byte
@@ -1452,17 +1314,7 @@ mod tests {
             .unwrap()
             .chars()
             .count() as u32;
-        let id = client
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": { "line": line, "character": col }
-                }),
-            )
-            .expect("send completion");
-        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
-            .expect("completion did not respond within 60s");
+        let items = ctx.complete_with_timeout("main.fix", line, col, Duration::from_secs(60));
 
         let sort_push_back = find_sort_text(&items, "Std::Array::push_back")
             .expect("`Std::Array::push_back` is expected among the candidates");
@@ -1472,7 +1324,7 @@ mod tests {
             sort_push_back
         );
 
-        let _ = client.shutdown();
+        ctx.shutdown();
     }
 
     /// After a namespace whose name starts with `_` and a capital letter, the candidates are the
@@ -1503,8 +1355,8 @@ mod tests {
 
     /// The private items of a dependency rank below every other candidate, by a `~~`-prefixed
     /// sortText: `Lib::_Ns::helper` and the type `Lib::_Foo`. A public item of the dependency,
-    /// `Lib::outside`, and a private item of the project, `Main::_local`, keep the client's default
-    /// ordering.
+    /// `Lib::outside`, and a private item of the root project, `Main::_local`, keep the client's
+    /// default ordering.
     #[test]
     fn test_completion_ranks_private_items_of_dependencies_last() {
         let mut ctx = LspCompletionCtx::setup("underscore_names_dependency", &["main.fix"]);
@@ -1599,8 +1451,8 @@ mod tests {
 
     /// At the module position of an import statement, a dependency's module with a part starting
     /// with `_`, `Lib._Impl`, ranks last by a `~~`-prefixed sortText, while the dependency's
-    /// public module `Lib` and the project's own module `Main._Local` keep the client's default
-    /// ordering.
+    /// public module `Lib` and the root project's own module `Main._Local` keep the client's
+    /// default ordering.
     #[test]
     fn test_import_completion_ranks_private_modules_of_dependencies_last() {
         let mut ctx =
@@ -1635,13 +1487,12 @@ mod tests {
 
     /// A dot completion answered while no diagnostics pass has produced a program — the saved
     /// `main.fix` imports a module that does not exist, so every pass fails — still tells the
-    /// project's own private items from a dependency's: `Main::_local` gets no `~~`-prefixed
+    /// root project's own private items from a dependency's: `Main::_local` gets no `~~`-prefixed
     /// sortText, while `Lib::_Ns::helper` gets one.
     #[test]
     fn test_dot_completion_without_a_diagnostics_result_ranks_own_private_items_as_own() {
-        let (_temp_dir, project_dir, original, mut client) =
-            open_session_without_a_program("underscore_names_dependency");
-        let path = project_dir.join("main.fix");
+        let (mut ctx, original) = open_session_without_a_program("underscore_names_dependency");
+        let path = ctx.project_dir.join("main.fix");
 
         // The buffer drops the broken import and adds a dot completion site, unsaved.
         let live = format!(
@@ -1649,17 +1500,9 @@ mod tests {
             original
         );
         fs::write(&path, &live).unwrap();
-        client.change_document(Path::new("main.fix")).unwrap();
+        ctx.client.change_document(Path::new("main.fix")).unwrap();
         let line = live.lines().position(|l| l.ends_with("42.")).unwrap() as u32;
-        let uri = client.file_uri(Path::new("main.fix"));
-        let id = client
-            .send_request(
-                "textDocument/completion",
-                json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 15}}),
-            )
-            .unwrap();
-        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
-            .expect("completion should respond");
+        let items = ctx.complete_with_timeout("main.fix", line, 15, Duration::from_secs(60));
 
         let own = find_sort_text(&items, "Main::_local").expect("Main::_local should be offered");
         assert!(
@@ -1675,14 +1518,14 @@ mod tests {
             foreign
         );
 
-        let _ = client.shutdown();
+        ctx.shutdown();
     }
 
     /// A session over the case project `case`, whose saved `main.fix` is given an import of a
     /// module that does not exist, so every diagnostics pass fails and none produces a program.
     /// `main.fix` is opened and the pass its save starts has ended. Returns the content `main.fix`
     /// had before the broken import was added.
-    fn open_session_without_a_program(case: &str) -> (TempDir, PathBuf, String, LspClient) {
+    fn open_session_without_a_program(case: &str) -> (LspCompletionCtx, String) {
         let (temp_dir, project_dir) = setup_test_env(case);
         let path = project_dir.join("main.fix");
         let original = fs::read_to_string(&path).unwrap();
@@ -1699,18 +1542,16 @@ mod tests {
             .open_document(Path::new("main.fix"))
             .expect("Failed to open main.fix");
         client.save_and_wait_for_a_pass(Path::new("main.fix"));
-        (temp_dir, project_dir, original, client)
+        (
+            LspCompletionCtx::from_session(temp_dir, project_dir, client),
+            original,
+        )
     }
 
-    /// Send the completion request with `params`, and assert that it is answered with an empty
-    /// list marked incomplete.
-    fn assert_completion_is_empty_and_incomplete(client: &mut LspClient, params: Value) {
-        let id = client
-            .send_request("textDocument/completion", params)
-            .unwrap();
-        let response = client
-            .wait_for_response(id, Duration::from_secs(60))
-            .expect("completion should respond");
+    /// Ask for completion in `main.fix` at `line` and `col`, and assert that it is answered with
+    /// an empty list marked incomplete.
+    fn assert_completion_is_empty_and_incomplete(ctx: &mut LspCompletionCtx, line: u32, col: u32) {
+        let response = ctx.request_completion("main.fix", line, col, Duration::from_secs(60));
         assert_eq!(
             response.get("result"),
             Some(&json!({"isIncomplete": true, "items": []})),
@@ -1725,26 +1566,16 @@ mod tests {
     /// Once a pass produces a program, the same request is answered with the candidates.
     #[test]
     fn test_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, project_dir, original, mut client) =
-            open_session_without_a_program("completion");
+        let (mut ctx, original) = open_session_without_a_program("completion");
 
         // The blank line before `main : IO ();`, a non-dot context: line 4 (0-indexed) of the
         // broken `main.fix`, and line 3 once the line importing `Nowhere` is gone.
-        let uri = client.file_uri(Path::new("main.fix"));
-        let request_at_line = |line: u32| {
-            let position = json!({"line": line, "character": 0});
-            json!({"textDocument": {"uri": uri}, "position": position})
-        };
-        assert_completion_is_empty_and_incomplete(&mut client, request_at_line(4));
+        assert_completion_is_empty_and_incomplete(&mut ctx, 4, 0);
 
-        fs::write(project_dir.join("main.fix"), &original).unwrap();
-        client.change_document(Path::new("main.fix")).unwrap();
-        client.save_and_wait_for_a_pass(Path::new("main.fix"));
-        let id = client
-            .send_request("textDocument/completion", request_at_line(3))
-            .unwrap();
-        let items = wait_for_completion_items(&mut client, id, Duration::from_secs(60))
-            .expect("completion should respond");
+        fs::write(ctx.project_dir.join("main.fix"), &original).unwrap();
+        ctx.client.change_document(Path::new("main.fix")).unwrap();
+        ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
+        let items = ctx.complete_with_timeout("main.fix", 3, 0, Duration::from_secs(60));
         assert!(
             items
                 .iter()
@@ -1753,7 +1584,7 @@ mod tests {
             items
         );
 
-        let _ = client.shutdown();
+        ctx.shutdown();
     }
 
     /// A completion inside an `import` statement, asked while no diagnostics pass has produced a
@@ -1762,17 +1593,12 @@ mod tests {
     /// types on.
     #[test]
     fn test_import_completion_without_a_program_is_marked_incomplete() {
-        let (_temp_dir, _project_dir, _original, mut client) =
-            open_session_without_a_program("completion");
+        let (mut ctx, _) = open_session_without_a_program("completion");
 
         // Line 3 (0-indexed) is `import Lib;`; the cursor sits after `import `.
-        let uri = client.file_uri(Path::new("main.fix"));
-        assert_completion_is_empty_and_incomplete(
-            &mut client,
-            json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 7}}),
-        );
+        assert_completion_is_empty_and_incomplete(&mut ctx, 3, 7);
 
-        let _ = client.shutdown();
+        ctx.shutdown();
     }
 
     /// The accessors the compiler defines for a private field or variant of a dependency's type

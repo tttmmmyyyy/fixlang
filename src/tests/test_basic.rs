@@ -15932,9 +15932,8 @@ pub fn test_empty_union_emits_no_zero_sized_phi() {
     );
 }
 
-/// remove_tyanno runs at every optimization level (none and basic included). A program whose types
-/// are pinned only by annotations must still select the same trait instances and compute the same
-/// values after the annotation nodes are stripped.
+/// A program whose types are pinned only by annotations selects the same trait instances and
+/// computes the same values once instantiation has removed the annotations.
 #[test]
 fn test_annotation_stripping_is_value_neutral() {
     let source = r#"
@@ -15955,6 +15954,35 @@ fn test_annotation_stripping_is_value_neutral() {
             assert_eq(|_|"db", db, true);;
             assert_eq(|_|"sum", sum, 86);;
             assert_eq(|_|"efold", e2.to_iter.fold(0, Add::add), 11);;
+            pure()
+        );
+    "#;
+    test_source(source, Configuration::develop_mode());
+}
+
+/// Type annotations on variables nested inside tuple, struct and union patterns — of a `let`, a
+/// `match` arm and a lambda's parameter — are removed with the rest, and the program computes the
+/// values the patterns bind.
+#[test]
+fn test_annotations_nested_in_patterns_are_removed() {
+    let source = r#"
+        module Main;
+
+        type Pair = struct { fst : I64, snd : Bool };
+
+        main : IO ();
+        main = (
+            let (a : I64, (b : Bool, c : String)) = (1, (true, "x"));
+            let Pair { fst : f : I64, snd : s : Bool } = Pair { fst : 2, snd : false };
+            let m = match Option::some((3, 4)) {
+                some((x : I64, y : I64)) => x + y,
+                none(_) => 0
+            };
+            let mul = |(p : I64, q : I64)| p * q;
+            assert_eq(|_|"tuple", (a, b, c), (1, true, "x"));;
+            assert_eq(|_|"struct", (f, s), (2, false));;
+            assert_eq(|_|"union of a tuple", m, 7);;
+            assert_eq(|_|"lambda", mul((6, 7)), 42);;
             pure()
         );
     "#;

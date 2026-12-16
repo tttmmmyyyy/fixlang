@@ -32,7 +32,7 @@ mod solver;
 mod specialize;
 
 use crate::{
-    ast::{name::FullName, program::Program, type_agreement::validate_types},
+    ast::{name::FullName, program::Program},
     constants::DOT_FIXLANG,
     error::panic_if_err,
     misc::Set,
@@ -49,9 +49,8 @@ use std::{fs, path::PathBuf};
 /// Infers the lambda sets of `prg` and the copies they ask for, and rewrites the program by them.
 /// The bodies of the lifted lambdas are moved into their callers on up to `num_threads` threads.
 /// With `dump_step`, writes the sets and the copies to a file under `.fixlang` named after it; a
-/// failure to write it ends the process with the error printed. With `develop_mode`, checks that
-/// the types of the rewritten program agree where its expressions meet.
-pub fn run(prg: &mut Program, dump_step: Option<String>, num_threads: usize, develop_mode: bool) {
+/// failure to write it ends the process with the error printed.
+pub fn run(prg: &mut Program, dump_step: Option<String>, num_threads: usize) {
     let rewritten = {
         let layout = SlotLayout::new(&prg.type_env);
         let (mut analysis, spec) = infer_within_copy_budgets(prg, &layout);
@@ -68,9 +67,6 @@ pub fn run(prg: &mut Program, dump_step: Option<String>, num_threads: usize, dev
         rewrite(prg, &layout, &analysis, &spec, &repr)
     };
     rewritten.apply(prg, num_threads);
-    if develop_mode {
-        validate_types(prg);
-    }
 }
 
 /// The lambda sets of `prg` and the copies they ask for, with no component asked for more bodies

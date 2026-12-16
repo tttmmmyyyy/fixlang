@@ -51,10 +51,10 @@ enum LoweredSymbol {
     Global(RcGlobalInit),
 }
 
-/// Lower `symbols` to an `RcProgram`. Symbols reference one another by name, so the set need not be
-/// closed; passing a subset lowers just those. `global_types` types a global referenced as an LLVM
-/// operand, so it must cover every symbol any lowered function might reference, whether or not
-/// `symbols` holds it (`Program::global_types`). `roots` names what code generation reaches the
+/// Lower `symbols`, every symbol of the program, to an `RcProgram`. The RC IR validator resolves
+/// each name a lowered function references to a function or global value of that program, so the
+/// set is the whole program. `global_types` types a global referenced as an LLVM operand
+/// (`Program::global_types`). `roots` names what code generation reaches the
 /// lowered program from outside it; it becomes `RcProgram::roots`, and the build driver takes it
 /// from `Program::root_value_names`.
 pub fn lower_program(
@@ -426,7 +426,7 @@ impl<'a> Lowerer<'a> {
             Expr::Let(pat, bound, val) => self.lower_let(pat, bound, val, bindings),
             Expr::If(c, t, e) => self.lower_if(c, t, e, ty, source, bindings),
             Expr::Match(cond, arms) => self.lower_match(cond, arms, ty, source, bindings),
-            Expr::TyAnno(e, _) => self.lower_to_var(e, bindings),
+            Expr::TyAnno(_, _) => expr.panic_annotation_remains(),
             Expr::MakeStruct(_, fields) => self.lower_make_struct(fields, ty, source, bindings),
             Expr::ArrayLit(elems) => self.lower_array_lit(elems, ty, source, bindings),
             Expr::FFICall(fun_name, ret_ty, param_tys, is_va, args, is_io) => self.lower_ffi_call(

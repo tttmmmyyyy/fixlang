@@ -1053,14 +1053,6 @@ impl Configuration {
         self.runs_from(FixOptimizationLevel::Basic)
     }
 
-    /// Removing type annotations only unwraps annotation nodes — the annotated type is already
-    /// carried by the inner expression — so it is semantically neutral and every later stage and
-    /// code generation accept the result. It therefore runs at all optimization levels, which lets a
-    /// later pass work on a bare AST without seeing through annotations.
-    pub fn enable_remove_tyanno_optimization(&self) -> bool {
-        true
-    }
-
     /// Make a value of a newtype — an unboxed struct of exactly one field — a value of that field,
     /// so that a type written in that shape, such as `Std::IO`, a state monad or an iterator,
     /// becomes the function it wraps. The gain is that change of type: only once an expression is

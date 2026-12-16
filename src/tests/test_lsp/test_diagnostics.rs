@@ -749,16 +749,9 @@ mod tests {
         sole_diagnostic_containing(&diagnostics, UNKNOWN_NAME_REPORT);
 
         // The repair, which stays in the editor: the file on disk keeps the error.
-        let uri = client.file_uri(main_fix);
         client.wait_for_one_more_pass(|client| {
             client
-                .send_notification(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": { "uri": uri, "version": 2 },
-                        "contentChanges": [ { "text": PROGRAM_WITHOUT_AN_ERROR } ]
-                    }),
-                )
+                .change_document_text(main_fix, PROGRAM_WITHOUT_AN_ERROR)
                 .expect("Failed to send didChange");
         });
 

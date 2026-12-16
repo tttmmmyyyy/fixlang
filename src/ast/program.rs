@@ -1988,6 +1988,10 @@ impl Program {
     /// An expression whose type still holds a type variable is reported as one whose type cannot be
     /// inferred.
     ///
+    /// The type annotations of `expr`, on expressions and on the variables of patterns, are removed.
+    /// They serve type checking only, and they are written in the type variables of the generic body,
+    /// so they would disagree with the instance's types.
+    ///
     /// # Arguments
     /// * `expr` — an expression whose opaque types are not resolved yet.
     /// * `tc` — the context `expr` was specialized in, which reduces the associated types that
@@ -2015,10 +2019,12 @@ impl Program {
                 expr.set_app_func(fun).set_app_args(args)
             }
             Expr::Lam(_, body) => expr.set_lam_body(self.instantiate_expr(body, tc)?),
-            Expr::Let(_, bound, val) => {
+            Expr::Let(pat, bound, val) => {
                 let bound = self.instantiate_expr(bound, tc)?;
                 let val = self.instantiate_expr(val, tc)?;
-                expr.set_let_bound(bound).set_let_value(val)
+                expr.set_let_pat(pat.without_annotations())
+                    .set_let_bound(bound)
+                    .set_let_value(val)
             }
             Expr::If(cond, then_expr, else_expr) => {
                 let cond = self.instantiate_expr(cond, tc)?;
@@ -2033,14 +2039,15 @@ impl Program {
                 let mut new_pat_vals = vec![];
                 for (pat, e) in pat_vals {
                     let e = self.instantiate_expr(e, tc)?;
-                    new_pat_vals.push((pat.clone(), e));
+                    new_pat_vals.push((pat.without_annotations(), e));
                 }
                 expr.set_match_cond(cond).set_match_pat_vals(new_pat_vals)
             }
-            Expr::TyAnno(e, _) => {
-                let e = self.instantiate_expr(e, tc)?;
-                expr.set_tyanno_expr(e)
-            }
+            // The expression takes the annotation's span, which covers what the user wrote for it,
+            // so that a diagnostic about it underlines the annotation too.
+            Expr::TyAnno(e, _) => self
+                .instantiate_expr(e, tc)?
+                .set_source(expr.source.clone()),
             Expr::MakeStruct(_, fields) => expr.set_make_struct_fields(
                 fields
                     .iter()
