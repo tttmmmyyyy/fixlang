@@ -751,23 +751,26 @@ impl<'a> Report<'a> {
                 (test, outcome)
             })
             .collect::<Vec<_>>();
-        if show_output {
-            let successes = outcomes
+        // The tests whose outcomes `text_of` gives a text for, each with that text.
+        let results = |text_of: fn(&TestOutcome) -> Option<&String>| {
+            outcomes
                 .iter()
-                .filter_map(|(test, outcome)| match outcome {
-                    TestOutcome::Passed(output) => Some((*test, output)),
+                .filter_map(|(test, outcome)| Some((*test, text_of(outcome)?)))
+                .collect::<Vec<_>>()
+        };
+        if show_output {
+            write_results(
+                "successes",
+                &results(|outcome| match outcome {
+                    TestOutcome::Passed(output) => Some(output),
                     _ => None,
-                })
-                .collect::<Vec<_>>();
-            write_results("successes", &successes);
+                }),
+            );
         }
-        let failures = outcomes
-            .iter()
-            .filter_map(|(test, outcome)| match outcome {
-                TestOutcome::Failed(failure) => Some((*test, failure)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let failures = results(|outcome| match outcome {
+            TestOutcome::Failed(failure) => Some(failure),
+            _ => None,
+        });
         write_results("failures", &failures);
         eprintln!();
         let total = Counts::of(outcomes.iter().map(|(_, outcome)| *outcome));
