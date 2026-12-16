@@ -18,8 +18,9 @@ use crate::{
         types::{
             inference_tyvar_id, inference_tyvar_name, is_generated_tyvar, is_opaque_tyvar,
             is_type_wildcard_tyvar, is_wrap_opaque_tyvar, kind_star, make_tyvar, type_arrow,
-            type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
-            Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode, MAX_TYPE_DEPTH,
+            type_from_tyvar, type_tyapp, type_tycon, vars_to_generalize, AssocType, Kind,
+            OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
+            MAX_TYPE_DEPTH,
         },
     },
     constants::{
@@ -176,6 +177,15 @@ impl Substitution {
     /// The type this substitution replaces the type variable named `var` by, where it replaces it.
     pub fn replacement_of(&self, var: &Name) -> Option<&Arc<TypeNode>> {
         self.data.get(var)
+    }
+
+    /// This substitution without the replacements of the type variables `vars`.
+    pub fn without(&self, vars: &[Arc<TyVar>]) -> Self {
+        let mut data = self.data.clone();
+        for var in vars {
+            data.remove(&var.name);
+        }
+        Self { data }
     }
 
     /// The substitution that replaces the type variable named `var` by `ty`, and nothing else.
@@ -607,6 +617,11 @@ pub struct TypeCheckContext {
     /// `Elem c2 = e` while checking
     /// `extend : [c1 : Collects, c2 : Collects, Elem c1 = e, Elem c2 = e] c1 -> c2 -> c2`.
     pub local_assumed_eqs: Vec<Equality>,
+    /// The associated type application each type variable that stands for one stands for, by the
+    /// variable's name: the variables `Scheme::named_applications` gives for the schemes
+    /// instantiated here, under the names the instantiation gave them. A report prints the
+    /// application in the variable's place.
+    pub named_applications: Map<Name, Arc<TypeNode>>,
     /// How many threads check the program's global values at once.
     pub num_worker_threads: usize,
     /// The type variable created for each generalized variable that stands for an opaque type,
@@ -665,6 +680,7 @@ impl TypeCheckContext {
             assumed_eqs: Arc::new(assumed_eqs),
             fixed_tyvars: vec![],
             local_assumed_eqs: vec![],
+            named_applications: Map::default(),
             import_required: vec![],
             num_worker_threads,
             opaque_instantiations: Map::default(),
@@ -1008,7 +1024,7 @@ impl TypeCheckContext {
             return Err(Errors::from_msg_srcs(
                 format!(
                     "The matched value has non-union type `{}`, but it is matched on a variant pattern `{}`.",
-                    ReportTyVarNames::new(&cond_ty.free_vars_vec()).ty(&cond_ty),
+                    self.report_names(&cond_ty.free_vars_vec()).ty(&cond_ty),
                     pat.pattern.to_string()
                 ),
                 &[&cond.source, &pat.info.source],
@@ -1074,6 +1090,65 @@ impl TypeCheckContext {
         self.substitution.substitute_equality(eq)
     }
 
+    /// How a report from this context prints `vars`, every type variable it mentions in the
+    /// order it mentions them, apart from those a scheme it prints generalizes. Each variable that
+    /// stands for an associated type application is printed as that application, under what the
+    /// inference has settled so far.
+    pub fn report_names(&self, vars: &[Arc<TyVar>]) -> ReportTyVarNames {
+        let applications = self
+            .named_applications
+            .iter()
+            .map(|(name, application)| (name.clone(), self.substitute_type(application)))
+            .collect();
+        ReportTyVarNames::new(vars, &applications)
+    }
+
+    /// Build the error reported at `source` where a unification failed with
+    /// `unif_err`: its headline, the sentence naming the two types that do
+    /// not match or the constraint that could not be deduced, followed by
+    /// the text `body` writes, with a source pointer for each type variable
+    /// the report mentions. Where `unif_err` is the mismatch of the two types
+    /// of `whole` themselves, the body alone is the message.
+    ///
+    /// # Arguments
+    /// * `tyvar_sources` — where each type variable the report mentions arose.
+    /// * `unif_err` — the error, under the substitution its types are to be
+    ///   printed in.
+    /// * `body_vars` — the type variables `body` prints, in the order it
+    ///   prints them, apart from those a scheme it prints generalizes.
+    /// * `body` — writes the text after the headline from the names the
+    ///   report gives the type variables.
+    fn create_mismatch_report(
+        &self,
+        tyvar_sources: &TyVarSources,
+        unif_err: &UnificationErr,
+        whole: Option<(&Arc<TypeNode>, &Arc<TypeNode>)>,
+        body_vars: Vec<Arc<TyVar>>,
+        source: &Option<Span>,
+        body: impl FnOnce(&ReportTyVarNames) -> String,
+    ) -> Error {
+        let with_headline = !whole.is_some_and(|(ty1, ty2)| unif_err.is_mismatch_of(ty1, ty2));
+        let mut tvs = vec![];
+        if with_headline {
+            unif_err.free_vars_to_vec(&mut tvs);
+        }
+        tvs.extend(body_vars);
+        let names = self.report_names(&tvs);
+        let body = body(&names);
+        let msg = if with_headline {
+            format!(
+                "{}\n{}",
+                names.rename_unification_error(unif_err).headline(),
+                body
+            )
+        } else {
+            body
+        };
+        let mut err = Error::from_msg_srcs(msg, &[source]);
+        err.add_srcs(tyvar_sources.create_location_messages(names.vars(), &names, None));
+        err
+    }
+
     /// Writes into each resolution of an opaque type the type the inference found for it.
     ///
     /// Where `#Std::repeat::?it` was instantiated to a type variable that unification sent to
@@ -1137,6 +1212,8 @@ impl TypeCheckContext {
                     );
                 }
                 // Instantiate type variables.
+                let named_applications = scheme.named_applications();
+                let mut instantiated_names = vec![];
                 let mut sub = Substitution::default();
                 for tv in &scheme.gen_vars {
                     let new_tv = self.new_tyvar_by(tv);
@@ -1156,6 +1233,9 @@ impl TypeCheckContext {
                             );
                         }
                     }
+                    if named_applications.contains_key(&tv.name) {
+                        instantiated_names.push((tv.name.clone(), new_tv.name.clone()));
+                    }
                     let merge_ok = sub.merge(&Substitution::single(
                         &tv.name,
                         type_from_tyvar(new_tv.clone()),
@@ -1172,6 +1252,11 @@ impl TypeCheckContext {
                         self.opaque_instantiations
                             .insert(tv.name.clone(), new_tv.clone());
                     }
+                }
+                for (name, instantiated_name) in instantiated_names {
+                    let application = sub.substitute_type(&named_applications[&name]);
+                    self.named_applications
+                        .insert(instantiated_name, application);
                 }
                 let ty = sub.substitute_type(&scheme.ty);
                 for eq in &mut eqs {
@@ -1192,6 +1277,8 @@ impl TypeCheckContext {
                 for tv in &scheme.gen_vars {
                     self.fixed_tyvars.push(tv.clone());
                 }
+                self.named_applications
+                    .extend(scheme.named_applications());
                 for pred in preds {
                     let trait_id = pred.trait_id.clone();
                     let qual_pred_scm = QualPredScheme {
@@ -1932,7 +2019,7 @@ impl TypeCheckContext {
         } else {
             format!("`{}`", value.to_string())
         };
-        tyvar_sources.create_mismatch_report(e, whole, tvs, source, |names| {
+        self.create_mismatch_report(tyvar_sources, e, whole, tvs, source, |names| {
             format!(
                 "{} of type `{}` does not match the expected type `{}`.",
                 subject,
@@ -1986,7 +2073,7 @@ impl TypeCheckContext {
         let line_names = |own_tvs: &[Arc<TyVar>]| {
             let mut tvs = expected_tvs.clone();
             tvs.extend(own_tvs.iter().cloned());
-            ReportTyVarNames::new(&tvs)
+            self.report_names(&tvs)
         };
 
         let names = line_names(&[]);
@@ -2039,7 +2126,8 @@ impl TypeCheckContext {
         let unif_err = self.substitution.substitute_unification_error(unif_err);
         let mut tvs = expected_ty.free_vars_vec();
         found_ty.free_vars_to_vec(&mut tvs);
-        self.tyvar_sources.create_mismatch_report(
+        self.create_mismatch_report(
+            &self.tyvar_sources,
             &unif_err,
             Some((&expected_ty, &found_ty)),
             tvs,
@@ -2073,7 +2161,8 @@ impl TypeCheckContext {
         let unif_err = self.substitution.substitute_unification_error(unif_err);
         let mut tvs = pat_ty.free_vars_vec();
         lambda_ty.free_vars_to_vec(&mut tvs);
-        self.tyvar_sources.create_mismatch_report(
+        self.create_mismatch_report(
+            &self.tyvar_sources,
             &unif_err,
             Some((&pat_ty, &param_ty)),
             tvs,
@@ -2179,7 +2268,7 @@ impl TypeCheckContext {
                 .iter()
                 .all(|fv| instance_vars.contains(fv));
             if !given_a_type {
-                // `Scheme::validate_constraints` has every opaque type variable of a signature
+                // `Scheme::flattened` has every opaque type variable of a signature
                 // stand outside of associated type applications, where `instance` gives it a type.
                 assert!(
                     !is_opaque_tyvar(&tv.name),
@@ -2447,9 +2536,9 @@ impl TypeCheckContext {
         }
         // A use of the scheme assumes its equalities, with its generalized variables standing for
         // themselves, as `check_type` assumes those of a declared scheme in the body. Reduce the
-        // type of each constraint under these equalities, and deduce again each constraint whose
-        // type changes: this decides a constraint on an associated type that an equality gives a
-        // type.
+        // type and the type of each constraint under these equalities, and deduce again each
+        // constraint whose type changes: this decides a constraint on an associated type that an
+        // equality gives a type.
         let assumed_eqs = self.assumed_eqs.clone();
         let fixed_count = self.fixed_tyvars.len();
         for eq in &equalities {
@@ -2460,6 +2549,7 @@ impl TypeCheckContext {
             insert_to_map_vec(Arc::make_mut(&mut self.assumed_eqs), &eq.assoc_type, eq_scm);
         }
         self.fixed_tyvars.extend(gen_vars.iter().cloned());
+        let reduced_ty = self.reduce_type_by_equality(ty);
         let reduced = collect_results(
             predicates
                 .iter()
@@ -2467,6 +2557,7 @@ impl TypeCheckContext {
         );
         self.assumed_eqs = assumed_eqs;
         self.fixed_tyvars.truncate(fixed_count);
+        let ty = reduced_ty?;
         // The constraints the reduction asks for on the arguments of an associated type are ones
         // the scheme already states.
         self.predicates.clear();
@@ -2507,14 +2598,10 @@ impl TypeCheckContext {
         // scheme do in a body `check_type` checks.
         self.fixed_tyvars.extend(gen_vars.iter().cloned());
         self.check_types_are_fixed(&expr)?;
+        let vars = vars_to_generalize(&predicates, &equalities, &ty);
         Ok((
             expr,
-            Scheme::generalize(QualType {
-                preds: predicates,
-                eqs: equalities,
-                kind_signs: vec![],
-                ty,
-            }),
+            Scheme::new_arc(vars, vec![], predicates, equalities, ty),
         ))
     }
 
@@ -2526,7 +2613,7 @@ impl TypeCheckContext {
             .required_by()
             .map_or(src.clone(), |site| Some(site.span.clone()));
         let unif_err = self.substitution.substitute_unification_error(&unif_err);
-        let names = ReportTyVarNames::new(&unif_err.free_vars_vec());
+        let names = self.report_names(&unif_err.free_vars_vec());
         let printed_err = names.rename_unification_error(&unif_err);
         let mut error = Error::from_msg_srcs(
             printed_err.message_with_note(format!(
@@ -2646,10 +2733,10 @@ impl TypeCheckContext {
                 // from the type back to itself. A reduction that instead keeps finding types it
                 // has not met yet ends at `MAX_TYPE_DEPTH`.
                 if reduction.on_path.contains(&ty) {
-                    return Err(reduction.circular_error(&ty));
+                    return Err(reduction.circular_error(&ty, self));
                 }
                 if ty.depth() > MAX_TYPE_DEPTH {
-                    return Err(reduction.endless_error(&ty));
+                    return Err(reduction.endless_error(&ty, self));
                 }
 
                 // Try matching to assumed equality.
@@ -2810,6 +2897,7 @@ impl TypeCheckContext {
             scope: Scope::default(),
             import_required: vec![],
             local_assumed_eqs: vec![],
+            named_applications: Map::default(),
             opaque_instantiations: Map::default(),
             assumed_preds: self.assumed_preds.clone(),
             trait_env: self.trait_env.clone(),
@@ -3088,7 +3176,7 @@ impl TypeCheckContext {
     ) -> Option<Errors> {
         let tvs = ty.free_vars_vec();
         let fv = tvs.iter().find(|fv| !self.fixed_tyvars.contains(fv))?;
-        let names = ReportTyVarNames::new(&tvs);
+        let names = self.report_names(&tvs);
         let mut err = cannot_infer_type_error(src_type, src, ty, &fv.name, &names);
         err.add_srcs(
             self.tyvar_sources
@@ -3674,50 +3762,6 @@ impl TyVarSources {
         }
         msg_srcs
     }
-
-    /// Build the error reported at `source` where a unification failed with
-    /// `unif_err`: its headline, the sentence naming the two types that do
-    /// not match or the constraint that could not be deduced, followed by
-    /// the text `body` writes, with a source pointer for each type variable
-    /// the report mentions. Where `unif_err` is the mismatch of the two types
-    /// of `whole` themselves, the body alone is the message.
-    ///
-    /// # Arguments
-    /// * `unif_err` — the error, under the substitution its types are to be
-    ///   printed in.
-    /// * `body_vars` — the type variables `body` prints, in the order it
-    ///   prints them, apart from those a scheme it prints generalizes.
-    /// * `body` — writes the text after the headline from the names the
-    ///   report gives the type variables.
-    fn create_mismatch_report(
-        &self,
-        unif_err: &UnificationErr,
-        whole: Option<(&Arc<TypeNode>, &Arc<TypeNode>)>,
-        body_vars: Vec<Arc<TyVar>>,
-        source: &Option<Span>,
-        body: impl FnOnce(&ReportTyVarNames) -> String,
-    ) -> Error {
-        let with_headline = !whole.is_some_and(|(ty1, ty2)| unif_err.is_mismatch_of(ty1, ty2));
-        let mut tvs = vec![];
-        if with_headline {
-            unif_err.free_vars_to_vec(&mut tvs);
-        }
-        tvs.extend(body_vars);
-        let names = ReportTyVarNames::new(&tvs);
-        let body = body(&names);
-        let msg = if with_headline {
-            format!(
-                "{}\n{}",
-                names.rename_unification_error(unif_err).headline(),
-                body
-            )
-        } else {
-            body
-        };
-        let mut err = Error::from_msg_srcs(msg, &[source]);
-        err.add_srcs(self.create_location_messages(names.vars(), &names, None));
-        err
-    }
 }
 
 /// The trimmed source text `span` covers, where that text stands on one line and stays inside a
@@ -3874,7 +3918,7 @@ impl TypeReduction {
 
     /// The report that the associated type `ty` is circular, drawn at every equality constraint on
     /// the way round.
-    fn circular_error(&self, ty: &Arc<TypeNode>) -> Errors {
+    fn circular_error(&self, ty: &Arc<TypeNode>, tc: &TypeCheckContext) -> Errors {
         let start = self
             .path
             .iter()
@@ -3885,7 +3929,7 @@ impl TypeReduction {
         for (ancestor, _src) in round {
             ancestor.free_vars_to_vec(&mut tvs);
         }
-        let names = ReportTyVarNames::new(&tvs);
+        let names = tc.report_names(&tvs);
         let way: Vec<String> = round
             .iter()
             .map(|(ancestor, _src)| names.ty(ancestor))
@@ -3909,12 +3953,12 @@ impl TypeReduction {
 
     /// The report that the reduction reached a type deeper than the compiler reduces, drawn at the
     /// equality constraint that grew it.
-    fn endless_error(&self, ty: &Arc<TypeNode>) -> Errors {
+    fn endless_error(&self, ty: &Arc<TypeNode>, tc: &TypeCheckContext) -> Errors {
         // A reduction that has yet to apply an equality reached the bound on the type it was asked
         // about, which says nothing about any equality, so the report is drawn where that type is
         // written; one that has applied equalities reached it by applying them, and the last is the
         // one to draw the report at.
-        let printed_ty = ReportTyVarNames::new(&ty.free_vars_vec()).ty(ty);
+        let printed_ty = tc.report_names(&ty.free_vars_vec()).ty(ty);
         let Some((_ancestor_str, src)) = self.path.last() else {
             return Errors::from_msg_srcs(
                 format!(

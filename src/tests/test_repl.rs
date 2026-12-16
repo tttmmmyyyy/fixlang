@@ -1412,10 +1412,10 @@ Input1::sum(4)
     }
 
     /// Verifies that a definition written without its type, whose inferred type nests associated
-    /// types or equates one associated type with another, declares that type with a type variable
-    /// for each associated type, as a type signature writes it.
+    /// types or equates one associated type with another, declares that type with the associated
+    /// types in its constraints.
     #[test]
-    fn test_repl_declares_nested_associated_types_by_type_variables() {
+    fn test_repl_declares_nested_and_equated_associated_types() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
@@ -1428,10 +1428,11 @@ Input1::sum(4)
         );
         let stderr = stderr_of(&output);
         for declared in [
-            "e : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = b, \
-             Std::Iterator::Item b = Std::I64] a -> Std::Option Std::I64",
-            "q : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = c, \
-             Std::Iterator::Item b = c] a -> b -> Std::Array c",
+            "e : [Std::Iterator::Item a : Std::Iterator, a : Std::Iterator, \
+             Std::Iterator::Item (Std::Iterator::Item a) = Std::I64] a -> Std::Option Std::I64",
+            "q : [a : Std::Iterator, b : Std::Iterator, \
+             Std::Iterator::Item b = Std::Iterator::Item a] a -> b -> \
+             Std::Array (Std::Iterator::Item a)",
         ] {
             assert!(stderr.contains(declared), "{}", stderr);
         }
@@ -1532,8 +1533,8 @@ Input1::sum(4)
             env.path(),
             env.path(),
             &["--no-project"],
-            "f = |x, out| let e = x.advance.as_some.@1; let j : Format::Joined _ = e; \
-             (j, out.write_text(e));\n",
+            "f = |x| let e = x.advance.as_some.@1; let j : Iterator::IntersperseIterator _ _ = e; \
+             (j, e.advance);\n",
         );
         let stderr = stderr_of(&output);
         assert!(
@@ -1571,7 +1572,7 @@ Input1::sum(4)
     }
 
     /// Verifies that a trait constraint on an associated type in the type inferred for a
-    /// definition is declared on a type variable the associated type is equal to.
+    /// definition is declared on that associated type.
     #[test]
     fn test_repl_declares_a_constraint_on_an_associated_type() {
         let env = setup_test_env();
@@ -1583,7 +1584,7 @@ Input1::sum(4)
         );
         assert_eq!(
             stdout_of(&output),
-            "s : [a : Std::Iterator, b : Std::ToString, Std::Iterator::Item a = b] a -> \
+            "s : [Std::Iterator::Item a : Std::ToString, a : Std::Iterator] a -> \
              Std::Option Std::String\n4\n",
             "{}",
             stderr_of(&output)

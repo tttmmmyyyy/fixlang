@@ -1004,7 +1004,7 @@ impl TraitEnv {
                 // A use site picks the implementation from the type it writes, so the member's
                 // type has to determine the trait's type variable on its own.
                 //
-                // The Fixv condition in `Scheme::validate_constraints` asks that of every
+                // The Fixv condition in `Scheme::flattened` asks that of every
                 // generalized variable, and it accepts a variable on the right-hand side of an
                 // equality. That is right for an ordinary value, whose caller determines the
                 // equality's left side too. For a trait member the left side can be an opaque type

@@ -458,8 +458,8 @@ impl Session {
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let scheme = program.scheme_to_declare(&scheme);
         let ty = declared_type(&scheme);
-        scheme
-            .validate_constraints(&program.trait_env)
+        Scheme::generalize(ty.clone())
+            .flattened(&program.trait_env)
             .map_err(|e| {
                 Errors::from_msg(format!(
                     "A type signature cannot declare the type of `{}`, `{}`: {}.",

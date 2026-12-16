@@ -111,6 +111,11 @@ impl KindScope {
         }
         for eq in eqs {
             self.extend_by_assoc_ty_application(eq.lhs(), kind_env)?;
+            // The right side of an equality has the kind of the associated type's value.
+            if let Type::TyVar(tv) = &eq.value.ty {
+                let value_kind = kind_env.assoc_tys[&eq.assoc_type].value_kind.clone();
+                self.insert(tv.name.clone(), value_kind)?;
+            }
         }
         Ok(())
     }

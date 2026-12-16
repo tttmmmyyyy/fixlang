@@ -359,9 +359,7 @@ impl Program {
     /// carrying the constraints the TyCon carries. An opaque TyCon those constraints bring in is
     /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
     /// by the type those constraints give it. A generalized variable that appears only in the
-    /// arguments of a replaced application is dropped. The associated type applications are then
-    /// written in the forms a type signature accepts (see
-    /// `Scheme::with_assoc_types_named_by_tyvars`).
+    /// arguments of a replaced application is dropped.
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`.
@@ -428,8 +426,7 @@ impl Program {
             .filter(|sign| remains(&sign.tyvar))
             .cloned()
             .collect();
-        let scheme = Scheme::new_arc(gen_vars, kind_signs, predicates, equalities, ty);
-        scheme.with_assoc_types_named_by_tyvars()
+        Scheme::new_arc(gen_vars, kind_signs, predicates, equalities, ty)
     }
 
     /// Rejects an opaque type whose concrete type is written in terms of that opaque type itself.
@@ -1311,13 +1308,35 @@ impl OpaqueReplacement<'_> {
         match &ty.ty {
             Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
             Type::TyApp(fun, arg) => type_tyapp(self.replace(fun), self.replace(arg)),
-            Type::AssocTy(assoc_type, args) => {
-                if let Some(value) = self.opaque_assoc_type_value(assoc_type, args) {
-                    return self.replace(&value);
-                }
+            Type::AssocTy(_, _) => {
+                let reduced = self.reduce_opaque_assoc_types(ty);
+                let Type::AssocTy(assoc_type, args) = &reduced.ty else {
+                    return self.replace(&reduced);
+                };
                 let args = args.iter().map(|arg| self.replace(arg)).collect();
                 type_assocty(assoc_type.clone(), args)
             }
+        }
+    }
+
+    /// `ty` with each associated type application in it that the constraints of an opaque TyCon
+    /// give a type replaced by that type, the innermost first, so that an application whose first
+    /// argument reduces to an opaque TyCon application is reduced in turn.
+    ///
+    /// # Examples
+    /// `Std::Iterator::Item (Std::Iterator::Item (Std::Iterator::map::?it ...))`, where the map
+    /// yields `Std::Iterator::range::?it`, gives `Std::I64`.
+    fn reduce_opaque_assoc_types(&self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
+        let Type::AssocTy(assoc_type, args) = &ty.ty else {
+            return ty.clone();
+        };
+        let args = args
+            .iter()
+            .map(|arg| self.reduce_opaque_assoc_types(arg))
+            .collect::<Vec<_>>();
+        match self.opaque_assoc_type_value(assoc_type, &args) {
+            Some(value) => self.reduce_opaque_assoc_types(&value),
+            None => type_assocty(assoc_type.clone(), args),
         }
     }
 

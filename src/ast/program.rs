@@ -31,7 +31,6 @@ use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
-use crate::elaboration::report_tyvar_names::ReportTyVarNames;
 use crate::elaboration::typecheck::{
     cannot_infer_type_error, Substitution, TypeCheckContext, UnifOrOtherErr,
 };
@@ -536,8 +535,8 @@ pub fn impl_signature_mismatch_error(
     Errors::from_msg_srcs(
         format!(
             "Type signature in implementation does not match trait definition.\nExpected: `{}`\nFound: `{}`",
-            scm_via_defn.to_string(),
-            scm.to_string(),
+            scm_via_defn.unflattened().to_string(),
+            scm.unflattened().to_string(),
         ),
         &[impl_src, decl_src],
     )
@@ -2077,7 +2076,7 @@ impl Program {
         let ret_ty = ret.type_.as_ref().unwrap();
         if !ret_ty.is_ground() {
             let tvs = ret_ty.free_vars_vec();
-            let names = ReportTyVarNames::new(&tvs);
+            let names = tc.report_names(&tvs);
             return Err(Errors::from_err(cannot_infer_type_error(
                 "expression",
                 &ret.source,
@@ -2204,33 +2203,44 @@ impl Program {
         member_symbols
     }
 
-    /// Report every constraint written in a global value's type signature, and in the signature of
-    /// each implementation of a trait method, that `Scheme::validate_constraints` rejects.
-    pub fn validate_global_value_type_constraints(&self) -> Result<(), Errors> {
+    /// Puts the constraints of every global value's type signature, and of the signature of each
+    /// implementation of a trait method, into the flattened form the type checker assumes (see
+    /// `Scheme::flattened`), reporting each signature that has no such form.
+    pub fn flatten_global_value_type_constraints(&mut self) -> Result<(), Errors> {
         // A scheme is generalized over the variables of the type its signature stands for, so it has
         // to be made from a type with its aliases expanded.
         let type_env = self.type_env();
-        let validate = |scm: &Arc<Scheme>| {
+        let trait_env = &self.trait_env;
+        let flatten = |scm: &Arc<Scheme>| {
             assert!(
                 !scm.names_type_alias(&type_env),
                 "the scheme `{}` was made before its type aliases were expanded",
                 scm.to_string()
             );
-            scm.validate_constraints(&self.trait_env)
+            scm.flattened(trait_env)
         };
 
         let mut errors = Errors::empty();
-        for (_name, gv) in &self.global_values {
-            if let Err(e) = validate(gv.scm()) {
-                errors.append(e);
-                continue;
-            };
-            match gv.expr {
-                SymbolExpr::Simple(ref _e) => {}
-                SymbolExpr::Method(ref impls) => {
+        for (_name, gv) in &mut self.global_values {
+            match flatten(gv.scm()) {
+                Ok(scm) => gv.set_scm(scm),
+                Err(e) => {
+                    errors.append(e);
+                    continue;
+                }
+            }
+            match &mut gv.expr {
+                SymbolExpr::Simple(_) => {}
+                SymbolExpr::Method(impls) => {
                     for impl_ in impls {
-                        errors.eat_err(validate(&impl_.scm));
-                        errors.eat_err(validate(&impl_.scm_via_defn));
+                        match flatten(&impl_.scm) {
+                            Ok(scm) => impl_.scm = scm,
+                            Err(e) => errors.append(e),
+                        }
+                        match flatten(&impl_.scm_via_defn) {
+                            Ok(scm) => impl_.scm_via_defn = scm,
+                            Err(e) => errors.append(e),
+                        }
                     }
                 }
             }
