@@ -149,7 +149,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                     ),
                 };
                 let buffer = get_array_storage_buf(self, value);
-                let elements = self
+                let elements_fingerprint = self
                     .call_runtime(
                         RUNTIME_TRACE_FINGERPRINT_ELEMENTS,
                         &[buffer.into(), stride.into(), size.into(), written.into()],
@@ -158,7 +158,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                     .basic()
                     .unwrap()
                     .into_int_value();
-                self.build_fingerprint_mix(hash, elements)
+                self.build_fingerprint_mix(hash, elements_fingerprint)
             }
             TyConVariant::Struct | TyConVariant::Union => {
                 assert!(
