@@ -1,0 +1,10 @@
+[general]
+name = "rename-type-mixed-imported-by-a-dependency"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
+
+[[dependencies]]
+name = "rename-type-mixed-imported-by-a-dependency-lib"
+path = "lib"
