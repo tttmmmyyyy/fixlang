@@ -503,6 +503,7 @@ void fixruntime_trace_uniqueness(uint64_t fingerprint, int8_t answer)
         uniqueness_counts_size++;
     }
     uint64_t shared = 0;
+    // The cases must stay in sync with `TracedAnswer` in `uniqueness_trace.rs`.
     switch (answer)
     {
     case 0:
@@ -511,9 +512,11 @@ void fixruntime_trace_uniqueness(uint64_t fingerprint, int8_t answer)
     case 1:
         count->unique++;
         break;
-    default:
+    case 2:
         count->global++;
         break;
+    default:
+        fixruntime_stopf("The uniqueness trace was given the answer %d, which is none of 0, 1 and 2.", (int)answer);
     }
     __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
     if (uniqueness_stop_set && answer == 0 && fingerprint == uniqueness_stop_fingerprint && shared > uniqueness_stop_count)

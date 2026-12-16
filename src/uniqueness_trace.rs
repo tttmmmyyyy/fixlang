@@ -35,7 +35,8 @@ pub enum WrittenPart<'c> {
     Field(usize),
 }
 
-/// The answer of one check, as the runtime counts it.
+/// The answer of one check, as the runtime counts it. The discriminants must stay in sync with the
+/// cases of `fixruntime_trace_uniqueness` in `runtime.c`.
 #[derive(Clone, Copy)]
 pub enum TracedAnswer {
     /// The value was uniquely owned, so the operation writes in place.
@@ -49,6 +50,10 @@ pub enum TracedAnswer {
 /// The number of levels of boxed values a fingerprint reads into: the checked value itself, and the
 /// values it points to. An array counts as a level, since its elements lie in a boxed storage.
 const FINGERPRINT_BOXED_DEPTH: u32 = 2;
+
+/// The odd constant a fingerprint starts from and multiplies by at each mix: 2^64 divided by the
+/// golden ratio, whose bits spread a change in one bit over the whole product.
+const FINGERPRINT_MULTIPLIER: u64 = 0x9e3779b97f4a7c15;
 
 impl<'c, 'm> Generator<'c, 'm> {
     /// Under `Configuration::trace_uniqueness`, the fingerprint of `value`, as the uniqueness trace
@@ -72,7 +77,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         if !self.config.trace_uniqueness {
             return None;
         }
-        let seed = self.context.i64_type().const_int(0x9e3779b97f4a7c15, false);
+        let seed = self.context.i64_type().const_int(FINGERPRINT_MULTIPLIER, false);
         Some(self.build_fingerprint_mix_value(seed, value, written, FINGERPRINT_BOXED_DEPTH))
     }
 
@@ -87,12 +92,14 @@ impl<'c, 'm> Generator<'c, 'm> {
     }
 
     /// Under `Configuration::trace_uniqueness`, count a check that was dropped because `value` was
-    /// proven uniquely owned, as one unique answer. An unboxed value other than an array carries no
-    /// reference count and was never checked, so nothing is counted for it.
+    /// proven uniquely owned, as one unique answer. `value` carries a reference count: it is an
+    /// array, whose storage carries it, or a boxed value.
     pub fn build_trace_proven_unique(&mut self, value: &Object<'c>, written: WrittenPart<'c>) {
-        if !value.ty.is_array() && value.is_unbox(self.type_env()) {
-            return;
-        }
+        assert!(
+            value.ty.is_array() || value.is_box(self.type_env()),
+            "a value whose uniqueness is proven carries a reference count, and `{}` does not.",
+            value.ty.to_string()
+        );
         let fingerprint = self.build_uniqueness_fingerprint(value, written);
         self.build_trace_uniqueness(fingerprint, TracedAnswer::Unique);
     }
@@ -134,7 +141,12 @@ impl<'c, 'm> Generator<'c, 'm> {
                 let stride = i64_ty.const_int(elem_stride(self, &elem_ty), false);
                 let written = match written {
                     WrittenPart::Element(idx) => idx,
-                    WrittenPart::Nothing | WrittenPart::Field(_) => i64_ty.const_all_ones(),
+                    WrittenPart::Nothing => i64_ty.const_all_ones(),
+                    WrittenPart::Field(field) => unreachable!(
+                        "field {} of the array `{}` is written, and an array has no field.",
+                        field,
+                        ty.to_string()
+                    ),
                 };
                 let buffer = get_array_storage_buf(self, value);
                 let elements = self
@@ -149,6 +161,11 @@ impl<'c, 'm> Generator<'c, 'm> {
                 self.build_fingerprint_mix(hash, elements)
             }
             TyConVariant::Struct | TyConVariant::Union => {
+                assert!(
+                    !matches!(written, WrittenPart::Element(_)),
+                    "an element of `{}` is written, and it is not an array.",
+                    ty.to_string()
+                );
                 let depth = if value.is_box(self.type_env()) {
                     if depth == 0 {
                         return hash;
@@ -158,6 +175,11 @@ impl<'c, 'm> Generator<'c, 'm> {
                     depth
                 };
                 if matches!(variant, TyConVariant::Union) {
+                    assert!(
+                        matches!(written, WrittenPart::Nothing),
+                        "a field of the union `{}` is written, and a write into a union replaces it whole.",
+                        ty.to_string()
+                    );
                     let tag = ObjectFieldType::get_union_tag(self, value);
                     let tag = self
                         .builder()
@@ -178,7 +200,12 @@ impl<'c, 'm> Generator<'c, 'm> {
             TyConVariant::Arrow
             | TyConVariant::DynamicObject
             | TyConVariant::ArrayStorage
-            | TyConVariant::Opaque => hash,
+            | TyConVariant::Opaque => unreachable!(
+                "`{}` is not the type of a value a fingerprint reads: a closure and its captures are \
+                 left out above, an array storage is read through its array, and an opaque type is \
+                 resolved before code generation.",
+                ty.to_string()
+            ),
         }
     }
 
@@ -245,7 +272,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         let builder = self.builder();
         let mixed = builder.build_xor(hash, bits, "fingerprint_xor").unwrap();
         let mixed = builder
-            .build_int_mul(mixed, i64_ty.const_int(0x9e3779b97f4a7c15, false), "fingerprint_mul")
+            .build_int_mul(mixed, i64_ty.const_int(FINGERPRINT_MULTIPLIER, false), "fingerprint_mul")
             .unwrap();
         let high = builder
             .build_right_shift(mixed, i64_ty.const_int(32, false), false, "fingerprint_high")

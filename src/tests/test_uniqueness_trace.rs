@@ -51,13 +51,18 @@ fn read_trace(path: &Path) -> Map<String, Counts> {
     trace
 }
 
-/// Builds `source` with the trace at `opt_level`, runs it, and returns what it printed and its
-/// trace.
-fn build_and_trace(source: &str, opt_level: &str) -> (String, Map<String, Counts>) {
+/// Builds `source` with the trace and `build_args` at `opt_level`, runs it, and returns what it
+/// printed and its trace.
+fn build_and_trace(
+    source: &str,
+    opt_level: &str,
+    build_args: &[&str],
+) -> (String, Map<String, Counts>) {
+    let build_args = [&["--trace-uniqueness"], build_args].concat();
     let (temp_dir, program_path) = build_program(
         source,
         opt_level,
-        &["--trace-uniqueness"],
+        &build_args,
         None,
         "a program tracing uniqueness",
     );
@@ -106,8 +111,8 @@ main = (
 /// out of the value before checking it and `-O none` checks in place.
 #[test]
 pub fn test_fingerprints_name_the_same_checks_at_every_level() {
-    let (none_output, none_trace) = build_and_trace(UPDATES, "none");
-    let (max_output, max_trace) = build_and_trace(UPDATES, "max");
+    let (none_output, none_trace) = build_and_trace(UPDATES, "none", &[]);
+    let (max_output, max_trace) = build_and_trace(UPDATES, "max", &[]);
     assert_eq!(none_output, max_output, "the two levels print the same");
     assert!(
         none_trace.values().any(|counts| counts.shared > 0),
@@ -145,7 +150,7 @@ table = Array::from_map(4, |i| i);
 main : IO ();
 main = println $ table.set(0, 9).to_iter.sum.to_string;
 "#;
-    let (output, trace) = build_and_trace(source, "none");
+    let (output, trace) = build_and_trace(source, "none", &[]);
     assert_eq!(output.trim(), "15");
     assert!(
         trace
@@ -232,7 +237,7 @@ main : IO () = (
     println $ unique.to_string + " " + (c.@x + kept.@x).to_string
 );
 "#;
-    let (output, trace) = build_and_trace(source, "none");
+    let (output, trace) = build_and_trace(source, "none", &[]);
     assert_eq!(output.trim(), "false 2");
     assert!(
         trace.values().all(|counts| counts.shared == 0),
@@ -255,8 +260,8 @@ main : IO () = (
     println $ arr.to_iter.sum.to_string
 );
 "#;
-    let (none_output, none_trace) = build_and_trace(source, "none");
-    let (max_output, max_trace) = build_and_trace(source, "max");
+    let (none_output, none_trace) = build_and_trace(source, "none", &[]);
+    let (max_output, max_trace) = build_and_trace(source, "max", &[]);
     assert_eq!(none_output, max_output, "the two levels print the same");
     assert!(
         none_trace.iter().any(|(fingerprint, none_counts)| {
@@ -287,18 +292,8 @@ main : IO () = (
     println $ (arr.to_iter.sum + kept.to_iter.sum).to_string
 );
 "#;
-    let (temp_dir, program_path) = build_program(
-        source,
-        "none",
-        &["--threaded", "--trace-uniqueness"],
-        None,
-        "a program copying a shared threaded array",
-    );
-    let trace_path = temp_dir.path().join("trace");
-    let output = run_traced(&program_path, &trace_path, &[]);
-    assert!(output.status.success(), "the program runs: {:?}", output);
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "16");
-    let trace = read_trace(&trace_path);
+    let (output, trace) = build_and_trace(source, "none", &["--threaded"]);
+    assert_eq!(output.trim(), "16");
     assert!(
         trace.values().any(|counts| counts.shared == 1),
         "the copy of the shared threaded array is counted: {:?}",
@@ -325,7 +320,7 @@ main : IO () = (
     println $ [a.@x, b.@x, kept_a.@x, kept_b.@x].to_string
 );
 "#;
-    let (output, trace) = build_and_trace(source, "none");
+    let (output, trace) = build_and_trace(source, "none", &[]);
     assert_eq!(output.trim(), "[1, 2, 1, 2]");
     let shared = trace
         .values()
