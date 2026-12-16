@@ -108,7 +108,7 @@ pub struct TestCase {
     /// The name the test is reported under, which `--filter` is matched against: the full name of
     /// the value a declared test runs, and the place of a Fix example (see `FixExample::location`).
     name: String,
-    /// Where the test is declared, which the heading of its failure shows beside its name: the
+    /// Where the test is declared, which the heading of what it wrote shows beside its name: the
     /// `TEST[...]` pragma, or the declaration of `Test::test`. A Fix example is named by its place
     /// and has none.
     declared_at: Option<String>,
@@ -219,7 +219,7 @@ pub fn test_command(mut config: Configuration, options: TestOptions) {
 
 /// The tests of the kinds `selection` includes in the user's files of `config` (see
 /// `UserSourceFiles`), which `program` is loaded from among other files, in the order `fix test`
-/// shows their failures in: `Test::test`, the values the `TEST[...]` pragmas name, and the Fix
+/// shows what they wrote in: `Test::test`, the values the `TEST[...]` pragmas name, and the Fix
 /// examples of the comments. The tests of each kind are ordered by the file and then by where they
 /// stand in it. The Fix examples are read only where `selection` includes them, so an error in the
 /// info string of an example stops only a run that includes the examples.
@@ -621,7 +621,7 @@ fn test_keeping_executable(
 /// The outcomes of the tests `fix test` runs, which it reports as they are known and sums up once
 /// every test has ended.
 struct Report<'a> {
-    /// The tests, in the order their failures are shown in.
+    /// The tests, in the order what they wrote is shown in.
     tests: &'a [TestCase],
     /// The outcome of each test of `tests`, at its index there, once it is known.
     outcomes: Vec<Option<TestOutcome>>,
