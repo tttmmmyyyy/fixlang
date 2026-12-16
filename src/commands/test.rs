@@ -497,9 +497,7 @@ fn run_outcome(command: Command) -> TestOutcome {
             let output = String::from_utf8_lossy(&output).into_owned();
             match status.success() {
                 true => TestOutcome::Passed(output),
-                false => {
-                    TestOutcome::Failed(format!("{}\n{}", program_end_report(status), output))
-                }
+                false => TestOutcome::Failed(format!("{}\n{}", program_end_report(status), output)),
             }
         }
     }
