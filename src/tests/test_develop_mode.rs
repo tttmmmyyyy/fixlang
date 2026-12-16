@@ -61,8 +61,8 @@ fn assert_printed_the_answer(output: &Output, what_ran: &str) {
 }
 
 /// Every subcommand that builds a program takes `--develop-mode`, and what it builds runs and
-/// answers. `fix test` shows nothing of what a passing test writes, so the answer of its test is
-/// read from the executable it keeps.
+/// answers. `fix test` shows what a passing test writes only under `--show-output`, so the answer
+/// of its test is read from the executable it keeps.
 #[test]
 pub fn test_every_building_subcommand_takes_develop_mode() {
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
