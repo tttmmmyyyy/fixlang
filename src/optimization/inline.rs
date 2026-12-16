@@ -22,14 +22,12 @@ use crate::{
         type_env::TypeEnv,
         types::TypeNode,
     },
-    constants::STD_NAME,
     fixstd::stdlib::is_std_fix,
     misc::{map_on_compiler_threads, Map, Set},
     optimization::{
         inline_local, let_elimination::create_global_lambda_to_arity_map,
         rename::substitute_free_names,
     },
-    parse::sourcefile::Span,
     rc_ir::locality::ExtShape,
 };
 use std::{mem, sync::Arc};
@@ -112,10 +110,8 @@ const MAX_ROUNDS: usize = 10;
 /// itself stays where it is.
 ///
 /// Under `develop_mode`, each round also substitutes into the symbols it passes through untouched,
-/// and fails where that would change one. Under `trace_uniqueness`, the body of a standard-library
-/// function put at a name takes the source of the expression naming it
-/// (`Inliner::body_inlined_at`).
-pub fn run(prg: &mut Program, develop_mode: bool, trace_uniqueness: bool, num_threads: usize) {
+/// and fails where that would change one.
+pub fn run(prg: &mut Program, develop_mode: bool, num_threads: usize) {
     let mut stable_symbols = Set::default();
     let mut rewritten = Set::default();
     for _ in 0..MAX_ROUNDS {
@@ -124,7 +120,6 @@ pub fn run(prg: &mut Program, develop_mode: bool, trace_uniqueness: bool, num_th
         if !run_one(
             prg,
             develop_mode,
-            trace_uniqueness,
             &mut stable_symbols,
             &mut rewritten,
             num_threads,
@@ -164,8 +159,6 @@ fn unmark_stable_symbols_naming(
 /// # Arguments
 /// * `develop_mode` — whether to substitute into each symbol of `stable_symbols` too, and fail where
 ///   that would change it.
-/// * `trace_uniqueness` — whether the body of a standard-library function put at a name takes the
-///   source of the expression naming it.
 /// * `stable_symbols` — the symbols with nothing to substitute into them until a symbol they name
 ///   gets a new expression, carried from round to round: a symbol listed here is passed through
 ///   untouched, and a symbol this round leaves unchanged joins it.
@@ -174,7 +167,6 @@ fn unmark_stable_symbols_naming(
 fn run_one(
     prg: &mut Program,
     develop_mode: bool,
-    trace_uniqueness: bool,
     stable_symbols: &mut Set<FullName>,
     rewritten: &mut Set<FullName>,
     num_threads: usize,
@@ -190,7 +182,6 @@ fn run_one(
         root_value_names: &root_value_names,
         stable_symbols,
         develop_mode,
-        trace_uniqueness,
     };
     let outcomes = map_on_compiler_threads(symbols.iter().collect(), num_threads, |(name, sym)| {
         (name, round.run_on_symbol(name, sym))
@@ -238,9 +229,6 @@ struct InlineRound<'r> {
     /// Whether to substitute into each symbol of `stable_symbols` too, and fail where that would
     /// change it.
     develop_mode: bool,
-    /// Whether the body of a standard-library function put at a name takes the source of the
-    /// expression naming it (`Inliner::body_inlined_at`).
-    trace_uniqueness: bool,
 }
 
 /// What one round of `run` did with one symbol.
@@ -266,7 +254,6 @@ impl<'r> InlineRound<'r> {
         Inliner {
             costs: self.costs,
             symbols: self.symbols,
-            trace_uniqueness: self.trace_uniqueness,
             budget: 0,
             refused_for_budget: false,
         }
@@ -769,9 +756,6 @@ struct Inliner<'c> {
     costs: &'c InlineCosts,
     /// The symbols of the program, holding the bodies to put at the names.
     symbols: &'c Map<FullName, Symbol>,
-    /// Whether the body of a standard-library function put at a name takes the source of the
-    /// expression naming it (`Inliner::body_inlined_at`).
-    trace_uniqueness: bool,
     /// How many nodes the symbol being traversed may still gain this round. `substitute_into` sets
     /// it to `MAX_NODES_SUBSTITUTED_PER_ROUND` before each symbol, every substitution spends the
     /// nodes of the body it copies, and a body larger than what is left is refused.
@@ -810,12 +794,8 @@ impl<'c> Inliner<'c> {
     /// Returns the expression of the symbol `name` names, to put where the program names it
     /// outside a call. Returns it where `name` is global, its symbol may be inlined wherever it is
     /// named, and the round's budget covers a copy of it; the copy's nodes are then taken out of
-    /// `budget`. `site` is the expression naming the symbol.
-    fn take_body_for_non_call_site(
-        &mut self,
-        name: &FullName,
-        site: &ExprNode,
-    ) -> Option<Arc<ExprNode>> {
+    /// `budget`.
+    fn take_body_for_non_call_site(&mut self, name: &FullName) -> Option<Arc<ExprNode>> {
         if name.is_local() {
             return None;
         }
@@ -825,29 +805,7 @@ impl<'c> Inliner<'c> {
         if !self.take_budget_for(name) {
             return None;
         }
-        Some(self.body_inlined_at(name, site))
-    }
-
-    /// The expression of the symbol `name` names, as it is put in the place of `site`, the
-    /// expression naming the symbol.
-    ///
-    /// Under `trace_uniqueness`, the body of a standard-library function takes the source of `site`
-    /// in place of its own, so that a check of whether a value is uniquely owned in that body is
-    /// named by the place of the program that asked for it, as it is where the function is called
-    /// rather than inlined (`Generator::build_trace_uniqueness`). The source of the library is
-    /// what the debug information of the inlined code shows otherwise.
-    fn body_inlined_at(&self, name: &FullName, site: &ExprNode) -> Arc<ExprNode> {
-        let body = self.body_of(name);
-        match &site.source {
-            Some(source) if self.trace_uniqueness && name.module() == STD_NAME => {
-                SourceSetter {
-                    source: source.clone(),
-                }
-                .traverse(&body)
-                .expr
-            }
-            _ => body,
-        }
+        Some(self.body_of(name))
     }
 
     /// The expression of the symbol `name` names, a symbol of the program being rewritten.
@@ -866,7 +824,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
     /// Replaces a global name with the expression of the symbol it names, where that symbol may be
     /// inlined wherever it is named and the round's budget covers a copy of it.
     fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        match self.take_body_for_non_call_site(&expr.get_var().name, expr) {
+        match self.take_body_for_non_call_site(&expr.get_var().name) {
             Some(body) => EndVisitResult::changed(body),
             None => EndVisitResult::unchanged(expr),
         }
@@ -890,7 +848,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
         if !self.take_budget_for(func_name) {
             return EndVisitResult::unchanged(expr);
         }
-        EndVisitResult::changed(expr.set_app_func(self.body_inlined_at(func_name, expr)))
+        EndVisitResult::changed(expr.set_app_func(self.body_of(func_name)))
     }
 
     /// Replaces each global name a builtin operation reads with the expression of the symbol it
@@ -907,7 +865,7 @@ impl<'c> ExprVisitor for Inliner<'c> {
             if bodies.contains_key(&name) {
                 continue;
             }
-            if let Some(body) = self.take_body_for_non_call_site(&name, expr) {
+            if let Some(body) = self.take_body_for_non_call_site(&name) {
                 bodies.insert(name, body);
             }
         }
@@ -915,80 +873,5 @@ impl<'c> ExprVisitor for Inliner<'c> {
             return EndVisitResult::unchanged(expr);
         }
         EndVisitResult::changed(substitute_free_names(expr, bodies))
-    }
-}
-
-/// Gives `source` to each expression of a tree, in place of its own.
-struct SourceSetter {
-    /// The source given.
-    source: Span,
-}
-
-impl SourceSetter {
-    /// `expr`, given `source`.
-    fn fill(&self, expr: &Arc<ExprNode>) -> EndVisitResult {
-        EndVisitResult::changed(expr.set_source(Some(self.source.clone())))
-    }
-}
-
-impl ExprVisitor for SourceSetter {
-    fn end_visit_var(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_builtin(
-        &mut self,
-        expr: &Arc<ExprNode>,
-        _state: &mut VisitState,
-    ) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_app(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_lam(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_let(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_if(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_match(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_make_struct(
-        &mut self,
-        expr: &Arc<ExprNode>,
-        _state: &mut VisitState,
-    ) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_array_lit(
-        &mut self,
-        expr: &Arc<ExprNode>,
-        _state: &mut VisitState,
-    ) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_ffi_call(
-        &mut self,
-        expr: &Arc<ExprNode>,
-        _state: &mut VisitState,
-    ) -> EndVisitResult {
-        self.fill(expr)
-    }
-
-    fn end_visit_eval(&mut self, expr: &Arc<ExprNode>, _state: &mut VisitState) -> EndVisitResult {
-        self.fill(expr)
     }
 }

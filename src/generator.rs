@@ -25,7 +25,7 @@ use crate::ffi::{c_abi_extends_narrow_integers, promote_through_ellipsis, CSigna
 use crate::fixstd::builtin::make_array_storage_ty;
 use crate::fixstd::builtin::make_dynamic_object_ty;
 use crate::fixstd::builtin::run_io_or_ios_runner;
-use crate::fixstd::runtime::{RUNTIME_STOP, RUNTIME_TRACE_CALL_PLACE, RUNTIME_TRACE_UNIQUENESS};
+use crate::fixstd::runtime::RUNTIME_STOP;
 use crate::hash::HashSource;
 use crate::misc::flatten_opt;
 use crate::misc::Map;
@@ -93,13 +93,7 @@ use inkwell::{
     values::{BasicMetadataValueEnum, CallSiteValue},
 };
 use std::ffi::CString;
-use std::{
-    cell::RefCell,
-    fs,
-    iter::successors,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{cell::RefCell, iter::successors, sync::Arc};
 
 /// A value bound to a name in the current scope.
 #[derive(Clone)]
@@ -654,10 +648,6 @@ pub struct Generator<'c, 'm> {
     /// The global constant emitted for each Rust string embedded in the module, keyed by the string,
     /// so that one string is emitted once.
     global_strings: Map<String, GlobalValue<'c>>,
-    /// Under `Configuration::trace_uniqueness`, whether each source file a span of the generated code
-    /// lies in is one of the program's own, keyed by the file's reported path
-    /// (`Generator::is_program_source`).
-    program_sources: Map<PathBuf, bool>,
     /// The constant `#ArrayStorage` emitted for each array of elements a literal asks for, keyed by
     /// its name, with the elements it holds, so that literals of equal elements name one storage.
     global_array_storages: Map<String, (ArrayValue<'c>, PointerValue<'c>)>,
@@ -1169,7 +1159,6 @@ impl<'c, 'm> Generator<'c, 'm> {
             c_abi_extends_narrow_integers: c_abi_extends_narrow_integers(&triple),
             config,
             global_strings: Map::default(),
-            program_sources: Map::default(),
             global_array_storages: Map::default(),
             di_type_cache: Map::default(),
             di_type_placeholders: Map::default(),
@@ -1493,83 +1482,6 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap()
     }
 
-    /// Whether `path`, the reported path of a source file, is one of the program's own source files
-    /// (`Configuration::source_files`), as opposed to the standard library, which the compiler
-    /// writes out to a file of its own.
-    fn is_program_source(&mut self, path: &Path) -> bool {
-        if let Some(answer) = self.program_sources.get(path) {
-            return *answer;
-        }
-        let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let target = canonical(path);
-        let answer = self
-            .config
-            .source_files()
-            .any(|file| canonical(file) == target);
-        self.program_sources.insert(path.to_path_buf(), answer);
-        answer
-    }
-
-    /// The place in the program's own source the code being generated comes from, as
-    /// `<file>:<line>`, which names a place in the uniqueness trace
-    /// (`Configuration::trace_uniqueness`). `None` where that code comes from the standard library,
-    /// whose functions are named by the place of the program calling them
-    /// (`build_trace_call_place`).
-    ///
-    /// The code being generated is the innermost expression with a source. In a build that traces
-    /// uniqueness, the inliner gives the body of a library function it inlines the source of the
-    /// call (`inline::Inliner::body_inlined_at`), so code with a source in the library is in a
-    /// library function the program calls. A place is a line, so that a call written over one line
-    /// names one place however the optimizations break it into expressions.
-    fn trace_place(&mut self) -> Option<String> {
-        let span = self.debug_location.iter().rev().flatten().next()?.clone();
-        if !self.is_program_source(span.input.reported_path()) {
-            return None;
-        }
-        Some(format!(
-            "{}:{}",
-            span.input.reported_path().to_string_lossy(),
-            span.start_line_no()
-        ))
-    }
-
-    /// Under `Configuration::trace_uniqueness`, count one answer of a check of whether a value is
-    /// uniquely owned: `unique` where the value was unique, which is where the operation writes in
-    /// place, and its negation where it was shared, which is where it copies.
-    ///
-    /// The answer is counted for the place of the program the code being generated comes from
-    /// (`trace_place`). Code with no such place, a function of the standard library called rather
-    /// than inlined, counts it for the place of the call from the program that reached it, which
-    /// the program keeps as it runs (`build_trace_call_place`). That is the place the code takes
-    /// once the function is inlined into the call, so a program built at two levels names the
-    /// operation by one place at both.
-    pub fn build_trace_uniqueness(&mut self, unique: bool) {
-        if !self.config.trace_uniqueness {
-            return;
-        }
-        let place = match self.trace_place() {
-            Some(place) => self.add_global_string(&place).as_pointer_value(),
-            None => self.context.ptr_type(AddressSpace::from(0)).const_null(),
-        };
-        let unique = self.context.i8_type().const_int(unique as u64, false);
-        self.call_runtime(RUNTIME_TRACE_UNIQUENESS, &[place.into(), unique.into()]);
-    }
-
-    /// Under `Configuration::trace_uniqueness`, have the program remember the place of the call it
-    /// is about to make (`trace_place`), for a check in the standard library that the callee
-    /// reaches (`build_trace_uniqueness`). Code with no such place leaves the place it was reached
-    /// from.
-    pub fn build_trace_call_place(&mut self) {
-        if !self.config.trace_uniqueness {
-            return;
-        }
-        let Some(place) = self.trace_place() else {
-            return;
-        };
-        let place = self.add_global_string(&place).as_pointer_value();
-        self.call_runtime(RUNTIME_TRACE_CALL_PLACE, &[place.into()]);
-    }
-
     /// Branch on whether the object's reference count is one, returning the block for each answer.
     ///
     /// A global object is never unique, so the count is read only after the state says the object
@@ -1630,12 +1542,6 @@ impl<'c, 'm> Generator<'c, 'm> {
                 .build_unconditional_branch(shared_bb)
                 .unwrap();
         }
-
-        // Count each answer at the head of its block, which the caller goes on to fill.
-        self.builder().position_at_end(unique_bb);
-        self.build_trace_uniqueness(true);
-        self.builder().position_at_end(shared_bb);
-        self.build_trace_uniqueness(false);
 
         (unique_bb, shared_bb)
     }
