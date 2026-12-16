@@ -90,18 +90,28 @@ impl<'c, 'm> Generator<'c, 'm> {
         if !self.config.trace_uniqueness {
             return None;
         }
-        let seed = self.context.i64_type().const_int(FINGERPRINT_MULTIPLIER, false);
+        let seed = self
+            .context
+            .i64_type()
+            .const_int(FINGERPRINT_MULTIPLIER, false);
         Some(self.build_fingerprint_mix_value(seed, value, replaced, FINGERPRINT_BOXED_DEPTH))
     }
 
     /// Under `Configuration::trace_uniqueness`, count one answer of a check of a value whose
     /// fingerprint is `fingerprint` (`build_uniqueness_fingerprint`).
-    pub fn build_trace_uniqueness(&mut self, fingerprint: Option<IntValue<'c>>, answer: TracedAnswer) {
+    pub fn build_trace_uniqueness(
+        &mut self,
+        fingerprint: Option<IntValue<'c>>,
+        answer: TracedAnswer,
+    ) {
         let Some(fingerprint) = fingerprint else {
             return;
         };
         let answer = self.context.i8_type().const_int(answer as u64, false);
-        self.call_runtime(RUNTIME_TRACE_UNIQUENESS, &[fingerprint.into(), answer.into()]);
+        self.call_runtime(
+            RUNTIME_TRACE_UNIQUENESS,
+            &[fingerprint.into(), answer.into()],
+        );
     }
 
     /// Under `Configuration::trace_uniqueness`, count a check that was dropped because `value` was
@@ -256,7 +266,9 @@ impl<'c, 'm> Generator<'c, 'm> {
                     .into_int_value()
             }
             BasicValueEnum::PointerValue(_) => return None,
-            BasicValueEnum::StructValue(empty) if empty.get_type().count_fields() == 0 => return None,
+            BasicValueEnum::StructValue(empty) if empty.get_type().count_fields() == 0 => {
+                return None
+            }
             scalar => unreachable!(
                 "a scalar is a number, a pointer or `Std::IOState`, and `{:?}` is none of them.",
                 scalar
@@ -295,10 +307,19 @@ impl<'c, 'm> Generator<'c, 'm> {
         let builder = self.builder();
         let mixed = builder.build_xor(hash, bits, "fingerprint_xor").unwrap();
         let mixed = builder
-            .build_int_mul(mixed, i64_ty.const_int(FINGERPRINT_MULTIPLIER, false), "fingerprint_mul")
+            .build_int_mul(
+                mixed,
+                i64_ty.const_int(FINGERPRINT_MULTIPLIER, false),
+                "fingerprint_mul",
+            )
             .unwrap();
         let high = builder
-            .build_right_shift(mixed, i64_ty.const_int(32, false), false, "fingerprint_high")
+            .build_right_shift(
+                mixed,
+                i64_ty.const_int(32, false),
+                false,
+                "fingerprint_high",
+            )
             .unwrap();
         builder.build_xor(mixed, high, "fingerprint").unwrap()
     }

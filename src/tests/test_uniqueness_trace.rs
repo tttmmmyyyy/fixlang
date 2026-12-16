@@ -43,7 +43,12 @@ fn read_trace(path: &Path) -> Map<String, Counts> {
     let mut trace: Map<String, Counts> = Map::default();
     for line in text.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        assert_eq!(fields.len(), 4, "a line of the trace has four fields: `{}`", line);
+        assert_eq!(
+            fields.len(),
+            4,
+            "a line of the trace has four fields: `{}`",
+            line
+        );
         let count = |i: usize| fields[i].parse::<u64>().expect("a count is a number");
         let counts = trace.entry(fields[3].to_string()).or_default();
         counts.unique += count(0);
@@ -216,7 +221,10 @@ main = (
     assert!(!output.status.success(), "the program stops: {:?}", output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("The value of fingerprint {} was shared", fingerprint)),
+        stderr.contains(&format!(
+            "The value of fingerprint {} was shared",
+            fingerprint
+        )),
         "the program says which value was shared too often: {}",
         stderr
     );
@@ -332,8 +340,16 @@ main : IO () = (
     assert_eq!(
         shared,
         vec![
-            Counts { unique: 0, shared: 1, global: 0 },
-            Counts { unique: 0, shared: 1, global: 0 }
+            Counts {
+                unique: 0,
+                shared: 1,
+                global: 0
+            },
+            Counts {
+                unique: 0,
+                shared: 1,
+                global: 0
+            }
         ],
         "each of the two shared cells is counted under a fingerprint of its own: {:?}",
         trace

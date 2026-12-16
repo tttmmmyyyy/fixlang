@@ -35,7 +35,6 @@ use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
     RUNTIME_SIGNED_OVERFLOW, RUNTIME_STOP,
 };
-use crate::uniqueness_trace::{ReplacedPart, UniquenessCheck};
 use crate::generator::{Generator, Object};
 use crate::hash::HashSource;
 use crate::misc::{make_map, Map, Set};
@@ -54,6 +53,7 @@ use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
 use crate::tbaa::MemoryRegion;
+use crate::uniqueness_trace::{ReplacedPart, UniquenessCheck};
 use inkwell::module::Linkage;
 use inkwell::types::IntType;
 use inkwell::values::{
@@ -3683,11 +3683,8 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
         let storage = get_array_storage(gc, &array);
         build_capacity_check(gc, &elem_ty, new_cap, CapacityCheck::Run);
-        let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
-            &array,
-            self.assumed_state,
-            UniquenessCheck::Write(None),
-        );
+        let (unique_bb, shared_bb) =
+            gc.build_branch_by_is_unique(&array, self.assumed_state, UniquenessCheck::Write(None));
         let current_func = unique_bb.get_parent().unwrap();
         let end_bb = gc
             .context
@@ -4518,7 +4515,13 @@ impl BuiltinOp for ArraySetOp {
         let value = gc.get_scoped_obj(&self.value_name);
 
         // Force array to be unique
-        let array = force_unique_or_assert(gc, array, Some(ReplacedPart::Element(idx)), self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(
+            gc,
+            array,
+            Some(ReplacedPart::Element(idx)),
+            self.force_unique,
+            self.assumed_state,
+        );
 
         // Perform write and return. `set` bounds-checks unless `--no-runtime-check` is set;
         // `unsafe_set_bounds_unchecked` never bounds-checks.
@@ -4876,7 +4879,13 @@ impl BuiltinOp for ArrayPunchOp {
         let idx = idx_obj.extract_field(gc, 0).into_int_value();
 
         // The array has no hole yet, so this is an ordinary clone-if-shared.
-        let array = force_unique_or_assert(gc, array, Some(ReplacedPart::Element(idx)), self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(
+            gc,
+            array,
+            Some(ReplacedPart::Element(idx)),
+            self.force_unique,
+            self.assumed_state,
+        );
 
         // Move the element at `idx` out without retaining, leaving its slot as the hole; the
         // length is unchanged.
@@ -6393,8 +6402,13 @@ impl BuiltinOp for StructPlugInOp {
         let field = gc.get_scoped_obj(&self.field_name);
 
         // Make the punched struct unique before plugging-in the field value.
-        let punched_struct =
-            force_unique_or_assert(gc, punched_struct, None, self.force_unique, self.assumed_state);
+        let punched_struct = force_unique_or_assert(
+            gc,
+            punched_struct,
+            None,
+            self.force_unique,
+            self.assumed_state,
+        );
 
         // Convert type of punched_struct into the struct type.
         let punched_value = punched_struct.value(gc);
@@ -8816,11 +8830,8 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         let is_unique = if !self.assume_unique {
             let current_func = gc.current_function();
 
-            let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
-                &array,
-                self.assumed_state,
-                UniquenessCheck::Question,
-            );
+            let (unique_bb, shared_bb) =
+                gc.build_branch_by_is_unique(&array, self.assumed_state, UniquenessCheck::Question);
             let cont_bb = gc.context.append_basic_block(current_func, "cont_bb");
 
             gc.builder().position_at_end(unique_bb);
