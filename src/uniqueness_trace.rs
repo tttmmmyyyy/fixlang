@@ -1,0 +1,254 @@
+//! The uniqueness trace: a program built with `Configuration::trace_uniqueness` counts, for each
+//! check of whether a value is uniquely owned, whether the value was unique, which is where the
+//! operation writes in place, or shared, which is where it copies.
+//!
+//! An answer is counted for a fingerprint of the value checked, computed from the value's contents.
+//! Built at two optimization levels and run on one input, a program checks values of the same
+//! contents at both, whatever the optimizations did to the code doing the checking, so a fingerprint
+//! names one check at both levels. A fingerprint that was shared more often at the higher level is
+//! a value that some optimization kept alive longer, or shared where the lower level did not.
+
+use crate::ast::types::TyConVariant;
+use crate::ast::types::TypeNode;
+use crate::constants::{ARRAY_SIZE_IDX, LS_CAP_PREFIX, LS_UNION_PREFIX};
+use crate::fixstd::runtime::{RUNTIME_TRACE_FINGERPRINT_ELEMENTS, RUNTIME_TRACE_UNIQUENESS};
+use crate::generator::{Generator, Object};
+use crate::object::{elem_stride, get_array_storage_buf, ObjectFieldType};
+use inkwell::values::{BasicValueEnum, IntValue};
+use std::sync::Arc;
+
+/// The part of a checked value that the operation checking it goes on to overwrite, which the
+/// fingerprint of the value leaves out.
+///
+/// What a value holds there differs between optimization levels while the rest of it does not: an
+/// optimization may move the old content out before the check, leaving a hole, where the
+/// unoptimized program checks the value with the old content still in place.
+#[derive(Clone, Copy)]
+pub enum WrittenPart<'c> {
+    /// The operation overwrites no part the value holds.
+    Nothing,
+    /// The element of the checked array at this index.
+    Element(IntValue<'c>),
+    /// The field of the checked struct at this index.
+    Field(usize),
+}
+
+/// The answer of one check, as the runtime counts it.
+#[derive(Clone, Copy)]
+pub enum TracedAnswer {
+    /// The value was uniquely owned, so the operation writes in place.
+    Unique = 1,
+    /// The value was shared, so the operation copies it.
+    Shared = 0,
+    /// The value is a global value, which is never unique, so the operation copies it.
+    Global = 2,
+}
+
+/// The number of levels of boxed values a fingerprint reads into: the checked value itself, and the
+/// values it points to. An array counts as a level, since its elements lie in a boxed storage.
+const FINGERPRINT_BOXED_DEPTH: u32 = 2;
+
+impl<'c, 'm> Generator<'c, 'm> {
+    /// Under `Configuration::trace_uniqueness`, the fingerprint of `value`, as the uniqueness trace
+    /// counts a check of it for; `None` in a build that does not trace.
+    ///
+    /// A fingerprint mixes, in the order the type lays them out:
+    /// - a scalar: its bits. A pointer is left out, since its value differs from run to run.
+    /// - an array: its length, and where its elements are scalars, the bytes of the first and the
+    ///   last few elements (`fixruntime_trace_fingerprint_elements`).
+    /// - a struct: its fields that are not punched.
+    /// - a union: its tag.
+    ///
+    /// It reads into `FINGERPRINT_BOXED_DEPTH` levels of boxed values, and leaves out `written`, and
+    /// the values whose representation optimizations change: closures, the dynamic objects holding
+    /// their captures, and the structs and unions lambda set specialization represents them by.
+    pub fn build_uniqueness_fingerprint(
+        &mut self,
+        value: &Object<'c>,
+        written: WrittenPart<'c>,
+    ) -> Option<IntValue<'c>> {
+        if !self.config.trace_uniqueness {
+            return None;
+        }
+        let seed = self.context.i64_type().const_int(0x9e3779b97f4a7c15, false);
+        Some(self.build_fingerprint_mix_value(seed, value, written, FINGERPRINT_BOXED_DEPTH))
+    }
+
+    /// Under `Configuration::trace_uniqueness`, count one answer of a check of a value whose
+    /// fingerprint is `fingerprint` (`build_uniqueness_fingerprint`).
+    pub fn build_trace_uniqueness(&mut self, fingerprint: Option<IntValue<'c>>, answer: TracedAnswer) {
+        let Some(fingerprint) = fingerprint else {
+            return;
+        };
+        let answer = self.context.i8_type().const_int(answer as u64, false);
+        self.call_runtime(RUNTIME_TRACE_UNIQUENESS, &[fingerprint.into(), answer.into()]);
+    }
+
+    /// Under `Configuration::trace_uniqueness`, count a check that was dropped because `value` was
+    /// proven uniquely owned, as one unique answer. An unboxed value other than an array carries no
+    /// reference count and was never checked, so nothing is counted for it.
+    pub fn build_trace_proven_unique(&mut self, value: &Object<'c>, written: WrittenPart<'c>) {
+        if !value.ty.is_array() && value.is_unbox(self.type_env()) {
+            return;
+        }
+        let fingerprint = self.build_uniqueness_fingerprint(value, written);
+        self.build_trace_uniqueness(fingerprint, TracedAnswer::Unique);
+    }
+
+    /// `hash` with `value` mixed into it, reading `depth` more levels of boxed values (see
+    /// `build_uniqueness_fingerprint`).
+    fn build_fingerprint_mix_value(
+        &mut self,
+        hash: IntValue<'c>,
+        value: &Object<'c>,
+        written: WrittenPart<'c>,
+        depth: u32,
+    ) -> IntValue<'c> {
+        let ty = value.ty.clone();
+        if ty.is_arrow() || ty.is_dynamic() || is_lambda_set_representation(&ty) {
+            return hash;
+        }
+        let variant = ty.toplevel_tycon_info(self.type_env()).variant.clone();
+        match variant {
+            TyConVariant::Primitive => {
+                let scalar = value.value(self);
+                match self.build_scalar_bits(scalar) {
+                    Some(bits) => self.build_fingerprint_mix(hash, bits),
+                    None => hash,
+                }
+            }
+            TyConVariant::Array => {
+                let size = value.extract_field(self, ARRAY_SIZE_IDX).into_int_value();
+                let hash = self.build_fingerprint_mix(hash, size);
+                if depth == 0 {
+                    return hash;
+                }
+                let elem_ty = ty.field_types(self.type_env())[0].clone();
+                let elem_embedded = elem_ty.get_embedded_type(self);
+                if !(elem_embedded.is_int_type() || elem_embedded.is_float_type()) {
+                    return hash;
+                }
+                let i64_ty = self.context.i64_type();
+                let stride = i64_ty.const_int(elem_stride(self, &elem_ty), false);
+                let written = match written {
+                    WrittenPart::Element(idx) => idx,
+                    WrittenPart::Nothing | WrittenPart::Field(_) => i64_ty.const_all_ones(),
+                };
+                let buffer = get_array_storage_buf(self, value);
+                let elements = self
+                    .call_runtime(
+                        RUNTIME_TRACE_FINGERPRINT_ELEMENTS,
+                        &[buffer.into(), stride.into(), size.into(), written.into()],
+                    )
+                    .try_as_basic_value()
+                    .basic()
+                    .unwrap()
+                    .into_int_value();
+                self.build_fingerprint_mix(hash, elements)
+            }
+            TyConVariant::Struct | TyConVariant::Union => {
+                let depth = if value.is_box(self.type_env()) {
+                    if depth == 0 {
+                        return hash;
+                    }
+                    depth - 1
+                } else {
+                    depth
+                };
+                if matches!(variant, TyConVariant::Union) {
+                    let tag = ObjectFieldType::get_union_tag(self, value);
+                    let tag = self
+                        .builder()
+                        .build_int_z_extend(tag, self.context.i64_type(), "fingerprint_tag")
+                        .unwrap();
+                    return self.build_fingerprint_mix(hash, tag);
+                }
+                let mut hash = hash;
+                for (i, _) in ty.unpunched_field_types(self.type_env()) {
+                    if matches!(written, WrittenPart::Field(field) if field == i) {
+                        continue;
+                    }
+                    let field = ObjectFieldType::move_out_struct_field(self, value, i as u32);
+                    hash = self.build_fingerprint_mix_value(hash, &field, WrittenPart::Nothing, depth);
+                }
+                hash
+            }
+            TyConVariant::Arrow
+            | TyConVariant::DynamicObject
+            | TyConVariant::ArrayStorage
+            | TyConVariant::Opaque => hash,
+        }
+    }
+
+    /// The bits of a scalar as an `i64`: an integer of up to 64 bits widened, a wider one folded
+    /// into 64 bits, and a floating-point number's representation. `None` for a pointer, whose value
+    /// differs from run to run, and for a value carrying nothing.
+    fn build_scalar_bits(&mut self, scalar: BasicValueEnum<'c>) -> Option<IntValue<'c>> {
+        let i64_ty = self.context.i64_type();
+        let builder = self.builder();
+        let int = match scalar {
+            BasicValueEnum::IntValue(int) => int,
+            BasicValueEnum::FloatValue(float) => {
+                let int_ty = if float.get_type() == self.context.f32_type() {
+                    self.context.i32_type()
+                } else {
+                    i64_ty
+                };
+                builder
+                    .build_bit_cast(float, int_ty, "fingerprint_float_bits")
+                    .unwrap()
+                    .into_int_value()
+            }
+            _ => return None,
+        };
+        let width = int.get_type().get_bit_width();
+        if width <= 64 {
+            return Some(
+                builder
+                    .build_int_z_extend_or_bit_cast(int, i64_ty, "fingerprint_bits")
+                    .unwrap(),
+            );
+        }
+        let mut folded = i64_ty.const_zero();
+        let mut rest = int;
+        for _ in 0..width.div_ceil(64) {
+            let low = builder
+                .build_int_truncate(rest, i64_ty, "fingerprint_low")
+                .unwrap();
+            folded = builder.build_xor(folded, low, "fingerprint_fold").unwrap();
+            rest = builder
+                .build_right_shift(
+                    rest,
+                    int.get_type().const_int(64, false),
+                    false,
+                    "fingerprint_rest",
+                )
+                .unwrap();
+        }
+        Some(folded)
+    }
+
+    /// `hash` with the 64 bits of `bits` mixed into it.
+    fn build_fingerprint_mix(&mut self, hash: IntValue<'c>, bits: IntValue<'c>) -> IntValue<'c> {
+        let i64_ty = self.context.i64_type();
+        let builder = self.builder();
+        let mixed = builder.build_xor(hash, bits, "fingerprint_xor").unwrap();
+        let mixed = builder
+            .build_int_mul(mixed, i64_ty.const_int(0x9e3779b97f4a7c15, false), "fingerprint_mul")
+            .unwrap();
+        let high = builder
+            .build_right_shift(mixed, i64_ty.const_int(32, false), false, "fingerprint_high")
+            .unwrap();
+        builder.build_xor(mixed, high, "fingerprint").unwrap()
+    }
+}
+
+/// Whether `ty` is a struct or a union that lambda set specialization introduces to represent a
+/// closure, which a program built without that specialization represents as a closure instead.
+fn is_lambda_set_representation(ty: &Arc<TypeNode>) -> bool {
+    let Some(tycon) = ty.toplevel_tycon() else {
+        return false;
+    };
+    let name = &tycon.name.name;
+    name.starts_with(LS_CAP_PREFIX) || name.starts_with(LS_UNION_PREFIX)
+}

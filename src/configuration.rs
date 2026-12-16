@@ -602,6 +602,12 @@ pub struct Configuration {
     /// Run the compiler's own consistency checks — the RC IR validator and the assertions in the
     /// code generator — and turn an internal error into a panic.
     pub develop_mode: bool,
+    /// Build the program to count, for each value whose unique ownership an operation checks, how
+    /// often it was unique and how often shared, keyed by a fingerprint of the value's contents
+    /// (`Generator::build_trace_uniqueness`). The program appends the counts to the file the
+    /// environment variable `FIX_UNIQUENESS_TRACE` names when it exits. Used only for compiler
+    /// development.
+    pub trace_uniqueness: bool,
     /// Enable backtrace support: keep frame pointers and link the backtrace library.
     pub backtrace: bool,
     /// Leave the run-time checks, such as the array bounds check, out of the program.
@@ -776,6 +782,7 @@ impl Configuration {
             emit_symbols: false,
             emit_rc_ir: None,
             develop_mode: false,
+            trace_uniqueness: false,
             backtrace: false,
             no_runtime_check: false,
             check_integer_operations: false,
@@ -1202,6 +1209,7 @@ impl Configuration {
             check_integer_operations,
             skip_eval,
             develop_mode,
+            trace_uniqueness,
             emit_symbols,
             max_split_scalars,
             output_file_type,
@@ -1303,6 +1311,9 @@ impl Configuration {
         // sanitizer's applies: an object built without those checks cannot stand in for one built
         // with them.
         object_generation.push_text(&develop_mode.to_string());
+        // The counting calls are part of the code that is generated, so an object built without
+        // them cannot stand in for one built with them.
+        object_generation.push_text(&trace_uniqueness.to_string());
         // `simplify_symbol_names` runs where the symbols are asked for, and it renames the symbols
         // of the program that is generated, which a backtrace of the built program shows.
         object_generation.push_text(&emit_symbols.to_string());

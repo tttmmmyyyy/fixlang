@@ -1879,7 +1879,7 @@ fn build_malloc<'c, 'm>(
 ///
 /// The buffer holds elements as they are embedded -- a pointer where the element type is boxed --
 /// which is the stride every read and write of it uses.
-fn elem_stride<'c, 'm>(gc: &mut Generator<'c, 'm>, elem_ty: &Arc<TypeNode>) -> u64 {
+pub fn elem_stride<'c, 'm>(gc: &mut Generator<'c, 'm>, elem_ty: &Arc<TypeNode>) -> u64 {
     let embedded_elem_ty = elem_ty.get_embedded_type(gc);
     gc.target_data.get_abi_size(&embedded_elem_ty)
 }
