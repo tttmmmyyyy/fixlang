@@ -3643,7 +3643,12 @@ fn realloc_array<'c, 'm>(
         build_gep_within_allocation(gc, new_base, new_alloc_offset, "storage_ptr@realloc_array");
     write_alloc_offset(gc, storage_ptr, new_alloc_offset);
     let array = array.insert_field(gc, ARRAY_STORAGE_IDX, storage_ptr.as_basic_value_enum());
-    array.insert_field(gc, ARRAY_CAP_IDX, new_cap)
+    let array = array.insert_field(gc, ARRAY_CAP_IDX, new_cap);
+    // The slots past the elements hold what the block held before, or nothing at all where it grew.
+    let buffer = get_array_storage_buf(gc, &array);
+    let len = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
+    gc.build_trace_zero_elements(buffer, &elem_ty, len, new_cap);
+    array
 }
 
 /// Gives an array a storage of `cap_name` elements, keeping the elements it already holds, and

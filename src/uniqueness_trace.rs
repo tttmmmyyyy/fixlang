@@ -16,7 +16,7 @@ use crate::fixstd::runtime::{RUNTIME_TRACE_FINGERPRINT_ELEMENTS, RUNTIME_TRACE_U
 use crate::generator::{Generator, Object};
 use crate::object::{elem_stride, get_array_storage_buf, ObjectFieldType};
 use inkwell::types::BasicTypeEnum;
-use inkwell::values::{BasicValueEnum, IntValue};
+use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use std::sync::Arc;
 
 /// The one element or field of a checked value that the operation checking it sets, or punches
@@ -129,6 +129,41 @@ impl<'c, 'm> Generator<'c, 'm> {
         );
         let fingerprint = self.build_uniqueness_fingerprint(value, replaced);
         self.build_trace_uniqueness(fingerprint, TracedAnswer::Unique);
+    }
+
+    /// Under `Configuration::trace_uniqueness`, fill with zero bytes the slots `from` up to `to` of
+    /// the element buffer at `buffer`, whose elements are of type `elem_ty`.
+    ///
+    /// A traced build fills every slot of an element buffer that it allocates, or that `realloc`
+    /// adds, before any write reaches it. `Std::Array::_unsafe_grow_size` counts slots no write has
+    /// filled into the length, and a fingerprint reads the elements within the length, so those
+    /// slots then hold the same bytes in every run and at every optimization level.
+    pub fn build_trace_zero_elements(
+        &mut self,
+        buffer: PointerValue<'c>,
+        elem_ty: &Arc<TypeNode>,
+        from: IntValue<'c>,
+        to: IntValue<'c>,
+    ) {
+        if !self.config.trace_uniqueness {
+            return;
+        }
+        let i64_ty = self.context.i64_type();
+        let stride = i64_ty.const_int(elem_stride(self, elem_ty), false);
+        let builder = self.builder();
+        let start = builder
+            .build_int_mul(from, stride, "zeroed_start")
+            .unwrap();
+        let count = builder.build_int_sub(to, from, "zeroed_count").unwrap();
+        let bytes = builder.build_int_mul(count, stride, "zeroed_bytes").unwrap();
+        let start = unsafe {
+            builder
+                .build_gep(self.context.i8_type(), buffer, &[start], "zeroed_ptr")
+                .unwrap()
+        };
+        builder
+            .build_memset(start, 1, self.context.i8_type().const_zero(), bytes)
+            .unwrap();
     }
 
     /// `hash` with `value` mixed into it, reading `depth` more levels of boxed values (see
