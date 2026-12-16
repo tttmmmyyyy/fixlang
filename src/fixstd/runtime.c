@@ -416,6 +416,7 @@ static void fixruntime_write_uniqueness_trace(void)
     char *text = malloc(uniqueness_counts_size * line_capacity + 1);
     if (text == NULL)
     {
+        fprintf(stderr, "Failed to allocate memory to write the uniqueness trace to %s.\n", path);
         __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
         return;
     }

@@ -17,6 +17,11 @@ higher level and run on the same inputs. A global value is never unique, whateve
 its answers are left out of the comparison. The exit status is 1 where some fingerprint was shared
 more often in the optimized program, and 0 otherwise.
 
+A value that only the optimized program checked is marked so. Such a value is either one that an
+optimization made the program write into for the first time, or one whose fingerprint differs
+between the two programs although its contents are the same; the second is a defect of the
+fingerprint, which then fails to name one check at both levels.
+
 The last line gives the shared answers of each program in total. An optimization that runs two
 writes in the other order can move a copy from one value to the other, which shows as one value
 shared more often beside another shared less often, while the totals stay equal.
@@ -55,8 +60,9 @@ def main():
         if opt_shared > base_shared:
             extended.append((fingerprint, base_shared, opt_shared))
     for fingerprint, base_shared, opt_shared in extended:
-        print('%s\tshared %d times in the baseline, %d times optimized' %
-              (fingerprint, base_shared, opt_shared))
+        unmatched = '' if fingerprint in baseline else ', a value the baseline never checked'
+        print('%s\tshared %d times in the baseline, %d times optimized%s' %
+              (fingerprint, base_shared, opt_shared, unmatched))
     print('%d of %d values were shared more often optimized' % (len(extended), len(fingerprints)))
     print('%d shared answers in the baseline, %d optimized' %
           (sum(c[1] for c in baseline.values()), sum(c[1] for c in optimized.values())))
