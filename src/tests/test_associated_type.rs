@@ -1905,3 +1905,86 @@ pub fn test_implementation_signature_mismatch_writes_associated_type_constraints
          Std::I64 -> Std::String`",
     );
 }
+
+/// Equality constraints that make the first arguments of two nested associated type applications
+/// equal make the two applications one type, whether the equality between the first arguments
+/// comes before or after the constraints on the nested applications.
+#[test]
+pub fn test_equality_constraints_making_nested_associated_types_one_type() {
+    let source = r##"
+        module Main;
+
+        first : [c : Iterator] c -> Item c;
+        first = |it| it.advance.as_some.@1;
+
+        f : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item (Item a) = I64, Item (Item b) = I64, Item a = Item b] a -> b -> I64;
+        f = |x, y| first(first(x)) + first(first(y));
+
+        g : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item a = Item b, Item (Item a) = I64, Item (Item b) = I64] a -> b -> I64;
+        g = |x, y| first(first(x)) + first(first(y));
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "f", f([[1].to_iter].to_iter, [[2].to_iter].to_iter), 3);;
+            assert_eq(|_| "g", g([[1].to_iter].to_iter, [[2].to_iter].to_iter), 3)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Equality constraints that make the first arguments of two nested associated type applications
+/// equal, and give the two applications different types, are rejected.
+#[test]
+pub fn test_equality_constraints_giving_merged_nested_associated_types_two_values_are_rejected() {
+    let source = r##"
+        module Main;
+
+        f : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item (Item a) = I64, Item (Item b) = Bool, Item a = Item b] a -> b -> I64;
+        f = |_, _| 0;
+
+        main : IO ();
+        main = println(f([[1].to_iter].to_iter, [[true].to_iter].to_iter).to_string);
+    "##;
+    test_source_fail(&source, Configuration::develop_mode(), "equal to both");
+}
+
+/// Constraints on an associated type of kind `* -> *`: a trait constraint on it, and an equality
+/// between two such associated types.
+#[test]
+pub fn test_constraints_on_higher_kinded_associated_types() {
+    let source = r##"
+        module Main;
+
+        trait [m : * -> *] m : MyTrait {
+            type MyResult m : * -> *;
+            some_method : m a -> IO (MyResult m a);
+        }
+
+        impl IOFail : MyTrait {
+            type MyResult IOFail = Result ErrMsg;
+            some_method = |iofail| iofail.to_result;
+        }
+
+        impl Option : MyTrait {
+            type MyResult Option = Result ErrMsg;
+            some_method = |opt| pure $ opt.map_or(err("none"), ok);
+        }
+
+        mapped : [m : MyTrait, MyResult m : Functor] (a -> b) -> m a -> IO (MyResult m b);
+        mapped = |f, ma| ma.some_method.map(map(f));
+
+        second : [m : MyTrait, n : MyTrait, MyResult m = MyResult n] m a -> n a -> IO (MyResult m a);
+        second = |_, y| y.some_method;
+
+        main : IO ();
+        main = (
+            let iof : IOFail I64 = pure(42);
+            assert_eq(|_| "mapped", *iof.mapped(to_string), ok("42"));;
+            assert_eq(|_| "second", *second(iof, some(2)), ok(2))
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
