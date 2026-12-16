@@ -4435,9 +4435,11 @@ fn build_punched_array<'c, 'm>(
 /// Force an array object to be unique: a unique array is returned as it is, and a shared one is
 /// cloned.
 ///
-/// `replaced` is the element the caller sets, which names the check in the uniqueness trace
-/// (`Generator::build_uniqueness_fingerprint`). Where it is `ReplacedPart::Hole`, the element is
-/// moved out already, and the clone leaves its slot uninitialized for the caller to fill.
+/// # Arguments
+/// * `replaced` — the element the caller sets, which the uniqueness trace leaves out of the
+///   array's fingerprint (`Generator::build_uniqueness_fingerprint`). `ReplacedPart::Hole` says the
+///   element is moved out already, and the clone leaves its slot uninitialized for the caller to
+///   fill.
 fn make_array_unique<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     array: Object<'c>,
@@ -7305,8 +7307,9 @@ pub fn struct_act_const(
 /// Force a struct or union object to be unique: an unboxed or unique object is returned as it is,
 /// and a shared boxed one is cloned.
 ///
-/// `replaced` is the field the caller sets, which names the check in the uniqueness trace
-/// (`Generator::build_uniqueness_fingerprint`).
+/// # Arguments
+/// * `replaced` — the field the caller sets, which the uniqueness trace leaves out of the object's
+///   fingerprint (`Generator::build_uniqueness_fingerprint`).
 fn make_struct_union_unique<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     mut obj: Object<'c>,
@@ -9441,9 +9444,9 @@ const COPY_SRC_ARG: usize = 1;
 ///   analysis proved it or because the op is registered for a caller that guarantees it, as `act_x`
 ///   registers the punch and the plug it carries its update out with. The value is then returned as
 ///   it stands, and compiler development mode checks that against its reference count.
-/// * `replaced` — the one element or field the caller sets, or punches out, which names the check
-///   in the uniqueness trace (`Generator::build_uniqueness_fingerprint`); a dropped check is counted
-///   there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
+/// * `replaced` — the one element or field the caller sets, or punches out, which the uniqueness
+///   trace leaves out of the value's fingerprint (`Generator::build_uniqueness_fingerprint`); a
+///   dropped check is counted there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
 ///   moved out already, and a clone leaves its slot uninitialized for the caller to fill.
 /// * `state` — the reference-counting state the clone's uniqueness check reads the count under.
 fn force_unique_or_assert<'c, 'm>(

@@ -602,12 +602,11 @@ pub struct Configuration {
     /// Run the compiler's own consistency checks — the RC IR validator and the assertions in the
     /// code generator — and turn an internal error into a panic.
     pub develop_mode: bool,
-    /// Build the program to count, for each value an operation writes into, how often it was unique,
-    /// so that the operation wrote in place, and how often shared, so that it copied the value,
-    /// keyed by a fingerprint of the value's contents
-    /// (`Generator::build_trace_uniqueness`). The program appends the counts to the file the
-    /// environment variable `FIX_UNIQUENESS_TRACE` names when it exits. Used only for compiler
-    /// development.
+    /// Build the program to count how often each operation that writes into a value found the value
+    /// unique and wrote in place, or found it shared and copied it. The counts are keyed by a
+    /// fingerprint of the value's contents (`Generator::build_uniqueness_fingerprint`). When the
+    /// program exits, it appends the counts to the file the environment variable
+    /// `FIX_UNIQUENESS_TRACE` names. Used only for compiler development.
     pub trace_uniqueness: bool,
     /// Enable backtrace support: keep frame pointers and link the backtrace library.
     pub backtrace: bool,

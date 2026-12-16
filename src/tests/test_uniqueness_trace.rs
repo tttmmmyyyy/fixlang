@@ -1,7 +1,6 @@
 //! `--trace-uniqueness` builds a program that counts, for each value an operation writes into, how
-//! often the value was unique, shared or a global value, keyed by a
-//! fingerprint of the value's contents, and appends the counts to the file `FIX_UNIQUENESS_TRACE`
-//! names.
+//! often the value was unique, shared or a global value, keyed by a fingerprint of the value's
+//! contents, and appends the counts to the file `FIX_UNIQUENESS_TRACE` names.
 //!
 //! The fingerprint names one check at every optimization level, which is what lets the traces of
 //! two levels be compared: the optimizations rewrite the code doing the checking, and leave the
@@ -16,8 +15,11 @@ use std::process::{Command, Output};
 /// The counts of one fingerprint in a trace.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 struct Counts {
+    /// Answers that found the value unique, including checks dropped because it was proven unique.
     unique: u64,
+    /// Answers that found a local or threaded value shared.
     shared: u64,
+    /// Answers that found a global value.
     global: u64,
 }
 
@@ -162,8 +164,8 @@ main = println $ table.set(0, 9).to_iter.sum.to_string;
 }
 
 /// `FIX_UNIQUENESS_TRACE_STOP=<fingerprint>:<count>` stops the program at the check that finds the
-/// value of that fingerprint shared for more than `count` times, and lets it run where the value is
-/// shared no more often than that.
+/// value of that fingerprint shared more than `count` times, and lets it run where the value is
+/// shared at most `count` times.
 #[test]
 pub fn test_the_trace_stops_where_a_value_is_shared_past_a_count() {
     let source = r#"
@@ -247,7 +249,7 @@ main : IO () = (
 }
 
 /// A write whose check the compiler drops, having proved the value unique, is counted as a unique
-/// answer, under the fingerprint the check counts it for where the check stays.
+/// answer under the same fingerprint as in a build that keeps the check.
 #[test]
 pub fn test_a_write_proven_unique_is_counted_as_unique() {
     let source = r#"
@@ -277,7 +279,7 @@ main : IO () = (
     );
 }
 
-/// A write that finds a value shared between threads shared is counted as a shared answer.
+/// A write that finds a threaded value shared is counted as a shared answer.
 #[test]
 pub fn test_a_threaded_value_found_shared_is_counted() {
     let source = r#"

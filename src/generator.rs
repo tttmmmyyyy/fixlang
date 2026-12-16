@@ -1514,8 +1514,8 @@ impl<'c, 'm> Generator<'c, 'm> {
 
         let unique_bb = self.context.append_basic_block(current_func, "unique_bb");
         let shared_bb = self.context.append_basic_block(current_func, "shared_bb");
-        // Where a local or threaded object is found shared. A build tracing uniqueness counts that
-        // answer apart from a global object's in a block of its own, which goes on to `shared_bb`.
+        // The block a local or threaded object found shared jumps to. A build tracing uniqueness
+        // counts that answer here, apart from a global object's, and then jumps on to `shared_bb`.
         let found_shared_bb = if fingerprint.is_some() {
             self.context
                 .append_basic_block(current_func, "found_shared_bb")

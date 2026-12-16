@@ -69,8 +69,8 @@ const FINGERPRINT_BOXED_DEPTH: u32 = 2;
 const FINGERPRINT_MULTIPLIER: u64 = 0x9e3779b97f4a7c15;
 
 impl<'c, 'm> Generator<'c, 'm> {
-    /// Under `Configuration::trace_uniqueness`, the fingerprint of `value`, as the uniqueness trace
-    /// counts a check of it for; `None` in a build that does not trace.
+    /// Under `Configuration::trace_uniqueness`, the fingerprint the uniqueness trace counts a check
+    /// of `value` under; `None` in a build that does not trace.
     ///
     /// A fingerprint mixes, in the order the type lays them out:
     /// - a scalar: its bits. A pointer is left out, since its value differs from run to run.
