@@ -35,7 +35,7 @@ use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
     RUNTIME_SIGNED_OVERFLOW, RUNTIME_STOP,
 };
-use crate::uniqueness_trace::WrittenPart;
+use crate::uniqueness_trace::{ReplacedPart, UniquenessCheck};
 use crate::generator::{Generator, Object};
 use crate::hash::HashSource;
 use crate::misc::{make_map, Map, Set};
@@ -3207,7 +3207,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
         let new_len = gc.get_scoped_obj_field(&self.len_name, 0).into_int_value();
 
         // Force the array to be unique before shrinking it in place.
-        let array = force_unique_or_assert(gc, array, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         // Release the dropped tail `[new_len, size)`, then lower the length to `new_len`. The caller
         // guarantees `0 <= new_len <= size`, so there is no size check.
@@ -3364,7 +3364,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
             .into_int_value();
 
         // Force the array to be unique before appending in place.
-        let array = force_unique_or_assert(gc, array, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         // Write `value` into the `count` uninitialized slots at the end and grow the length. The
         // caller guarantees `count >= 0` and `size + count <= capacity`.
@@ -3674,6 +3674,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
             // `realloc` resizes the storage where it stands, so the proof that nobody else holds it
             // is what makes the resize legal.
             assert_array_storage_unique(gc, &array);
+            gc.build_trace_proven_unique(&array, None);
             return realloc_array(gc, array, new_cap, CapacityCheck::Run);
         }
 
@@ -3681,12 +3682,11 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         // storage to the shared side, so `realloc` only ever runs on a genuinely uniquely owned block.
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
         let storage = get_array_storage(gc, &array);
-        let storage_ptr = storage.value(gc).into_pointer_value();
         build_capacity_check(gc, &elem_ty, new_cap, CapacityCheck::Run);
         let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
-            storage_ptr,
+            &array,
             self.assumed_state,
-            Some((&array, WrittenPart::Nothing)),
+            UniquenessCheck::Write(None),
         );
         let current_func = unique_bb.get_parent().unwrap();
         let end_bb = gc
@@ -3864,8 +3864,6 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
         let (dst, dst_len, dst_write) =
             array_tail_destination(gc, dst, self.force_unique, self.assumed_state);
 
-        let src_storage = get_array_storage(gc, &src);
-        let src_ptr = src_storage.value(gc).into_pointer_value();
         let src_buf = get_array_storage_buf(gc, &src);
         let src_len = src.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
 
@@ -3878,11 +3876,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
         // `unique_check_operand` declares the check on `dst`; this one is `src`'s, and stands
         // whatever `force_unique` says. Nothing proved `src` local, so it reads the state.
         let (src_unique_bb, src_shared_bb) =
-            gc.build_branch_by_is_unique(
-                src_ptr,
-                RcState::Unknown,
-                Some((&src, WrittenPart::Nothing)),
-            );
+            gc.build_branch_by_is_unique(&src, RcState::Unknown, UniquenessCheck::Write(None));
 
         // Unique `src`: memcpy the elements and zero `src`'s length so releasing it frees the block
         // without touching the moved-out elements. No reference counting.
@@ -4251,7 +4245,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
 
         // Force the array to be unique before growing it in place, so the length is written only on a
         // uniquely owned array.
-        let array = force_unique_or_assert(gc, array, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
         array.insert_field(gc, ARRAY_SIZE_IDX, length)
     }
 
@@ -4441,27 +4435,28 @@ fn build_punched_array<'c, 'm>(
 /// Force an array object to be unique: a unique array is returned as it is, and a shared one is
 /// cloned.
 ///
-/// # Arguments
-/// * `hole` — `Some(idx)` makes the clone skip the element at `idx`, leaving that slot
-///   uninitialized for the caller to fill.
-/// * `written` — the part of the array the caller goes on to overwrite, which names the check in
-///   the uniqueness trace (`Generator::build_uniqueness_fingerprint`).
-fn make_array_unique_with_hole<'c, 'm>(
+/// `replaced` is the element the caller sets, which names the check in the uniqueness trace
+/// (`Generator::build_uniqueness_fingerprint`). Where it is `ReplacedPart::Hole`, the element is
+/// moved out already, and the clone leaves its slot uninitialized for the caller to fill.
+fn make_array_unique<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     array: Object<'c>,
-    hole: Option<IntValue<'c>>,
-    written: WrittenPart<'c>,
+    replaced: Option<ReplacedPart<'c>>,
     state: RcState,
 ) -> Object<'c> {
     assert!(array.ty.is_array());
 
+    let hole = match replaced {
+        Some(ReplacedPart::Hole(idx)) => Some(idx),
+        _ => None,
+    };
     let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
     let storage = get_array_storage(gc, &array);
-    let storage_ptr = storage.value(gc).into_pointer_value();
     let current_func = gc.current_function();
 
     // Branch by whether the storage, which carries the reference count, is unique.
-    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(storage_ptr, state, Some((&array, written)));
+    let (unique_bb, shared_bb) =
+        gc.build_branch_by_is_unique(&array, state, UniquenessCheck::Write(replaced));
     let end_bb = gc.context.append_basic_block(current_func, "end_bb");
 
     // Implement shared_bb: allocate a new storage, copy the elements into it, and drop the reference
@@ -4521,7 +4516,7 @@ impl BuiltinOp for ArraySetOp {
         let value = gc.get_scoped_obj(&self.value_name);
 
         // Force array to be unique
-        let array = force_unique_or_assert(gc, array, WrittenPart::Element(idx), self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, Some(ReplacedPart::Element(idx)), self.force_unique, self.assumed_state);
 
         // Perform write and return. `set` bounds-checks unless `--no-runtime-check` is set;
         // `unsafe_set_bounds_unchecked` never bounds-checks.
@@ -4709,7 +4704,7 @@ impl BuiltinOp for ArraySwapOp {
         let j = gc.get_scoped_obj_field(&self.j_name, 0).into_int_value();
 
         // Force array to be unique.
-        let array = force_unique_or_assert(gc, array, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
         // `swap` bounds-checks unless `--no-runtime-check` is set; `unsafe_swap_bounds_unchecked`
@@ -4879,7 +4874,7 @@ impl BuiltinOp for ArrayPunchOp {
         let idx = idx_obj.extract_field(gc, 0).into_int_value();
 
         // The array has no hole yet, so this is an ordinary clone-if-shared.
-        let array = force_unique_or_assert(gc, array, WrittenPart::Element(idx), self.force_unique, self.assumed_state);
+        let array = force_unique_or_assert(gc, array, Some(ReplacedPart::Element(idx)), self.force_unique, self.assumed_state);
 
         // Move the element at `idx` out without retaining, leaving its slot as the hole; the
         // length is unchanged.
@@ -5085,11 +5080,10 @@ impl BuiltinOp for PunchedArrayPlugOp {
         let idx = idx_obj.extract_field(gc, 0).into_int_value();
 
         // On a shared array, clone skipping the hole so this plug gets a private array.
-        let array = force_unique_or_assert_with_hole(
+        let array = force_unique_or_assert(
             gc,
             array,
-            Some(idx),
-            WrittenPart::Element(idx),
+            Some(ReplacedPart::Hole(idx)),
             self.force_unique,
             self.assumed_state,
         );
@@ -6206,7 +6200,7 @@ impl BuiltinOp for StructPunchOp {
         let struct_obj = force_unique_or_assert(
             gc,
             struct_obj,
-            WrittenPart::Field(self.field_idx),
+            Some(ReplacedPart::Field(self.field_idx)),
             self.force_unique,
             self.assumed_state,
         );
@@ -6398,7 +6392,7 @@ impl BuiltinOp for StructPlugInOp {
 
         // Make the punched struct unique before plugging-in the field value.
         let punched_struct =
-            force_unique_or_assert(gc, punched_struct, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+            force_unique_or_assert(gc, punched_struct, None, self.force_unique, self.assumed_state);
 
         // Convert type of punched_struct into the struct type.
         let punched_value = punched_struct.value(gc);
@@ -7311,12 +7305,12 @@ pub fn struct_act_const(
 /// Force a struct or union object to be unique: an unboxed or unique object is returned as it is,
 /// and a shared boxed one is cloned.
 ///
-/// `written` is the part of the object the caller goes on to overwrite, which names the check in
-/// the uniqueness trace (`Generator::build_uniqueness_fingerprint`).
+/// `replaced` is the field the caller sets, which names the check in the uniqueness trace
+/// (`Generator::build_uniqueness_fingerprint`).
 fn make_struct_union_unique<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     mut obj: Object<'c>,
-    written: WrittenPart<'c>,
+    replaced: Option<ReplacedPart<'c>>,
     state: RcState,
 ) -> Object<'c> {
     assert!(obj.ty.is_union(gc.type_env()) || obj.ty.is_struct(gc.type_env()));
@@ -7330,7 +7324,8 @@ fn make_struct_union_unique<'c, 'm>(
 
     // Branch by if refcnt is one.
     let obj_ptr = obj.value(gc).into_pointer_value();
-    let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(obj_ptr, state, Some((&obj, written)));
+    let (unique_bb, shared_bb) =
+        gc.build_branch_by_is_unique(&obj, state, UniquenessCheck::Write(replaced));
     let end_bb = gc
         .context
         .append_basic_block(unique_bb.get_parent().unwrap(), "end_bb");
@@ -7400,7 +7395,7 @@ impl BuiltinOp for StructSetOp {
         let struct_obj = force_unique_or_assert(
             gc,
             struct_obj,
-            WrittenPart::Field(self.field_idx as usize),
+            Some(ReplacedPart::Field(self.field_idx as usize)),
             self.force_unique,
             self.assumed_state,
         );
@@ -8622,7 +8617,7 @@ impl BuiltinOp for IsUniqueOp {
             let current_func = gc.current_function();
 
             let (unique_bb, shared_bb) =
-                gc.build_branch_by_is_unique(obj_ptr, self.assumed_state, None);
+                gc.build_branch_by_is_unique(&obj, self.assumed_state, UniquenessCheck::Question);
             // Add continuing basic block.
             let cont_bb = gc.context.append_basic_block(current_func, "cont_bb");
 
@@ -8816,11 +8811,13 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
 
         // Get whether the storage is uniquely referenced.
         let is_unique = if !self.assume_unique {
-            let storage_ptr = get_array_storage(gc, &array).value(gc).into_pointer_value();
             let current_func = gc.current_function();
 
-            let (unique_bb, shared_bb) =
-                gc.build_branch_by_is_unique(storage_ptr, self.assumed_state, None);
+            let (unique_bb, shared_bb) = gc.build_branch_by_is_unique(
+                &array,
+                self.assumed_state,
+                UniquenessCheck::Question,
+            );
             let cont_bb = gc.context.append_basic_block(current_func, "cont_bb");
 
             gc.builder().position_at_end(unique_bb);
@@ -9444,45 +9441,28 @@ const COPY_SRC_ARG: usize = 1;
 ///   analysis proved it or because the op is registered for a caller that guarantees it, as `act_x`
 ///   registers the punch and the plug it carries its update out with. The value is then returned as
 ///   it stands, and compiler development mode checks that against its reference count.
-/// * `written` — the part of the value the caller goes on to overwrite, which names the check in the
-///   uniqueness trace (`Generator::build_uniqueness_fingerprint`). A dropped check is counted there
-///   as unique.
+/// * `replaced` — the one element or field the caller sets, or punches out, which names the check
+///   in the uniqueness trace (`Generator::build_uniqueness_fingerprint`); a dropped check is counted
+///   there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
+///   moved out already, and a clone leaves its slot uninitialized for the caller to fill.
 /// * `state` — the reference-counting state the clone's uniqueness check reads the count under.
 fn force_unique_or_assert<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     val: Object<'c>,
-    written: WrittenPart<'c>,
+    replaced: Option<ReplacedPart<'c>>,
     force_unique: bool,
     state: RcState,
 ) -> Object<'c> {
-    force_unique_or_assert_with_hole(gc, val, None, written, force_unique, state)
-}
-
-/// `force_unique_or_assert`, where `Some(hole)` makes a clone of the array `val` leave the element
-/// at that index uninitialized for the caller to fill.
-fn force_unique_or_assert_with_hole<'c, 'm>(
-    gc: &mut Generator<'c, 'm>,
-    val: Object<'c>,
-    hole: Option<IntValue<'c>>,
-    written: WrittenPart<'c>,
-    force_unique: bool,
-    state: RcState,
-) -> Object<'c> {
-    assert!(
-        hole.is_none() || val.ty.is_array(),
-        "a hole is left in an array, and `{}` is not one.",
-        val.ty.to_string()
-    );
     if val.ty.is_array() {
         if force_unique {
-            return make_array_unique_with_hole(gc, val, hole, written, state);
+            return make_array_unique(gc, val, replaced, state);
         }
         assert_array_storage_unique(gc, &val);
-        gc.build_trace_proven_unique(&val, written);
+        gc.build_trace_proven_unique(&val, replaced);
         return val;
     }
     if force_unique {
-        return make_struct_union_unique(gc, val, written, state);
+        return make_struct_union_unique(gc, val, replaced, state);
     }
     if !val.is_box(gc.type_env()) {
         // `act_x` punches and plugs with the check already dropped, so an unboxed struct reaches
@@ -9496,7 +9476,7 @@ fn force_unique_or_assert_with_hole<'c, 'm>(
     }
     let obj_ptr = val.value(gc).into_pointer_value();
     gc.build_assert_unique(obj_ptr);
-    gc.build_trace_proven_unique(&val, written);
+    gc.build_trace_proven_unique(&val, replaced);
     val
 }
 
@@ -9516,7 +9496,7 @@ fn array_tail_destination<'c, 'm>(
         dst.ty.to_string()
     );
     let elem_value_ty = dst.ty.field_types(gc.type_env())[0].get_embedded_type(gc);
-    let dst = force_unique_or_assert(gc, dst, WrittenPart::Nothing, force_unique, state);
+    let dst = force_unique_or_assert(gc, dst, None, force_unique, state);
     let dst_len = dst.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
     let dst_buf = get_array_storage_buf(gc, &dst);
     let dst_write = build_gep_array_elem(gc, elem_value_ty, dst_buf, dst_len, "dst_write");
@@ -9777,7 +9757,7 @@ impl BuiltinOp for MutatePtrOp {
         let ios = gc.get_scoped_obj(&self.ios_name);
 
         // Clone the value first if it is shared, so the function writes into a uniquely owned one.
-        let x = force_unique_or_assert(gc, x, WrittenPart::Nothing, self.force_unique, self.assumed_state);
+        let x = force_unique_or_assert(gc, x, None, self.force_unique, self.assumed_state);
 
         // Apply the function to the pointer, threading `ios`.
         let ptr = get_lent_ptr(gc, &x);

@@ -19,20 +19,33 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, IntValue};
 use std::sync::Arc;
 
-/// The part of a checked value that the operation checking it goes on to overwrite, which the
-/// fingerprint of the value leaves out.
+/// The one element or field of a checked value that the operation checking it sets, or punches
+/// out to set later, which the fingerprint of the value leaves out.
 ///
-/// What a value holds there differs between optimization levels while the rest of it does not: an
-/// optimization may move the old content out before the check, leaving a hole, where the
-/// unoptimized program checks the value with the old content still in place.
+/// An optimization may rewrite the setting of a part into a punch, which moves the part out, and a
+/// plug, which puts the new one in. The value the plug checks then holds a hole where the value the
+/// unrewritten operation checks holds the old part, while the rest of the two is the same.
 #[derive(Clone, Copy)]
-pub enum WrittenPart<'c> {
-    /// The operation overwrites no part the value holds.
-    Nothing,
-    /// The element of the checked array at this index.
+pub enum ReplacedPart<'c> {
+    /// The element of the checked array at this index, which the array still holds.
     Element(IntValue<'c>),
+    /// The element of the checked array at this index, which a punch has moved out already.
+    Hole(IntValue<'c>),
     /// The field of the checked struct at this index.
     Field(usize),
+}
+
+/// What a check of whether a value is uniquely owned is for, which decides whether the uniqueness
+/// trace counts it.
+#[derive(Clone, Copy)]
+pub enum UniquenessCheck<'c> {
+    /// The operation writes into the value, or moves out of it, where the value is unique, and
+    /// copies it first where it is shared. `Some` names the part the operation replaces.
+    Write(Option<ReplacedPart<'c>>),
+    /// The check only answers whether the value is unique. The trace leaves it out: an optimization
+    /// may drop such a question where it rewrites the code around it, while the write the answer
+    /// chose stays.
+    Question,
 }
 
 /// The answer of one check, as the runtime counts it. The discriminants must stay in sync with the
@@ -66,19 +79,19 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// - a struct: its fields that are not punched.
     /// - a union: its tag.
     ///
-    /// It reads into `FINGERPRINT_BOXED_DEPTH` levels of boxed values, and leaves out `written`, and
-    /// the values whose representation optimizations change: closures, the dynamic objects holding
+    /// It reads into `FINGERPRINT_BOXED_DEPTH` levels of boxed values, and leaves out `replaced`,
+    /// and the values whose representation optimizations change: closures, the dynamic objects holding
     /// their captures, and the structs and unions lambda set specialization represents them by.
     pub fn build_uniqueness_fingerprint(
         &mut self,
         value: &Object<'c>,
-        written: WrittenPart<'c>,
+        replaced: Option<ReplacedPart<'c>>,
     ) -> Option<IntValue<'c>> {
         if !self.config.trace_uniqueness {
             return None;
         }
         let seed = self.context.i64_type().const_int(FINGERPRINT_MULTIPLIER, false);
-        Some(self.build_fingerprint_mix_value(seed, value, written, FINGERPRINT_BOXED_DEPTH))
+        Some(self.build_fingerprint_mix_value(seed, value, replaced, FINGERPRINT_BOXED_DEPTH))
     }
 
     /// Under `Configuration::trace_uniqueness`, count one answer of a check of a value whose
@@ -94,13 +107,17 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// Under `Configuration::trace_uniqueness`, count a check that was dropped because `value` was
     /// proven uniquely owned, as one unique answer. `value` carries a reference count: it is an
     /// array, whose storage carries it, or a boxed value.
-    pub fn build_trace_proven_unique(&mut self, value: &Object<'c>, written: WrittenPart<'c>) {
+    pub fn build_trace_proven_unique(
+        &mut self,
+        value: &Object<'c>,
+        replaced: Option<ReplacedPart<'c>>,
+    ) {
         assert!(
             value.ty.is_array() || value.is_box(self.type_env()),
             "a value whose uniqueness is proven carries a reference count, and `{}` does not.",
             value.ty.to_string()
         );
-        let fingerprint = self.build_uniqueness_fingerprint(value, written);
+        let fingerprint = self.build_uniqueness_fingerprint(value, replaced);
         self.build_trace_uniqueness(fingerprint, TracedAnswer::Unique);
     }
 
@@ -110,7 +127,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         &mut self,
         hash: IntValue<'c>,
         value: &Object<'c>,
-        written: WrittenPart<'c>,
+        replaced: Option<ReplacedPart<'c>>,
         depth: u32,
     ) -> IntValue<'c> {
         let ty = value.ty.clone();
@@ -139,11 +156,11 @@ impl<'c, 'm> Generator<'c, 'm> {
                 }
                 let i64_ty = self.context.i64_type();
                 let stride = i64_ty.const_int(elem_stride(self, &elem_ty), false);
-                let written = match written {
-                    WrittenPart::Element(idx) => idx,
-                    WrittenPart::Nothing => i64_ty.const_all_ones(),
-                    WrittenPart::Field(field) => unreachable!(
-                        "field {} of the array `{}` is written, and an array has no field.",
+                let replaced = match replaced {
+                    Some(ReplacedPart::Element(idx) | ReplacedPart::Hole(idx)) => idx,
+                    None => i64_ty.const_all_ones(),
+                    Some(ReplacedPart::Field(field)) => unreachable!(
+                        "field {} of the array `{}` is replaced, and an array has no field.",
                         field,
                         ty.to_string()
                     ),
@@ -152,7 +169,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                 let elements_fingerprint = self
                     .call_runtime(
                         RUNTIME_TRACE_FINGERPRINT_ELEMENTS,
-                        &[buffer.into(), stride.into(), size.into(), written.into()],
+                        &[buffer.into(), stride.into(), size.into(), replaced.into()],
                     )
                     .try_as_basic_value()
                     .basic()
@@ -162,8 +179,8 @@ impl<'c, 'm> Generator<'c, 'm> {
             }
             TyConVariant::Struct | TyConVariant::Union => {
                 assert!(
-                    !matches!(written, WrittenPart::Element(_)),
-                    "an element of `{}` is written, and it is not an array.",
+                    matches!(replaced, None | Some(ReplacedPart::Field(_))),
+                    "an element of `{}` is replaced, and it is not an array.",
                     ty.to_string()
                 );
                 let depth = if value.is_box(self.type_env()) {
@@ -176,8 +193,9 @@ impl<'c, 'm> Generator<'c, 'm> {
                 };
                 if matches!(variant, TyConVariant::Union) {
                     assert!(
-                        matches!(written, WrittenPart::Nothing),
-                        "a field of the union `{}` is written, and a write into a union replaces it whole.",
+                        replaced.is_none(),
+                        "a field of the union `{}` is replaced, and a write into a union replaces it \
+                         whole.",
                         ty.to_string()
                     );
                     let tag = ObjectFieldType::get_union_tag(self, value);
@@ -189,11 +207,11 @@ impl<'c, 'm> Generator<'c, 'm> {
                 }
                 let mut hash = hash;
                 for (i, _) in ty.unpunched_field_types(self.type_env()) {
-                    if matches!(written, WrittenPart::Field(field) if field == i) {
+                    if matches!(replaced, Some(ReplacedPart::Field(field)) if field == i) {
                         continue;
                     }
                     let field = ObjectFieldType::move_out_struct_field(self, value, i as u32);
-                    hash = self.build_fingerprint_mix_value(hash, &field, WrittenPart::Nothing, depth);
+                    hash = self.build_fingerprint_mix_value(hash, &field, None, depth);
                 }
                 hash
             }
@@ -211,13 +229,13 @@ impl<'c, 'm> Generator<'c, 'm> {
 
     /// The bits of a scalar as an `i64`: an integer of up to 64 bits widened, a wider one folded
     /// into 64 bits, and a floating-point number's representation. `None` for a pointer, whose value
-    /// differs from run to run, and for a value carrying nothing.
+    /// differs from run to run, and for `Std::IOState`, which carries nothing.
     fn build_scalar_bits(&mut self, scalar: BasicValueEnum<'c>) -> Option<IntValue<'c>> {
         let i64_ty = self.context.i64_type();
         let builder = self.builder();
         // A scalar is held in a struct of one field.
         let scalar = match scalar {
-            BasicValueEnum::StructValue(wrapper) if is_number_type(wrapper.get_type().into()) => {
+            BasicValueEnum::StructValue(wrapper) if wrapper.get_type().count_fields() == 1 => {
                 builder
                     .build_extract_value(wrapper, 0, "fingerprint_scalar")
                     .unwrap()
@@ -237,7 +255,12 @@ impl<'c, 'm> Generator<'c, 'm> {
                     .unwrap()
                     .into_int_value()
             }
-            _ => return None,
+            BasicValueEnum::PointerValue(_) => return None,
+            BasicValueEnum::StructValue(empty) if empty.get_type().count_fields() == 0 => return None,
+            scalar => unreachable!(
+                "a scalar is a number, a pointer or `Std::IOState`, and `{:?}` is none of them.",
+                scalar
+            ),
         };
         let width = int.get_type().get_bit_width();
         if width <= 64 {
