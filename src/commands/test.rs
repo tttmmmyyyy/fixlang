@@ -793,7 +793,7 @@ impl<'a> Report<'a> {
 }
 
 /// Writes the section of the tests of `results`, each paired with the text to show for it: a block
-/// headed by the name of the test for each nonempty text, and then the line `<heading>:` and the
+/// headed by the name of the test for each nonempty text, and then the line `<section>:` and the
 /// names of all the tests. Writes nothing where `results` is empty.
 ///
 /// # Examples
@@ -806,7 +806,7 @@ impl<'a> Report<'a> {
 /// failures:
 ///     Lib::parse_empty
 /// ```
-fn write_results(heading: &str, results: &[(&TestCase, &String)]) {
+fn write_results(section: &str, results: &[(&TestCase, &String)]) {
     if results.is_empty() {
         return;
     }
@@ -819,7 +819,7 @@ fn write_results(heading: &str, results: &[(&TestCase, &String)]) {
         eprintln!("{}", text.trim_end());
     }
     eprintln!();
-    eprintln!("{}:", heading);
+    eprintln!("{}:", section);
     for (test, _) in results {
         eprintln!("    {}", test.name);
     }
