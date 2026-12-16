@@ -17,9 +17,14 @@ higher level and run on the same inputs. A global value is never unique, whateve
 its answers are left out of the comparison. The exit status is 1 where some fingerprint was shared
 more often in the optimized program, and 0 otherwise.
 
+The last line gives the shared answers of each program in total. An optimization that runs two
+writes in the other order can move a copy from one value to the other, which shows as one value
+shared more often beside another shared less often, while the totals stay equal.
+
 Running the optimized program once more with `FIX_UNIQUENESS_TRACE_STOP=<fingerprint>:<count>` set,
-on one of the inputs, stops it at the check that found the value shared past `count` times; built
-with `--backtrace`, it prints where. `count` is the baseline's count for that input alone.
+on one of the inputs, stops it at the check that found the value shared past `count` times, which a
+debugger run of the program then shows the stack of. `count` is the baseline's count for that input
+alone.
 """
 import sys
 from collections import defaultdict
@@ -53,6 +58,8 @@ def main():
         print('%s\tshared %d times in the baseline, %d times optimized' %
               (fingerprint, base_shared, opt_shared))
     print('%d of %d values were shared more often optimized' % (len(extended), len(fingerprints)))
+    print('%d shared answers in the baseline, %d optimized' %
+          (sum(c[1] for c in baseline.values()), sum(c[1] for c in optimized.values())))
     sys.exit(1 if extended else 0)
 
 
