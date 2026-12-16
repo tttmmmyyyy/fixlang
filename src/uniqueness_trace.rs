@@ -14,6 +14,7 @@ use crate::constants::{ARRAY_SIZE_IDX, LS_CAP_PREFIX, LS_UNION_PREFIX};
 use crate::fixstd::runtime::{RUNTIME_TRACE_FINGERPRINT_ELEMENTS, RUNTIME_TRACE_UNIQUENESS};
 use crate::generator::{Generator, Object};
 use crate::object::{elem_stride, get_array_storage_buf, ObjectFieldType};
+use inkwell::types::BasicTypeEnum;
 use inkwell::values::{BasicValueEnum, IntValue};
 use std::sync::Arc;
 
@@ -125,7 +126,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                 }
                 let elem_ty = ty.field_types(self.type_env())[0].clone();
                 let elem_embedded = elem_ty.get_embedded_type(self);
-                if !(elem_embedded.is_int_type() || elem_embedded.is_float_type()) {
+                if !is_number_type(elem_embedded) {
                     return hash;
                 }
                 let i64_ty = self.context.i64_type();
@@ -186,6 +187,15 @@ impl<'c, 'm> Generator<'c, 'm> {
     fn build_scalar_bits(&mut self, scalar: BasicValueEnum<'c>) -> Option<IntValue<'c>> {
         let i64_ty = self.context.i64_type();
         let builder = self.builder();
+        // A scalar is held in a struct of one field.
+        let scalar = match scalar {
+            BasicValueEnum::StructValue(wrapper) if is_number_type(wrapper.get_type().into()) => {
+                builder
+                    .build_extract_value(wrapper, 0, "fingerprint_scalar")
+                    .unwrap()
+            }
+            scalar => scalar,
+        };
         let int = match scalar {
             BasicValueEnum::IntValue(int) => int,
             BasicValueEnum::FloatValue(float) => {
@@ -241,6 +251,18 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap();
         builder.build_xor(mixed, high, "fingerprint").unwrap()
     }
+}
+
+/// Whether `ty` is the representation of a number: an integer or a floating-point type, or a struct
+/// holding one as its only field, which is how a scalar of Fix is held.
+fn is_number_type(ty: BasicTypeEnum) -> bool {
+    let ty = match ty {
+        BasicTypeEnum::StructType(wrapper) if wrapper.count_fields() == 1 => {
+            wrapper.get_field_type_at_index(0).unwrap()
+        }
+        ty => ty,
+    };
+    ty.is_int_type() || ty.is_float_type()
 }
 
 /// Whether `ty` is a struct or a union that lambda set specialization introduces to represent a

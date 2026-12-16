@@ -518,7 +518,7 @@ void fixruntime_trace_uniqueness(uint64_t fingerprint, int8_t answer)
     __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
     if (uniqueness_stop_set && answer == 0 && fingerprint == uniqueness_stop_fingerprint && shared > uniqueness_stop_count)
     {
-        fixruntime_stopf("The value of fingerprint %016" PRIx64 " was shared for the %" PRIu64 "th time, past the %" PRIu64 " times FIX_UNIQUENESS_TRACE_STOP allows.",
+        fixruntime_stopf("The value of fingerprint %016" PRIx64 " was shared %" PRIu64 " times, more than the %" PRIu64 " times FIX_UNIQUENESS_TRACE_STOP allows.",
                          fingerprint, shared, uniqueness_stop_count);
     }
 }
