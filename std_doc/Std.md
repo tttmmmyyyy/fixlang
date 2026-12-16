@@ -4099,7 +4099,7 @@ If the iterator has no more elements, it returns `none()`.
 
 #### append
 
-Type: `[?out : Std::Iterator, input1 : Std::Iterator, input2 : Std::Iterator, Std::Iterator::Item ?out = a, Std::Iterator::Item input1 = a, Std::Iterator::Item input2 = a] input2 -> input1 -> ?out`
+Type: `[?out : Std::Iterator, input1 : Std::Iterator, input2 : Std::Iterator, Std::Iterator::Item ?out = Std::Iterator::Item input1, Std::Iterator::Item input2 = Std::Iterator::Item input1] input2 -> input1 -> ?out`
 
 Append two iterators.
 
@@ -4237,7 +4237,7 @@ Apply a function to each element of an iterator and flatten the result.
 
 #### flatten
 
-Type: `[?out : Std::Iterator, inner : Std::Iterator, input : Std::Iterator, Std::Iterator::Item ?out = Std::Iterator::Item inner, Std::Iterator::Item input = inner] input -> ?out`
+Type: `[?out : Std::Iterator, Std::Iterator::Item input : Std::Iterator, input : Std::Iterator, Std::Iterator::Item ?out = Std::Iterator::Item (Std::Iterator::Item input)] input -> ?out`
 
 Flatten an iterator of iterators.
 
@@ -4396,7 +4396,7 @@ Is an iterator empty?
 
 #### is_equal
 
-Type: `[a : Std::Eq, iter1 : Std::Iterator, iter2 : Std::Iterator, Std::Iterator::Item iter1 = a, Std::Iterator::Item iter2 = a] iter1 -> iter2 -> Std::Bool`
+Type: `[Std::Iterator::Item iter1 : Std::Eq, iter1 : Std::Iterator, iter2 : Std::Iterator, Std::Iterator::Item iter2 = Std::Iterator::Item iter1] iter1 -> iter2 -> Std::Bool`
 
 Compare two iterators by their elements.
 
@@ -8871,7 +8871,7 @@ Writes the shortest decimal text that reads back as the same number, as `to_stri
 
 ### impl `Std::FFI::Destructor a : Std::Boxed`
 
-### impl `[it : Std::Iterator, a : Std::Format, Std::Iterator::Item it = a] Std::Format::Joined it : Std::Format`
+### impl `[it : Std::Iterator, Std::Iterator::Item it : Std::Format] Std::Format::Joined it : Std::Format`
 
 Writes each element with `write_text`, and calls `flush_if_full` after it.
 
@@ -9315,7 +9315,7 @@ Writes each element with `write_text`, and calls `flush_if_full` after it.
 
 `format` runs in `Identity`, which keeps the whole text.
 
-### impl `[i1 : Std::Iterator, i2 : Std::Iterator, Std::Iterator::Item i1 = a, Std::Iterator::Item i2 = a] Std::Iterator::AppendIterator i1 i2 : Std::Iterator`
+### impl `[i1 : Std::Iterator, i2 : Std::Iterator, Std::Iterator::Item i1 = Std::Iterator::Item i2] Std::Iterator::AppendIterator i1 i2 : Std::Iterator`
 
 ### impl `Std::Iterator::ArrayIterator a : Std::Iterator`
 
