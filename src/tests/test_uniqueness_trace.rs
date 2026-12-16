@@ -355,3 +355,38 @@ main : IO () = (
         trace
     );
 }
+
+/// A fingerprint reads the same bytes in every run: the slots of an array no write has filled yet,
+/// as those of the buffer a number's text is written into, hold zero bytes rather than whatever the
+/// heap held before.
+#[test]
+pub fn test_fingerprints_do_not_depend_on_the_heap() {
+    let source = r#"
+module Main;
+
+main : IO () = (
+    let n = *pure(123456);
+    println $ (n.to_F64 / 7.0).to_string + " " + (n * 3).to_string
+);
+"#;
+    let (temp_dir, program_path) = build_program(
+        source,
+        "max",
+        &["--trace-uniqueness"],
+        None,
+        "a program writing numbers as text",
+    );
+    let traces: Vec<Map<String, Counts>> = ["0", "170"]
+        .iter()
+        .map(|perturb| {
+            let trace_path = temp_dir.path().join(format!("trace-{}", perturb));
+            let output = run_traced(&program_path, &trace_path, &[("MALLOC_PERTURB_", perturb)]);
+            assert!(output.status.success(), "the program runs: {:?}", output);
+            read_trace(&trace_path)
+        })
+        .collect();
+    assert_eq!(
+        traces[0], traces[1],
+        "the trace is the same whatever bytes the heap hands out"
+    );
+}
