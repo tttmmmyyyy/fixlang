@@ -390,3 +390,35 @@ main : IO () = (
         "the trace is the same whatever bytes the heap hands out"
     );
 }
+
+/// A field modified while another name holds the struct is checked under one fingerprint at every
+/// level: `-O none` checks the struct whole before setting the field, and `-O max` punches the field
+/// out and checks the struct without it, so the fingerprint leaves the field out at both.
+#[test]
+pub fn test_a_modified_field_is_left_out_of_the_fingerprint() {
+    let source = r#"
+module Main;
+
+type Point = box struct { x : I64, y : I64 };
+
+main : IO () = (
+    let n = *pure(3);
+    let p = Point { x : n, y : n * 2 };
+    let kept = p;
+    let p = p[^x].imod(|x| x + 1);
+    println $ [p.@x, p.@y, kept.@x].to_string
+);
+"#;
+    let (none_output, none_trace) = build_and_trace(source, "none");
+    let (max_output, max_trace) = build_and_trace(source, "max");
+    assert_eq!(none_output, max_output, "the two levels print the same");
+    for (fingerprint, max_counts) in &max_trace {
+        assert!(
+            none_trace.contains_key(fingerprint),
+            "the value of fingerprint {} checked at -O max ({:?}) is checked at -O none too: {:?}",
+            fingerprint,
+            max_counts,
+            none_trace
+        );
+    }
+}
