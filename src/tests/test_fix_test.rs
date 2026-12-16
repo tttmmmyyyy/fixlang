@@ -875,6 +875,68 @@ TEST[writes];
     );
 }
 
+/// Where a Fix example does not compile and the examples are built one by one, `--show-output`
+/// shows what each passed test wrote under its own heading, as it does where they build together:
+/// a declared test run by the program of the sources and an example built alone each show their
+/// own output and the arguments after `--`, an example marked `no_run` is listed with no heading,
+/// and an example or a test marked `ignore` is neither shown nor listed.
+#[test]
+fn test_show_output_where_the_examples_are_built_one_by_one() {
+    let lib = r#"module Lib;
+
+// ```fix
+// println("example writes " + (*IO::get_args).@(1))
+// ```
+//
+// ```fix no_run
+// println("the no_run example runs")
+// ```
+//
+// ```fix ignore
+// println("the ignored example runs")
+// ```
+//
+// ```fix
+// println("broken" + 1)
+// ```
+value : I64;
+value = 1;
+
+writes : IO ();
+writes = println("test writes " + (*IO::get_args).@(1));
+TEST[writes];
+
+ignored : IO ();
+ignored = println("the ignored test runs");
+TEST[ignored, ignore];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--show-output", "--", "arg"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("compiled one by one")
+            && stderr.contains(
+                "\n---- Lib::writes (lib.fix:23) ----\n\
+                 test writes arg\n\
+                 \n\
+                 ---- lib.fix:3 ----\n\
+                 example writes arg\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n    \
+                 lib.fix:3\n    \
+                 lib.fix:7\n\
+                 \n\
+                 ---- lib.fix:15 ----\n"
+            )
+            && stderr.contains("failures:\n    lib.fix:15\n")
+            && !stderr.contains(" runs\n"),
+        "each passed test shows what it wrote under its own heading\n{}",
+        streams(&output)
+    );
+}
+
 /// The values the `TEST[...]` pragmas name are ordered by the paths of their files, whatever order
 /// the project file lists the files in, and within a file by where their pragmas are written.
 #[test]
