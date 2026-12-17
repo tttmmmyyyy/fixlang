@@ -66,6 +66,16 @@ pub const RUNTIME_REALLOC: &str = "realloc";
 /// The prefix under which the compiler names the runtime's own functions, and the globals holding
 /// `argc` and `argv`.
 pub const RUNTIME_NAME_PREFIX: &str = "fixruntime_";
+/// The runtime function that counts one answer of a check of whether a value is uniquely owned, in
+/// a program built with `Configuration::trace_uniqueness`. It takes the fingerprint of the value
+/// (`Generator::build_uniqueness_fingerprint`) and the answer: `1` for unique, `0` for shared and
+/// `2` for a global value.
+pub const RUNTIME_TRACE_UNIQUENESS: &str = "fixruntime_trace_uniqueness";
+/// The runtime function that computes the part of a fingerprint coming from the elements of an
+/// array of scalars, in a program built with `Configuration::trace_uniqueness`. It takes a pointer
+/// to the first element, the bytes one element occupies, the number of elements, and the index of
+/// the element the operation writes, or `-1`.
+pub const RUNTIME_TRACE_FINGERPRINT_ELEMENTS: &str = "fixruntime_trace_fingerprint_elements";
 
 /// Why the C function name `name` is one the compiler writes the body of when it builds an `output`
 /// artifact, phrased to follow "cannot be the name of ...: "; `None` where the program is free to
@@ -147,6 +157,18 @@ pub fn build_runtime<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) {
     build_get_argv_function(gc, mode);
     declare_allocator_function(gc, mode, RUNTIME_MALLOC, &[i64_ty.into()]);
     declare_allocator_function(gc, mode, RUNTIME_REALLOC, &[ptr_ty.into(), i64_ty.into()]);
+    if gc.config.trace_uniqueness {
+        let fn_ty = gc
+            .context
+            .void_type()
+            .fn_type(&[i64_ty.into(), gc.context.i8_type().into()], false);
+        declare_external_runtime_function(gc, mode, RUNTIME_TRACE_UNIQUENESS, fn_ty);
+        let fn_ty = i64_ty.fn_type(
+            &[ptr_ty.into(), i64_ty.into(), i64_ty.into(), i64_ty.into()],
+            false,
+        );
+        declare_external_runtime_function(gc, mode, RUNTIME_TRACE_FINGERPRINT_ELEMENTS, fn_ty);
+    }
 }
 
 /// Which part of a runtime function a call in `build_runtime` emits.

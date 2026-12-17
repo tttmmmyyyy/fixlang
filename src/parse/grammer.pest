@@ -510,6 +510,9 @@ repl_import_head = { SOI ~ sep* ~ import_keyword ~ &importee }
 
 repl_definition = { SOI ~ sep* ~ (global_defns ~ sep*)+ ~ EOI }
 
+// A global value definition written without its type, and whatever definitions follow it.
+repl_untyped_definition = { SOI ~ sep* ~ global_name_defn ~ sep* ~ (global_defns ~ sep*)* ~ EOI }
+
 // The beginning of a global value definition, up to the `=` that tells it from an expression with a
 // type annotation.
 repl_definition_head = { SOI ~ sep* ~ global_name_type_head ~ "=" ~ repl_after_defining_eq }

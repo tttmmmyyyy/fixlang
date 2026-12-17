@@ -133,6 +133,7 @@ mod test_union_layout;
 mod test_union_match;
 mod test_union_rc_shapes;
 mod test_union_variant_count;
+mod test_uniqueness_trace;
 mod test_unrelated_module_cache;
 mod test_util;
 mod test_valgrind_suppression;

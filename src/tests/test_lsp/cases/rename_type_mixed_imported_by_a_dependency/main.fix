@@ -1,0 +1,13 @@
+module Main;
+
+import Lib;
+
+type Point = unbox struct { x : I64 };
+
+namespace Point {
+    user_helper : Point -> I64;
+    user_helper = |p| p.@x;
+}
+
+main : IO ();
+main = println(Lib::twice.to_string);

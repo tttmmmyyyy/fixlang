@@ -1252,6 +1252,20 @@ answer : I64 = old;
         ]);
     }
 
+    /// Turning the uniqueness trace on and off.
+    #[test]
+    fn tracing_uniqueness_turned_on_and_off() {
+        let source = main_only(
+            "module Main;\n\nmain : IO () = (\n    let arr = Array::from_map(3, |i| i);\n    let kept = arr;\n    println((arr.set(0, 5).to_iter.sum + kept.to_iter.sum).to_string)\n);\n"
+                .to_string(),
+        );
+        assert_every_version_builds_as_from_nothing(vec![
+            Version::of(&source, Outcome::Prints("11")),
+            Version::of(&source, Outcome::Prints("11")).built_with(&["-g", "--trace-uniqueness"]),
+            Version::of(&source, Outcome::Prints("11")),
+        ]);
+    }
+
     /// Turning the deprecation warnings off and on.
     #[test]
     fn deprecation_warnings_turned_off_and_on() {

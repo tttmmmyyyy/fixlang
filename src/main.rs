@@ -53,6 +53,7 @@ mod test_build;
 mod tests;
 mod tool;
 mod type_size;
+mod uniqueness_trace;
 
 use clap::{
     value_parser, App, AppSettings, Arg, ArgAction, ArgMatches, PossibleValue, ValueSource,
@@ -279,6 +280,9 @@ fn run_cli() {
     let develop_mode = Arg::new("develop-mode")
         .long("develop-mode")
         .help("Build the program with the compiler's own checks turned on, which cost run time and abort where one fails (intended for compiler development).");
+    let trace_uniqueness = Arg::new("trace-uniqueness")
+        .long("trace-uniqueness")
+        .help("Build the program to count how often each operation that writes into a value found the value unique and wrote in place, or found it shared and copied it. The counts are keyed by a fingerprint of the value's contents. When the program exits, it appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names (intended for compiler development).");
     let emit_symbols = Arg::new("emit-symbols")
         .long("emit-symbols")
         .help("Output symbols of the Fix program (intended for compiler development).");
@@ -360,6 +364,7 @@ fn run_cli() {
         .arg(llvm_passes_file.clone())
         .arg(llvm_arg.clone())
         .arg(develop_mode.clone())
+        .arg(trace_uniqueness.clone())
         .arg(emit_symbols.clone())
         .arg(emit_rc_ir.clone())
         .arg(backtrace.clone())
@@ -392,6 +397,7 @@ fn run_cli() {
             .arg(llvm_passes_file.clone())
             .arg(llvm_arg.clone())
             .arg(develop_mode.clone())
+            .arg(trace_uniqueness.clone())
             .arg(emit_symbols.clone())
             .arg(emit_rc_ir.clone())
             .arg(program_args.clone())
@@ -452,6 +458,12 @@ fn run_cli() {
             .value_name("N")
             .value_parser(value_parser!(u64).range(1..))
             .help("Run up to N tests in parallel. The default is the number of CPUs."),
+    )
+    .arg(
+        Arg::new("show-output")
+            .long("show-output")
+            .takes_value(false)
+            .help("Show what the passed tests wrote as well as what the failed tests wrote."),
     );
 
     // "fix deps" subcommand
@@ -824,6 +836,11 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             config.develop_mode = true;
         }
 
+        // Set `trace_uniqueness`.
+        if args.contains_id("trace-uniqueness") {
+            config.trace_uniqueness = true;
+        }
+
         // Set `emit_symbols`.
         if args.contains_id("emit-symbols") {
             config.emit_symbols = true;
@@ -989,6 +1006,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
                 filters,
                 exact: args.contains_id("exact"),
                 threads,
+                show_output: args.contains_id("show-output"),
             };
             test::test_command(create_config(SubCommand::Test, args), options);
         }

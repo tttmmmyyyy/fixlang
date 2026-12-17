@@ -112,12 +112,12 @@ enum DiagnosticsMessage {
 pub struct DiagnosticsResult {
     /// The elaborated program.
     pub program: Program,
-    /// The project's source files, mapped from their absolute paths to the text `program` was
-    /// elaborated from. They are the files the project's `fixproj.toml` lists for a test build:
-    /// those of the `[build]` section and those of the `[build.test]` section. The keys tell which
-    /// symbols the project defines, and the values let a request compare that text with the
-    /// current editor buffer.
-    pub project_source_contents: Map<PathBuf, String>,
+    /// The root project's source files, mapped from their absolute paths to the text `program` was
+    /// elaborated from. They are the files the root project's `fixproj.toml` lists for a test
+    /// build: those of the `[build]` section and those of the `[build.test]` section. The keys tell
+    /// which symbols the root project defines, and the values let a request compare that text with
+    /// the current editor buffer.
+    pub root_project_source_contents: Map<PathBuf, String>,
     /// How many diagnostics of error severity the run found. The diagnostics themselves leave
     /// `program.deferred_errors` when the diagnostics thread publishes them, so the count is kept
     /// here for a rename to compare with.
@@ -128,17 +128,17 @@ pub struct DiagnosticsResult {
 }
 
 impl DiagnosticsResult {
-    /// The text of the project's source file `span` lies in, or `None` when the file is not one of
-    /// the project's.
-    pub fn project_source_of(&self, span: &Span) -> Option<&str> {
-        self.project_source_contents
+    /// The text of the root project's source file `span` lies in, or `None` when `span` lies in a
+    /// file of a dependency or of `Std`.
+    pub fn root_project_source_of(&self, span: &Span) -> Option<&str> {
+        self.root_project_source_contents
             .get(&to_absolute_path(&span.input.file_path).ok()?)
             .map(String::as_str)
     }
 
-    /// Whether `span` lies in one of the project's source files.
-    pub fn is_in_project(&self, span: &Span) -> bool {
-        self.project_source_of(span).is_some()
+    /// Whether `span` lies in one of the root project's source files.
+    pub fn is_in_root_project(&self, span: &Span) -> bool {
+        self.root_project_source_of(span).is_some()
     }
 }
 
@@ -1260,21 +1260,21 @@ pub fn run_diagnostics(
     // Determine the source files for which diagnostics are run.
     let files = proj_file.get_files(BuildConfigType::Test);
 
-    // Capture the absolute path and current text of each source file of the project before
-    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the
+    // Capture the absolute path and current text of each source file of the root project before
+    // elaboration, so the `DiagnosticsResult` can detect a stale buffer and tell whether the root
     // project defines a symbol. A live (possibly unsaved) buffer takes precedence over the file on
     // disk, so the captured text is what elaboration reads. A file with neither a live buffer nor
     // readable content on disk gets no entry, so both checks see the same set of files.
-    let mut project_source_contents: Map<PathBuf, String> = Default::default();
+    let mut root_project_source_contents: Map<PathBuf, String> = Default::default();
     for file_path in &files {
         let abs = match to_absolute_path(file_path) {
             Ok(p) => p,
             Err(_) => continue,
         };
         if let Some(content) = live_overrides.get(&abs) {
-            project_source_contents.insert(abs, content.clone());
+            root_project_source_contents.insert(abs, content.clone());
         } else if let Ok(content) = fs::read_to_string(&abs) {
-            project_source_contents.insert(abs, content);
+            root_project_source_contents.insert(abs, content);
         }
     }
 
@@ -1303,7 +1303,7 @@ pub fn run_diagnostics(
     let index = OccurrenceIndex::new(&program);
     Ok(DiagnosticsResult {
         program,
-        project_source_contents,
+        root_project_source_contents,
         error_count,
         index,
     })

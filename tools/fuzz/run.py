@@ -6,18 +6,21 @@ fails, MemCheck reports an error, an exit code or the output differs from the re
 probe that answered unique at `-O none` answers shared at a higher level.
 
 Usage: run.py FIX_UNDER_TEST SEED_FROM SEED_TO --reference FIX [--out DIR] [--suppressions FILE]
-              [--jobs 6] [--stop-on-finding]
+              [--jobs 6] [--minutes M] [--stop-on-finding]
 
-The seeds run are SEED_FROM, SEED_FROM + 1, ..., SEED_TO - 1. Each program is kept in
-DIR/<seed>/main.fix, and one line per seed is appended to DIR/results.jsonl. The exit status is 0
-when every seed passed, and 1 otherwise.
+The seeds run are SEED_FROM, SEED_FROM + 1, ..., SEED_TO - 1, in that order. With --minutes, no
+seed starts once M minutes have passed; the seeds already started run to the end, so the seeds run
+are still the ones from SEED_FROM up to some seed. Each program is kept in DIR/<seed>/main.fix, and
+one line per seed is appended to DIR/results.jsonl. The exit status is 0 when every seed passed,
+and 1 otherwise.
 """
 import argparse
 import json
 import os
 import shutil
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
+import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
 from common import DEFAULT_SUPPRESSIONS, LEVELS, examine, is_inside_repository, resolve_compiler
 from gen import Gen
@@ -51,6 +54,7 @@ def main():
     ap.add_argument('--suppressions', default=DEFAULT_SUPPRESSIONS,
                     help="Valgrind's suppression file (default: the repository's valgrind.supp)")
     ap.add_argument('--jobs', type=int, default=6)
+    ap.add_argument('--minutes', type=float, help='start no seed once this many minutes have passed')
     ap.add_argument('--stop-on-finding', action='store_true')
     a = ap.parse_args()
     if a.out is None:
@@ -61,21 +65,31 @@ def main():
     fix, ref = resolve_compiler(a.fix), resolve_compiler(a.reference)
     supp = os.path.abspath(a.suppressions)
     os.makedirs(out, exist_ok=True)
+    deadline = None if a.minutes is None else time.monotonic() + a.minutes * 60
     counts = {}
+    next_seed = a.lo
+    stopped = False
     with ProcessPoolExecutor(a.jobs) as ex, open(os.path.join(out, 'results.jsonl'), 'a') as log:
-        futs = [ex.submit(one, out, fix, ref, supp, s) for s in range(a.lo, a.hi)]
-        for fu in as_completed(futs):
-            r = fu.result()
-            log.write(json.dumps(r) + '\n')
-            log.flush()
-            counts[r['status']] = counts.get(r['status'], 0) + 1
-            if r['status'] == 'FINDING':
-                kinds = sorted({'%s@%s' % (p['kind'], p['level']) for p in r['problems']})
-                print('FINDING seed', r['seed'], ' '.join(kinds), flush=True)
-                if a.stop_on_finding:
-                    for f2 in futs:
-                        f2.cancel()
-                    break
+        running = set()
+        while True:
+            # Keep every worker busy with the next seed, until the seeds or the minutes run out.
+            while (not stopped and len(running) < a.jobs and next_seed < a.hi
+                   and (deadline is None or time.monotonic() < deadline)):
+                running.add(ex.submit(one, out, fix, ref, supp, next_seed))
+                next_seed += 1
+            if not running:
+                break
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            for fu in done:
+                r = fu.result()
+                log.write(json.dumps(r) + '\n')
+                log.flush()
+                counts[r['status']] = counts.get(r['status'], 0) + 1
+                if r['status'] == 'FINDING':
+                    kinds = sorted({'%s@%s' % (p['kind'], p['level']) for p in r['problems']})
+                    print('FINDING seed', r['seed'], ' '.join(kinds), flush=True)
+                    stopped = stopped or a.stop_on_finding
+    print('seeds %d to %d' % (a.lo, next_seed - 1), flush=True)
     print('counts', counts, flush=True)
     sys.exit(0 if set(counts) <= {'pass'} else 1)
 

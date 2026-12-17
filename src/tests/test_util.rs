@@ -1355,8 +1355,8 @@ pub fn streams(output: &Output) -> String {
 /// they select, and fails the test unless `fix test` passes. Then runs that executable in
 /// `project_dir` and returns what it did.
 ///
-/// `fix test` shows nothing of what a passing test writes, so a test reading what the program of a
-/// test build writes reads it from this run.
+/// `fix test` shows the standard output and the standard error of a test merged into one stream, so
+/// a test reading either of them alone reads it from this run.
 pub fn run_kept_test(project_dir: &Path, args: &[&str]) -> Output {
     let executable = project_dir.join("kept_test.out");
     let executable_arg = executable.to_str().expect("the path is UTF-8");

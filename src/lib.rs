@@ -32,3 +32,4 @@ pub mod tbaa;
 pub mod test_build;
 pub mod tool;
 pub mod type_size;
+pub mod uniqueness_trace;

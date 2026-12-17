@@ -17,6 +17,8 @@ The C functions and values the Fix standard library is implemented with.
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 // Marks a function that stops the program. `cold` places it in `.text.unlikely`, apart from the
 // code the program runs, so that the size of such a function does not shift the addresses of that
@@ -348,4 +350,205 @@ static FIXRUNTIME_STOPS void fixruntime_stop_with_line(const char *format, ...)
 FIXRUNTIME_STOPS void fixruntime_stop(const char *message)
 {
     fixruntime_stopf("%s", message);
+}
+
+// The counts a program built with `--trace-uniqueness` keeps: for each fingerprint of a value whose
+// unique ownership an operation checked, how often the value was unique, how often it was shared,
+// and how often it was a global value, which is never unique.
+typedef struct
+{
+    uint64_t fingerprint;
+    uint64_t unique;
+    uint64_t shared;
+    uint64_t global;
+} UniquenessCount;
+
+// An open-addressing table of the counts, keyed by `fingerprint`. A slot whose counts are all zero
+// is free.
+static UniquenessCount *uniqueness_counts = NULL;
+static size_t uniqueness_counts_capacity = 0;
+static size_t uniqueness_counts_size = 0;
+// Held while the table is read or written, since threads of the program count at once.
+static char uniqueness_counts_lock = 0;
+
+// Where `FIX_UNIQUENESS_TRACE_STOP` is set to `<fingerprint>:<count>`, the program stops at the
+// shared answer for `uniqueness_stop_fingerprint` that makes its shared count exceed
+// `uniqueness_stop_count`.
+static int uniqueness_stop_set = 0;
+static uint64_t uniqueness_stop_fingerprint = 0;
+static uint64_t uniqueness_stop_count = 0;
+
+static int uniqueness_count_is_free(const UniquenessCount *count)
+{
+    return count->unique == 0 && count->shared == 0 && count->global == 0;
+}
+
+// The slot of `fingerprint` in `table` of `capacity` slots, a power of two: the one holding it, or
+// the free slot it goes into.
+static UniquenessCount *uniqueness_count_slot(UniquenessCount *table, size_t capacity, uint64_t fingerprint)
+{
+    size_t i = (size_t)((fingerprint * 0x9e3779b97f4a7c15ULL) >> 32) & (capacity - 1);
+    while (!uniqueness_count_is_free(&table[i]) && table[i].fingerprint != fingerprint)
+    {
+        i = (i + 1) & (capacity - 1);
+    }
+    return &table[i];
+}
+
+// Appends the counts to the file `FIX_UNIQUENESS_TRACE` names, one line per fingerprint: the number
+// of unique answers, of shared answers and of global answers, and the fingerprint in 16 hexadecimal
+// digits, separated by tabs. The lines go out in one `write` on a file opened for appending, so
+// programs writing to one file at once leave the lines of each whole. Nothing is written where the
+// variable is unset.
+static void fixruntime_write_uniqueness_trace(void)
+{
+    const char *path = getenv("FIX_UNIQUENESS_TRACE");
+    if (path == NULL)
+    {
+        return;
+    }
+    // Threads of the program may still be counting while it exits.
+    while (__atomic_test_and_set(&uniqueness_counts_lock, __ATOMIC_ACQUIRE))
+    {
+    }
+    // Three counts of up to 20 digits, a fingerprint of 16, three tabs and a newline.
+    size_t line_capacity = 3 * 20 + 16 + 4;
+    char *text = malloc(uniqueness_counts_size * line_capacity + 1);
+    if (text == NULL)
+    {
+        fprintf(stderr, "Failed to allocate memory to write the uniqueness trace to %s.\n", path);
+        __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
+        return;
+    }
+    size_t written = 0;
+    for (size_t i = 0; i < uniqueness_counts_capacity; i++)
+    {
+        const UniquenessCount *count = &uniqueness_counts[i];
+        if (!uniqueness_count_is_free(count))
+        {
+            written += sprintf(text + written, "%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%016" PRIx64 "\n",
+                               count->unique, count->shared, count->global, count->fingerprint);
+        }
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0)
+    {
+        if (write(fd, text, written) < 0)
+        {
+            fprintf(stderr, "Failed to write the uniqueness trace to %s.\n", path);
+        }
+        close(fd);
+    }
+    else
+    {
+        fprintf(stderr, "Failed to open %s for the uniqueness trace.\n", path);
+    }
+    free(text);
+    __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
+}
+
+// Prepares the counting at the first count: registers the writing of the trace at exit, and reads
+// `FIX_UNIQUENESS_TRACE_STOP`.
+static void fixruntime_start_uniqueness_trace(void)
+{
+    atexit(fixruntime_write_uniqueness_trace);
+    const char *stop = getenv("FIX_UNIQUENESS_TRACE_STOP");
+    if (stop == NULL)
+    {
+        return;
+    }
+    unsigned long long fingerprint, count;
+    if (sscanf(stop, "%llx:%llu", &fingerprint, &count) != 2)
+    {
+        fixruntime_stopf("FIX_UNIQUENESS_TRACE_STOP is `%s`, and it is to be `<fingerprint>:<count>`.", stop);
+    }
+    uniqueness_stop_set = 1;
+    uniqueness_stop_fingerprint = fingerprint;
+    uniqueness_stop_count = count;
+}
+
+// Counts one answer of a check of whether a value is uniquely owned, for the value's fingerprint:
+// `answer` is 1 where the value was unique, 0 where it was shared, and 2 where it was a global value.
+void fixruntime_trace_uniqueness(uint64_t fingerprint, int8_t answer)
+{
+    while (__atomic_test_and_set(&uniqueness_counts_lock, __ATOMIC_ACQUIRE))
+    {
+    }
+    if (uniqueness_counts_capacity == 0)
+    {
+        fixruntime_start_uniqueness_trace();
+    }
+    if (2 * (uniqueness_counts_size + 1) > uniqueness_counts_capacity)
+    {
+        size_t capacity = uniqueness_counts_capacity == 0 ? 64 : 2 * uniqueness_counts_capacity;
+        UniquenessCount *table = calloc(capacity, sizeof(UniquenessCount));
+        if (table == NULL)
+        {
+            fixruntime_stop("Failed to allocate memory for the uniqueness trace.");
+        }
+        for (size_t i = 0; i < uniqueness_counts_capacity; i++)
+        {
+            if (!uniqueness_count_is_free(&uniqueness_counts[i]))
+            {
+                *uniqueness_count_slot(table, capacity, uniqueness_counts[i].fingerprint) = uniqueness_counts[i];
+            }
+        }
+        free(uniqueness_counts);
+        uniqueness_counts = table;
+        uniqueness_counts_capacity = capacity;
+    }
+    UniquenessCount *count = uniqueness_count_slot(uniqueness_counts, uniqueness_counts_capacity, fingerprint);
+    if (uniqueness_count_is_free(count))
+    {
+        count->fingerprint = fingerprint;
+        uniqueness_counts_size++;
+    }
+    uint64_t shared = 0;
+    // The cases must stay in sync with `TracedAnswer` in `uniqueness_trace.rs`.
+    switch (answer)
+    {
+    case 0:
+        shared = ++count->shared;
+        break;
+    case 1:
+        count->unique++;
+        break;
+    case 2:
+        count->global++;
+        break;
+    default:
+        fixruntime_stopf("The uniqueness trace was given the answer %d, which is none of 0, 1 and 2.", (int)answer);
+    }
+    __atomic_clear(&uniqueness_counts_lock, __ATOMIC_RELEASE);
+    if (uniqueness_stop_set && answer == 0 && fingerprint == uniqueness_stop_fingerprint && shared > uniqueness_stop_count)
+    {
+        fixruntime_stopf("The value of fingerprint %016" PRIx64 " was shared %" PRIu64 " times, more than the %" PRIu64 " times FIX_UNIQUENESS_TRACE_STOP allows.",
+                         fingerprint, shared, uniqueness_stop_count);
+    }
+}
+
+// The fingerprint of the elements of an array of `size` elements of `stride` bytes each, starting
+// at `buffer`: of the bytes of the first and the last `FINGERPRINT_ELEMENTS` elements, leaving out
+// the element at `written` (-1 for none). Only the ends are read, so that a fingerprint costs the
+// same on an array of any size.
+#define FINGERPRINT_ELEMENTS 8
+uint64_t fixruntime_trace_fingerprint_elements(const uint8_t *buffer, int64_t stride, int64_t size, int64_t written)
+{
+    uint64_t hash = 14695981039346656037ULL;
+    for (int64_t i = 0; i < size; i++)
+    {
+        if (i == FINGERPRINT_ELEMENTS && size - FINGERPRINT_ELEMENTS > i)
+        {
+            i = size - FINGERPRINT_ELEMENTS;
+        }
+        if (i == written)
+        {
+            continue;
+        }
+        for (int64_t j = 0; j < stride; j++)
+        {
+            hash = (hash ^ buffer[i * stride + j]) * 1099511628211ULL;
+        }
+    }
+    return hash;
 }

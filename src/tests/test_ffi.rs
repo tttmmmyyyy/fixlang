@@ -661,7 +661,7 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
         module Main;
 
         describe : [a : ToString] a -> CInt;
-        describe = |v| v.to_string.get_size.to_CInt;
+        describe = |v| v.to_string.get_size.c_int;
         FFI_EXPORT[describe, describe];
 
         main : IO ();
@@ -1124,6 +1124,39 @@ pub fn test_ffi_call_variadic_argument_of_a_non_c_type_fails() {
         &source_calling_with("Wrap { v : -1_I8 }"),
         Configuration::develop_mode(),
         "`Main::Wrap` cannot be passed through the `...` of an `FFI_CALL`",
+    );
+}
+
+/// An argument past the declared parameters of an `FFI_CALL` written with a type annotation is
+/// reported at the whole annotated expression, the annotation included.
+#[test]
+pub fn test_ffi_call_variadic_argument_with_an_annotation_is_reported_at_the_annotation() {
+    let source = r##"module Main;
+
+main : IO ();
+main = println(FFI_CALL[CInt c_report(CInt, ...), 1.c_int, ("hi" : String)].to_string);
+"##;
+    let annotated = r#""hi" : String"#;
+    let (line, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, text)| text.contains(annotated))
+        .unwrap();
+    let start = text.find(annotated).unwrap() + 1;
+    let span = format!(
+        "{}:{}-{}:{}",
+        line + 1,
+        start,
+        line + 1,
+        start + annotated.len()
+    );
+    let errmsg = run_source_assert_failed(&source, Configuration::develop_mode());
+    assert!(
+        errmsg.contains("`Std::String` cannot be passed through the `...`")
+            && errmsg.contains(&span),
+        "the argument is reported at `{}`\n{}",
+        span,
+        errmsg
     );
 }
 

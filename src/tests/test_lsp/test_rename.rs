@@ -778,9 +778,9 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// Rename rejected on a Std symbol (defined outside the project).
+    /// Rename rejected on a Std symbol (defined outside the root project).
     /// The cursor on `I64` in `type MyInt = I64;` resolves to `Std::I64`,
-    /// which is not in the diagnostics result's `project_source_contents`.
+    /// which is not in the diagnostics result's `root_project_source_contents`.
     #[test]
     fn test_rename_reject_external_type() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
@@ -817,8 +817,9 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A rename is refused where a dependency of the project refers to the symbol: the dependency's
-    /// `Lib::twice` calls `Main::helper`, and the rename edits the project's files alone.
+    /// A rename is refused where a dependency of the root project refers to the symbol: the
+    /// dependency's `Lib::twice` calls `Main::helper`, and the rename edits the root project's
+    /// files alone.
     #[test]
     fn test_rename_reject_value_a_dependency_refers_to() {
         let mut ctx = LspTestCtx::setup("rename_value_used_by_a_dependency", &["main.fix"]);
@@ -832,8 +833,49 @@ mod tests {
         ctx.shutdown();
     }
 
-    /// A member of a Std trait is defined outside the project even where the project implements
-    /// it: renaming `to_string` in `impl Point : ToString` is refused as such.
+    /// A rename of a struct is refused where a dependency imports the struct's accessor together
+    /// with another item under the struct's namespace (`import Main::{Point::{act_x,
+    /// user_helper}};`): renaming the struct would rewrite that import statement, in the
+    /// dependency's file. `prepareRename` refuses it as well.
+    #[test]
+    fn test_rename_reject_struct_a_dependency_imports_with_its_accessors() {
+        let mut ctx =
+            LspTestCtx::setup("rename_type_mixed_imported_by_a_dependency", &["main.fix"]);
+        for resp in [
+            ctx.prepare_rename_raw("main.fix", 4, 5),
+            ctx.rename_raw("main.fix", 4, 5, "Pixel"),
+        ] {
+            let msg = resp["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.starts_with("Cannot rename: `")
+                    && msg.contains("lib.fix`, outside this project"),
+                "expected a rejection naming the dependency's file, got: {:?}",
+                resp
+            );
+        }
+        ctx.shutdown();
+    }
+
+    /// A rename of a struct is carried out where a dependency imports only items the user wrote
+    /// under the struct's namespace (`import Main::{Point::{user_helper}};`): the rename leaves
+    /// that namespace and the dependency's import statement as they are, and edits `main.fix`
+    /// alone.
+    #[test]
+    fn test_rename_struct_a_dependency_imports_user_items_of_its_namespace() {
+        let mut ctx = LspTestCtx::setup(
+            "rename_type_user_items_imported_by_a_dependency",
+            &["main.fix"],
+        );
+        let we = ctx.rename("main.fix", 4, 5, "Pixel");
+        for uri in changes_of(&we).keys() {
+            assert!(uri.ends_with("/main.fix"), "WorkspaceEdit: {:?}", we);
+        }
+        ctx.apply_and_check(&we);
+        ctx.shutdown();
+    }
+
+    /// A member of a Std trait is defined outside the root project even where the root project
+    /// implements it: renaming `to_string` in `impl Point : ToString` is refused as such.
     #[test]
     fn test_rename_reject_std_trait_member_in_project_impl() {
         let mut ctx = LspTestCtx::setup("rename_std_trait_member_in_impl", &["main.fix"]);
@@ -849,22 +891,15 @@ mod tests {
 
     /// Rename rejected after the buffer drifts from the AST.
     /// We send a didChange with modified text but don't trigger a rebuild,
-    /// so the recorded `project_source_contents[lib.fix]` is now out of sync.
+    /// so the recorded `root_project_source_contents[lib.fix]` is now out of sync.
     #[test]
     fn test_rename_reject_stale_buffer() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
         // Send a didChange that mutates lib.fix in memory.
-        let uri = ctx.file_uri("lib.fix");
         let new_content =
             "module Lib;\n\n// stale-test\ntype MyInt = I64;\ninc : MyInt -> MyInt;\ninc = |x| x;\n";
         ctx.client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 99 },
-                    "contentChanges": [{ "text": new_content }],
-                }),
-            )
+            .change_document_text(Path::new("lib.fix"), new_content)
             .expect("Failed to send didChange");
 
         let resp = ctx.rename_raw("lib.fix", 3, 5, "Counter");
@@ -887,16 +922,9 @@ mod tests {
     #[test]
     fn test_prepare_rename_reject_stale_buffer() {
         let mut ctx = LspTestCtx::setup("rename_types", &["lib.fix", "main.fix"]);
-        let uri = ctx.file_uri("lib.fix");
         let new_content = "module Lib;\n";
         ctx.client
-            .send_notification(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": uri, "version": 99 },
-                    "contentChanges": [{ "text": new_content }],
-                }),
-            )
+            .change_document_text(Path::new("lib.fix"), new_content)
             .expect("Failed to send didChange");
 
         let resp = ctx.prepare_rename_raw("lib.fix", 3, 5);

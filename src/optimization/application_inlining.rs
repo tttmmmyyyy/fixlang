@@ -292,12 +292,7 @@ impl ExprVisitor for AppInliner {
             Expr::App(_, _) | Expr::Var(_) | Expr::Builtin(_) => {
                 return EndVisitResult::unchanged(expr);
             }
-            Expr::TyAnno(_, _) => {
-                unreachable!(
-                    "a type annotation stands in the function position of an application, which `remove_tyanno` rules out before this pass runs: {}",
-                    func.expr.stringify().to_string()
-                );
-            }
+            Expr::TyAnno(_, _) => func.panic_annotation_remains(),
             Expr::ArrayLit(_) | Expr::MakeStruct(_, _) | Expr::FFICall(_, _, _, _, _, _) => {
                 unreachable!(
                     "an expression whose type is never a function stands in the function position of an application: {}",
