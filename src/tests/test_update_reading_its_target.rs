@@ -41,11 +41,15 @@ pub fn test_an_update_whose_function_reads_its_target_writes_in_place() {
             "the updates compute their results at -O {}",
             opt_level
         );
-        let shared = trace.values().map(|counts| counts.shared).sum::<u64>();
-        assert_eq!(
-            shared, 0,
+        let shared = trace
+            .iter()
+            .filter(|(_, counts)| counts.shared > 0)
+            .collect::<Vec<_>>();
+        assert!(
+            shared.is_empty(),
             "no update finds its value shared at -O {}: {:?}",
-            opt_level, trace
+            opt_level,
+            shared
         );
     }
 }
