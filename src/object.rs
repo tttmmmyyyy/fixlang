@@ -1815,7 +1815,8 @@ pub enum CapacityCheck {
 }
 
 /// Allocate a fresh `#ArrayStorage` object for element type `elem_ty` with room for `cap` elements,
-/// its control block initialized to a reference count of one and its buffer left uninitialized.
+/// its control block initialized to a reference count of one and its buffer left uninitialized
+/// (filled with zero bytes in a build tracing uniqueness, `Generator::build_trace_zero_elements`).
 pub fn alloc_array_storage<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     elem_ty: Arc<TypeNode>,
@@ -1823,8 +1824,12 @@ pub fn alloc_array_storage<'c, 'm>(
     capacity_check: CapacityCheck,
 ) -> Object<'c> {
     build_capacity_check(gc, &elem_ty, cap, capacity_check);
-    let storage_ty = make_array_storage_ty(elem_ty);
-    create_obj(storage_ty, &vec![], Some(cap), gc, Some("array_storage"))
+    let storage_ty = make_array_storage_ty(elem_ty.clone());
+    let storage = create_obj(storage_ty, &vec![], Some(cap), gc, Some("array_storage"));
+    let buffer = storage.gep_boxed(gc, STORAGE_BUF_IDX);
+    let zero = gc.context.i64_type().const_zero();
+    gc.build_trace_zero_elements(buffer, &elem_ty, zero, cap);
+    storage
 }
 
 /// The `Array` value of type `arr_ty` whose elements lie in `storage`, holding `size` elements in
@@ -1879,7 +1884,7 @@ fn build_malloc<'c, 'm>(
 ///
 /// The buffer holds elements as they are embedded -- a pointer where the element type is boxed --
 /// which is the stride every read and write of it uses.
-fn elem_stride<'c, 'm>(gc: &mut Generator<'c, 'm>, elem_ty: &Arc<TypeNode>) -> u64 {
+pub fn elem_stride<'c, 'm>(gc: &mut Generator<'c, 'm>, elem_ty: &Arc<TypeNode>) -> u64 {
     let embedded_elem_ty = elem_ty.get_embedded_type(gc);
     gc.target_data.get_abi_size(&embedded_elem_ty)
 }

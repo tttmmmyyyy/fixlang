@@ -36,6 +36,7 @@ use crate::object::build_abort_if;
 use crate::object::build_free_boxed;
 use crate::object::control_block_type;
 use crate::object::create_traverser;
+use crate::object::get_array_storage;
 use crate::object::lambda_function_type;
 use crate::object::lambda_return_part_types;
 use crate::object::occupies_no_storage;
@@ -56,6 +57,7 @@ use crate::return_abi::{
 };
 use crate::target_triple::target_is_darwin;
 use crate::tbaa::{MemoryRegion, TbaaTags};
+use crate::uniqueness_trace::{TracedAnswer, UniquenessCheck};
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::llvm_sys::core::LLVMBuildFreeze;
@@ -1482,20 +1484,44 @@ impl<'c, 'm> Generator<'c, 'm> {
             .unwrap()
     }
 
-    /// Branch on whether the object's reference count is one, returning the block for each answer.
+    /// Branch on whether `value` is uniquely owned, returning the block for each answer. The
+    /// reference count read is the value's own, or for an array, its storage's.
     ///
     /// A global object is never unique, so the count is read only after the state says the object
     /// is local. Where `state` says so already, the state is not read and the global case does not
     /// exist — the check becomes the comparison against one alone.
+    ///
+    /// `check` says what the check is for, which decides whether the uniqueness trace counts it
+    /// (`build_uniqueness_fingerprint`).
     pub fn build_branch_by_is_unique(
         self: &mut Generator<'c, 'm>,
-        obj_ptr: PointerValue<'c>,
+        value: &Object<'c>,
         state: RcState,
+        check: UniquenessCheck<'c>,
     ) -> (BasicBlock<'c>, BasicBlock<'c>) {
         let current_func = self.current_function();
+        let obj_ptr = if value.ty.is_array() {
+            get_array_storage(self, value)
+                .value(self)
+                .into_pointer_value()
+        } else {
+            value.value(self).into_pointer_value()
+        };
+        let fingerprint = match check {
+            UniquenessCheck::Write(replaced) => self.build_uniqueness_fingerprint(value, replaced),
+            UniquenessCheck::Question => None,
+        };
 
         let unique_bb = self.context.append_basic_block(current_func, "unique_bb");
         let shared_bb = self.context.append_basic_block(current_func, "shared_bb");
+        // The block a local or threaded object found shared jumps to. A build tracing uniqueness
+        // counts that answer here, apart from a global object's, and then jumps on to `shared_bb`.
+        let found_shared_bb = if fingerprint.is_some() {
+            self.context
+                .append_basic_block(current_func, "found_shared_bb")
+        } else {
+            shared_bb
+        };
 
         // Branch by refcnt_state.
         let (local_bb, threaded_bb, global_bb) = self.build_branch_by_refcnt_state(obj_ptr, state);
@@ -1505,7 +1531,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         // Jump to shared_bb if refcnt > 1.
         let is_unique = self.build_is_refcnt_one(obj_ptr, false, "");
         self.builder()
-            .build_conditional_branch(is_unique, unique_bb, shared_bb)
+            .build_conditional_branch(is_unique, unique_bb, found_shared_bb)
             .unwrap();
 
         // Implement threaded_bb.
@@ -1518,7 +1544,7 @@ impl<'c, 'm> Generator<'c, 'm> {
             // Jump to shared_bb if refcnt > 1.
             let is_unique = self.build_is_refcnt_one(obj_ptr, true, "");
             self.builder()
-                .build_conditional_branch(is_unique, unique_threaded_bb, shared_bb)
+                .build_conditional_branch(is_unique, unique_threaded_bb, found_shared_bb)
                 .unwrap();
 
             // Implement unique_threaded_bb.
@@ -1537,11 +1563,23 @@ impl<'c, 'm> Generator<'c, 'm> {
         // Implement global_bb.
         if let Some(global_bb) = global_bb {
             self.builder().position_at_end(global_bb);
+            self.build_trace_uniqueness(fingerprint, TracedAnswer::Global);
             // Jump to shared_bb.
             self.builder()
                 .build_unconditional_branch(shared_bb)
                 .unwrap();
         }
+
+        if fingerprint.is_some() {
+            self.builder().position_at_end(found_shared_bb);
+            self.build_trace_uniqueness(fingerprint, TracedAnswer::Shared);
+            self.builder()
+                .build_unconditional_branch(shared_bb)
+                .unwrap();
+        }
+        // Count the unique answer at the head of its block, which the caller goes on to fill.
+        self.builder().position_at_end(unique_bb);
+        self.build_trace_uniqueness(fingerprint, TracedAnswer::Unique);
 
         (unique_bb, shared_bb)
     }
