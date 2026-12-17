@@ -897,11 +897,11 @@ TEST[writes];
     );
 }
 
-/// Where a Fix example does not compile and the examples are built one by one, `--show-output`
-/// shows what each passed test wrote under its own heading, as it does where they build together:
-/// a declared test run by the program of the sources and an example built alone each show their
-/// own output and the arguments after `--`, an example marked `no_run` is listed with no heading,
-/// and an example or a test marked `ignore` is neither shown nor listed.
+/// When a Fix example does not compile, `fix test` builds the examples one by one, and
+/// `--show-output` still shows what each passed test wrote under its own heading. A declared test
+/// and an example built alone each get the arguments after `--` and show their output. An example
+/// marked `no_run` is listed among the successes with no heading. An example or a test marked
+/// `ignore` gets neither a heading nor a place among the successes.
 #[test]
 fn test_show_output_where_the_examples_are_built_one_by_one() {
     let lib = r#"module Lib;
