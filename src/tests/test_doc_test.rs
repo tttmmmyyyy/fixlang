@@ -170,7 +170,7 @@ test = (
 
 /// `fix test` runs `Test::test` and each Fix example of the comments: an example in the expression
 /// form and one in the source form run and pass, one marked `no_run` is compiled alone, and one
-/// marked `ignore` is left out. What a passing test writes is not shown.
+/// marked `ignore` is left out. What a passing test writes is not shown without `--show-output`.
 #[test]
 fn test_fix_test_runs_the_test_function_and_the_examples() {
     let dir = project_dir(
@@ -186,7 +186,7 @@ fn test_fix_test_runs_the_test_function_and_the_examples() {
     );
     assert!(
         stderr.contains("test Test::test ... ok") && !streams(&output).contains("Test::test ran"),
-        "`Test::test` runs and passes, and what it writes is not shown\n{}",
+        "`Test::test` runs and passes, and what it writes is not shown without `--show-output`\n{}",
         streams(&output)
     );
     for line in [4, 11, 21] {
