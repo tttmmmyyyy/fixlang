@@ -56,6 +56,7 @@ mod test_hole_cache;
 mod test_hole_negative;
 mod test_hole_priority;
 mod test_import;
+mod test_in_out_param;
 mod test_index_syntax;
 mod test_inline_growth;
 mod test_install_script;
