@@ -1442,7 +1442,7 @@ fn test_example_failing_to_link_fails_alone() {
 // ```
 //
 // ```fix
-// let r = FFI_CALL[CInt doc_test_undefined_function(CInt), 1.to_CInt];
+// let r = FFI_CALL[CInt doc_test_undefined_function(CInt), 1.c_int];
 // assert_eq(|_|"", r.to_I64, 0)
 // ```
 double : I64 -> I64;

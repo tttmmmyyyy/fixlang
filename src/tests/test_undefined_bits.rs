@@ -56,8 +56,8 @@ const BOUNDARY_SOURCE: &str = r#"
         let n = (*get_args).@size;
         let c = if n == 1 { Choice::small(7_U8) } else { Choice::padded(Padded { tag : 1_U8, count : n }) };
         let chain = Node { label : "root", next : Option::some(Node { label : "leaf", next : Option::none() }) };
-        let seven = FFI_CALL[CInt abs(CInt), (0 - 7).to_CInt];
-        let three = *FFI_CALL_IO[CInt abs(CInt), (0 - 3).to_CInt];
+        let seven = FFI_CALL[CInt abs(CInt), (0 - 7).c_int];
+        let three = *FFI_CALL_IO[CInt abs(CInt), (0 - 3).c_int];
         println $ (read(c) + read(Choice::wide((1, 2, 3))) + depth(Option::some(chain)) + total(n) + positive(n) + seven.to_I64 + three.to_I64).to_string
     );
 "#;

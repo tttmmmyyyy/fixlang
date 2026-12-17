@@ -269,7 +269,7 @@ wait_for = |path, tries| (
     if tries == 0 { undefined("the other test does not run at the same time") };
     let found = *read_file_string(path).to_result;
     if found.is_ok { pure() };
-    let _ = *FFI_CALL_IO[CInt usleep(CUnsignedInt), 10000.to_CUnsignedInt];
+    let _ = *FFI_CALL_IO[CInt usleep(CUnsignedInt), 10000.c_unsigned_int];
     wait_for(path, tries - 1)
 );
 
@@ -302,7 +302,7 @@ fn test_a_test_is_reported_when_its_process_exits() {
 leaves_a_process : IO ();
 leaves_a_process = (
     let status = *"(sleep 20; touch done) &".borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
-    assert_eq(|_|"the shell starts", status, 0.to_CInt)
+    assert_eq(|_|"the shell starts", status, 0.c_int)
 );
 TEST[leaves_a_process];
 "#;
@@ -360,7 +360,7 @@ runs_its_program_again = (
     let program = (*get_arg(0)).as_some;
     let command = "'" + program + "' > again.txt 2>&1; echo $? > status.txt";
     let status = *command.borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
-    assert_eq(|_|"the shell runs the command", status, 0.to_CInt)
+    assert_eq(|_|"the shell runs the command", status, 0.c_int)
 );
 TEST[runs_its_program_again];
 
