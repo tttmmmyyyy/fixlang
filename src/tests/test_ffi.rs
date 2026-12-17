@@ -661,7 +661,7 @@ pub fn test_export_of_a_constrained_value_is_refused_for_the_constraint() {
         module Main;
 
         describe : [a : ToString] a -> CInt;
-        describe = |v| v.to_string.get_size.to_CInt;
+        describe = |v| v.to_string.get_size.c_int;
         FFI_EXPORT[describe, describe];
 
         main : IO ();

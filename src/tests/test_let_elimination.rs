@@ -556,7 +556,7 @@ mod tests {
         read_in_ffi_argument = |bytes| (
             let n = bytes.get_size.to_I64;
             let c = bytes.@(0).to_I64;
-            let a = FFI_CALL[CInt abs(CInt), (0 - c).to_CInt];
+            let a = FFI_CALL[CInt abs(CInt), (0 - c).c_int];
             a.to_I64 + n
         );
 

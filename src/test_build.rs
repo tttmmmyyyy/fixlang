@@ -241,7 +241,7 @@ fn dispatcher_source(values: &[FullName]) -> String {
     }};
     let index : I64 = (*String::unsafe_from_c_str_ptr_io(value)).from_string.as_ok;
     let res = *"{var}".borrow_c_str_io(|name| FFI_CALL_IO[CInt fixruntime_unsetenv(Ptr), name]);
-    assert_eq(|_|"the environment variable {var} is removed", res, 0.to_CInt);;
+    assert_eq(|_|"the environment variable {var} is removed", res, 0.c_int);;
     let entries : Array (() -> IO ()) = [
 {entries}
     ];

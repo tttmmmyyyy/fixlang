@@ -269,7 +269,7 @@ wait_for = |path, tries| (
     if tries == 0 { undefined("the other test does not run at the same time") };
     let found = *read_file_string(path).to_result;
     if found.is_ok { pure() };
-    let _ = *FFI_CALL_IO[CInt usleep(CUnsignedInt), 10000.to_CUnsignedInt];
+    let _ = *FFI_CALL_IO[CInt usleep(CUnsignedInt), 10000.c_unsigned_int];
     wait_for(path, tries - 1)
 );
 
@@ -302,7 +302,7 @@ fn test_a_test_is_reported_when_its_process_exits() {
 leaves_a_process : IO ();
 leaves_a_process = (
     let status = *"(sleep 20; touch done) &".borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
-    assert_eq(|_|"the shell starts", status, 0.to_CInt)
+    assert_eq(|_|"the shell starts", status, 0.c_int)
 );
 TEST[leaves_a_process];
 "#;
@@ -360,7 +360,7 @@ runs_its_program_again = (
     let program = (*get_arg(0)).as_some;
     let command = "'" + program + "' > again.txt 2>&1; echo $? > status.txt";
     let status = *command.borrow_c_str_io(|command| FFI_CALL_IO[CInt system(Ptr), command]);
-    assert_eq(|_|"the shell runs the command", status, 0.to_CInt)
+    assert_eq(|_|"the shell runs the command", status, 0.c_int)
 );
 TEST[runs_its_program_again];
 
@@ -412,6 +412,28 @@ TEST[remove_unused_variable];
             && String::from_utf8_lossy(&output.stderr)
                 .contains("test result:   2 passed, 0 failed, 0 ignored."),
         "the tests pass\n{}",
+        streams(&output)
+    );
+}
+
+/// The program `fix test` builds to run the declared tests uses nothing deprecated, so the tests of a
+/// project that uses nothing deprecated build with no warning.
+#[test]
+fn test_declared_tests_build_with_no_deprecation_warning() {
+    let lib = r#"module Lib;
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stderr.contains("test Lib::passes ... ok")
+            && !stderr.contains("deprecated"),
+        "the test passes, and nothing is reported deprecated\n{}",
         streams(&output)
     );
 }
@@ -779,6 +801,160 @@ TEST[fails];
         String::from_utf8_lossy(&output.stderr)
             .contains("failures:\n    Test::test\n    Lib::fails\n    lib.fix:3\n"),
         "the failures are listed in the order of their kinds\n{}",
+        streams(&output)
+    );
+}
+
+/// `--show-output` shows what each passed test wrote under a heading naming it, in the order the
+/// failures are shown in, and then lists every passed test under `successes:`, before the failures;
+/// a passed test that wrote nothing gets no heading. Without the option, what a passed test wrote
+/// is not shown.
+#[test]
+fn test_show_output_shows_what_the_passed_tests_wrote_before_the_failures() {
+    let lib = r#"module Lib;
+
+// ```fix
+// println("the example writes")
+// ```
+value : I64;
+value = 1;
+
+writes : IO ();
+writes = (println("first line");; println("second line"));
+TEST[writes];
+
+silent : IO ();
+silent = pure();
+TEST[silent];
+
+fails : IO ();
+fails = (println("before failing");; assert_eq(|_|"fails", value, 2));
+TEST[fails];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--show-output"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains(
+                "\n---- Lib::writes (lib.fix:11) ----\n\
+                 first line\n\
+                 second line\n\
+                 \n\
+                 ---- lib.fix:3 ----\n\
+                 the example writes\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n    \
+                 Lib::silent\n    \
+                 lib.fix:3\n\
+                 \n\
+                 ---- Lib::fails (lib.fix:19) ----\n"
+            )
+            && stderr.contains("before failing")
+            && stderr.contains("failures:\n    Lib::fails\n")
+            && !stderr.contains("---- Lib::silent"),
+        "the passed tests are shown before the failures\n{}",
+        streams(&output)
+    );
+
+    let output = fix_test(&dir, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("before failing")
+            && !stderr.contains("first line")
+            && !stderr.contains("the example writes")
+            && !stderr.contains("successes:"),
+        "without `--show-output`, what the passed tests wrote is not shown\n{}",
+        streams(&output)
+    );
+}
+
+/// With `-o`, `--show-output` shows what the one test wrote where it passes, as it does without
+/// `-o`.
+#[test]
+fn test_show_output_with_output_option_shows_what_the_passed_test_wrote() {
+    let lib = r#"module Lib;
+
+writes : IO ();
+writes = println("the test writes");
+TEST[writes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let kept = dir.path().join("kept.out");
+    let output = fix_test(&dir, &["--show-output", "-o", kept.to_str().unwrap()]);
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains(
+                "\n---- Lib::writes (lib.fix:5) ----\n\
+                 the test writes\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n"
+            ),
+        "the passed test is shown with what it wrote\n{}",
+        streams(&output)
+    );
+}
+
+/// When a Fix example does not compile, `fix test` builds the examples one by one, and
+/// `--show-output` still shows what each passed test wrote under its own heading. A declared test
+/// and an example built alone each get the arguments after `--` and show their output. An example
+/// marked `no_run` is listed among the successes with no heading. An example or a test marked
+/// `ignore` gets neither a heading nor a place among the successes.
+#[test]
+fn test_show_output_where_the_examples_are_built_one_by_one() {
+    let lib = r#"module Lib;
+
+// ```fix
+// println("example writes " + (*IO::get_args).@(1))
+// ```
+//
+// ```fix no_run
+// println("the no_run example runs")
+// ```
+//
+// ```fix ignore
+// println("the ignored example runs")
+// ```
+//
+// ```fix
+// println("broken" + 1)
+// ```
+value : I64;
+value = 1;
+
+writes : IO ();
+writes = println("test writes " + (*IO::get_args).@(1));
+TEST[writes];
+
+ignored : IO ();
+ignored = println("the ignored test runs");
+TEST[ignored, ignore];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--show-output", "--", "arg"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("compiled one by one")
+            && stderr.contains(
+                "\n---- Lib::writes (lib.fix:23) ----\n\
+                 test writes arg\n\
+                 \n\
+                 ---- lib.fix:3 ----\n\
+                 example writes arg\n\
+                 \n\
+                 successes:\n    \
+                 Lib::writes\n    \
+                 lib.fix:3\n    \
+                 lib.fix:7\n\
+                 \n\
+                 ---- lib.fix:15 ----\n"
+            )
+            && stderr.contains("failures:\n    lib.fix:15\n")
+            && !stderr.contains(" runs\n"),
+        "each passed test shows what it wrote under its own heading\n{}",
         streams(&output)
     );
 }

@@ -50,7 +50,7 @@ fn test_std_doc_examples() {
         threads,
         |index, outcome| match outcome {
             TestOutcome::Ignored => {}
-            TestOutcome::Passed => tested += 1,
+            TestOutcome::Passed(_) => tested += 1,
             TestOutcome::Failed(failure) => {
                 tested += 1;
                 failures.push(format!("{}:\n{}", examples[index].location(), failure));
@@ -170,7 +170,7 @@ test = (
 
 /// `fix test` runs `Test::test` and each Fix example of the comments: an example in the expression
 /// form and one in the source form run and pass, one marked `no_run` is compiled alone, and one
-/// marked `ignore` is left out. What a passing test writes is not shown.
+/// marked `ignore` is left out. What a passing test writes is not shown without `--show-output`.
 #[test]
 fn test_fix_test_runs_the_test_function_and_the_examples() {
     let dir = project_dir(
@@ -186,7 +186,7 @@ fn test_fix_test_runs_the_test_function_and_the_examples() {
     );
     assert!(
         stderr.contains("test Test::test ... ok") && !streams(&output).contains("Test::test ran"),
-        "`Test::test` runs and passes, and what it writes is not shown\n{}",
+        "`Test::test` runs and passes, and what it writes is not shown without `--show-output`\n{}",
         streams(&output)
     );
     for line in [4, 11, 21] {
@@ -1442,7 +1442,7 @@ fn test_example_failing_to_link_fails_alone() {
 // ```
 //
 // ```fix
-// let r = FFI_CALL[CInt doc_test_undefined_function(CInt), 1.to_CInt];
+// let r = FFI_CALL[CInt doc_test_undefined_function(CInt), 1.c_int];
 // assert_eq(|_|"", r.to_I64, 0)
 // ```
 double : I64 -> I64;

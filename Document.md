@@ -3280,7 +3280,7 @@ In the LSP, deprecation warnings are published with `DiagnosticSeverity.WARNING`
 
 The files listed in the `build.test` section are compiled in addition to those listed in the `build` section.
 
-A test passes if its program exits with status 0. A failed `assert_eq`, `undefined`, or an out-of-range index makes the test fail. The output of a test (standard output and standard error) is shown only if the test fails.
+A test passes if its program exits with status 0. A failed `assert_eq`, `undefined`, or an out-of-range index makes the test fail. The output of a test (standard output and standard error) is shown if the test fails, and also if it passes when `--show-output` is given.
 
 The report of `fix test` looks like this:
 
@@ -3310,6 +3310,7 @@ The following options control which tests run and how:
 - `--filter <text>` runs only the tests whose names contain `<text>`, for example `fix test --filter Lib::parse_`. If it is given more than once, the tests that match any of the texts are run.
 - `--exact` makes `--filter` match the full name of a test.
 - `--test-threads <n>` runs up to `<n>` tests in parallel. The default is the number of CPUs. If your tests write to the same file, use a different file for each test, or run them with `--test-threads 1`.
+- `--show-output` also shows the output of the tests that pass. It is shown after all the tests have finished, under a heading naming each test, before the failures.
 - Arguments after `--`, as in `fix test -- arg1 arg2`, are passed to every test.
 - `-o <path>` runs a single test and saves its executable to `<path>`. Select the test by name, for example `fix test --filter Lib::parse_empty --exact -o a.out`.
 
