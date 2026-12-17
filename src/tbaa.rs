@@ -40,14 +40,25 @@ pub enum MemoryRegion {
     RefcntState,
     /// How far a boxed object sits above the base of its allocation.
     AllocOffset,
-    /// Every byte outside a boxed object's control block: the fields of an object, the elements of
-    /// an array, a union's tag and payload, the storage of a global, a stack slot the compiler
-    /// allocated, the array of arguments the C runtime hands the program.
+    /// Every byte outside a boxed object's control block and an out-pointer buffer: the fields of an
+    /// object, the elements of an array, a union's tag and payload, the storage of a global, any
+    /// other stack slot the compiler allocated, the array of arguments the C runtime hands the
+    /// program.
     ///
     /// One region covers them all, so a value written under one LLVM type and read back under
     /// another — a union's payload buffer, `Generator::bit_cast` — stays a pair of accesses that
     /// LLVM takes to reach the same byte.
     Data,
+    /// The buffer a call's wide result is written through (see `Generator::out_pointer_buffer_type`),
+    /// together with the argument that travels in place through it (see
+    /// `Generator::in_out_param_index`).
+    ///
+    /// A buffer is a stack slot of the frame that makes the call, and an out-pointer an ancestor
+    /// passes on names a slot of that ancestor's frame, so no buffer lies in a boxed object, an
+    /// array, or a global. The region lets LLVM tell an access to a buffer from an access to an
+    /// element or a field where it cannot follow the two pointers to different objects, as when
+    /// the out-pointer was passed down from an ancestor and the array was grown by `realloc`.
+    OutBuffer,
 }
 
 impl MemoryRegion {
@@ -58,6 +69,7 @@ impl MemoryRegion {
             MemoryRegion::RefcntState => "refcnt state",
             MemoryRegion::AllocOffset => "alloc offset",
             MemoryRegion::Data => "data",
+            MemoryRegion::OutBuffer => "out buffer",
         }
     }
 }
@@ -76,6 +88,7 @@ pub struct TbaaTags<'c> {
     refcnt_state: MetadataValue<'c>,
     alloc_offset: MetadataValue<'c>,
     data: MetadataValue<'c>,
+    out_buffer: MetadataValue<'c>,
     /// The id LLVM knows the metadata kind `tbaa` by, which an access carries its tag under.
     kind_id: u32,
 }
@@ -104,6 +117,7 @@ impl<'c> TbaaTags<'c> {
             refcnt_state: region_tag(MemoryRegion::RefcntState),
             alloc_offset: region_tag(MemoryRegion::AllocOffset),
             data: region_tag(MemoryRegion::Data),
+            out_buffer: region_tag(MemoryRegion::OutBuffer),
             kind_id: context.get_kind_id("tbaa"),
         }
     }
@@ -116,6 +130,7 @@ impl<'c> TbaaTags<'c> {
             MemoryRegion::RefcntState => self.refcnt_state,
             MemoryRegion::AllocOffset => self.alloc_offset,
             MemoryRegion::Data => self.data,
+            MemoryRegion::OutBuffer => self.out_buffer,
         };
         instruction
             .set_metadata(tag, self.kind_id)

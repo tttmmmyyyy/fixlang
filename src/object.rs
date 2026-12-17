@@ -33,7 +33,6 @@ use inkwell::values::{
 use inkwell::{
     basic_block::BasicBlock,
     debug_info::{AsDIScope, DIType, DebugInfoBuilder},
-    module::Linkage,
 };
 use inkwell::{AddressSpace, IntPredicate};
 use std::num::NonZeroU32;
@@ -1078,12 +1077,12 @@ impl ObjectFieldType {
 }
 
 /// How an object that ends in an element buffer is laid out around that buffer.
-struct ElementBufferLayout {
+pub(crate) struct ElementBufferLayout {
     /// The bytes of the fields laid out ahead of the buffer.
-    header_size: u64,
+    pub(crate) header_size: u64,
     /// The bytes one element takes in the buffer, which is the stride every read and write of it
     /// uses.
-    elem_stride: u64,
+    pub(crate) elem_stride: u64,
 }
 
 /// The layout the code generator gives a Fix type: the fields it is made of, and whether a value of
@@ -1115,7 +1114,10 @@ impl ObjectType {
 
     /// The bytes laid out ahead of the element buffer, and the bytes one element takes in it, for an
     /// object type that ends in such a buffer (`#ArrayStorage`).
-    fn element_buffer_layout<'c, 'm>(&self, gc: &mut Generator<'c, 'm>) -> ElementBufferLayout {
+    pub(crate) fn element_buffer_layout<'c, 'm>(
+        &self,
+        gc: &mut Generator<'c, 'm>,
+    ) -> ElementBufferLayout {
         // The element buffer is the last field of `#ArrayStorage`, right after the control block.
         let elem_ty = match self.field_types.last().unwrap() {
             ObjectFieldType::ArrayStorageBuf(ty) => ty.clone(),
@@ -1438,19 +1440,23 @@ pub fn lambda_return_part_types<'c, 'm>(
     gc.type_parts(embedded)
 }
 
-/// The LLVM signature every lambda of type `ty` is defined and called with: the arguments, then the
-/// CAP pointer when the lambda is a closure, and the result either returned directly or written
-/// through an out-pointer that precedes them all.
+/// The LLVM signature every lambda of type `ty` is defined and called with: the arguments but the
+/// in-out one, then the CAP pointer when the lambda is a closure, and the result either returned
+/// directly or written through an out-pointer that precedes them all.
 pub fn lambda_function_type<'c, 'm>(
     ty: &Arc<TypeNode>,
     gc: &mut Generator<'c, 'm>,
 ) -> FunctionType<'c> {
     // Arguments. An unbox-struct argument is passed as its parts rather than as one aggregate, so a
-    // loop-carried field stays visible to LLVM (see `type_parts`).
+    // loop-carried field stays visible to LLVM (see `type_parts`). The in-out argument travels in
+    // the out-pointer's buffer instead (see `Generator::in_out_param_index`).
+    let in_out = gc.in_out_param_index(ty);
     let mut arg_tys: Vec<BasicMetadataTypeEnum> = ty
         .get_lambda_srcs()
         .iter()
-        .flat_map(|src| {
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != in_out)
+        .flat_map(|(_, src)| {
             let embedded = src.get_embedded_type(gc);
             gc.type_parts(embedded)
         })
@@ -1906,9 +1912,10 @@ pub fn build_elems_bytes<'c, 'm>(
 /// Where an `#ArrayStorage` object is placed in a block starting at `base`, as a distance from that
 /// base, so that its element buffer starts on `ARRAY_BUF_ALIGNMENT`. The distance is below
 /// `ARRAY_BUF_ALIGNMENT`, which is the slack a block needs to hold an object placed this way.
+/// `header_size` is the number of bytes ahead of the element buffer (see `ElementBufferLayout`).
 pub fn build_array_storage_alloc_offset<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
-    struct_type: StructType<'c>,
+    header_size: u64,
     base: PointerValue<'c>,
 ) -> IntValue<'c> {
     // The mask below is the distance to the next boundary only for a power-of-two boundary, which
@@ -1920,17 +1927,13 @@ pub fn build_array_storage_alloc_offset<'c, 'm>(
         ARRAY_BUF_ALIGNMENT
     );
     let i64_ty = gc.context.i64_type();
-    let buf_offset = gc
-        .target_data
-        .offset_of_element(&struct_type, STORAGE_BUF_IDX)
-        .unwrap();
     let buf_addr_at_base = gc
         .builder()
         .build_int_add(
             gc.builder()
                 .build_ptr_to_int(base, i64_ty, "base_addr")
                 .unwrap(),
-            i64_ty.const_int(buf_offset, false),
+            i64_ty.const_int(header_size, false),
             "buf_addr_at_base",
         )
         .unwrap();
@@ -2110,8 +2113,9 @@ pub fn build_gep_within_allocation<'c, 'm>(
     .unwrap()
 }
 
-/// Allocate the block of an `#ArrayStorage` object of `sizeof` bytes and return the object's address
-/// within it, together with the distance from the base of the block to that address.
+/// Allocate the block of an `#ArrayStorage` object of `sizeof` bytes, `header_size` of them ahead of
+/// its element buffer, and return the object's address within it, together with the distance from
+/// the base of the block to that address.
 ///
 /// From `ARRAY_ALIGNED_ALLOC_THRESHOLD` bytes up, the block carries room to slide the object off its
 /// base, and the object is placed where the element buffer starts on `ARRAY_BUF_ALIGNMENT`. A
@@ -2126,7 +2130,7 @@ pub fn build_gep_within_allocation<'c, 'm>(
 /// of them cost more in inlining decisions downstream than the arithmetic the mask spends.
 fn build_alloc_array_storage<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
-    struct_type: StructType<'c>,
+    header_size: u64,
     sizeof: IntValue<'c>,
 ) -> (PointerValue<'c>, IntValue<'c>) {
     let i64_ty = gc.context.i64_type();
@@ -2154,7 +2158,7 @@ fn build_alloc_array_storage<'c, 'm>(
     let alloc_offset = gc
         .builder()
         .build_and(
-            build_array_storage_alloc_offset(gc, struct_type, base),
+            build_array_storage_alloc_offset(gc, header_size, base),
             aligned_mask,
             "alloc_offset@alloc_array_storage",
         )
@@ -2251,7 +2255,8 @@ pub fn create_obj<'c, 'm>(
     let (obj, alloc_offset) = if ty.is_array_storage() {
         // When the object is the array storage (a control block and a flexible element buffer),
         let storage_size = object_type.size_of(gc, array_capacity);
-        let (ptr, alloc_offset) = build_alloc_array_storage(gc, struct_type, storage_size);
+        let header_size = object_type.element_buffer_layout(gc).header_size;
+        let (ptr, alloc_offset) = build_alloc_array_storage(gc, header_size, storage_size);
         (
             Object::new(ptr.as_basic_value_enum(), ty.clone(), gc),
             alloc_offset,
@@ -2346,22 +2351,13 @@ pub fn get_dynamic_traverser_ptr<'c, 'm>(
     match create_traverser(ty, capture, gc, None, RcState::Unknown) {
         Some(fv) => fv.as_global_value().as_pointer_value(),
         None => {
-            // Define an empty function (if there is none) and return its pointer.
-            let func = if let Some(func) = gc.module.get_function(EMPTY_TRAVERSER_NAME) {
-                func
-            } else {
-                let func_type = traverser_type(gc, ty, true);
-                let func = gc.module.add_function(
-                    EMPTY_TRAVERSER_NAME,
-                    func_type,
-                    Some(Linkage::Internal),
-                );
-                let _builder_guard = gc.push_builder();
-                let bb = gc.context.append_basic_block(func, "entry");
-                gc.builder().position_at_end(bb);
-                gc.builder().build_return(None).unwrap();
-                func
-            };
+            let func = gc.get_or_define_internal_function(
+                EMPTY_TRAVERSER_NAME,
+                |gc| traverser_type(gc, ty, true),
+                |gc, _func| {
+                    gc.builder().build_return(None).unwrap();
+                },
+            );
             func.as_global_value().as_pointer_value()
         }
     }
@@ -2394,24 +2390,25 @@ pub fn create_traverser<'c, 'm>(
         return None;
     }
 
-    // If the function already exists, return it.
     let trav_name = ty.traverser_name(capture, work, state);
-    if let Some(fv) = gc.module.get_function(&trav_name) {
-        return Some(fv);
-    }
+    let func = gc.get_or_define_internal_function(
+        &trav_name,
+        |gc| traverser_type(gc, ty, work.is_none()),
+        |gc, func| build_traverser_body(gc, func, ty, capture, work, state),
+    );
+    Some(func)
+}
 
-    // Define traverser function.
-    let func_type = traverser_type(gc, ty, work.is_none());
-    let func = gc
-        .module
-        .add_function(&trav_name, func_type, Some(Linkage::Internal));
-
-    let bb = gc.context.append_basic_block(func, "entry");
-
-    // Implement traverser function.
-    let _builder_guard = gc.push_builder();
-    gc.builder().position_at_end(bb);
-
+/// Write the body of the traverser `func` that `create_traverser` defines for `ty`, `capture`, `work`
+/// and `state`, starting at its entry block.
+fn build_traverser_body<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    func: FunctionValue<'c>,
+    ty: &Arc<TypeNode>,
+    capture: &Vec<Arc<TypeNode>>,
+    work: Option<TraverserWorkType>,
+    state: RcState,
+) {
     // Reassemble the object from its part parameters (see `traverser_type`).
     let part_count = {
         let embedded = ty.get_embedded_type(gc);
@@ -2482,8 +2479,6 @@ pub fn create_traverser<'c, 'm>(
             }
         }
     }
-
-    Some(func)
 }
 
 /// Emit the body of a traverser: perform `work` on every boxed object `obj` directly owns, walking

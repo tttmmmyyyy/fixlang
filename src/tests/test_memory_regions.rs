@@ -193,8 +193,8 @@ const REGION_OF_EACH_POINTER: [(&str, MemoryRegion); 14] = [
     ("ptr_to_src_elem", MemoryRegion::Data),
     ("ptr_to_dst_elem", MemoryRegion::Data),
     ("array_append_slot", MemoryRegion::Data),
-    // `Generator::build_return_object` and `load_out_pointer_buffer`
-    ("out_part_ptr", MemoryRegion::Data),
+    // `Generator::store_out_pointer_buffer` and `load_out_pointer_buffer`
+    ("out_part_ptr", MemoryRegion::OutBuffer),
     // `Generator::bit_cast`
     ("alloca@bit_cast", MemoryRegion::Data),
     // `ObjectFieldType::loop_over_array_buf`
