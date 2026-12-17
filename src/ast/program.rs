@@ -43,9 +43,9 @@ use crate::error::{
 use crate::ffi::{c_entry_point_signature, unpassable_variadic_type_msg, CSignature};
 use crate::fixstd::builtin::{
     boxed_trait_instance, builtin_tycons, make_io_unit_ty, make_unit_ty, struct_act,
-    struct_act_const, struct_act_identity, struct_act_tuple2, struct_get, struct_mod,
-    struct_plug_in, struct_punch, struct_set, tuple_defn, union_as, union_is, union_mod_function,
-    union_new,
+    struct_act_const, struct_act_identity, struct_act_tuple2, struct_act_tuple2_name, struct_get,
+    struct_mod, struct_plug_in, struct_punch, struct_set, tuple_defn, union_as, union_is,
+    union_mod_function, union_new,
 };
 use crate::graph::Graph;
 use crate::hash::HashSource;
@@ -3297,7 +3297,7 @@ impl Program {
                         errors.eat_err(self.add_compiler_defined_method(
                             FullName::new(
                                 &defn.name.to_namespace(),
-                                &format!("_{}{}_tuple2", STRUCT_ACT_SYMBOL, &field.name),
+                                &struct_act_tuple2_name(&field.name),
                             ),
                             struct_act_tuple2(&struct_name, defn, &field.name),
                             Some(format!(
