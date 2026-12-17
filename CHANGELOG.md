@@ -11,7 +11,7 @@
 #### Tool
 
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
-- #1172: `fix test --show-output` also shows the output of the tests that pass, after all the tests have finished.
+- #1172, #1176: `fix test --show-output` also shows the output of the tests that pass, after all the tests have finished.
 - #1079, #1131, #1147, #1154: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
 
 #### Std
