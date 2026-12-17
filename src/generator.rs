@@ -91,7 +91,7 @@ use inkwell::{
     intrinsics::Intrinsic,
     module::{FlagBehavior, Linkage},
     targets::{TargetData, TargetMachine},
-    types::{AnyType, BasicMetadataTypeEnum, BasicType},
+    types::{AnyType, BasicMetadataTypeEnum, BasicType, FunctionType},
     values::{BasicMetadataValueEnum, CallSiteValue},
 };
 use std::ffi::CString;
@@ -1324,6 +1324,31 @@ impl<'c, 'm> Generator<'c, 'm> {
         }
     }
 
+    /// The function `name` of this module, defined with internal linkage by the first request for
+    /// it. That request computes the function's type with `fn_ty` and lets `build_body` write the
+    /// body, starting at the entry block and through a builder of its own; `build_body` writes the
+    /// returns. Every later request returns the function already defined, so `build_body` runs once
+    /// per module.
+    pub fn get_or_define_internal_function(
+        &mut self,
+        name: &str,
+        fn_ty: impl FnOnce(&mut Self) -> FunctionType<'c>,
+        build_body: impl FnOnce(&mut Self, FunctionValue<'c>),
+    ) -> FunctionValue<'c> {
+        if let Some(func) = self.module.get_function(name) {
+            return func;
+        }
+        let fn_ty = fn_ty(self);
+        let func = self
+            .module
+            .add_function(name, fn_ty, Some(Linkage::Internal));
+        let _builder_guard = self.push_builder();
+        let entry_bb = self.context.append_basic_block(func, "entry");
+        self.builder().position_at_end(entry_bb);
+        build_body(self, func);
+        func
+    }
+
     /// Register `function` as what this module reads the global `name`, of Fix type `ty`, through:
     /// the lambda itself for a func global, and the accessor function for any other. A name
     /// registered twice aborts the compiler, since the second registration would decide which of
@@ -2544,31 +2569,23 @@ impl<'c, 'm> Generator<'c, 'm> {
         build_body: impl FnOnce(&mut Self, Object<'c>),
     ) {
         let func_name = format!("{}_{}", prefix, obj.ty.digest());
-        let func = if let Some(func) = self.module.get_function(&func_name) {
-            func
-        } else {
-            let embedded = obj.ty.get_embedded_type(self);
-            let part_tys = self.type_parts(embedded);
-            let param_tys = part_tys
-                .iter()
-                .map(|t| (*t).into())
-                .collect::<Vec<BasicMetadataTypeEnum>>();
-            let func = self.module.add_function(
-                &func_name,
-                self.context.void_type().fn_type(&param_tys, false),
-                Some(Linkage::Internal),
-            );
-            let bb = self.context.append_basic_block(func, "entry");
-            let _builder_guard = self.push_builder();
-            self.builder().position_at_end(bb);
-            let parts = (0..part_tys.len())
-                .map(|i| func.get_nth_param(i as u32).unwrap())
-                .collect::<Vec<_>>();
-            let obj = Object::from_parts(parts, obj.ty.clone(), self);
-            build_body(self, obj);
-            self.builder().build_return(None).unwrap();
-            func
-        };
+        let func = self.get_or_define_internal_function(
+            &func_name,
+            |gc| {
+                let embedded = obj.ty.get_embedded_type(gc);
+                let param_tys = gc
+                    .type_parts(embedded)
+                    .iter()
+                    .map(|t| (*t).into())
+                    .collect::<Vec<BasicMetadataTypeEnum>>();
+                gc.context.void_type().fn_type(&param_tys, false)
+            },
+            |gc, func| {
+                let obj = Object::from_parts(func.get_params(), obj.ty.clone(), gc);
+                build_body(gc, obj);
+                gc.builder().build_return(None).unwrap();
+            },
+        );
 
         let args = obj.part_call_args();
         self.builder().build_call(func, &args, call_name).unwrap();

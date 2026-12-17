@@ -54,7 +54,6 @@ use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
 use crate::tbaa::MemoryRegion;
 use inkwell::attributes::AttributeLoc;
-use inkwell::module::Linkage;
 use inkwell::types::IntType;
 use inkwell::values::{
     ArrayValue, BasicMetadataValueEnum, BasicValue, FloatValue, FunctionValue, IntValue,
@@ -3568,24 +3567,31 @@ fn grow_array_storage_function<'c, 'm>(
         "GrowArrayStorage#{}#{}",
         layout.header_size, layout.elem_stride
     );
-    if let Some(func) = gc.module.get_function(&name) {
-        return func;
-    }
-    let i64_ty = gc.context.i64_type();
-    let ptr_ty = gc.context.ptr_type(AddressSpace::from(0));
-    let fn_ty = ptr_ty.fn_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
-    let func = gc
-        .module
-        .add_function(&name, fn_ty, Some(Linkage::Internal));
+    gc.get_or_define_internal_function(
+        &name,
+        |gc| {
+            let i64_ty = gc.context.i64_type();
+            let ptr_ty = gc.context.ptr_type(AddressSpace::from(0));
+            ptr_ty.fn_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false)
+        },
+        |gc, func| build_grow_array_storage_body(gc, func, layout),
+    )
+}
+
+/// Write the body of the function `grow_array_storage_function` defines for `layout` into `func`,
+/// starting at its entry block.
+fn build_grow_array_storage_body<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    func: FunctionValue<'c>,
+    layout: &ElementBufferLayout,
+) {
     gc.add_enum_attribute(func, "noinline", AttributeLoc::Function);
     gc.add_enum_attribute(func, "cold", AttributeLoc::Function);
 
+    let i64_ty = gc.context.i64_type();
     let header_size = i64_ty.const_int(layout.header_size, false);
     let elem_stride = i64_ty.const_int(layout.elem_stride, false);
 
-    let _builder_guard = gc.push_builder();
-    let entry_bb = gc.context.append_basic_block(func, "entry");
-    gc.builder().position_at_end(entry_bb);
     let storage_ptr = func.get_nth_param(0).unwrap().into_pointer_value();
     let sizeof = func.get_nth_param(1).unwrap().into_int_value();
     let len = func.get_nth_param(2).unwrap().into_int_value();
@@ -3679,7 +3685,6 @@ fn grow_array_storage_function<'c, 'm>(
         build_gep_within_allocation(gc, new_base, new_alloc_offset, "new_storage_ptr");
     write_alloc_offset(gc, new_storage_ptr, new_alloc_offset);
     gc.builder().build_return(Some(&new_storage_ptr)).unwrap();
-    func
 }
 
 /// Gives an array a storage of `cap_name` elements, keeping the elements it already holds, and
@@ -9309,20 +9314,14 @@ impl BuiltinOp for GetRcFunctionPtrOp {
             self.operation.word(),
             target_ty.to_string_normalize()
         );
-        let func = match gc.module.get_function(&function_name) {
-            Some(func) => func,
-            None => {
-                let function_ty = gc
-                    .context
+        let func = gc.get_or_define_internal_function(
+            &function_name,
+            |gc| {
+                gc.context
                     .void_type()
-                    .fn_type(&[gc.context.ptr_type(AddressSpace::from(0)).into()], false);
-                let func =
-                    gc.module
-                        .add_function(&function_name, function_ty, Some(Linkage::Internal));
-                let bb = gc.context.append_basic_block(func, "entry");
-                let _builder_guard = gc.push_builder();
-                gc.builder().position_at_end(bb);
-
+                    .fn_type(&[gc.context.ptr_type(AddressSpace::from(0)).into()], false)
+            },
+            |gc, func| {
                 let obj_ptr = func.get_nth_param(0).unwrap();
                 let obj = Object::new(obj_ptr, target_ty, gc);
                 match self.operation {
@@ -9330,10 +9329,8 @@ impl BuiltinOp for GetRcFunctionPtrOp {
                     RcFunctionOperation::Retain => gc.retain(obj, RcState::Unknown),
                 }
                 gc.builder().build_return(None).unwrap();
-
-                func
-            }
-        };
+            },
+        );
         let func_ptr = func.as_global_value().as_pointer_value();
 
         make_ptr_obj(

@@ -33,7 +33,6 @@ use inkwell::values::{
 use inkwell::{
     basic_block::BasicBlock,
     debug_info::{AsDIScope, DIType, DebugInfoBuilder},
-    module::Linkage,
 };
 use inkwell::{AddressSpace, IntPredicate};
 use std::num::NonZeroU32;
@@ -2347,22 +2346,13 @@ pub fn get_dynamic_traverser_ptr<'c, 'm>(
     match create_traverser(ty, capture, gc, None, RcState::Unknown) {
         Some(fv) => fv.as_global_value().as_pointer_value(),
         None => {
-            // Define an empty function (if there is none) and return its pointer.
-            let func = if let Some(func) = gc.module.get_function(EMPTY_TRAVERSER_NAME) {
-                func
-            } else {
-                let func_type = traverser_type(gc, ty, true);
-                let func = gc.module.add_function(
-                    EMPTY_TRAVERSER_NAME,
-                    func_type,
-                    Some(Linkage::Internal),
-                );
-                let _builder_guard = gc.push_builder();
-                let bb = gc.context.append_basic_block(func, "entry");
-                gc.builder().position_at_end(bb);
-                gc.builder().build_return(None).unwrap();
-                func
-            };
+            let func = gc.get_or_define_internal_function(
+                EMPTY_TRAVERSER_NAME,
+                |gc| traverser_type(gc, ty, true),
+                |gc, _func| {
+                    gc.builder().build_return(None).unwrap();
+                },
+            );
             func.as_global_value().as_pointer_value()
         }
     }
@@ -2395,24 +2385,25 @@ pub fn create_traverser<'c, 'm>(
         return None;
     }
 
-    // If the function already exists, return it.
     let trav_name = ty.traverser_name(capture, work, state);
-    if let Some(fv) = gc.module.get_function(&trav_name) {
-        return Some(fv);
-    }
+    let func = gc.get_or_define_internal_function(
+        &trav_name,
+        |gc| traverser_type(gc, ty, work.is_none()),
+        |gc, func| build_traverser_body(gc, func, ty, capture, work, state),
+    );
+    Some(func)
+}
 
-    // Define traverser function.
-    let func_type = traverser_type(gc, ty, work.is_none());
-    let func = gc
-        .module
-        .add_function(&trav_name, func_type, Some(Linkage::Internal));
-
-    let bb = gc.context.append_basic_block(func, "entry");
-
-    // Implement traverser function.
-    let _builder_guard = gc.push_builder();
-    gc.builder().position_at_end(bb);
-
+/// Write the body of the traverser `func` that `create_traverser` defines for `ty`, `capture`, `work`
+/// and `state`, starting at its entry block.
+fn build_traverser_body<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    func: FunctionValue<'c>,
+    ty: &Arc<TypeNode>,
+    capture: &Vec<Arc<TypeNode>>,
+    work: Option<TraverserWorkType>,
+    state: RcState,
+) {
     // Reassemble the object from its part parameters (see `traverser_type`).
     let part_count = {
         let embedded = ty.get_embedded_type(gc);
@@ -2483,8 +2474,6 @@ pub fn create_traverser<'c, 'm>(
             }
         }
     }
-
-    Some(func)
 }
 
 /// Emit the body of a traverser: perform `work` on every boxed object `obj` directly owns, walking
