@@ -416,6 +416,28 @@ TEST[remove_unused_variable];
     );
 }
 
+/// The program `fix test` builds to run the declared tests uses nothing deprecated, so the tests of a
+/// project that uses nothing deprecated pass under `--deny-deprecated`, with no warning.
+#[test]
+fn test_declared_tests_pass_under_deny_deprecated() {
+    let lib = r#"module Lib;
+
+passes : IO ();
+passes = pure();
+TEST[passes];
+"#;
+    let dir = project_dir(&[("lib.fix", lib)], &[]);
+    let output = fix_test(&dir, &["--deny-deprecated"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stderr.contains("test Lib::passes ... ok")
+            && !stderr.to_lowercase().contains("deprecated"),
+        "the test passes, and nothing is reported deprecated\n{}",
+        streams(&output)
+    );
+}
+
 /// `-o` builds the one test the options select, runs it, and keeps its executable, which runs the
 /// test. It is an error where the options select several tests, or one marked `ignore`.
 #[test]
