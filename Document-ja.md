@@ -1883,6 +1883,13 @@ repeat = |x, n| Iterator::range(0, n).map(|_| x);
 この例では、`repeat`関数が返すイテレータの具体的な型（`MapIterator (CountUpIterator I64) I64 a`のような複雑な型）を書く代わりに、`?it`という不透明型を使用しています。
 型制約`[?it : Iterator, Item ?it = a]`は、`?it`が`Iterator`トレイトを実装し、その要素の型が`a`であることを宣言しています。
 
+不透明型に書ける制約は、不透明型そのものへのトレイト制約（`?it : Iterator`など）と、その関連型に型を与える等式制約（`Item ?it = a`など）です。
+要素の型がトレイトを実装することを宣言するには、等式制約が与える型にトレイト制約を書きます。
+
+```
+repeat_shown : [?it : Iterator, Item ?it = a, a : ToString] a -> I64 -> ?it;
+```
+
 呼び出し側は、`?it`の値をトレイトのメソッドを通じて操作します。
 
 ```

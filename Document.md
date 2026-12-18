@@ -1806,6 +1806,13 @@ repeat = |x, n| Iterator::range(0, n).map(|_| x);
 In this example, the opaque type `?it` stands for the iterator `repeat` returns, whose concrete type is a large one such as `MapIterator RangeIterator I64 a`.
 The type constraint `[?it : Iterator, Item ?it = a]` declares that `?it` implements the `Iterator` trait and its element type is `a`.
 
+A constraint on an opaque type is a trait constraint on the opaque type itself, such as `?it : Iterator`, or an equality constraint that gives an associated type of it a type, such as `Item ?it = a`.
+To declare that the elements implement a trait, write the trait constraint on the type the equality constraint gives:
+
+```
+repeat_shown : [?it : Iterator, Item ?it = a, a : ToString] a -> I64 -> ?it;
+```
+
 The caller works with a value of `?it` through the methods of the traits it is constrained by.
 
 ```
