@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 /// A program that reaches every region of memory the compiler names. A boxed struct and a boxed
 /// union give it fields and a payload buffer, an array gives it elements, a global gives it storage
 /// of its own, and every boxed value it builds carries a control block that the program allocates,
-/// counts references to and frees. `spread` returns nine integers, more than any target in
-/// `return_abi` returns in registers, so its result travels in the out-pointer's buffer.
+/// counts references to and frees. `spread` returns nine integers, more than any target listed in
+/// `return_abi` returns in registers, so its result travels in an out-pointer buffer.
 const MEMORY_ACCESS_SOURCE: &str = r#"
     module Main;
 
