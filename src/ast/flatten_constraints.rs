@@ -109,6 +109,13 @@ impl Scheme {
                     &[&pred.src],
                 ));
             }
+            // A constraint on an opaque type is a promise the definition keeps, and its forms are
+            // `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on
+            // an associated type of `?it` reads as a promise too, yet has nothing to promise. Where
+            // an equality gives the associated type a type variable `a`, the use site chooses `a`,
+            // so the definition cannot prove `a : Trait`: the constraint is a requirement on the
+            // use site, which `a : Trait` states. Where an equality gives a type without type
+            // variables, the use site sees that type, and with it the traits it implements.
             let mut vars = vec![];
             pred.free_vars_to_vec(&mut vars);
             if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
