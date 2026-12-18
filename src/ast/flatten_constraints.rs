@@ -2,12 +2,13 @@
 //!
 //! A type signature may write an associated type application wherever a type goes in its
 //! constraints: `Item c : ToString`, `Item c1 = Item c2`, `Item (Item c) = I64`. The type checker
-//! assumes the constraints of a signature as rewrite rules, and it needs them in a form where every
-//! rewrite takes one associated type application away and puts none back: each trait constraint is
-//! on a type variable, and each equality gives an associated type applied to a type variable and to
-//! types holding no associated type a value holding no associated type, one value for each
-//! application. `Scheme::flattened` brings a signature into that form by giving each associated
-//! type application a type variable that stands for it.
+//! uses the constraints of a signature as rewrite rules, and each rewrite has to remove one
+//! associated type application and add none. So it needs the constraints in a form where each trait
+//! constraint is on a type variable, and each equality gives a value to an associated type
+//! application whose first argument is a type variable. Neither the arguments nor the value hold an
+//! associated type, and no two equalities give a value to one application. `Scheme::flattened`
+//! brings a signature into that form by giving each associated type application a type variable
+//! that stands for it.
 
 use crate::ast::equality::Equality;
 use crate::ast::name::Name;
@@ -37,7 +38,7 @@ impl Scheme {
     /// An equality on an opaque type variable (`Item ?it = I64`) is kept as it is written: it states
     /// what the definition hides.
     ///
-    /// The reports name the constraints as the signature writes them. Rejected are:
+    /// The reports name the constraints as the signature writes them. It rejects:
     /// - a constraint that no flattened form expresses: a trait constraint on a type other than a
     ///   type variable or an associated type application, a trait constraint on an associated type
     ///   application involving an opaque type variable, an equality on an associated type whose
@@ -241,7 +242,7 @@ impl Scheme {
     ///
     /// A variable is fixed iff it appears outside of any associated type application, either in the
     /// main type or on the right-hand side of an equality constraint. A generalized variable that
-    /// only appears under an associated type application (or only in a class predicate) would not
+    /// only appears under an associated type application (or only in a trait constraint) would not
     /// be determined by unification at a use site, which would make the scheme ambiguous. An opaque
     /// one would not be determined by the body either: the body determines the type it hides by
     /// unifying it with the type of a subexpression, which reaches the variable only at a position
@@ -355,6 +356,7 @@ struct Flattening<'a> {
 }
 
 impl<'a> Flattening<'a> {
+    /// The state before any constraint of `scheme` is flattened.
     fn new(scheme: &'a Scheme, trait_env: &'a TraitEnv) -> Self {
         Flattening {
             scheme,
@@ -719,6 +721,8 @@ fn not_assumed_error(equality: &str, required: &Predicate, src: &Option<Span>) -
 /// # Examples
 /// `{#a -> Item c, #b -> Item #a}` gives `{#a -> Item c, #b -> Item (Item c)}`.
 pub fn expansion_of(applications: &Map<Name, Arc<TypeNode>>) -> Substitution {
+    /// The replacement of the variable `name`, recorded in `expanded`. `None` where `name` has no
+    /// application, or is already on `on_path`, the variables whose replacements are being built.
     fn expand(
         name: &Name,
         applications: &Map<Name, Arc<TypeNode>>,

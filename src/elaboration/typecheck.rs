@@ -3926,6 +3926,10 @@ impl TypeReduction {
 
     /// The report that the associated type `ty` is circular, drawn at every equality constraint on
     /// the way round.
+    ///
+    /// # Arguments
+    /// * `tc` — the context the reduction runs in, which decides how the report prints the type
+    ///   variables.
     fn circular_error(&self, ty: &Arc<TypeNode>, tc: &TypeCheckContext) -> Errors {
         let start = self
             .path
@@ -3961,6 +3965,10 @@ impl TypeReduction {
 
     /// The report that the reduction reached a type deeper than the compiler reduces, drawn at the
     /// equality constraint that grew it.
+    ///
+    /// # Arguments
+    /// * `tc` — the context the reduction runs in, which decides how the report prints the type
+    ///   variables.
     fn endless_error(&self, ty: &Arc<TypeNode>, tc: &TypeCheckContext) -> Errors {
         // A reduction that has yet to apply an equality reached the bound on the type it was asked
         // about, which says nothing about any equality, so the report is drawn where that type is
