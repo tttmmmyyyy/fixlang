@@ -404,15 +404,15 @@ impl<'a> Flattening<'a> {
         }
         self.merge_equal_applications()?;
 
-        for (pred, written) in predicates.iter_mut().zip(&scheme.predicates) {
+        for (pred, written_pred) in predicates.iter_mut().zip(&scheme.predicates) {
             pred.ty = self.resolve(&pred.ty);
             if !pred.ty.is_tyvar() {
                 return Err(Errors::from_msg_srcs(
                     format!(
                         "The trait constraint `{}` is not allowed, because the equality \
                          constraints make `{}` equal to `{}`, which is not a type variable.",
-                        written.to_string(),
-                        written.ty.to_string(),
+                        written_pred.to_string(),
+                        written_pred.ty.to_string(),
                         self.written(&pred.ty).to_string(),
                     ),
                     &[&pred.src],
