@@ -151,11 +151,11 @@ impl<'c, 'm> Generator<'c, 'm> {
         let i64_ty = self.context.i64_type();
         let stride = i64_ty.const_int(elem_stride(self, elem_ty), false);
         let builder = self.builder();
-        let start = builder
-            .build_int_mul(from, stride, "zeroed_start")
-            .unwrap();
+        let start = builder.build_int_mul(from, stride, "zeroed_start").unwrap();
         let count = builder.build_int_sub(to, from, "zeroed_count").unwrap();
-        let bytes = builder.build_int_mul(count, stride, "zeroed_bytes").unwrap();
+        let bytes = builder
+            .build_int_mul(count, stride, "zeroed_bytes")
+            .unwrap();
         let start = unsafe {
             builder
                 .build_gep(self.context.i8_type(), buffer, &[start], "zeroed_ptr")
