@@ -19,9 +19,8 @@ use crate::{
         types::{
             inference_tyvar_id, inference_tyvar_name, is_generated_tyvar, is_opaque_tyvar,
             is_type_wildcard_tyvar, is_wrap_opaque_tyvar, kind_star, make_tyvar, type_arrow,
-            type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
-            OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
-            MAX_TYPE_DEPTH,
+            type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
+            Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode, MAX_TYPE_DEPTH,
         },
     },
     constants::{
@@ -1281,8 +1280,7 @@ impl TypeCheckContext {
                 for tv in &scheme.gen_vars {
                     self.fixed_tyvars.push(tv.clone());
                 }
-                self.named_applications
-                    .extend(scheme.named_applications());
+                self.named_applications.extend(scheme.named_applications());
                 for pred in preds {
                     let trait_id = pred.trait_id.clone();
                     let qual_pred_scm = QualPredScheme {

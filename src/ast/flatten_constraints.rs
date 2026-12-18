@@ -88,8 +88,7 @@ impl Scheme {
             let Type::TyVar(var) = &eq.value.ty else {
                 continue;
             };
-            if is_generated_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name)
-            {
+            if is_generated_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name) {
                 applications
                     .entry(var.name.clone())
                     .or_insert_with(|| eq.lhs());
@@ -575,7 +574,11 @@ impl<'a> Flattening<'a> {
     }
 
     /// Make `ty1` and `ty2` equal by binding the variables made for applications.
-    fn unify(&mut self, ty1: &Arc<TypeNode>, ty2: &Arc<TypeNode>) -> Result<(), UnificationFailure> {
+    fn unify(
+        &mut self,
+        ty1: &Arc<TypeNode>,
+        ty2: &Arc<TypeNode>,
+    ) -> Result<(), UnificationFailure> {
         let ty1 = self.resolve(ty1);
         let ty2 = self.resolve(ty2);
         if ty1 == ty2 {
@@ -619,18 +622,19 @@ impl<'a> Flattening<'a> {
         let application = written.to_string();
         let value1 = self.written(&self.resolve(value1)).to_string();
         let value2 = self.written(&self.resolve(value2)).to_string();
-        let msg = match failure {
-            UnificationFailure::Conflict => format!(
-                "The equality constraints make `{}` equal to both `{}` and `{}`.",
-                application, value1, value2
-            ),
-            UnificationFailure::Infinite => format!(
+        let msg =
+            match failure {
+                UnificationFailure::Conflict => format!(
+                    "The equality constraints make `{}` equal to both `{}` and `{}`.",
+                    application, value1, value2
+                ),
+                UnificationFailure::Infinite => format!(
                 "The equality constraints make `{}` equal to `{}`, and so to a type containing \
                  itself.",
                 application,
                 if value1 == application { value2 } else { value1 },
             ),
-        };
+            };
         Errors::from_msg_srcs(msg, srcs)
     }
 
@@ -644,7 +648,11 @@ impl<'a> Flattening<'a> {
         for pred in predicates {
             assumed.append(&mut pred.resolve_trait_aliases(&self.trait_env.aliases)?);
         }
-        let opaque_equalities = self.scheme.equalities.iter().filter(|eq| eq.on_opaque_tyvar());
+        let opaque_equalities = self
+            .scheme
+            .equalities
+            .iter()
+            .filter(|eq| eq.on_opaque_tyvar());
         for eq in opaque_equalities {
             let required = Predicate::make(eq.assoc_type.trait_id(), eq.args[0].clone());
             if !assumed.contains(&required) {

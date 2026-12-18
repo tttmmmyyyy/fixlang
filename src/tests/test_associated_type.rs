@@ -1867,8 +1867,8 @@ pub fn test_associated_type_on_a_type_constructor_application_in_a_constraint_is
 /// An associated type application whose first argument the equality constraints make equal to a
 /// type constructor application is rejected.
 #[test]
-pub fn test_associated_type_on_an_application_equal_to_a_type_constructor_application_is_rejected(
-) {
+pub fn test_associated_type_on_an_application_equal_to_a_type_constructor_application_is_rejected()
+{
     let source = r##"
         module Main;
 
