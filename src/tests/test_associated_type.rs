@@ -1064,6 +1064,27 @@ main = pure();
     test_source(source, Configuration::develop_mode());
 }
 
+/// An opaque type whose definition hides a type written through a nested associated type
+/// application of the signature (`Item input` under `Item ?out = Item (Item input)`) is resolved
+/// at a use site, and the value it types runs.
+#[test]
+pub fn test_opaque_type_hiding_an_associated_type_application_of_the_signature() {
+    let source = r##"
+    module Main;
+
+    first_row : [?out : Iterator, Item ?out = Item (Item rows), rows : Iterator, Item rows : Iterator] rows -> ?out;
+    first_row = |rows| rows.advance.as_some.@1;
+
+    main : IO ();
+    main = (
+        let row = first_row([[1, 2], [3]].to_iter.map(Array::to_iter));
+        assert_eq(|_|"", row.to_array, [1, 2]);;
+        pure()
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A type variable of a signature that is tied to the rest only through equality constraints —
 /// the shape `Std::Iterator::flatten` has — is resolved and the value it types runs.
 #[test]
@@ -1789,6 +1810,36 @@ pub fn test_trait_constraint_on_a_type_constructor_application_is_rejected() {
         "A trait constraint has to be on a type variable or on an associated type, as in \
          `a : ToString` or `Item c : ToString`.",
     );
+}
+
+/// A trait constraint on an associated type of an opaque type is rejected, whether an equality
+/// constraint gives the associated type no type, an associated type application, or a type
+/// variable.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected() {
+    for equalities in ["", "Item ?out = Item it, ", "Item ?out = a, Item it = a, "] {
+        let source = format!(
+            r##"
+            module Main;
+
+            f : [?out : Iterator, it : Iterator, {}Item ?out : ToString] it -> ?out;
+            f = |it| it;
+
+            main : IO ();
+            main = println(f([1].to_iter).advance.as_some.@1.to_string);
+        "##,
+            equalities
+        );
+        test_source_fail(
+            &source,
+            Configuration::develop_mode(),
+            "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
+             because it is on an associated type of an opaque type.\n\
+             HINT: Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
+             `Std::Iterator::Item ?out = a`, and write the trait constraint on that type, as in \
+             `a : Std::ToString`.",
+        );
+    }
 }
 
 /// An associated type application in a constraint whose first argument is written as a type
