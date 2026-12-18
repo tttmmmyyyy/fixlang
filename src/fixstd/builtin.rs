@@ -8731,12 +8731,6 @@ impl BuiltinOp for IsUniqueOp {
         flow.same(&value, &flow.operand(0));
     }
 
-    // This op returns the answer to the program: `Debug::assert_unique` turns it into a halt and
-    // `Destructor::mutate_unique_io` into a copy of the resource.
-    fn observes_uniqueness(&self) -> bool {
-        !self.assume_unique
-    }
-
     fn unique_check_operand(
         &self,
         arg_tys: &[Arc<TypeNode>],
@@ -8925,12 +8919,6 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         let result = flow.result();
         let arr = flow.field(&result, IS_UNIQUE_VALUE_FIELD);
         flow.same(&arr, &flow.operand(0));
-    }
-
-    // This op returns the answer to the program: `Debug::assert_unique` turns it into a halt and
-    // `Destructor::mutate_unique_io` into a copy of the resource.
-    fn observes_uniqueness(&self) -> bool {
-        !self.assume_unique
     }
 
     fn unique_check_operand(

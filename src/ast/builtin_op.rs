@@ -76,32 +76,19 @@ pub trait BuiltinOp: DynClone + Send + Sync {
         false
     }
 
-    /// Whether this op hands the program the answer to a uniqueness question, rather than acting on
-    /// it internally. Default: it does not.
-    ///
-    /// A `true` here is what makes a reference count observable. An op that branches on uniqueness to
-    /// decide whether to clone (`unique_check_operand`) keeps the answer to itself and computes the
-    /// same result either way, so a count one higher costs it a copy and nothing more. An op that
-    /// returns the answer lets the program's meaning depend on the count, so a pass that raises one
-    /// changes what the program does.
-    fn observes_uniqueness(&self) -> bool {
-        false
-    }
-
     /// Whether the code this op generates applies one of its operands as a function. Default: the
     /// op applies one exactly when it declares `env_operand`.
     ///
     /// An op that answers `true` reaches whatever function the operand holds, and which one that is
-    /// is decided at run time. A pass asking what a body can reach — `funcs_observing_uniqueness` —
-    /// has to give such a body the same edges it gives a call through a local. The operand list
-    /// cannot answer for it: an operand of function type may be stored or returned rather than
-    /// applied, and one that carries a function inside it (`IO a`) is not of function type at all.
-    ///
-    /// `Generator::apply_lambda` checks this in develop mode, so an op that starts applying an
-    /// operand and does not say so here fails the test suite rather than quietly losing an edge.
+    /// is decided at run time. The operand list cannot answer for it: an operand of function type
+    /// may be stored or returned rather than applied, and one that carries a function inside it
+    /// (`IO a`) is not of function type at all.
     ///
     /// An op answering `true` makes the own slot of the operand it applies Dynamic in its
     /// `lambda_set_flow`; the lambda set inference asserts that some operand's own slot is.
+    /// `Generator::apply_lambda` checks this answer in develop mode, so an op that starts applying
+    /// an operand and does not say so here fails the test suite rather than leaving that assertion
+    /// unchecked.
     fn applies_a_function_operand(&self) -> bool {
         self.env_operand().is_some()
     }

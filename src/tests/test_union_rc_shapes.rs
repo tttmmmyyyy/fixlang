@@ -757,15 +757,17 @@ main = (
 
     // Borrowing must not change the answer a uniqueness observation gives.
     //
-    // A parameter the body never consumes is inferred borrowed, so the borrowing version drops its
-    // release and the caller holds that reference until after the call. Where the observed value is
-    // the same object under another name, the count the observation reads is one higher than it was,
-    // and a value that was unique reads as shared. `Std::unsafe_is_unique` documents the opposite
-    // change -- shared to unique, as optimization drops a use -- and not this one.
+    // A parameter the body never consumes is inferred borrowed. Lending it an owned value whose
+    // object ends at the call would leave the release to the caller, after the call, so the object
+    // would live through the rest of the callee. Where the observed value is the same object under
+    // another name, the count the observation reads would be one higher than it was, and a value
+    // that was unique would read as shared. `Std::unsafe_is_unique` documents the opposite change --
+    // shared to unique, as optimization drops a use -- and not this one. `RewriteCtx::lendable`
+    // passes such a value to an owning position instead.
     //
-    // The third argument is what makes the call worth routing to the borrowing version, and it is
-    // neither the borrowed parameter nor the observed one: the routing test is an `any` over the
-    // arguments, so one argument alone can enable the routing that breaks another.
+    // The argument used after the call is lent, so the call is routed to a borrowing version all
+    // the same. The test needs that version: with it, the test pins which arguments the call lends
+    // rather than whether the call lends any.
     const OBSERVED_UNIQUENESS_SOURCE: &str = r#"
 module Main;
 
@@ -791,11 +793,8 @@ main = (
 );
 "#;
 
-    // The same, where the observation is reached by an indirect call.
-    //
-    // A call through a local holding a closure names no function, so a call graph built from named
-    // callees alone stops there. The observation sits in the closure's body, one edge past the stop,
-    // and the function making the indirect call is the one whose parameters get borrowed.
+    // The same, where the observation sits in a closure the borrowing callee calls through a local,
+    // so it runs in a function no call of the callee names.
     //
     // Which closure the local holds is decided from the program's arguments, so no pass can resolve
     // it and specialize the call away.
@@ -832,10 +831,6 @@ main = (
 "#;
 
     // The same, where the closure the indirect call arrives at was built in a global's initializer.
-    //
-    // A global initializer is not a function of the program and gets no borrowing version, so nothing
-    // about the gate is recorded against it — but the closures it builds are ones an indirect call
-    // anywhere can arrive at, so its body has to be scanned all the same.
     const OBSERVED_UNIQUENESS_THROUGH_A_GLOBAL_CLOSURE_SOURCE: &str = r#"
 module Main;
 
@@ -864,11 +859,8 @@ main = (
 );
 "#;
 
-    // The same, where the observation is reached by a builtin operation applying an operand.
-    //
-    // `Option::mod_some` names no function: the modifier arrives as an operand and the operation's
-    // generated code applies it. A call graph built from the callees of `App` alone stops there, and
-    // the observation sits in the modifier, one edge past the stop.
+    // The same, where the observation sits in the modifier `Option::mod_some` applies: the modifier
+    // arrives as an operand, and the code generated for the operation applies it.
     const OBSERVED_UNIQUENESS_THROUGH_AN_APPLIED_OPERAND_SOURCE: &str = r#"
 module Main;
 
@@ -903,8 +895,7 @@ main = (
     //
     // A release runs the destructor function of the object it takes to a count of zero, before that
     // object's own references are released. The function names no call site: it comes out of the
-    // object's field, and the `IO` action it returns is run by the release as well. A call graph
-    // built from what a body calls stops at the release.
+    // object's field, and the `IO` action it returns is run by the release as well.
     const OBSERVED_UNIQUENESS_THROUGH_A_DESTRUCTOR_SOURCE: &str = r#"
 module Main;
 
