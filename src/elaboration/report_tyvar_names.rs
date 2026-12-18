@@ -98,7 +98,7 @@ impl ReportTyVarNames {
         let expansion = self.expansion.without(&scm.gen_vars);
         let renaming = self.renaming.without(&scm.gen_vars);
         renaming
-            .substitute_scheme(&expansion.substitute_scheme(&scm))
+            .substitute_scheme(&expansion.substitute_scheme(scm))
             .to_string()
     }
 

@@ -762,12 +762,29 @@ impl TypeNode {
                 .find_assoc_ty_on_other_than_tyvar()
                 .or_else(|| arg.find_assoc_ty_on_other_than_tyvar()),
             Type::AssocTy(_, args) => {
-                if !args[0].is_tyvar() && !matches!(args[0].ty, Type::AssocTy(..)) {
+                if !args[0].is_tyvar_or_assoc_ty() {
                     return Some(self.clone());
                 }
                 args.iter()
                     .find_map(|arg| arg.find_assoc_ty_on_other_than_tyvar())
             }
+        }
+    }
+
+    /// Whether this type is a type variable standing on its own or an associated type application.
+    pub fn is_tyvar_or_assoc_ty(&self) -> bool {
+        matches!(&self.ty, Type::TyVar(_) | Type::AssocTy(..))
+    }
+
+    /// The associated type and the arguments of this associated type application. Panics for a
+    /// type that is not an associated type application.
+    pub fn as_assoc_ty(&self) -> (&AssocType, &Vec<Arc<TypeNode>>) {
+        match &self.ty {
+            Type::AssocTy(assoc_type, args) => (assoc_type, args),
+            _ => panic!(
+                "`as_assoc_ty` called for a type that is not an associated type application: {:?}",
+                self
+            ),
         }
     }
 

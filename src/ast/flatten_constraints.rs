@@ -101,7 +101,7 @@ impl Scheme {
     /// rules for opaque type variables, and a variable the signature leaves undetermined.
     fn validate_written_constraints(&self) -> Result<(), Errors> {
         for pred in &self.predicates {
-            if !pred.ty.is_tyvar() && !matches!(pred.ty.ty, Type::AssocTy(..)) {
+            if !pred.ty.is_tyvar_or_assoc_ty() {
                 return Err(Errors::from_msg_srcs(
                     "A trait constraint has to be on a type variable or on an associated type, \
                      as in `a : ToString` or `Item c : ToString`."
@@ -212,13 +212,12 @@ impl Scheme {
             }
             let mut param_set = Set::<Name>::default();
             for arg in &eq.args[1..] {
-                let Type::TyVar(tv) = &arg.ty else {
-                    return Err(extra_argument_error("must be type variables", eq));
-                };
-                if is_opaque_tyvar(&tv.name) {
-                    return Err(extra_argument_error("must be type variables", eq));
+                match &arg.ty {
+                    Type::TyVar(tv) if !is_opaque_tyvar(&tv.name) => {
+                        param_set.insert(tv.name.clone());
+                    }
+                    _ => return Err(extra_argument_error("must be type variables", eq)),
                 }
-                param_set.insert(tv.name.clone());
             }
             if param_set.len() != eq.args[1..].len() {
                 return Err(extra_argument_error(
@@ -431,12 +430,8 @@ impl<'a> Flattening<'a> {
         }
 
         for flat in &self.equalities {
-            let Type::AssocTy(_, args) = &flat.application.ty else {
-                unreachable!("an equality gives an associated type application a value")
-            };
-            let Type::AssocTy(_, written_args) = &flat.written.ty else {
-                unreachable!("an equality gives an associated type application a value")
-            };
+            let (_, args) = flat.application.as_assoc_ty();
+            let (_, written_args) = flat.written.as_assoc_ty();
             if !args[0].is_tyvar() {
                 return Err(Errors::from_msg_srcs(
                     format!(
@@ -460,9 +455,7 @@ impl<'a> Flattening<'a> {
             .cloned()
             .collect();
         for flat in &self.equalities {
-            let Type::AssocTy(assoc_type, args) = &flat.application.ty else {
-                unreachable!("an equality gives an associated type application a value")
-            };
+            let (assoc_type, args) = flat.application.as_assoc_ty();
             equalities.push(Equality {
                 assoc_type: assoc_type.clone(),
                 args: args.clone(),
@@ -522,9 +515,7 @@ impl<'a> Flattening<'a> {
     /// A new variable standing for the application `written`, of the kind of that application,
     /// named by `GENERATED_NAME_PREFIX` and a letter so that no variable of the scheme has its name.
     fn make_var(&mut self, written: &Arc<TypeNode>) -> Arc<TyVar> {
-        let Type::AssocTy(assoc_type, _) = &written.ty else {
-            unreachable!("only an associated type application is named")
-        };
+        let (assoc_type, _) = written.as_assoc_ty();
         let used: Set<Name> = self
             .scheme
             .all_vars()
@@ -659,9 +650,7 @@ impl<'a> Flattening<'a> {
             }
         }
         for flat in &self.equalities {
-            let Type::AssocTy(assoc_type, args) = &flat.application.ty else {
-                unreachable!("an equality gives an associated type application a value")
-            };
+            let (assoc_type, args) = flat.application.as_assoc_ty();
             let required = Predicate::make(assoc_type.trait_id(), args[0].clone());
             if assumed.contains(&required) {
                 continue;
