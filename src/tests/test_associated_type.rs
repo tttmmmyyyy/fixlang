@@ -627,6 +627,34 @@ main = pure();
     test_source_fail(source, Configuration::develop_mode(), "Kind mismatch");
 }
 
+/// A type variable in an argument of the associated type application on the right side of an
+/// equality takes the kind the associated type declares for that parameter.
+#[test]
+pub fn test_higher_kinded_param_of_associated_type_on_equality_right_side() {
+    let source = r#"
+module Main;
+
+trait a : MyTrait {
+    type [f : *->*] MyAssoc a f;
+}
+
+impl I64 : MyTrait {
+    type MyAssoc I64 f = f I64;
+}
+
+impl Bool : MyTrait {
+    type MyAssoc Bool f = f I64;
+}
+
+first : [a : MyTrait, b : MyTrait, MyAssoc a Option = MyAssoc b g] a -> b -> g I64 -> I64;
+first = |_, _, _| 0;
+
+main : IO ();
+main = println(first(0, true, some(1)).to_string);
+    "#;
+    test_source(source, Configuration::develop_mode());
+}
+
 /// An equality constraint whose left side names an associated type with no argument at all. The
 /// left side is then a bare name, and the report asks for the application of an associated type
 /// there.
