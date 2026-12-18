@@ -145,7 +145,7 @@ impl Scheme {
                     .flat_map(|eq| [(eq.lhs(), &eq.src), (eq.value.clone(), &eq.src)]),
             );
         for (ty, src) in written_types {
-            if let Some(application) = ty.find_assoc_ty_on_other_than_tyvar() {
+            if let Some(application) = ty.find_assoc_ty_on_other_than_tyvar_or_assoc_ty() {
                 return Err(Errors::from_msg_srcs(
                     format!(
                         "The associated type application `{}` is not allowed in a constraint: the \
@@ -349,7 +349,7 @@ struct Flattening<'a> {
     made_vars: Vec<Arc<TyVar>>,
     /// Replaces each variable made for an application by the application as the signature writes
     /// it.
-    written: Substitution,
+    written_forms: Substitution,
     /// Replaces each bound variable made for an application by the type it is equal to.
     bindings: Substitution,
 }
@@ -362,7 +362,7 @@ impl<'a> Flattening<'a> {
             trait_env,
             equalities: vec![],
             made_vars: vec![],
-            written: Substitution::default(),
+            written_forms: Substitution::default(),
             bindings: Substitution::default(),
         }
     }
@@ -377,10 +377,10 @@ impl<'a> Flattening<'a> {
             let args = eq
                 .args
                 .iter()
-                .map(|arg| self.name_inside(arg, &eq.src))
+                .map(|arg| self.replace_applications(arg, &eq.src))
                 .collect();
             let application = type_assocty(eq.assoc_type.clone(), args);
-            let value = self.name_inside(&eq.value, &eq.src);
+            let value = self.replace_applications(&eq.value, &eq.src);
             match self.flat_equality_index(&application) {
                 Some(i) => {
                     let given = self.equalities[i].value.clone();
@@ -400,7 +400,7 @@ impl<'a> Flattening<'a> {
         let mut predicates = vec![];
         for pred in &scheme.predicates {
             let mut flat = pred.clone();
-            flat.ty = self.name_inside(&pred.ty, &pred.src);
+            flat.ty = self.replace_applications(&pred.ty, &pred.src);
             predicates.push(flat);
         }
         self.merge_equal_applications()?;
@@ -468,19 +468,23 @@ impl<'a> Flattening<'a> {
     }
 
     /// `ty` with each associated type application in it, innermost first, replaced by the value
-    /// found for it (see `Flattening::name`).
+    /// found for it (see `Flattening::value_of_application`).
     ///
     /// # Arguments
     /// * `src` — the constraint of the signature `ty` is written in.
-    fn name_inside(&mut self, ty: &Arc<TypeNode>, src: &Option<Span>) -> Arc<TypeNode> {
+    fn replace_applications(&mut self, ty: &Arc<TypeNode>, src: &Option<Span>) -> Arc<TypeNode> {
         match &ty.ty {
             Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
-            Type::TyApp(fun, arg) => {
-                type_tyapp(self.name_inside(fun, src), self.name_inside(arg, src))
-            }
+            Type::TyApp(fun, arg) => type_tyapp(
+                self.replace_applications(fun, src),
+                self.replace_applications(arg, src),
+            ),
             Type::AssocTy(assoc_type, args) => {
-                let args = args.iter().map(|arg| self.name_inside(arg, src)).collect();
-                self.name(type_assocty(assoc_type.clone(), args), ty, src)
+                let args = args
+                    .iter()
+                    .map(|arg| self.replace_applications(arg, src))
+                    .collect();
+                self.value_of_application(type_assocty(assoc_type.clone(), args), ty, src)
             }
         }
     }
@@ -493,7 +497,7 @@ impl<'a> Flattening<'a> {
     /// # Arguments
     /// * `written` — the application as the signature writes it.
     /// * `src` — the constraint of the signature the application is written in.
-    fn name(
+    fn value_of_application(
         &mut self,
         application: Arc<TypeNode>,
         written: &Arc<TypeNode>,
@@ -530,7 +534,7 @@ impl<'a> Flattening<'a> {
             .unwrap();
         let var = make_tyvar(&name, &self.trait_env.assoc_type_value_kind(assoc_type));
         self.made_vars.push(var.clone());
-        self.written
+        self.written_forms
             .merge(&Substitution::single(&name, written.clone()));
         var
     }
@@ -696,7 +700,7 @@ impl<'a> Flattening<'a> {
     /// `ty` as the signature writes it: each variable made for an application replaced by that
     /// application.
     fn written(&self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-        self.written.substitute_type(ty)
+        self.written_forms.substitute_type(ty)
     }
 
     /// The variables made for applications that no binding replaces.

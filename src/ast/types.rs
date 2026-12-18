@@ -755,18 +755,20 @@ impl TypeNode {
 
     /// An associated type application in this type whose first argument is neither a type variable
     /// nor an associated type application, if there is one.
-    pub fn find_assoc_ty_on_other_than_tyvar(self: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+    pub fn find_assoc_ty_on_other_than_tyvar_or_assoc_ty(
+        self: &Arc<TypeNode>,
+    ) -> Option<Arc<TypeNode>> {
         match &self.ty {
             Type::TyVar(_) | Type::TyCon(_) => None,
             Type::TyApp(fun, arg) => fun
-                .find_assoc_ty_on_other_than_tyvar()
-                .or_else(|| arg.find_assoc_ty_on_other_than_tyvar()),
+                .find_assoc_ty_on_other_than_tyvar_or_assoc_ty()
+                .or_else(|| arg.find_assoc_ty_on_other_than_tyvar_or_assoc_ty()),
             Type::AssocTy(_, args) => {
                 if !args[0].is_tyvar_or_assoc_ty() {
                     return Some(self.clone());
                 }
                 args.iter()
-                    .find_map(|arg| arg.find_assoc_ty_on_other_than_tyvar())
+                    .find_map(|arg| arg.find_assoc_ty_on_other_than_tyvar_or_assoc_ty())
             }
         }
     }

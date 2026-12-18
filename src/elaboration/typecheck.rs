@@ -1280,7 +1280,11 @@ impl TypeCheckContext {
                 for tv in &scheme.gen_vars {
                     self.fixed_tyvars.push(tv.clone());
                 }
-                self.named_applications.extend(scheme.named_applications());
+                assert!(
+                    self.named_applications.is_empty(),
+                    "a context assumes one scheme"
+                );
+                self.named_applications = scheme.named_applications();
                 for pred in preds {
                     let trait_id = pred.trait_id.clone();
                     let qual_pred_scm = QualPredScheme {
@@ -2241,7 +2245,12 @@ impl TypeCheckContext {
         let mut tc = self.clone();
         let instance_ty = tc
             .instantiate_scheme(instance, InstantiationMode::Assume)
-            .ok()?;
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the constraints of `{}` are validated where it is written",
+                    instance.to_string()
+                )
+            });
         // The opaque type variables of `instance` stand for themselves too.
         instance.free_vars_to_vec(&mut tc.fixed_tyvars);
         let instance_vars = instance.all_vars();
@@ -3731,7 +3740,7 @@ impl TyVarSources {
                 continue;
             }
             if let Some(src) = self.get(&tv.name) {
-                let name = names.name(&tv.name);
+                let name = names.printed(&tv.name);
                 let prefix = if let Some(ref_no) = ref_no {
                     format!("`{}` in ({})", name, ref_no)
                 } else {
@@ -4376,7 +4385,7 @@ pub fn cannot_infer_type_error(
             "Cannot infer the type of this {0}: inferred as `{1}`, but the type variable `{2}` is unresolved.\nHINT: add a type annotation to this {0}.",
             what,
             names.ty(ty),
-            names.name(unresolved),
+            names.printed(unresolved),
         ),
         &[src],
     );

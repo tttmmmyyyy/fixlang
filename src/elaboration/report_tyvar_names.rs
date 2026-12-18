@@ -69,7 +69,7 @@ impl ReportTyVarNames {
 
     /// What the report prints for the type variable `name`: its printed name, or the associated
     /// type application it stands for.
-    pub fn name(&self, name: &Name) -> Name {
+    pub fn printed(&self, name: &Name) -> Name {
         if let Some(application) = self.expansion.replacement_of(name) {
             return self.renaming.substitute_type(application).to_string();
         }
