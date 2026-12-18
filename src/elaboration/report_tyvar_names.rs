@@ -93,11 +93,8 @@ impl ReportTyVarNames {
             .to_string()
     }
 
-    /// `scm` as the report prints it. Its own variables that stand for associated type
-    /// applications are given as those applications (see `Scheme::unflattened`), and the
-    /// variables it generalizes keep their names.
+    /// `scm` as the report prints it. The variables it generalizes keep their names.
     pub fn scheme(&self, scm: &Arc<Scheme>) -> String {
-        let scm = scm.unflattened();
         let expansion = self.expansion.without(&scm.gen_vars);
         let renaming = self.renaming.without(&scm.gen_vars);
         renaming

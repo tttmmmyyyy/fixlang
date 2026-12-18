@@ -68,8 +68,8 @@ fn elaborate(mut program: Program, config: &Configuration) -> Result<Program, Er
     // Create symbols.
     program.create_trait_member_symbols()?;
 
-    // Put the constraints of the type signatures into the form the type checker assumes.
-    program.flatten_global_value_type_constraints()?;
+    // Validate constraints of global value type.
+    program.validate_global_value_type_constraints()?;
 
     // Check that each `TEST[...]` pragma names a global value. Runs before
     // `validate_import_statements`, which would otherwise report a missing value at the reference

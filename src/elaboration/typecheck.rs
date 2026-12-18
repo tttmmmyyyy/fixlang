@@ -4,6 +4,7 @@ use crate::{
     ast::{
         equality::{Equality, EqualityScheme},
         expr::{AppSourceCodeOrderType, Expr, ExprNode, FieldSrc},
+        flatten_constraints::expansion_of,
         import::{self, ImportStatement},
         kind_scope::KindEnv,
         name::{FullName, Name, NameSpace},
@@ -18,7 +19,7 @@ use crate::{
         types::{
             inference_tyvar_id, inference_tyvar_name, is_generated_tyvar, is_opaque_tyvar,
             is_type_wildcard_tyvar, is_wrap_opaque_tyvar, kind_star, make_tyvar, type_arrow,
-            type_from_tyvar, type_tyapp, type_tycon, vars_to_generalize, AssocType, Kind,
+            type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
             OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
             MAX_TYPE_DEPTH,
         },
@@ -618,9 +619,8 @@ pub struct TypeCheckContext {
     /// `extend : [c1 : Collects, c2 : Collects, Elem c1 = e, Elem c2 = e] c1 -> c2 -> c2`.
     pub local_assumed_eqs: Vec<Equality>,
     /// The associated type application each type variable that stands for one stands for, by the
-    /// variable's name: the variables `Scheme::named_applications` gives for the schemes
-    /// instantiated here, under the names the instantiation gave them. A report prints the
-    /// application in the variable's place.
+    /// variable's name: the variables `Scheme::named_applications` gives for the scheme assumed
+    /// here. A report prints the application in the variable's place.
     pub named_applications: Map<Name, Arc<TypeNode>>,
     /// How many threads check the program's global values at once.
     pub num_worker_threads: usize,
@@ -1154,10 +1154,16 @@ impl TypeCheckContext {
     /// Where `#Std::repeat::?it` was instantiated to a type variable that unification sent to
     /// `MapIterator (RangeIterator I64) a`, every resolution recorded for `Std::repeat`'s opaque
     /// type constructor comes out holding that type.
+    ///
+    /// The type is written in the variables of the signature as written, which a use site
+    /// instantiates: a variable `Scheme::flattened` made for an associated type application is
+    /// replaced by that application. Where `Std::Iterator::flatten` was checked under
+    /// `Item input = #a`, its opaque type comes out as `FlattenIterator input (Item input)`.
     pub fn fill_opaque_concrete_types(
         &mut self,
         opaque_types: &mut Map<FullName, Vec<OpaqueTyConResolution>>,
     ) {
+        let expansion = expansion_of(&self.named_applications);
         let instantiations = self.opaque_instantiations.clone();
         for (k, v) in instantiations {
             let fullname_str = k.strip_prefix(WRAP_OPAQUE_TYVAR_PREFIX).unwrap();
@@ -1165,6 +1171,7 @@ impl TypeCheckContext {
             let rhs = self
                 .substitute_and_reduce_type(&type_from_tyvar(v))
                 .unwrap_or_else(|_| panic!("failed to reduce opaque type rhs"));
+            let rhs = expansion.substitute_type(&rhs);
             if let Some(resolutions) = opaque_types.get_mut(&opaque_tycon_name) {
                 for resolution in resolutions {
                     assert!(resolution.rhs.is_none(), "opaque type rhs already filled");
@@ -1192,11 +1199,18 @@ impl TypeCheckContext {
     }
 
     /// The type of `scheme`, with the constraints it is qualified by recorded in this context.
+    ///
+    /// Assumed constraints are recorded in the flattened form (see `Scheme::flattened`), the form
+    /// in which the equalities rewrite each associated type application away.
     pub fn instantiate_scheme(
         &mut self,
         scheme: &Arc<Scheme>,
         mode: InstantiationMode,
     ) -> Result<Arc<TypeNode>, UnifOrOtherErr> {
+        let scheme = match &mode {
+            InstantiationMode::Require { .. } => scheme.clone(),
+            InstantiationMode::Assume => scheme.flattened(&self.trait_env)?,
+        };
         let mut preds = vec![];
         for pred in &scheme.predicates {
             preds.append(&mut pred.resolve_trait_aliases(&self.trait_env.aliases)?);
@@ -1206,14 +1220,12 @@ impl TypeCheckContext {
             InstantiationMode::Require { site } => {
                 if let Some(site) = &site {
                     assert!(
-                        Arc::ptr_eq(&site.scheme, scheme),
+                        Arc::ptr_eq(&site.scheme, &scheme),
                         "the site of `{}` carries the scheme instantiated",
                         site.value.to_string()
                     );
                 }
                 // Instantiate type variables.
-                let named_applications = scheme.named_applications();
-                let mut instantiated_names = vec![];
                 let mut sub = Substitution::default();
                 for tv in &scheme.gen_vars {
                     let new_tv = self.new_tyvar_by(tv);
@@ -1233,9 +1245,6 @@ impl TypeCheckContext {
                             );
                         }
                     }
-                    if named_applications.contains_key(&tv.name) {
-                        instantiated_names.push((tv.name.clone(), new_tv.name.clone()));
-                    }
                     let merge_ok = sub.merge(&Substitution::single(
                         &tv.name,
                         type_from_tyvar(new_tv.clone()),
@@ -1252,11 +1261,6 @@ impl TypeCheckContext {
                         self.opaque_instantiations
                             .insert(tv.name.clone(), new_tv.clone());
                     }
-                }
-                for (name, instantiated_name) in instantiated_names {
-                    let application = sub.substitute_type(&named_applications[&name]);
-                    self.named_applications
-                        .insert(instantiated_name, application);
                 }
                 let ty = sub.substitute_type(&scheme.ty);
                 for eq in &mut eqs {
@@ -2598,10 +2602,14 @@ impl TypeCheckContext {
         // scheme do in a body `check_type` checks.
         self.fixed_tyvars.extend(gen_vars.iter().cloned());
         self.check_types_are_fixed(&expr)?;
-        let vars = vars_to_generalize(&predicates, &equalities, &ty);
         Ok((
             expr,
-            Scheme::new_arc(vars, vec![], predicates, equalities, ty),
+            Scheme::generalize(QualType {
+                preds: predicates,
+                eqs: equalities,
+                kind_signs: vec![],
+                ty,
+            }),
         ))
     }
 

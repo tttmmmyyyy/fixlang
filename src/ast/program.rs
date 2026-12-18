@@ -535,8 +535,8 @@ pub fn impl_signature_mismatch_error(
     Errors::from_msg_srcs(
         format!(
             "Type signature in implementation does not match trait definition.\nExpected: `{}`\nFound: `{}`",
-            scm_via_defn.unflattened().to_string(),
-            scm.unflattened().to_string(),
+            scm_via_defn.to_string(),
+            scm.to_string(),
         ),
         &[impl_src, decl_src],
     )
@@ -2210,44 +2210,33 @@ impl Program {
         member_symbols
     }
 
-    /// Puts the constraints of every global value's type signature, and of the signature of each
-    /// implementation of a trait method, into the flattened form the type checker assumes (see
-    /// `Scheme::flattened`), reporting each signature that has no such form.
-    pub fn flatten_global_value_type_constraints(&mut self) -> Result<(), Errors> {
+    /// Report every constraint written in a global value's type signature, and in the signature of
+    /// each implementation of a trait method, that `Scheme::validate_constraints` rejects.
+    pub fn validate_global_value_type_constraints(&self) -> Result<(), Errors> {
         // A scheme is generalized over the variables of the type its signature stands for, so it has
         // to be made from a type with its aliases expanded.
         let type_env = self.type_env();
-        let trait_env = &self.trait_env;
-        let flatten = |scm: &Arc<Scheme>| {
+        let validate = |scm: &Arc<Scheme>| {
             assert!(
                 !scm.names_type_alias(&type_env),
                 "the scheme `{}` was made before its type aliases were expanded",
                 scm.to_string()
             );
-            scm.flattened(trait_env)
+            scm.validate_constraints(&self.trait_env)
         };
 
         let mut errors = Errors::empty();
-        for (_name, gv) in &mut self.global_values {
-            match flatten(gv.scm()) {
-                Ok(scm) => gv.set_scm(scm),
-                Err(e) => {
-                    errors.append(e);
-                    continue;
-                }
-            }
-            match &mut gv.expr {
-                SymbolExpr::Simple(_) => {}
-                SymbolExpr::Method(impls) => {
+        for (_name, gv) in &self.global_values {
+            if let Err(e) = validate(gv.scm()) {
+                errors.append(e);
+                continue;
+            };
+            match gv.expr {
+                SymbolExpr::Simple(ref _e) => {}
+                SymbolExpr::Method(ref impls) => {
                     for impl_ in impls {
-                        match flatten(&impl_.scm) {
-                            Ok(scm) => impl_.scm = scm,
-                            Err(e) => errors.append(e),
-                        }
-                        match flatten(&impl_.scm_via_defn) {
-                            Ok(scm) => impl_.scm_via_defn = scm,
-                            Err(e) => errors.append(e),
-                        }
+                        errors.eat_err(validate(&impl_.scm));
+                        errors.eat_err(validate(&impl_.scm_via_defn));
                     }
                 }
             }

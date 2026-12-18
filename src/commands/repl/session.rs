@@ -459,7 +459,7 @@ impl Session {
         let scheme = program.scheme_to_declare(&scheme);
         let ty = declared_type(&scheme);
         Scheme::generalize(ty.clone())
-            .flattened(&program.trait_env)
+            .validate_constraints(&program.trait_env)
             .map_err(|e| {
                 Errors::from_msg(format!(
                     "A type signature cannot declare the type of `{}`, `{}`: {}.",

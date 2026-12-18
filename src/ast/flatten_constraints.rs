@@ -14,7 +14,7 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    is_generated_tyvar, is_opaque_tyvar, kind_star, make_tyvar, type_assocty, type_from_tyvar, type_tyapp,
+    is_generated_tyvar, is_opaque_tyvar, make_tyvar, type_assocty, type_from_tyvar, type_tyapp,
     unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
 };
 use crate::constants::GENERATED_NAME_PREFIX;
@@ -35,12 +35,12 @@ impl Scheme {
     /// qualify keeps its applications, which the type checker reduces by the equalities.
     ///
     /// An equality on an opaque type variable (`Item ?it = I64`) is kept as it is written: it states
-    /// what the definition hides, and an application on an opaque type variable takes the value
-    /// that equality gives it.
+    /// what the definition hides.
     ///
     /// The reports name the constraints as the signature writes them. Rejected are:
     /// - a constraint that no flattened form expresses: a trait constraint on a type other than a
-    ///   type variable or an associated type application, an equality on an associated type whose
+    ///   type variable or an associated type application, a trait constraint on an associated type
+    ///   application involving an opaque type variable, an equality on an associated type whose
     ///   first argument is a type other than a type variable or an associated type application,
     ///   equalities that make an application equal to two different types or to a type containing
     ///   itself, and an application the equalities make equal to a type other than a type variable
@@ -57,8 +57,8 @@ impl Scheme {
     /// `[a : Iterator, b : Iterator, Item a = #c, Item #c = I64, Item b = #c] a -> b`.
     pub fn flattened(&self, trait_env: &TraitEnv) -> Result<Arc<Scheme>, Errors> {
         self.validate_written_constraints()?;
-        let mut flattening = Flattening::new(self);
-        let (predicates, equalities) = flattening.flatten(trait_env)?;
+        let mut flattening = Flattening::new(self, trait_env);
+        let (predicates, equalities) = flattening.flatten()?;
         let mut gen_vars = self.gen_vars.clone();
         gen_vars.extend(flattening.unbound_made_vars());
         let flat = Scheme::new_arc(
@@ -70,6 +70,11 @@ impl Scheme {
         );
         flat.assert_flattened();
         Ok(flat)
+    }
+
+    /// Reports a constraint of this scheme that has no flattened form (see `flattened`).
+    pub fn validate_constraints(&self, trait_env: &TraitEnv) -> Result<(), Errors> {
+        self.flattened(trait_env).map(|_| ())
     }
 
     /// The associated type application each type variable `flattened` made stands for, by the
@@ -92,59 +97,6 @@ impl Scheme {
         applications
     }
 
-    /// This scheme with each type variable `flattened` made replaced by the associated type
-    /// application it stands for, and without the equalities that give those applications their
-    /// variables: the form a report shows.
-    ///
-    /// # Examples
-    /// `[a : Iterator, #b : ToString, Item a = #b] a -> Option String` gives
-    /// `[a : Iterator, Item a : ToString] a -> Option String`, and
-    /// `[a : Iterator, b : Iterator, Item a = #c, Item #c = I64, Item b = #c] a -> b` gives
-    /// `[a : Iterator, b : Iterator, Item (Item a) = I64, Item b = Item a] a -> b`.
-    pub fn unflattened(self: &Arc<Scheme>) -> Arc<Scheme> {
-        let applications = self.named_applications();
-        if applications.is_empty() {
-            return self.clone();
-        }
-        let expansion = expansion_of(&applications);
-        let gives_named_variable = |eq: &Equality| {
-            matches!(&eq.value.ty, Type::TyVar(var)
-                if applications.get(&var.name).is_some_and(|application| *application == eq.lhs()))
-        };
-        let gen_vars = self
-            .gen_vars
-            .iter()
-            .filter(|var| !applications.contains_key(&var.name))
-            .cloned()
-            .collect();
-        let predicates = self
-            .predicates
-            .iter()
-            .map(|pred| {
-                let mut pred = pred.clone();
-                expansion.substitute_predicate(&mut pred);
-                pred
-            })
-            .collect();
-        let equalities = self
-            .equalities
-            .iter()
-            .filter(|eq| !gives_named_variable(eq))
-            .map(|eq| {
-                let mut eq = eq.clone();
-                expansion.substitute_equality(&mut eq);
-                eq
-            })
-            .collect();
-        Scheme::new_arc(
-            gen_vars,
-            self.kind_signs.clone(),
-            predicates,
-            equalities,
-            expansion.substitute_type(&self.ty),
-        )
-    }
-
     /// Reject a constraint whose shape no flattened form can express, an equality that breaks the
     /// rules for opaque type variables, and a variable the signature leaves undetermined.
     fn validate_written_constraints(&self) -> Result<(), Errors> {
@@ -154,6 +106,23 @@ impl Scheme {
                     "A trait constraint has to be on a type variable or on an associated type, \
                      as in `a : ToString` or `Item c : ToString`."
                         .to_string(),
+                    &[&pred.src],
+                ));
+            }
+            let mut vars = vec![];
+            pred.free_vars_to_vec(&mut vars);
+            if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
+                return Err(Errors::from_msg_srcs(
+                    format!(
+                        "The trait constraint `{}` is not allowed, because it is on an associated \
+                         type of an opaque type.\n\
+                         HINT: Give `{}` a type by an equality constraint, as in `{} = a`, and \
+                         write the trait constraint on that type, as in `a : {}`.",
+                        pred.to_string(),
+                        pred.ty.to_string(),
+                        pred.ty.to_string(),
+                        pred.trait_id.to_string(),
+                    ),
                     &[&pred.src],
                 ));
             }
@@ -341,8 +310,7 @@ fn extra_argument_error(rule: &str, eq: &Equality) -> Errors {
 struct FlatEquality {
     /// The associated type application this equality gives a value, with its arguments flattened.
     application: Arc<TypeNode>,
-    /// The value, holding no associated type application apart from those on opaque type
-    /// variables.
+    /// The value, holding no associated type application.
     value: Arc<TypeNode>,
     /// The application as the signature writes it.
     written: Arc<TypeNode>,
@@ -367,26 +335,33 @@ enum UnificationFailure {
 struct Flattening<'a> {
     /// The scheme as written.
     scheme: &'a Scheme,
+    /// The traits the scheme's constraints name.
+    trait_env: &'a TraitEnv,
     /// The equalities found so far, excluding those on opaque type variables.
     equalities: Vec<FlatEquality>,
-    /// Each variable made for an application, with the application as the signature writes it.
-    made_vars: Vec<(Arc<TyVar>, Arc<TypeNode>)>,
-    /// The type each bound variable made for an application is equal to.
-    bindings: Map<Name, Arc<TypeNode>>,
+    /// The variables made for applications.
+    made_vars: Vec<Arc<TyVar>>,
+    /// Replaces each variable made for an application by the application as the signature writes
+    /// it.
+    written: Substitution,
+    /// Replaces each bound variable made for an application by the type it is equal to.
+    bindings: Substitution,
 }
 
 impl<'a> Flattening<'a> {
-    fn new(scheme: &'a Scheme) -> Self {
+    fn new(scheme: &'a Scheme, trait_env: &'a TraitEnv) -> Self {
         Flattening {
             scheme,
+            trait_env,
             equalities: vec![],
             made_vars: vec![],
-            bindings: Map::default(),
+            written: Substitution::default(),
+            bindings: Substitution::default(),
         }
     }
 
     /// The flattened trait constraints and equalities.
-    fn flatten(&mut self, trait_env: &TraitEnv) -> Result<(Vec<Predicate>, Vec<Equality>), Errors> {
+    fn flatten(&mut self) -> Result<(Vec<Predicate>, Vec<Equality>), Errors> {
         let scheme = self.scheme;
         for eq in &scheme.equalities {
             if eq.on_opaque_tyvar() {
@@ -468,19 +443,8 @@ impl<'a> Flattening<'a> {
                     &[&flat.src],
                 ));
             }
-            if !flat.value.is_assoc_ty_free() || !args.iter().all(|arg| arg.is_assoc_ty_free()) {
-                return Err(Errors::from_msg_srcs(
-                    format!(
-                        "The associated type application `{}` is not allowed, because it involves \
-                         an associated type of an opaque type that no equality constraint gives a \
-                         type.",
-                        flat.written.to_string(),
-                    ),
-                    &[&flat.src],
-                ));
-            }
         }
-        self.validate_required_traits(&unique_predicates, trait_env)?;
+        self.validate_required_traits(&unique_predicates)?;
 
         let mut equalities: Vec<Equality> = scheme
             .equalities
@@ -520,14 +484,10 @@ impl<'a> Flattening<'a> {
         }
     }
 
-    /// The value found for `application`, whose arguments hold no associated type application
-    /// apart from those on opaque type variables.
+    /// The value found for `application`, whose arguments hold no associated type application.
     ///
-    /// The value is that of an equality on the application, or of an equality on an opaque type
-    /// variable that gives it one. Where neither gives it a value, a new variable is made as its
-    /// value. An application whose first argument is a type other than a type variable stays as
-    /// it is, and so does one on an opaque type variable: no variable chosen at a use site can
-    /// stand for a type the signature hides.
+    /// The value is that of an equality on the application. Where none gives it a value, a new
+    /// variable is made as its value.
     ///
     /// # Arguments
     /// * `written` — the application as the signature writes it.
@@ -541,20 +501,6 @@ impl<'a> Flattening<'a> {
         if let Some(i) = self.flat_equality_index(&application) {
             return self.equalities[i].value.clone();
         }
-        if let Some(eq) = self
-            .scheme
-            .equalities
-            .iter()
-            .find(|eq| eq.on_opaque_tyvar() && eq.lhs() == application)
-        {
-            return eq.value.clone();
-        }
-        let Type::AssocTy(_, args) = &application.ty else {
-            unreachable!("only an associated type application is named")
-        };
-        if args[0].is_opaque_tyvar() {
-            return application;
-        }
         let value = type_from_tyvar(self.make_var(written));
         self.equalities.push(FlatEquality {
             application,
@@ -566,22 +512,27 @@ impl<'a> Flattening<'a> {
         value
     }
 
-    /// A new variable standing for the application `written`, named by `GENERATED_NAME_PREFIX` and
-    /// a letter so that no variable of the scheme has its name.
+    /// A new variable standing for the application `written`, of the kind of that application,
+    /// named by `GENERATED_NAME_PREFIX` and a letter so that no variable of the scheme has its name.
     fn make_var(&mut self, written: &Arc<TypeNode>) -> Arc<TyVar> {
+        let Type::AssocTy(assoc_type, _) = &written.ty else {
+            unreachable!("only an associated type application is named")
+        };
         let used: Set<Name> = self
             .scheme
             .all_vars()
             .into_iter()
-            .chain(self.made_vars.iter().map(|(var, _)| var.clone()))
+            .chain(self.made_vars.iter().cloned())
             .map(|var| var.name.clone())
             .collect();
         let name = (0..)
             .map(|number| format!("{}{}", GENERATED_NAME_PREFIX, number_to_varname(number)))
             .find(|name| !used.contains(name))
             .unwrap();
-        let var = make_tyvar(&name, &kind_star());
-        self.made_vars.push((var.clone(), written.clone()));
+        let var = make_tyvar(&name, &self.trait_env.assoc_type_value_kind(assoc_type));
+        self.made_vars.push(var.clone());
+        self.written
+            .merge(&Substitution::single(&name, written.clone()));
         var
     }
 
@@ -598,8 +549,8 @@ impl<'a> Flattening<'a> {
     fn merge_equal_applications(&mut self) -> Result<(), Errors> {
         loop {
             for eq in &mut self.equalities {
-                eq.application = resolve(&self.bindings, &eq.application);
-                eq.value = resolve(&self.bindings, &eq.value);
+                eq.application = self.bindings.substitute_type(&eq.application);
+                eq.value = self.bindings.substitute_type(&eq.value);
             }
             let duplicate = (0..self.equalities.len()).find_map(|j| {
                 (0..j)
@@ -636,7 +587,8 @@ impl<'a> Flattening<'a> {
                     if other.free_vars_vec().iter().any(|v| v.name == tv.name) {
                         return Err(UnificationFailure::Infinite);
                     }
-                    self.bindings.insert(tv.name.clone(), other.clone());
+                    self.bindings
+                        .compose(&Substitution::single(&tv.name, other.clone()));
                     return Ok(());
                 }
             }
@@ -687,14 +639,10 @@ impl<'a> Flattening<'a> {
     ///
     /// # Arguments
     /// * `predicates` — the flattened trait constraints.
-    fn validate_required_traits(
-        &self,
-        predicates: &[Predicate],
-        trait_env: &TraitEnv,
-    ) -> Result<(), Errors> {
+    fn validate_required_traits(&self, predicates: &[Predicate]) -> Result<(), Errors> {
         let mut assumed = vec![];
         for pred in predicates {
-            assumed.append(&mut pred.resolve_trait_aliases(&trait_env.aliases)?);
+            assumed.append(&mut pred.resolve_trait_aliases(&self.trait_env.aliases)?);
         }
         let opaque_equalities = self.scheme.equalities.iter().filter(|eq| eq.on_opaque_tyvar());
         for eq in opaque_equalities {
@@ -731,37 +679,26 @@ impl<'a> Flattening<'a> {
 
     /// Whether `name` is a variable made for an application.
     fn is_made_var(&self, name: &Name) -> bool {
-        self.made_vars.iter().any(|(var, _)| &var.name == name)
+        self.made_vars.iter().any(|var| &var.name == name)
     }
 
     /// `ty` with the bindings applied.
     fn resolve(&self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-        resolve(&self.bindings, ty)
+        self.bindings.substitute_type(ty)
     }
 
     /// `ty` as the signature writes it: each variable made for an application replaced by that
     /// application.
     fn written(&self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-        match &ty.ty {
-            Type::TyVar(tv) => match self.made_vars.iter().find(|(var, _)| var.name == tv.name) {
-                Some((_, written)) => written.clone(),
-                None => ty.clone(),
-            },
-            Type::TyCon(_) => ty.clone(),
-            Type::TyApp(fun, arg) => type_tyapp(self.written(fun), self.written(arg)),
-            Type::AssocTy(assoc_type, args) => type_assocty(
-                assoc_type.clone(),
-                args.iter().map(|arg| self.written(arg)).collect(),
-            ),
-        }
+        self.written.substitute_type(ty)
     }
 
     /// The variables made for applications that no binding replaces.
     fn unbound_made_vars(&self) -> Vec<Arc<TyVar>> {
         self.made_vars
             .iter()
-            .filter(|(var, _)| !self.bindings.contains_key(&var.name))
-            .map(|(var, _)| var.clone())
+            .filter(|var| self.bindings.replacement_of(&var.name).is_none())
+            .cloned()
             .collect()
     }
 }
@@ -777,23 +714,6 @@ fn not_assumed_error(equality: &str, required: &Predicate, src: &Option<Span>) -
         ),
         &[src],
     )
-}
-
-/// `ty` with each bound variable replaced by the type `bindings` gives it, as deep as the bindings
-/// reach.
-fn resolve(bindings: &Map<Name, Arc<TypeNode>>, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-    match &ty.ty {
-        Type::TyVar(tv) => match bindings.get(&tv.name) {
-            Some(bound) => resolve(bindings, bound),
-            None => ty.clone(),
-        },
-        Type::TyCon(_) => ty.clone(),
-        Type::TyApp(fun, arg) => type_tyapp(resolve(bindings, fun), resolve(bindings, arg)),
-        Type::AssocTy(assoc_type, args) => type_assocty(
-            assoc_type.clone(),
-            args.iter().map(|arg| resolve(bindings, arg)).collect(),
-        ),
-    }
 }
 
 /// The substitution that replaces each type variable of `applications` by the associated type

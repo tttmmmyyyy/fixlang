@@ -1494,6 +1494,13 @@ impl TraitEnv {
         eq_scms
     }
 
+    /// The kind of the type an application of `assoc_type` stands for.
+    pub fn assoc_type_value_kind(&self, assoc_type: &AssocType) -> Arc<Kind> {
+        self.traits[&assoc_type.trait_id()].assoc_types[&assoc_type.name.name]
+            .kind_applied
+            .clone()
+    }
+
     /// The number of type parameters every declared associated type takes, by its full name. The
     /// type the trait is implemented for is the first of them, so `type Item a;` has arity 1.
     pub fn assoc_ty_to_arity(&self) -> Map<FullName, usize> {
