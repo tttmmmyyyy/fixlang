@@ -29,9 +29,9 @@
 //! only by calling it by name, which nothing outside the program reaches.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
-//! made from by an operation that keeps the size (`set`, `swap`, `punch`, `plug`), so a fact about
-//! the size of one holds of every array in such a chain, including the arrays a loop threads through
-//! its calls.
+//! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`: `set`, `swap`, `punch`,
+//! `plug`), so a fact about the size of one holds of every array in such a chain, including the
+//! arrays a loop threads through its calls.
 
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -39,8 +39,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::BOOL_TRUE_TAG;
 use crate::fixstd::builtin::{
-    ArrayCheckRangeOp, ArrayGetSizeOp, ArrayPunchOp, ArraySetOp, ArraySwapOp, IntAddOp, IntEqOp,
-    IntLessThanOp, IntLessThanOrEqOp, IntLitOp, MakeStructOp, PunchedArrayPlugOp,
+    ArrayCheckRangeOp, ArrayGetSizeOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp,
+    IntLitOp, MakeStructOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -51,7 +51,7 @@ use std::sync::Arc;
 
 /// Drop every range check of `prog` whose index the pass proves in range.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
-    let input_leaves: Map<FuncRef, InputLeaves> = called_only_by_name(prog)
+    let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
         .into_iter()
         .map(|fref| {
             let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
@@ -86,8 +86,8 @@ pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
 }
 
 /// The functions whose every call the pass sees: each takes no capture, is not reached from outside
-/// the program, and is mentioned only as the callee of a call passing all of its parameters.
-fn called_only_by_name(prog: &RcProgram) -> Set<FuncRef> {
+/// the program, and is mentioned only as the callee of a call.
+fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
     let mut mentions: Map<FullName, usize> = Map::default();
     let mut calls: Map<FullName, usize> = Map::default();
     let bodies = prog
@@ -105,9 +105,16 @@ fn called_only_by_name(prog: &RcProgram) -> Set<FuncRef> {
                     name: callee.name.clone(),
                 };
                 if let Some(func) = prog.funcs.get(&fref) {
-                    if args.len() == func.params.len() {
-                        *calls.entry(callee.name.clone()).or_default() += 1;
-                    }
+                    // Code generation passes every parameter at a call, one argument each.
+                    assert_eq!(
+                        args.len(),
+                        func.params.len(),
+                        "a call of `{}` passes {} arguments for its {} parameters",
+                        callee.name.to_string(),
+                        args.len(),
+                        func.params.len()
+                    );
+                    *calls.entry(callee.name.clone()).or_default() += 1;
                 }
             }
         });
@@ -143,30 +150,19 @@ impl InputLeaves {
             arrays: vec![],
         };
         for (i, param) in func.params.iter().enumerate() {
-            leaves.collect(i, &param.ty, &mut vec![], type_env);
+            leaves.collect(&input_shape(&param.ty, &mut (i, vec![]), None, type_env));
         }
         leaves
     }
 
-    /// Push the leaves of input `input` under `path`, where the value has type `ty`.
-    fn collect(
-        &mut self,
-        input: usize,
-        ty: &Arc<TypeNode>,
-        path: &mut FieldPath,
-        type_env: &TypeEnv,
-    ) {
-        match ValueKind::of(ty, type_env) {
-            ValueKind::Int => self.ints.push((input, path.clone())),
-            ValueKind::Array => self.arrays.push((input, path.clone())),
-            ValueKind::Struct => {
-                for (i, field_ty) in ty.field_types(type_env).iter().enumerate() {
-                    path.push(i);
-                    self.collect(input, field_ty, path, type_env);
-                    path.pop();
-                }
-            }
-            ValueKind::Other => {}
+    /// Push the leaves of an input whose shape is `shape`, which `input_shape` built.
+    fn collect(&mut self, shape: &Shape) {
+        match shape {
+            Shape::Int(Term::Value(Origin::Input(leaf))) => self.ints.push(leaf.clone()),
+            Shape::Array(Origin::Input(leaf)) => self.arrays.push(leaf.clone()),
+            Shape::Struct(fields) => fields.iter().for_each(|field| self.collect(field)),
+            Shape::Opaque => {}
+            _ => unreachable!("`input_shape` builds no other shape"),
         }
     }
 }
@@ -285,7 +281,8 @@ enum Shape {
     Comparison(Term, Comparison, Term),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
-    /// A value the pass does not reason about.
+    /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
+    /// the variable it is read out into takes the shape of a variable nothing is known of.
     Opaque,
 }
 
@@ -448,16 +445,61 @@ impl Facts {
     }
 }
 
+/// The shape of the input leaf `leaf`, where the value there has type `ty` and the function is
+/// entered with `facts` (none, where the pass does not see its every call).
+fn input_shape(
+    ty: &Arc<TypeNode>,
+    leaf: &mut Leaf,
+    facts: Option<&InputFacts>,
+    type_env: &TypeEnv,
+) -> Shape {
+    match ValueKind::of(ty, type_env) {
+        ValueKind::Int => Shape::Int(match facts {
+            Some(facts) => input_term(leaf, facts),
+            None => Term::Value(Origin::Input(leaf.clone())),
+        }),
+        ValueKind::Array => Shape::Array(Origin::Input(leaf.clone())),
+        ValueKind::Struct => Shape::Struct(
+            ty.field_types(type_env)
+                .iter()
+                .enumerate()
+                .map(|(i, field_ty)| {
+                    leaf.1.push(i);
+                    let shape = input_shape(field_ty, leaf, facts, type_env);
+                    leaf.1.pop();
+                    shape
+                })
+                .collect(),
+        ),
+        ValueKind::Other => Shape::Opaque,
+    }
+}
+
+/// The term of the `I64` input leaf `leaf`: the size of an array input it equals, where the facts
+/// say it equals one, so that it compares equal to that size wherever the body reads it.
+fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
+    let array_of_equal_size = facts
+        .size_relations
+        .iter()
+        .filter(|((int, _), relations)| int == leaf && *relations & EQ != 0)
+        .map(|((_, array), _)| array)
+        .min();
+    match array_of_equal_size {
+        Some(array) => Term::SizeOf(Origin::Input(array.clone())),
+        None => Term::Value(Origin::Input(leaf.clone())),
+    }
+}
+
 /// One round of the fixpoint: a walk over every body under the input facts of the round before.
 struct Round<'a> {
     /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
     /// The input leaves of each function whose every call the pass sees.
-    inputs: &'a Map<FuncRef, InputLeaves>,
+    input_leaves: &'a Map<FuncRef, InputLeaves>,
     /// The shape of each variable bound so far. Local names are unique across the program, so one
     /// map serves every body.
     shapes: Map<FullName, Shape>,
-    /// The facts established by every call seen so far of each function among `inputs`.
+    /// The facts established by every call seen so far of each function among `input_leaves`.
     observed: Map<FuncRef, InputFacts>,
     /// The variables bound to an operation whose every range check is proven.
     proven: Set<FullName>,
@@ -475,7 +517,7 @@ impl<'a> Round<'a> {
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
         let mut round = Round {
             type_env,
-            inputs: input_leaves,
+            input_leaves,
             shapes: Map::default(),
             observed: Map::default(),
             proven: Set::default(),
@@ -494,7 +536,7 @@ impl<'a> Round<'a> {
     fn enter(&mut self, func: &RcFunc, facts: Option<&InputFacts>) -> Facts {
         let inputs = func.params.iter().chain(func.capture.iter());
         for (i, var) in inputs.enumerate() {
-            let shape = self.input_shape(&var.ty, &mut (i, vec![]), facts);
+            let shape = input_shape(&var.ty, &mut (i, vec![]), facts, self.type_env);
             self.shapes.insert(var.name.clone(), shape);
         }
         let mut entry = Facts::default();
@@ -502,10 +544,10 @@ impl<'a> Round<'a> {
             return entry;
         };
         for leaf in &facts.nonneg {
-            entry.add_nonneg(Self::input_term(leaf, facts));
+            entry.add_nonneg(input_term(leaf, facts));
         }
         for ((int, array), relations) in &facts.size_relations {
-            let int = Self::input_term(int, facts);
+            let int = input_term(int, facts);
             let size = Term::SizeOf(Origin::Input(array.clone()));
             if relations & LT != 0 {
                 entry.add_less(int.clone(), size.clone());
@@ -515,50 +557,6 @@ impl<'a> Round<'a> {
             }
         }
         entry
-    }
-
-    /// The shape of the input leaf `leaf`, where the value there has type `ty`.
-    fn input_shape(
-        &self,
-        ty: &Arc<TypeNode>,
-        leaf: &mut Leaf,
-        facts: Option<&InputFacts>,
-    ) -> Shape {
-        match ValueKind::of(ty, self.type_env) {
-            ValueKind::Int => Shape::Int(match facts {
-                Some(facts) => Self::input_term(leaf, facts),
-                None => Term::Value(Origin::Input(leaf.clone())),
-            }),
-            ValueKind::Array => Shape::Array(Origin::Input(leaf.clone())),
-            ValueKind::Struct => Shape::Struct(
-                ty.field_types(self.type_env)
-                    .iter()
-                    .enumerate()
-                    .map(|(i, field_ty)| {
-                        leaf.1.push(i);
-                        let shape = self.input_shape(field_ty, leaf, facts);
-                        leaf.1.pop();
-                        shape
-                    })
-                    .collect(),
-            ),
-            ValueKind::Other => Shape::Opaque,
-        }
-    }
-
-    /// The term of the `I64` input leaf `leaf`: the size of an array input it equals, where the facts
-    /// say it equals one, so that it compares equal to that size wherever the body reads it.
-    fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
-        let array_of_equal_size = facts
-            .size_relations
-            .iter()
-            .filter(|((int, _), relations)| int == leaf && *relations & EQ != 0)
-            .map(|((_, array), _)| array)
-            .min();
-        match array_of_equal_size {
-            Some(array) => Term::SizeOf(Origin::Input(array.clone())),
-            None => Term::Value(Origin::Input(leaf.clone())),
-        }
     }
 
     /// The shape of `var`, read where it is in scope.
@@ -679,6 +677,7 @@ impl<'a> Round<'a> {
         args: &[RcVar],
         facts: &mut Facts,
     ) -> Shape {
+        let kept_sizes = op.kept_sizes();
         let checks = op.range_checks();
         if !checks.is_empty() {
             if checks
@@ -688,13 +687,23 @@ impl<'a> Round<'a> {
                 self.proven.insert(x.name.clone());
             }
             for check in &checks {
-                let index = self.term_of(&args[check.index]);
+                let index = self.term_of(&args[check.index_arg]);
                 let bound = self.bound_term(check, args);
-                facts.add_nonneg(index.clone());
-                facts.add_less(index, bound);
+                // The check compares without sign, so against a negative bound it passes negative
+                // indices.
+                if facts.is_nonneg(&bound) {
+                    facts.add_nonneg(index.clone());
+                    facts.add_less(index, bound);
+                }
             }
         }
 
+        if !kept_sizes.is_empty() {
+            return kept_sizes.iter().fold(Shape::Opaque, |shape, kept| {
+                let array = Shape::Array(self.size_origin_of(&args[kept.operand]));
+                self.place_at(shape, &x.ty, &kept.result_path, array)
+            });
+        }
         let op = op.as_any();
         if op.is::<ArrayCheckRangeOp>() {
             return self.shape_of(&args[0]);
@@ -706,19 +715,6 @@ impl<'a> Round<'a> {
         }
         if op.is::<ArrayGetSizeOp>() {
             return Shape::Int(Term::SizeOf(self.size_origin_of(&args[0])));
-        }
-        if op.is::<ArraySetOp>() || op.is::<ArraySwapOp>() {
-            return Shape::Array(self.size_origin_of(&args[0]));
-        }
-        if op.is::<ArrayPunchOp>() {
-            // The result is the punched array, then the element moved out of it.
-            return Shape::Struct(vec![
-                Shape::Array(self.size_origin_of(&args[0])),
-                Shape::Opaque,
-            ]);
-        }
-        if op.is::<PunchedArrayPlugOp>() {
-            return Shape::Array(self.size_origin_of(&args[1]));
         }
         if op.is::<MakeStructOp>() {
             if let ValueKind::Struct = ValueKind::of(&x.ty, self.type_env) {
@@ -758,6 +754,21 @@ impl<'a> Round<'a> {
         self.unknown_shape(x)
     }
 
+    /// `shape`, the shape of a value of type `ty`, with `placed` at `path` in it.
+    fn place_at(&self, shape: Shape, ty: &Arc<TypeNode>, path: &[usize], placed: Shape) -> Shape {
+        let Some((&i, below)) = path.split_first() else {
+            return placed;
+        };
+        let field_tys = ty.field_types(self.type_env);
+        let mut fields = match shape {
+            Shape::Struct(fields) => fields,
+            _ => vec![Shape::Opaque; field_tys.len()],
+        };
+        let field = std::mem::replace(&mut fields[i], Shape::Opaque);
+        fields[i] = self.place_at(field, &field_tys[i], below, placed);
+        Shape::Struct(fields)
+    }
+
     /// Add what holds of `succ = counter + 1`. Where `counter < b`, `succ <= b`; and since `b` is an
     /// `I64`, `counter + 1` then does not wrap, so `succ` is non-negative where `counter` is.
     fn add_successor_facts(&self, counter: &Term, succ: &Term, facts: &mut Facts) {
@@ -776,14 +787,14 @@ impl<'a> Round<'a> {
     /// The term of the size `check` checks its index against.
     fn bound_term(&self, check: &RangeCheck, args: &[RcVar]) -> Term {
         match check.bound {
-            RangeBound::Size(i) => self.term_of(&args[i]),
+            RangeBound::Value(i) => self.term_of(&args[i]),
             RangeBound::SizeOf(i) => Term::SizeOf(self.size_origin_of(&args[i])),
         }
     }
 
     /// Whether `facts` prove the index of `check` in range.
     fn is_in_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
-        let index = self.term_of(&args[check.index]);
+        let index = self.term_of(&args[check.index_arg]);
         facts.is_nonneg(&index) && facts.is_less(&index, &self.bound_term(check, args))
     }
 
@@ -793,7 +804,7 @@ impl<'a> Round<'a> {
         let fref = FuncRef {
             name: callee.name.clone(),
         };
-        let Some(leaves) = self.inputs.get(&fref) else {
+        let Some(leaves) = self.input_leaves.get(&fref) else {
             return;
         };
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();

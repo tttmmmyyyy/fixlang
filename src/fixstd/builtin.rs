@@ -48,7 +48,9 @@ use crate::object::{
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
 use crate::parse::sourcefile::Span;
-use crate::rc_ir::ast::{FieldPath, RangeBound, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{
+    FieldPath, KeptSize, RangeBound, RangeCheck, RcState, RcTarget, UniqueCheckOperand,
+};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
@@ -4550,9 +4552,9 @@ pub struct ArraySetOp {
     /// When true, clone the array first if it is shared, so the write lands in a uniquely owned
     /// array. Set false only where the array is statically known to be unique.
     pub(crate) force_unique: bool,
-    /// When true, panic where `idx` is out of range, unless the build disables runtime checks. It is
-    /// fixed where the primitive is registered: `Array::set` sets it and
-    /// `Array::unsafe_set_bounds_unchecked` clears it.
+    /// When true, panic where `idx` is out of range, unless the build disables runtime checks.
+    /// `Array::set` sets it and `Array::unsafe_set_bounds_unchecked` clears it, and bounds-check
+    /// elimination clears it where it proves the index in range.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -4576,8 +4578,7 @@ impl BuiltinOp for ArraySetOp {
             self.assumed_state,
         );
 
-        // Perform write and return. `set` bounds-checks unless `--no-runtime-check` is set;
-        // `unsafe_set_bounds_unchecked` never bounds-checks.
+        // Perform write and return.
         let len = if self.bounds_checked && gc.config.runtime_check() {
             Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
         } else {
@@ -4659,7 +4660,7 @@ impl BuiltinOp for ArraySetOp {
             return vec![];
         }
         vec![RangeCheck {
-            index: ARRAY_SET_INDEX_ARG,
+            index_arg: ARRAY_SET_INDEX_ARG,
             bound: RangeBound::SizeOf(ARRAY_SET_ARRAY_ARG),
         }]
     }
@@ -4668,6 +4669,13 @@ impl BuiltinOp for ArraySetOp {
         let mut c = self.clone();
         c.bounds_checked = false;
         Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: ARRAY_SET_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -4761,8 +4769,8 @@ pub struct ArraySwapOp {
     /// owned array. Set false only where the array is statically known to be unique.
     pub(crate) force_unique: bool,
     /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
-    /// It is fixed where the primitive is registered: `Array::swap` sets it and
-    /// `Array::unsafe_swap_bounds_unchecked` clears it.
+    /// `Array::swap` sets it and `Array::unsafe_swap_bounds_unchecked` clears it, and bounds-check
+    /// elimination clears it where it proves both indices in range.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -4781,8 +4789,6 @@ impl BuiltinOp for ArraySwapOp {
         let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
-        // `swap` bounds-checks unless `--no-runtime-check` is set; `unsafe_swap_bounds_unchecked`
-        // never bounds-checks.
         let len = if self.bounds_checked && gc.config.runtime_check() {
             Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
         } else {
@@ -4822,7 +4828,7 @@ impl BuiltinOp for ArraySwapOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(ARRAY_SWAP_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -4833,7 +4839,7 @@ impl BuiltinOp for ArraySwapOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_SWAP_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4856,11 +4862,11 @@ impl BuiltinOp for ArraySwapOp {
         if !self.bounds_checked {
             return vec![];
         }
-        [1, 2]
+        [ARRAY_SWAP_I_ARG, ARRAY_SWAP_J_ARG]
             .into_iter()
-            .map(|index| RangeCheck {
-                index,
-                bound: RangeBound::SizeOf(0),
+            .map(|index_arg| RangeCheck {
+                index_arg,
+                bound: RangeBound::SizeOf(ARRAY_SWAP_ARRAY_ARG),
             })
             .collect()
     }
@@ -4869,6 +4875,13 @@ impl BuiltinOp for ArraySwapOp {
         let mut c = self.clone();
         c.bounds_checked = false;
         Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: ARRAY_SWAP_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -5014,7 +5027,7 @@ impl BuiltinOp for ArrayPunchOp {
 
     /// The element moved out and the punched array that comes back hold the array's elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let arr = flow.operand(0);
+        let arr = flow.operand(ARRAY_PUNCH_ARRAY_ARG);
         let elem = flow.type_arg(&arr, 0);
         let result = flow.result();
         let punched = flow.field(&result, PUNCH_RESULT_ARRAY_FIELD);
@@ -5022,6 +5035,13 @@ impl BuiltinOp for ArrayPunchOp {
         flow.same(&punched_elem, &elem);
         let moved = flow.field(&result, PUNCH_RESULT_ELEMENT_FIELD);
         flow.same(&moved, &elem);
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![PUNCH_RESULT_ARRAY_FIELD],
+            operand: ARRAY_PUNCH_ARRAY_ARG,
+        }]
     }
 
     fn unique_check_operand(
@@ -5193,6 +5213,13 @@ impl BuiltinOp for PunchedArrayPlugOp {
         array
     }
 
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: PLUG_PUNCHED_ARG,
+        }]
+    }
+
     fn name(&self) -> String {
         format!(
             "array_plug{}({}, {})",
@@ -5210,7 +5237,7 @@ impl BuiltinOp for PunchedArrayPlugOp {
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
         let result = flow.result();
         let elem = flow.type_arg(&result, 0);
-        let punched = flow.operand(1);
+        let punched = flow.operand(PLUG_PUNCHED_ARG);
         let punched_elem = flow.type_arg(&punched, 0);
         flow.same(&elem, &punched_elem);
         flow.same(&elem, &flow.operand(0));
@@ -5342,8 +5369,8 @@ impl BuiltinOp for ArrayCheckRangeOp {
             return vec![];
         }
         vec![RangeCheck {
-            index: 0,
-            bound: RangeBound::Size(1),
+            index_arg: CHECK_RANGE_INDEX_ARG,
+            bound: RangeBound::Value(CHECK_RANGE_SIZE_ARG),
         }]
     }
 
@@ -5368,7 +5395,8 @@ impl BuiltinOp for ArrayCheckRangeOp {
 }
 
 /// Evaluates to `idx`, panicking first where it falls outside `[0, size)`. The check is emitted
-/// only where the build enables runtime checks.
+/// only where the build enables runtime checks, and is dropped where bounds-check elimination
+/// proves the index in range.
 /// Type: I64 -> I64 -> I64
 pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
@@ -9544,6 +9572,20 @@ fn get_data_pointer_from_boxed_value<'c, 'm>(
 const ARRAY_SET_ARRAY_ARG: usize = 0;
 /// The operand position of the index an `Array::set` writes at.
 const ARRAY_SET_INDEX_ARG: usize = 1;
+/// The operand position of the array an `Array::swap` exchanges two elements of.
+const ARRAY_SWAP_ARRAY_ARG: usize = 0;
+/// The operand position of the first index an `Array::swap` exchanges.
+const ARRAY_SWAP_I_ARG: usize = 1;
+/// The operand position of the second index an `Array::swap` exchanges.
+const ARRAY_SWAP_J_ARG: usize = 2;
+/// The operand position of the array an array punch moves an element out of.
+const ARRAY_PUNCH_ARRAY_ARG: usize = 0;
+/// The operand position of the punched array a plug writes the element back into.
+const PLUG_PUNCHED_ARG: usize = 1;
+/// The operand position of the index `Array::_check_range` checks.
+const CHECK_RANGE_INDEX_ARG: usize = 0;
+/// The operand position of the size `Array::_check_range` checks the index against.
+const CHECK_RANGE_SIZE_ARG: usize = 1;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.

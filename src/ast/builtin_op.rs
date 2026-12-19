@@ -3,7 +3,9 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::generator::{Generator, Object};
 use crate::optimization::lambda_set::BuiltinFlow;
-use crate::rc_ir::ast::{FieldPath, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{
+    FieldPath, KeptSize, RangeCheck, RcState, RcTarget, UniqueCheckOperand,
+};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -173,11 +175,11 @@ pub trait BuiltinOp: DynClone + Send + Sync {
         unreachable!("assuming_unique called on an op that carries no uniqueness branch")
     }
 
-    /// The indices this op checks against an array's bounds. Default: the op checks none.
+    /// The indices this op checks against a size. Default: the op checks none.
     ///
-    /// An index outside the bounds stops the program at the op, or, in a build without runtime
-    /// checks, is undefined behavior. Readers may therefore take every declared index to be in range
-    /// past the op.
+    /// An index the check rejects stops the program at the op, or, in a build without runtime
+    /// checks, is undefined behavior. Readers may therefore take every declared index checked
+    /// against a non-negative size to be in `[0, size)` past the op.
     fn range_checks(&self) -> Vec<RangeCheck> {
         vec![]
     }
@@ -186,6 +188,15 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// asked for this, and every such op overrides it.
     fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
         unreachable!("assuming_in_range called on an op that declares no range check")
+    }
+
+    /// The arrays of this op's result that have the size of an array among its operands. Default:
+    /// none.
+    ///
+    /// Bounds-check elimination reads this to carry what it knows of one array's size over to the
+    /// other, which is what reaches an array a loop threads through its calls.
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![]
     }
 
     /// The provenance of this op's result. Default: conservatively `Unknown` on every boxed leaf.
