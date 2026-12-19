@@ -5083,13 +5083,9 @@ fn punched_out_locality(
 
 /// Moves the element at `idx` out of an array, leaving that slot as the hole, and returns the
 /// punched array together with the moved-out element, with no bounds check. The caller must ensure
-/// `0 <= idx < size`.
+/// `0 <= idx < size`. A shared array is cloned first.
 /// Type: I64 -> Array a -> (PunchedArray a, a)
-///
-/// # Arguments
-/// * `force_unique` - when true, clone the array first where it is shared; when false, take the
-///   array to be unique already.
-pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
+pub fn array_punch() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -5104,7 +5100,7 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
         expr_builtin(
             Box::new(ArrayPunchOp {
                 assumed_state: RcState::Unknown,
-                force_unique,
+                force_unique: true,
                 idx_name: FullName::local(IDX_NAME),
                 arr_name: FullName::local(ARR_NAME),
             }),
@@ -5233,12 +5229,9 @@ impl BuiltinOp for PunchedArrayPlugOp {
 }
 
 /// Writes an element back into a punched array's hole, returning the completed array.
+/// A shared punched array is cloned first, skipping the hole.
 /// Type: a -> PunchedArray a -> Array a
-///
-/// # Arguments
-/// * `force_unique` - when true, clone the punched array first where it is shared, skipping the
-///   hole; when false, take the array to be unique already.
-pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
+pub fn punched_array_plug() -> (Arc<ExprNode>, QualType) {
     const ELEM_NAME: &str = "elem";
     const PUNCHED_NAME: &str = "punched";
     const ELEM_TYPE: &str = "a";
@@ -5252,7 +5245,7 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
         expr_builtin(
             Box::new(PunchedArrayPlugOp {
                 assumed_state: RcState::Unknown,
-                force_unique,
+                force_unique: true,
                 elem_name: FullName::local(ELEM_NAME),
                 punched_name: FullName::local(PUNCHED_NAME),
             }),
