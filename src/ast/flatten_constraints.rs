@@ -721,8 +721,8 @@ impl<'a> Flattening<'a> {
     ) -> Result<(), Errors> {
         // Render the values before unifying: a failing unification may already have bound some of
         // their variables.
-        let written1 = self.written(&self.resolve(value1));
-        let written2 = self.written(&self.resolve(value2));
+        let written_value1 = self.written(&self.resolve(value1));
+        let written_value2 = self.written(&self.resolve(value2));
         let Err(failure) = self.unify(value1, value2) else {
             return Ok(());
         };
@@ -730,13 +730,13 @@ impl<'a> Flattening<'a> {
             UnificationFailure::Conflict => format!(
                 "The equality constraints make `{}` equal to both `{}` and `{}`.",
                 written.to_string(),
-                written1.to_string(),
-                written2.to_string()
+                written_value1.to_string(),
+                written_value2.to_string()
             ),
             UnificationFailure::Infinite { var, ty } => {
                 let var = self.written(&var);
                 let ty = self.written(&ty);
-                if &var == written && (ty == written1 || ty == written2) {
+                if &var == written && (ty == written_value1 || ty == written_value2) {
                     format!(
                         "The equality constraints make `{}` equal to `{}`, which contains `{}`.",
                         written.to_string(),
@@ -748,8 +748,8 @@ impl<'a> Flattening<'a> {
                         "The equality constraints make `{}` equal to both `{}` and `{}`, and so \
                          make `{}` equal to `{}`, which contains `{}`.",
                         written.to_string(),
-                        written1.to_string(),
-                        written2.to_string(),
+                        written_value1.to_string(),
+                        written_value2.to_string(),
                         var.to_string(),
                         ty.to_string(),
                         var.to_string()
