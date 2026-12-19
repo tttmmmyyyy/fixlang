@@ -724,10 +724,10 @@ fn run_passes_or_panic(
     }
 }
 
-/// Builds the LLVM pass pipeline the configuration selects, over an empty module, aborting the
-/// compilation if LLVM cannot read a pass of it. Every unit builds the same pipeline, so a pass
-/// name or parameter in a `--llvm-passes-file` that LLVM does not know is reported once here
-/// rather than once per unit.
+/// Runs the LLVM pass pipeline the configuration selects over an empty module, aborting the
+/// compilation if LLVM cannot parse a pass of it. Every unit runs the same pipeline, so checking it
+/// here, before the units are generated, reports a pass name or parameter in a
+/// `--llvm-passes-file` that LLVM does not know a single time.
 fn check_llvm_passes(config: &Configuration) {
     let context = Context::create();
     let target_machine = get_target_machine(config.get_llvm_opt_level(), config);
