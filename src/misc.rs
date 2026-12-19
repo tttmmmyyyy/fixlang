@@ -582,23 +582,27 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    /// A comment line that no other run of the tests writes, so that a source opening with it is
+    /// saved at a path no earlier run left a file at.
+    fn comment_unique_to_this_run() -> String {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!("// {} {}", std::process::id(), nonce)
+    }
+
     /// Threads saving one source at once each read the whole of it back from the file they are
     /// answered with, the thread that finds the file already there included.
     #[test]
     fn test_a_source_saved_by_several_threads_at_once_reads_back_whole() {
         const THREAD_COUNT: usize = 8;
         const ROUNDS: usize = 20;
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        for round in 0..ROUNDS {
+        for _ in 0..ROUNDS {
             // A source no earlier run saved, long enough that writing it takes a while.
             let source = Arc::new(format!(
-                "// {} {} {}\n{}",
-                std::process::id(),
-                nonce,
-                round,
+                "{}\n{}",
+                comment_unique_to_this_run(),
                 "module Main;\n".repeat(1 << 14)
             ));
             let barrier = Arc::new(Barrier::new(THREAD_COUNT));
@@ -631,20 +635,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_saving_a_source_replaces_a_link_at_its_path_leaving_the_target() {
-        use super::{md5_hex, temporary_source_name, TEMPORARY_SRC_PATH};
+        use super::{md5_hex, temporary_source_path};
         use std::os::unix::fs::symlink;
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let source = format!("// {} {}\nmodule Main;\n", std::process::id(), nonce);
+        let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
         let victim_dir = tempfile::TempDir::new().unwrap();
         let victim = victim_dir.path().join("data.txt");
         fs::write(&victim, "important").unwrap();
-        fs::create_dir_all(TEMPORARY_SRC_PATH).unwrap();
-        let path = std::path::Path::new(TEMPORARY_SRC_PATH)
-            .join(temporary_source_name("link_at_path", &md5_hex(&source)));
+        let path = temporary_source_path("link_at_path", &md5_hex(&source));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         symlink(&victim, &path).unwrap();
 
         let saved = save_temporary_source(&source, "link_at_path");
