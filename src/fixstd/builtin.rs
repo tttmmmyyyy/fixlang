@@ -6299,9 +6299,9 @@ impl BuiltinOp for StructPunchOp {
     ) -> Provenance {
         // The result is `(field, punched struct)`.
         //
-        // A punched boxed struct is uniquely owned either way, for the reason
-        // `ArrayPunchOp::result_prov` gives, and that is what lets the `plug_in` completing the
-        // update drop its own check. The field is moved out without a retain, so another holder of
+        // A punched boxed struct is uniquely owned, since the punch takes the caller's guarantee
+        // that the struct is unique, and that is what lets the `plug_in` completing the update drop
+        // its own check. The field is moved out without a retain, so another holder of
         // it may still be live and its leaves stay `Unknown`.
         //
         // Punching an unboxed struct only takes it apart in registers: the field and the remaining
@@ -6326,7 +6326,8 @@ impl BuiltinOp for StructPunchOp {
     ) -> ExtShape {
         // The result is `(field, punched struct)`.
         //
-        // A punched boxed struct is uniquely owned either way, so the punch rule decides it.
+        // A punched boxed struct is uniquely owned, as the caller guarantees, so the punch rule
+        // decides it.
         //
         // Punching an unboxed struct only takes it apart in registers, so every result leaf names
         // the same object the operand's does — the field component the operand's leaf at the punched
