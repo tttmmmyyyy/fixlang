@@ -6717,21 +6717,19 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         type_arrow(str_ty.clone(), str_ty.clone()),
     );
     let struct_name = &definition.name;
-    let field_function =
-        |symbol: &str| expr_var_struct_method(struct_name, &format!("{}{}", symbol, field_name));
 
     // let (e, p) = x.#punch_{field};
     // #plug_in_{field}(p, f(e))
     let body = expr_let(
         PatternNode::make_local_pair("e", "p"),
         expr_app(
-            field_function(STRUCT_PUNCH_SYMBOL),
+            expr_var_struct_method(struct_name, STRUCT_PUNCH_SYMBOL, field_name),
             vec![expr_var_local("x")],
             None,
         ),
         expr_app(
             expr_app(
-                field_function(STRUCT_PLUG_IN_SYMBOL),
+                expr_var_struct_method(struct_name, STRUCT_PLUG_IN_SYMBOL, field_name),
                 vec![expr_var_local("p")],
                 None,
             ),
@@ -6758,7 +6756,7 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
 pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let struct_name = &definition.name;
     // Find the index and the `Field` instance of `field_name` in the given struct.
-    let (_field_idx, field) = definition.get_field_by_name(field_name).unwrap();
+    let (_, field) = definition.get_field_by_name(field_name).unwrap();
 
     // Create type of this function.
     let str_ty = definition.applied_type();
@@ -6808,10 +6806,7 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     let body = expr_let(
         PatternNode::make_local_pair("x", "ps"),
         expr_app(
-            expr_var_struct_method(
-                struct_name,
-                &format!("{}{}", STRUCT_PUNCH_SYMBOL, field_name),
-            ),
+            expr_var_struct_method(struct_name, STRUCT_PUNCH_SYMBOL, field_name),
             vec![expr_var_local("s")],
             None,
         )
@@ -6823,10 +6818,7 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
                     None,
                 ),
                 vec![expr_app(
-                    expr_var_struct_method(
-                        struct_name,
-                        &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
-                    ),
+                    expr_var_struct_method(struct_name, STRUCT_PLUG_IN_SYMBOL, field_name),
                     vec![expr_var_local("ps")],
                     None,
                 )
@@ -6852,10 +6844,17 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     (expr, qual_ty)
 }
 
-/// The expression reading the function `name` that the compiler defines in the namespace of the
-/// struct `struct_name`.
-fn expr_var_struct_method(struct_name: &FullName, name: &str) -> Arc<ExprNode> {
-    expr_var(FullName::new(&struct_name.to_namespace(), name), None)
+/// The expression reading the function the compiler defines for the field `field_name` of the
+/// struct `struct_name`, in the struct's namespace: the one whose name is `symbol` followed by the
+/// field's name, as `#punch_x` is for `STRUCT_PUNCH_SYMBOL` and the field `x`.
+fn expr_var_struct_method(struct_name: &FullName, symbol: &str, field_name: &str) -> Arc<ExprNode> {
+    expr_var(
+        FullName::new(
+            &struct_name.to_namespace(),
+            &format!("{}{}", symbol, field_name),
+        ),
+        None,
+    )
 }
 
 /// Field act function for a given struct, specialized for constant functor.
@@ -6909,10 +6908,7 @@ pub fn struct_act_const(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNod
     // )
 
     // `@{field}`
-    let getter_func = expr_var_struct_method(
-        struct_name,
-        &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-    );
+    let getter_func = expr_var_struct_method(struct_name, STRUCT_GETTER_SYMBOL, field_name);
     // `s.@{field}`
     let getter_expr = expr_app(getter_func, vec![expr_var_local("s")], None)
         .set_app_order(AppSourceCodeOrderType::XDotF);

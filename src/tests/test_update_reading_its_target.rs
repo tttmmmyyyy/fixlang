@@ -63,14 +63,7 @@ main = (
     println $ s.@a.to_string
 );
 "#;
-    for opt_level in ["none", "max"] {
-        let (output, _) = build_and_trace(source, opt_level, &[]);
-        assert_eq!(
-            output, "[1, 10, 11, 12]\n",
-            "the updates compute their results at -O {}",
-            opt_level
-        );
-    }
+    assert_prints(source, "[1, 10, 11, 12]\n");
 }
 
 /// Where another name still holds the value, an update whose function reads the value copies it,
@@ -97,25 +90,10 @@ main = (
     println $ [old, p.@x, p.@y, q.@x, r.@y, s.@y, old_y].to_string
 );
 "#;
-    for opt_level in ["none", "max"] {
-        let (_dir, program_path) = build_program(
-            source,
-            opt_level,
-            &[],
-            None,
-            "updates of a shared value whose functions read it",
-        );
-        let output = Command::new(&program_path)
-            .output()
-            .expect("Failed to run the compiled program");
-        assert_succeeded(&output, &format!("the program at -O {}", opt_level));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            "[[1, 2, 3], [3, 2, 3], [1, 5, 3], [1, 2, 4]]\n[3, 1, 10, 11, 11, 100, 10]\n",
-            "each update leaves the value another name holds as it was, at -O {}",
-            opt_level
-        );
-    }
+    assert_prints(
+        source,
+        "[[1, 2, 3], [3, 2, 3], [1, 5, 3], [1, 2, 4]]\n[3, 1, 10, 11, 11, 100, 10]\n",
+    );
 }
 
 /// An update whose container and whose element or field are both unique hands its function the
@@ -164,6 +142,24 @@ fn assert_prints_finding_no_value_shared(source: &str, expected: &str) {
             "no update finds a value shared at -O {}: {:?}",
             opt_level,
             shared
+        );
+    }
+}
+
+/// Builds `source` at `-O none` and at `-O max`, runs it, and asserts that it succeeds and prints
+/// `expected`.
+fn assert_prints(source: &str, expected: &str) {
+    for opt_level in ["none", "max"] {
+        let (_dir, program_path) = build_program(source, opt_level, &[], None, "updates");
+        let output = Command::new(&program_path)
+            .output()
+            .expect("Failed to run the compiled program");
+        assert_succeeded(&output, &format!("the program at -O {}", opt_level));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "the updates compute their results at -O {}",
+            opt_level
         );
     }
 }
