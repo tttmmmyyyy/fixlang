@@ -35,24 +35,10 @@ main = (
 /// `-O none` and at `-O max`, so no update copies the value.
 #[test]
 pub fn test_an_update_whose_function_reads_its_target_writes_in_place() {
-    for opt_level in ["none", "max"] {
-        let (output, trace) = build_and_trace(UPDATES_READING_THEIR_TARGET, opt_level, &[]);
-        assert_eq!(
-            output, "[3, 5, 6, 3, 11, 231, 21]\n",
-            "the updates compute their results at -O {}",
-            opt_level
-        );
-        let shared = trace
-            .iter()
-            .filter(|(_, counts)| counts.shared > 0)
-            .collect::<Vec<_>>();
-        assert!(
-            shared.is_empty(),
-            "no update finds its value shared at -O {}: {:?}",
-            opt_level,
-            shared
-        );
-    }
+    assert_prints_finding_no_value_shared(
+        UPDATES_READING_THEIR_TARGET,
+        "[3, 5, 6, 3, 11, 231, 21]\n",
+    );
 }
 
 /// Where another name still holds the value, an update whose function reads the value copies it,
@@ -124,10 +110,16 @@ main = (
     println $ [arr.@(0), h.@xs].to_string
 );
 "#;
+    assert_prints_finding_no_value_shared(source, "[[1, 1, 2, 3], [1, 1, 2, 3]]\n");
+}
+
+/// Builds `source` with the uniqueness trace at `-O none` and at `-O max`, runs it, and asserts that
+/// it prints `expected` and that none of its uniqueness checks finds a value shared.
+fn assert_prints_finding_no_value_shared(source: &str, expected: &str) {
     for opt_level in ["none", "max"] {
         let (output, trace) = build_and_trace(source, opt_level, &[]);
         assert_eq!(
-            output, "[[1, 1, 2, 3], [1, 1, 2, 3]]\n",
+            output, expected,
             "the updates compute their results at -O {}",
             opt_level
         );
@@ -137,7 +129,7 @@ main = (
             .collect::<Vec<_>>();
         assert!(
             shared.is_empty(),
-            "no update finds its value or the element it hands over shared at -O {}: {:?}",
+            "no update finds a value shared at -O {}: {:?}",
             opt_level,
             shared
         );

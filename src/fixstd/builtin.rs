@@ -2,7 +2,7 @@ use crate::ast::{
     builtin_op::{clone_path_rc_targets, unique_check_on_boxed_leaf, BuiltinOp, EnvOperand},
     expr::{
         expr_abs, expr_abs_many, expr_app, expr_builtin, expr_if, expr_let, expr_make_struct,
-        expr_tyanno, expr_var, var_local, AppSourceCodeOrderType, ExprNode,
+        expr_tyanno, expr_var, expr_var_local, var_local, AppSourceCodeOrderType, ExprNode,
     },
     name::{FullName, Name},
     pattern::PatternNode,
@@ -6718,15 +6718,15 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // let (e, p) = x.#punch_{field};
     // #plug_in_{field}(p, f(e))
     let unique_branch = expr_let(
-        tuple2_pattern("e", "p"),
-        expr_app(field_function(STRUCT_PUNCH_SYMBOL), vec![local("x")], None),
+        PatternNode::make_local_pair("e", "p"),
+        expr_app(field_function(STRUCT_PUNCH_SYMBOL), vec![expr_var_local("x")], None),
         expr_app(
             expr_app(
                 field_function(STRUCT_PLUG_IN_SYMBOL),
-                vec![local("p")],
+                vec![expr_var_local("p")],
                 None,
             ),
-            vec![expr_app(local("f"), vec![local("e")], None)],
+            vec![expr_app(expr_var_local("f"), vec![expr_var_local("e")], None)],
             None,
         ),
         None,
@@ -6737,27 +6737,27 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
             expr_app(
                 field_function(STRUCT_SETTER_SYMBOL),
                 vec![expr_app(
-                    local("f"),
+                    expr_var_local("f"),
                     vec![expr_app(
                         field_function(STRUCT_GETTER_SYMBOL),
-                        vec![local("x")],
+                        vec![expr_var_local("x")],
                         None,
                     )],
                     None,
                 )],
                 None,
             ),
-            vec![local("x")],
+            vec![expr_var_local("x")],
             None,
         );
         expr_let(
-            tuple2_pattern("unique", "x"),
+            PatternNode::make_local_pair("unique", "x"),
             expr_app(
                 expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![local("x")],
+                vec![expr_var_local("x")],
                 None,
             ),
-            expr_if(local("unique"), unique_branch, shared_branch, None),
+            expr_if(expr_var_local("unique"), unique_branch, shared_branch, None),
             None,
         )
     } else {
@@ -6980,28 +6980,6 @@ pub fn struct_act(
 /// The function `name` the compiler defines in the namespace of the struct `struct_name`.
 fn struct_function(struct_name: &FullName, name: String) -> Arc<ExprNode> {
     expr_var(FullName::new(&struct_name.to_namespace(), &name), None)
-}
-
-/// The local variable `name`.
-fn local(name: &str) -> Arc<ExprNode> {
-    expr_var(FullName::local(name), None)
-}
-
-/// The pattern `(first, second)`, binding the two fields of a pair to local variables.
-fn tuple2_pattern(first: &str, second: &str) -> Arc<PatternNode> {
-    PatternNode::make_struct(
-        tycon(make_tuple_name_abs(2)),
-        vec![
-            (
-                "0".to_string(),
-                PatternNode::make_var(var_local(first), None),
-            ),
-            (
-                "1".to_string(),
-                PatternNode::make_var(var_local(second), None),
-            ),
-        ],
-    )
 }
 
 // Field act function for a given struct, specialized for constant functor.

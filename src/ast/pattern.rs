@@ -1,13 +1,13 @@
-use crate::ast::expr::{var_var, FieldSrc, Var};
+use crate::ast::expr::{var_local, var_var, FieldSrc, Var};
 use crate::ast::name::{FullName, Name, NameSrc};
 use crate::ast::program::EndNode;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
-use crate::ast::types::{TyCon, TyConInfo, TypeNode};
+use crate::ast::types::{tycon, TyCon, TyConInfo, TypeNode};
 use crate::elaboration::name_resolution::NameResolutionContext;
 use crate::elaboration::typecheck::{TypeCheckContext, UnifOrOtherErr};
 use crate::error::Errors;
-use crate::fixstd::builtin::get_tuple_n;
+use crate::fixstd::builtin::{get_tuple_n, make_tuple_name_abs};
 use crate::misc::{make_set, Map, Set};
 use crate::parse::sourcefile::{SourcePos, Span};
 use serde::{Deserialize, Serialize};
@@ -562,6 +562,18 @@ impl PatternNode {
     ) -> Arc<PatternNode> {
         let fields = fields.into_iter().map(|(n, p)| (n, None, p)).collect();
         PatternNode::make_struct_with_srcs(tycon, fields, false)
+    }
+
+    /// The pattern `(first, second)`, binding the two fields of a pair to the local variables
+    /// `first` and `second`.
+    pub fn make_local_pair(first: &str, second: &str) -> Arc<PatternNode> {
+        PatternNode::make_struct(
+            tycon(make_tuple_name_abs(2)),
+            vec![
+                ("0".to_string(), PatternNode::make_var(var_local(first), None)),
+                ("1".to_string(), PatternNode::make_var(var_local(second), None)),
+            ],
+        )
     }
 
     /// A struct destructuring pattern matching each `(field name, where the field is written,
