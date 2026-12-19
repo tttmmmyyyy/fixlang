@@ -2805,21 +2805,6 @@ impl TypeCheckContext {
             return Ok(());
         }
 
-        // An opaque TyCon short of its arguments is no type, so a type variable required to stand
-        // for one is rejected here. This runs ahead of the type-variable cases, so that a variable
-        // free to be bound and a variable held fixed get the same answer.
-        for (tyvar_side, other_side) in [(&ty1, &ty2), (&ty2, &ty1)] {
-            if matches!(tyvar_side.ty, Type::TyVar(_))
-                && self.is_opaque_tycon_short_of_its_arguments(other_side)
-            {
-                return Err(UnificationErr::IndivisibleOpaque(
-                    tyvar_side.clone(),
-                    other_side.clone(),
-                )
-                .into());
-            }
-        }
-
         // Case: Either is a type variable.
         for _ in 0..2 {
             match &ty1.ty {
@@ -2869,6 +2854,9 @@ impl TypeCheckContext {
             },
             Type::TyApp(fun1, arg1) => match &ty2.ty {
                 Type::TyApp(fun2, arg2) => {
+                    if let Some(err) = self.opaque_type_mismatch(&ty1, &ty2) {
+                        return Err(err.into());
+                    }
                     self.unify(&fun1, &fun2)?;
                     let arg1 = self.substitute_type(arg1);
                     let arg2 = self.substitute_type(arg2);
@@ -2922,27 +2910,53 @@ impl TypeCheckContext {
         Ok(UnifOrOtherErr::extract_others(tc.unify(&ty1, &ty2))?.is_ok())
     }
 
-    /// Whether `ty` is an opaque type's TyCon carrying fewer arguments than it takes.
+    /// The error two type applications give at once, because one of them is an opaque type: an
+    /// opaque TyCon applied to every argument it takes.
     ///
     /// An opaque type is an atom of the kind it was declared with: a signature writing `?it`
     /// promises a type, and never a type constructor an argument can be split off from. The
-    /// arguments its TyCon takes stand for the generic type variables of that signature, so a
-    /// TyCon carrying fewer of them is a form no signature describes, and `unify` answers
-    /// `UnificationErr::IndivisibleOpaque` where one is required.
+    /// arguments its TyCon takes stand for the generic type variables of that signature, so the
+    /// TyCon carrying fewer of them is no type, and `unify` keeps the application whole instead of
+    /// splitting it into a function and an argument. Against an application of the same TyCon to
+    /// as many arguments the answer is `None`, and splitting the two unifies their arguments. Against
+    /// any other type the answer carries both types whole: `UnificationErr::IndivisibleOpaque` where
+    /// that type is headed by a type variable or an associated type, which could match the opaque
+    /// type only by taking it apart, and `UnificationErr::Disjoint` where it is headed by another
+    /// TyCon.
     ///
-    /// `desugar_opaque::resolve_opaque_type_in_type` asserts that no such type reaches it, so a
-    /// path that let one through would abort the compiler rather than report anything.
-    ///
-    /// The answer is `false` for a type headed by a type variable or an associated type, and for
-    /// one headed by a TyCon the type environment does not declare.
+    /// `desugar_opaque::resolve_opaque_type_in_type` asserts that no opaque TyCon short of its
+    /// arguments reaches it, so a path that bound a type variable to one would abort the compiler
+    /// rather than report anything.
     ///
     /// # Examples
-    /// `Std::Array::to_iter::?it` takes one argument, so `?it Std::I64` is a type and the bare
-    /// `?it` is not.
-    fn is_opaque_tycon_short_of_its_arguments(&self, ty: &Arc<TypeNode>) -> bool {
-        self.type_env
-            .opaque_tycon_heading(ty)
-            .is_some_and(|(_, info)| ty.collect_type_arguments().len() < info.tyvars.len())
+    /// `Std::Array::to_iter::?it` takes one argument. Unifying `?it Std::I64` with `f Std::I64` for
+    /// a type variable `f` gives `IndivisibleOpaque` of the two, where splitting would bind `f` to
+    /// the bare `?it`.
+    fn opaque_type_mismatch(
+        &self,
+        ty1: &Arc<TypeNode>,
+        ty2: &Arc<TypeNode>,
+    ) -> Option<UnificationErr> {
+        for (opaque, other) in [(ty1, ty2), (ty2, ty1)] {
+            let Some((tycon, info)) = self.type_env.opaque_tycon_heading(opaque) else {
+                continue;
+            };
+            let arity = info.tyvars.len();
+            if opaque.collect_type_arguments().len() != arity {
+                continue;
+            }
+            let other_tycon = other.toplevel_tycon();
+            if other_tycon.as_ref() == Some(&tycon) && other.collect_type_arguments().len() == arity
+            {
+                return None;
+            }
+            return Some(if other_tycon.is_some() {
+                UnificationErr::Disjoint(ty1.clone(), ty2.clone())
+            } else {
+                UnificationErr::IndivisibleOpaque(ty1.clone(), ty2.clone())
+            });
+        }
+        None
     }
 
     /// Binds the type variable `tyvar1` to `ty2` by extending the substitution,

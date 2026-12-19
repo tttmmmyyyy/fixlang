@@ -961,8 +961,7 @@ fn collect_opaque_applications_inner(
 /// Read off a resolution's left hand side, which `build_opaque_resolutions` writes as the TyCon
 /// applied to `OpaqueInfo::tycon_vars`. `Program::register_opaque_tycon` puts that same list in the
 /// type environment as `TyConInfo::tyvars`, which is what
-/// `TypeCheckContext::is_opaque_tycon_short_of_its_arguments` counts, so the two answers agree by
-/// construction.
+/// `TypeCheckContext::opaque_type_mismatch` counts, so the two answers agree by construction.
 fn opaque_tycon_arity(resolutions: &[OpaqueTyConResolution]) -> usize {
     resolutions[0].lhs.collect_type_arguments().len()
 }

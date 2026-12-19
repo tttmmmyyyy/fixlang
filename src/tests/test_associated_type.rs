@@ -1963,6 +1963,41 @@ pub fn test_use_site_report_writes_an_associated_type_of_an_opaque_type() {
     }
 }
 
+/// A type required to equal an associated type of an opaque type of a value taking a type argument
+/// is reported against the whole opaque type, written as the signature writes it.
+#[test]
+pub fn test_mismatch_with_an_associated_type_of_an_opaque_type_taking_a_type_argument() {
+    let cases = [
+        (
+            "[?it : Iterator, Item ?it : ToString]",
+            "`Std::Iterator::Item (Main::numbers::?it Std::String)` and \
+             `Std::Result Std::String Std::I64` do not match.",
+        ),
+        (
+            "[?it : Iterator, Item ?it = ?e, ?e : ToString]",
+            "`Main::numbers::?e Std::String` and `Std::Result Std::String Std::I64` do not match.",
+        ),
+    ];
+    for (constraints, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            numbers : {} a -> I64 -> ?it;
+            numbers = |_, n| Iterator::range(0, n);
+
+            main : IO ();
+            main = (
+                let y : Result String I64 = numbers("s", 3).advance.as_some.@1;
+                println(y.to_string)
+            );
+        "##,
+            constraints
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
 /// A definition giving the hidden associated type of an opaque type a type that contains it is
 /// reported with that associated type written as the signature writes it.
 #[test]
