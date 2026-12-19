@@ -84,6 +84,11 @@ impl Equality {
     /// The type this equality on an opaque type variable gives `application`, an application of its
     /// associated type to its first argument.
     pub fn opaque_value_given_to(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+        assert!(
+            self.on_opaque_tyvar(),
+            "the equality `{}` is not on an opaque type variable",
+            self.to_string()
+        );
         // The extra arguments of an equality on an opaque type variable are its formal parameters:
         // distinct type variables, as `Scheme::validate_opaque_equalities` checks. So the left side
         // matches `application`.
