@@ -72,8 +72,8 @@ fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> 
     Ok(())
 }
 
-/// Replaces the body of `sym`, an instance of `Std::Array::act`, with the specialized
-/// implementation for its functor, when there is one.
+/// Replaces the body of `sym`, an instance of `Std::Array::act`, with the implementation
+/// specialized for `Std::Const C` when that is its functor.
 fn run_on_array_act(
     sym: &mut Symbol,
     prg: &mut Program,
@@ -99,7 +99,7 @@ fn is_builtin_array_act(generic_name: &FullName) -> bool {
 }
 
 /// Replaces the body of `sym`, an instance of `act_{field}` of the struct `str`, with the
-/// specialized implementation for its functor, when there is one.
+/// implementation specialized for `Std::Const C` when that is its functor.
 fn run_on_struct_field_act(
     str: &TyCon,
     field: &Name,
