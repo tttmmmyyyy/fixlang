@@ -1,8 +1,8 @@
 use crate::ast::{
     builtin_op::{clone_path_rc_targets, unique_check_on_boxed_leaf, BuiltinOp, EnvOperand},
     expr::{
-        expr_abs, expr_abs_many, expr_app, expr_builtin, expr_if, expr_let, expr_make_struct,
-        expr_tyanno, expr_var, expr_var_local, var_local, AppSourceCodeOrderType, ExprNode,
+        expr_abs, expr_abs_many, expr_app, expr_builtin, expr_let, expr_make_struct, expr_tyanno,
+        expr_var, expr_var_local, var_local, AppSourceCodeOrderType, ExprNode,
     },
     name::{FullName, Name},
     pattern::PatternNode,
@@ -27,8 +27,8 @@ use crate::constants::{
     FUNCTOR_NAME, FUNC_ARGS_MAX, FUNC_NAME, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
     IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME, PUNCHED_ARRAY_ARRAY_IDX,
     PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX, STRING_NAME,
-    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL,
-    TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
+    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL, TUPLE_NAME, TUPLE_UNBOX,
+    U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
 };
 use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
@@ -6698,22 +6698,16 @@ pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>
 /// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`:
 /// ```text
 /// |f, x| (
-///     let (unique, x) = x.unsafe_is_unique;
-///     if unique {
-///         let (e, p) = x.#punch_{field};
-///         #plug_in_{field}(p, f(e))
-///     } else {
-///         x.set_{field}(f(x.@{field}))
-///     }
+///     let (e, p) = x.#punch_{field};
+///     #plug_in_{field}(p, f(e))
 /// )
 /// ```
-/// The branch decides where the write is made, and the value is the same on both: the punch, the
-/// plug and `set_{field}` each clone a shared struct themselves. A unique `x` is punched, so `f`
-/// receives the field without another reference to it; the uniqueness analysis proves `x` unique on
-/// that branch and drops the checks of the punch and of the plug. `x` is shared where `f` captures
-/// it. The reference `f` holds is gone once `f` returns, so the shared branch writes after the call,
-/// where `x` may have become unique. An unbox struct is always unique, and its function is the
-/// unique branch alone.
+/// The punch moves the field out, so `f` receives it without the struct holding it too, and a write
+/// `f` makes to the field can be made in place. Where `x` is shared — `f` capturing it is one way —
+/// the punch first clones the struct, which copies one reference per field: the field `f` receives
+/// is then held by the clone's hole and by `x` alone, and once `f` lets go of `x` the field is
+/// unique again. The plug clones a shared punched struct, for the same reason. On a unique `x` the
+/// uniqueness analysis drops both checks.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
@@ -6727,7 +6721,7 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
 
     // let (e, p) = x.#punch_{field};
     // #plug_in_{field}(p, f(e))
-    let unique_branch = expr_let(
+    let body = expr_let(
         PatternNode::make_local_pair("e", "p"),
         expr_app(
             field_function(STRUCT_PUNCH_SYMBOL),
@@ -6749,38 +6743,6 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         ),
         None,
     );
-    let body = if definition.as_struct().is_boxed() {
-        // x.set_{field}(f(x.@{field}))
-        let shared_branch = expr_app(
-            expr_app(
-                field_function(STRUCT_SETTER_SYMBOL),
-                vec![expr_app(
-                    expr_var_local("f"),
-                    vec![expr_app(
-                        field_function(STRUCT_GETTER_SYMBOL),
-                        vec![expr_var_local("x")],
-                        None,
-                    )],
-                    None,
-                )],
-                None,
-            ),
-            vec![expr_var_local("x")],
-            None,
-        );
-        expr_let(
-            PatternNode::make_local_pair("unique", "x"),
-            expr_app(
-                expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![expr_var_local("x")],
-                None,
-            ),
-            expr_if(expr_var_local("unique"), unique_branch, shared_branch, None),
-            None,
-        )
-    } else {
-        unique_branch
-    };
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("x")], body, None),
@@ -6831,21 +6793,17 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // The implementation as Fix source code is:
     // ```
     // |f, s| (
-    //     let (unique, s) = s.unsafe_is_unique;
-    //     if unique {
-    //         let (x, ps) = s.#punch_{field};
-    //         f(x).map(ps.#plug_in_{field})
-    //     } else {
-    //         f(s.@{field}).map(|e| s.set_{field}(e))
-    //     }
+    //     let (x, ps) = s.#punch_{field};
+    //     f(x).map(ps.#plug_in_{field})
     // );
     // ```
     // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
     //
-    // The punch and the plug clone a shared struct themselves. On the unique branch the uniqueness
-    // analysis proves `s` unique and drops the punch's check, and the plug's where `map` calls its
-    // function once; `map` may call it several times, and then each call after the first plugs into
-    // a shared punched struct, which the plug's check clones.
+    // The punch moves the field out, cloning a shared struct first, as in `struct_mod`: a clone
+    // copies one reference per field, and leaves the field `f` receives free of the struct `f` may
+    // capture. `map` may call its function several times, and then each call after the first plugs
+    // into a shared punched struct, which the plug's check clones. On a unique `s` the uniqueness
+    // analysis drops the punch's check, and the plug's where `map` calls its function once.
     let expr_unique = expr_let(
         PatternNode::make_local_pair("x", "ps"),
         expr_app(
@@ -6885,70 +6843,7 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         None,
     );
 
-    let expr_shared = expr_app(
-        expr_app(
-            expr_var(
-                FullName::new(&make_functor_name().to_namespace(), "map"),
-                None,
-            ),
-            vec![expr_abs(
-                vec![var_local("e")],
-                expr_app(
-                    expr_app(
-                        expr_var_struct_method(
-                            struct_name,
-                            &format!("{}{}", STRUCT_SETTER_SYMBOL, field_name),
-                        ),
-                        vec![expr_var_local("e")],
-                        None,
-                    )
-                    .set_app_order(AppSourceCodeOrderType::FX),
-                    vec![expr_var_local("s")],
-                    None,
-                )
-                .set_app_order(AppSourceCodeOrderType::XDotF),
-                None,
-            )],
-            None,
-        )
-        .set_app_order(AppSourceCodeOrderType::FX),
-        vec![expr_app(
-            expr_var_local("f"),
-            vec![expr_app(
-                expr_var_struct_method(
-                    struct_name,
-                    &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-                ),
-                vec![expr_var_local("s")],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::XDotF)],
-            None,
-        )
-        .set_app_order(AppSourceCodeOrderType::FX)],
-        None,
-    )
-    .set_app_order(AppSourceCodeOrderType::XDotF);
-
-    // An unbox struct is always value-unique, so `unsafe_is_unique` on it is unconditionally `true`
-    // and the shared branch is dead: emit the unique branch directly. This also keeps the generated
-    // code off `unsafe_is_unique`, whose `[a : Boxed]` bound a struct value need not satisfy. A boxed
-    // struct keeps the runtime check that selects the branch.
-    let body = if definition.as_struct().is_boxed() {
-        expr_let(
-            PatternNode::make_local_pair("unique", "s"),
-            expr_app(
-                expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![expr_var_local("s")],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::XDotF),
-            expr_if(expr_var_local("unique"), expr_unique, expr_shared, None),
-            None,
-        )
-    } else {
-        expr_unique
-    };
+    let body = expr_unique;
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("s")], body, None),

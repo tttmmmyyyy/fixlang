@@ -1,20 +1,22 @@
 //! Updating an element of an array or a field of a boxed struct through a function that reads the
 //! value being updated: `Array::mod`, `act` and `imod` on an element, and `mod_<field>`, `act_<field>`
 //! and `imod` on a field. The function captures the value, so the value is shared while the function
-//! runs; the update writes after the call, where the capture is gone, and so writes in place at
-//! every optimization level. An update of a unique value hands its function the element or field
-//! unique.
+//! runs. An array update writes after the call, where the capture is gone, and so writes in place at
+//! every optimization level. A struct update copies the struct, one reference per field, and hands
+//! the function the field free of the struct, so a write the function makes to the field is made in
+//! place. An update of a unique value hands its function the element or field unique.
 
 use crate::tests::test_uniqueness_trace::build_and_trace;
 use crate::tests::test_util::{assert_succeeded, build_program};
 use std::process::Command;
 
-/// Each update's function reads the value it updates. `get_args` keeps the values out of reach of
-/// constant folding.
-const UPDATES_READING_THEIR_TARGET: &str = r#"
+/// An array update whose function reads the array finds the array unique when it writes, at
+/// `-O none` and at `-O max`, so no update copies the array. `get_args` keeps the values out of reach
+/// of constant folding.
+#[test]
+pub fn test_an_update_whose_function_reads_its_target_writes_in_place() {
+    let source = r#"
 module Main;
-
-type Point = box struct { x : I64, y : I64 };
 
 main : IO ();
 main = (
@@ -23,22 +25,58 @@ main = (
     let a = a.mod(0, |v| v + a.@(1));
     let a = a[1].imod(|v| v + a.@(2));
     let (old, a) = a.act(2, |v| (v, v + a.@(0)));
-    let p = Point { x : n, y : 10 };
-    let p = p.mod_x(|v| v + p.@y);
-    let p = p[^y].imod(|v| v + p.@x);
-    let (old_y, p) = p.act_y(|v| (v, v * p.@x));
-    println $ [a.@(0), a.@(1), a.@(2), old, p.@x, p.@y, old_y].to_string
+    println $ [a.@(0), a.@(1), a.@(2), old].to_string
 );
 "#;
+    assert_prints_finding_no_value_shared(source, "[3, 5, 6, 3]\n");
+}
 
-/// An update whose function reads the value it updates finds the value unique when it writes, at
-/// `-O none` and at `-O max`, so no update copies the value.
+/// A struct update whose function reads the struct and writes into the field copies the struct
+/// once, and hands the function the field unique, at `-O none` and at `-O max`: the function finds
+/// the field unique once it has read the struct, and the only shared values the updates find are
+/// the three structs they copy.
 #[test]
-pub fn test_an_update_whose_function_reads_its_target_writes_in_place() {
-    assert_prints_finding_no_value_shared(
-        UPDATES_READING_THEIR_TARGET,
-        "[3, 5, 6, 3, 11, 231, 21]\n",
-    );
+pub fn test_a_struct_update_whose_function_reads_the_struct_writes_the_field_in_place() {
+    let source = r#"
+module Main;
+
+type S = box struct { a : Array I64, k : I64 };
+
+main : IO ();
+main = (
+    let n = (*get_args).@size;
+    let s = S { a : Array::fill(1, n), k : 10 };
+    // Each function reads the struct first, and then finds the field unique: the struct it read is
+    // the one the update copied, and nothing holds the field but the function.
+    let s = s.mod_a(|a| (
+        let k = s.@k;
+        a.Debug::assert_unique_array(|_| "the field is shared").push_back(k)
+    ));
+    let s = s[^a].imod(|a| (
+        let k = s.@k + 1;
+        a.Debug::assert_unique_array(|_| "the field is shared").push_back(k)
+    ));
+    let (_, s) = s.act_a(|a| (
+        let k = s.@k + 2;
+        ((), a.Debug::assert_unique_array(|_| "the field is shared").push_back(k))
+    ));
+    println $ s.@a.to_string
+);
+"#;
+    for opt_level in ["none", "max"] {
+        let (output, trace) = build_and_trace(source, opt_level, &[]);
+        assert_eq!(
+            output, "[1, 10, 11, 12]\n",
+            "the updates compute their results at -O {}",
+            opt_level
+        );
+        let shared: u64 = trace.iter().map(|(_, counts)| counts.shared).sum();
+        assert_eq!(
+            shared, 3,
+            "the updates find shared only the three structs they copy at -O {}: {:?}",
+            opt_level, trace
+        );
+    }
 }
 
 /// Where another name still holds the value, an update whose function reads the value copies it,
