@@ -57,16 +57,21 @@ const LLVM_O3_RUNS_FOR_SPEED: usize = 3;
 
 /// Passes run after the `default<O3>` rounds at the optimization levels built for speed.
 ///
-/// Over the 106 cases of `benchmark/speedtest` run with `--langarena`, the two take 0.51% off the
-/// instruction counts — `Graph::BFS` 15.1%, `Graph::DFS` 11.7%, `prime_table` 8.8%,
-/// `Compress::HuffDecode` 5.0% — against 1.75% back on `Hash::SHA256` and 1.57% on `sort`.
+/// Over the 124 cases of `benchmark/speedtest` run with `--langarena`, `loop-vectorize` takes 0.34%
+/// off the instruction counts — `Graph::BFS` 15.8%, `Maze::Generator` 15.4%, `Graph::DFS` 11.7%,
+/// `prime_table` 8.8% — against 20.3% back on `sort_stable` and 4.4% on `cp_z_algorithm`.
+///
+/// `speculative-execution` is left out. It hoists the cheap instructions of one arm of a branch
+/// above the branch whatever the branch weights say, so a computation on a path that rarely runs,
+/// such as working out the new capacity of an array that has to grow, runs every time the branch
+/// is reached (fixlang issue #1180).
 ///
 /// A pass here must leave a tail call followed directly by its `ret`, so that the backend can
 /// compile the call as a jump. `pseudo-probe` inserts a probe between such a call and its `ret`:
 /// an indirect tail call then becomes an ordinary call, and a recursion through a function value
 /// overflows the stack (fixlang issue #806). Its gain on instruction counts comes from the probes
 /// keeping a loop's exit block alive, and `LLVM_OPTIONS_OF_EVERY_BUILD` gets that gain without it.
-const LLVM_TAIL_PASSES: [&str; 2] = ["speculative-execution", "loop-vectorize"];
+const LLVM_TAIL_PASSES: [&str; 1] = ["loop-vectorize"];
 
 /// The passes the optimization levels built for speed run over each generated module, in order:
 /// `LLVM_HEAD_PASSES`, `LLVM_O3_RUNS_FOR_SPEED` runs of `LLVM_O3_PIPELINE`, then
