@@ -2077,10 +2077,10 @@ pub(crate) fn build_abort_if<'c, 'm>(
 ///
 /// `idx` names a slot of the buffer, or the one past its last, and who owes that varies with the
 /// caller. An index the compiler itself counts runs to the number of elements. An index a program
-/// supplies is bounds-checked against the array's size on the way here, except through the
-/// `_unsafe_` primitives and in a build whose runtime checks are off, where the obligation is the
-/// Fix program's own -- the same obligation those two already carry for the read or the write that
-/// follows.
+/// supplies is bounds-checked against the array's size on the way here, except in three cases.
+/// Through the `_unsafe_` primitives and in a build whose runtime checks are off, the obligation is
+/// the Fix program's own -- the same obligation those two already carry for the read or the write
+/// that follows. Where bounds-check elimination proved the index in range, the proof meets it.
 pub fn build_gep_array_elem<'c, 'm>(
     gc: &Generator<'c, 'm>,
     elem_basic_ty: BasicTypeEnum<'c>,
