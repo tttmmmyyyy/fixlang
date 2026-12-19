@@ -1,0 +1,9 @@
+module Main;
+
+numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+numbers = |n| Iterator::range(0, n);
+
+main : IO () = (
+    let first = numbers(3).advance.as_some.@1;
+    println(first.to_string)
+);

@@ -4,6 +4,7 @@ pub mod deprecation;
 pub mod equality;
 pub mod export_statement;
 pub mod expr;
+pub mod flatten_constraints;
 pub mod import;
 pub mod kind_scope;
 pub mod name;

@@ -99,6 +99,13 @@ impl Predicate {
         }
     }
 
+    /// This constraint with its type replaced by what `f` gives for it.
+    pub fn map_ty(&self, f: impl FnOnce(&Arc<TypeNode>) -> Arc<TypeNode>) -> Predicate {
+        let mut pred = self.clone();
+        pred.ty = f(&self.ty);
+        pred
+    }
+
     /// Records `source` as where the whole constraint is written.
     pub fn set_source(&mut self, source: Span) {
         self.src = Some(source);
