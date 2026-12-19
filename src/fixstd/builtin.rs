@@ -6650,25 +6650,25 @@ pub fn struct_plug_in(
     (expr, qual_ty)
 }
 
-// `mod` built-in function for a given struct.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`:
-// ```
-// |f, x| (
-//     let (unique, x) = x.unsafe_is_unique;
-//     if unique {
-//         let (e, p) = x.#punch_{field};
-//         #plug_in_{field}(p, f(e))
-//     } else {
-//         x.set_{field}(f(x.@{field}))
-//     }
-// )
-// ```
-// A unique `x` is punched, so `f` receives the field without another reference to it, and `f`,
-// called once, cannot reach `p`, which stays unique for the plug. `x` is shared where `f` captures
-// it. The reference `f` holds is gone once `f` returns, so the shared branch writes after the call,
-// where `x` may have become unique. An unbox struct is always unique, and its function is the
-// unique branch alone.
+/// `mod` built-in function for a given struct.
+///
+/// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`:
+/// ```text
+/// |f, x| (
+///     let (unique, x) = x.unsafe_is_unique;
+///     if unique {
+///         let (e, p) = x.#punch_{field};
+///         #plug_in_{field}(p, f(e))
+///     } else {
+///         x.set_{field}(f(x.@{field}))
+///     }
+/// )
+/// ```
+/// A unique `x` is punched, so `f` receives the field without another reference to it, and `f`,
+/// called once, cannot reach `p`, which stays unique for the plug. `x` is shared where `f` captures
+/// it. The reference `f` holds is gone once `f` returns, so the shared branch writes after the call,
+/// where `x` may have become unique. An unbox struct is always unique, and its function is the
+/// unique branch alone.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
