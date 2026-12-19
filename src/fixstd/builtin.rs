@@ -5744,8 +5744,8 @@ pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         );
         expr_let(
             pattern,
-            expr_var(FullName::local(VAR_NAME), None),
-            expr_var(FullName::local(FIELD_NAME), None),
+            expr_var_local(VAR_NAME),
+            expr_var_local(FIELD_NAME),
             None,
         )
     };
