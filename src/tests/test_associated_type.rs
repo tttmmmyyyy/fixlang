@@ -1467,7 +1467,7 @@ pub fn test_equality_constraint_making_an_application_contain_itself_is_rejected
         &source,
         Configuration::develop_mode(),
         "The equality constraints make `Std::Iterator::Item c` equal to \
-         `Std::Array (Std::Iterator::Item c)`, and so to a type containing itself.",
+         `Std::Array (Std::Iterator::Item c)`, which contains `Std::Iterator::Item c`.",
     );
 }
 
@@ -2208,4 +2208,40 @@ pub fn test_kind_mismatch_on_the_value_of_an_equality_constraint() {
         Configuration::develop_mode(),
         "Kind mismatch in `a`. Expect: *, found: *->*.",
     );
+}
+
+/// Equality constraints that give one associated type application two values, which hold
+/// applications of their own, are reported with the values as written, and with the pair of types
+/// that cannot be made equal where it lies inside them.
+#[test]
+pub fn test_equality_constraints_failing_inside_the_values_they_give() {
+    let cases = [
+        (
+            "Item c = (Item d, I64), Item c = (Array (Item d), I64)",
+            "The equality constraints make `Std::Iterator::Item c` equal to both \
+             `(Std::Iterator::Item d, Std::I64)` and `(Std::Array (Std::Iterator::Item d), Std::I64)`, \
+             and so make `Std::Iterator::Item d` equal to `Std::Array (Std::Iterator::Item d)`, which \
+             contains `Std::Iterator::Item d`.",
+        ),
+        (
+            "Item c = (Item d, Item d), Item c = (Bool, I64)",
+            "The equality constraints make `Std::Iterator::Item c` equal to both \
+             `(Std::Iterator::Item d, Std::Iterator::Item d)` and `(Std::Bool, Std::I64)`.",
+        ),
+    ];
+    for (equalities, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            f : [c : Iterator, d : Iterator, {}] c -> d -> I64;
+            f = |_, _| 0;
+
+            main : IO ();
+            main = println(f([(1, 2)].to_iter, [1].to_iter).to_string);
+        "##,
+            equalities
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
 }

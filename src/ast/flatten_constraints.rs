@@ -350,8 +350,12 @@ struct FlatEquality {
 enum UnificationFailure {
     /// The equalities make two different types equal.
     Conflict,
-    /// The equalities make a type equal to a type containing it.
-    Infinite,
+    /// The equalities make the variable `var`, made for an application, equal to `ty`, a type
+    /// containing `var`.
+    Infinite {
+        var: Arc<TypeNode>,
+        ty: Arc<TypeNode>,
+    },
 }
 
 /// The state of flattening the constraints of one scheme.
@@ -404,9 +408,8 @@ impl<'a> Flattening<'a> {
             match self.flat_equality_index(&application) {
                 Some(i) => {
                     let given = self.equalities[i].value.clone();
-                    self.unify(&given, &value).map_err(|failure| {
-                        self.unification_error(failure, &eq.lhs(), &given, &value, &[&eq.src])
-                    })?;
+                    let given_src = self.equalities[i].src.clone();
+                    self.unify_values(&eq.lhs(), &given, &value, &[&given_src, &eq.src])?;
                 }
                 None => self.equalities.push(FlatEquality {
                     application,
@@ -586,15 +589,13 @@ impl<'a> Flattening<'a> {
             };
             let removed = self.equalities.remove(j);
             let kept_value = self.equalities[i].value.clone();
-            self.unify(&kept_value, &removed.value).map_err(|failure| {
-                self.unification_error(
-                    failure,
-                    &removed.written,
-                    &kept_value,
-                    &removed.value,
-                    &[&self.equalities[i].src, &removed.src],
-                )
-            })?;
+            let kept_src = self.equalities[i].src.clone();
+            self.unify_values(
+                &removed.written,
+                &kept_value,
+                &removed.value,
+                &[&kept_src, &removed.src],
+            )?;
         }
     }
 
@@ -613,7 +614,10 @@ impl<'a> Flattening<'a> {
             if let Type::TyVar(tv) = &var_side.ty {
                 if self.is_made_var(&tv.name) {
                     if other.free_vars_vec().iter().any(|v| v.name == tv.name) {
-                        return Err(UnificationFailure::Infinite);
+                        return Err(UnificationFailure::Infinite {
+                            var: var_side.clone(),
+                            ty: other.clone(),
+                        });
                     }
                     self.bindings
                         .compose(&Substitution::single(&tv.name, other.clone()));
@@ -630,37 +634,56 @@ impl<'a> Flattening<'a> {
         }
     }
 
-    /// The report that the equalities fail to give an application a single value.
+    /// Make `value1` and `value2`, two values the equalities give one application, equal, or
+    /// report that the equalities fail to give the application a single value.
     ///
     /// # Arguments
     /// * `written` — the application as the signature writes it.
-    /// * `value1`, `value2` — the two values the equalities give the application.
-    /// * `srcs` — the constraints that give the values.
-    fn unification_error(
-        &self,
-        failure: UnificationFailure,
+    /// * `srcs` — the constraints that give the values, which may name one constraint twice.
+    fn unify_values(
+        &mut self,
         written: &Arc<TypeNode>,
         value1: &Arc<TypeNode>,
         value2: &Arc<TypeNode>,
         srcs: &[&Option<Span>],
-    ) -> Errors {
+    ) -> Result<(), Errors> {
+        // The values are printed as the bindings stand before the unification, which may bind
+        // some of their variables before it fails.
+        let printed1 = self.written(&self.resolve(value1)).to_string();
+        let printed2 = self.written(&self.resolve(value2)).to_string();
+        let Err(failure) = self.unify(value1, value2) else {
+            return Ok(());
+        };
         let application = written.to_string();
-        let value1 = self.written(&self.resolve(value1)).to_string();
-        let value2 = self.written(&self.resolve(value2)).to_string();
-        let msg =
-            match failure {
-                UnificationFailure::Conflict => format!(
-                    "The equality constraints make `{}` equal to both `{}` and `{}`.",
-                    application, value1, value2
-                ),
-                UnificationFailure::Infinite => format!(
-                "The equality constraints make `{}` equal to `{}`, and so to a type containing \
-                 itself.",
-                application,
-                if value1 == application { value2 } else { value1 },
+        let msg = match failure {
+            UnificationFailure::Conflict => format!(
+                "The equality constraints make `{}` equal to both `{}` and `{}`.",
+                application, printed1, printed2
             ),
-            };
-        Errors::from_msg_srcs(msg, srcs)
+            UnificationFailure::Infinite { var, ty } => {
+                let var = self.written(&var).to_string();
+                let ty = self.written(&ty).to_string();
+                if var == application && (ty == printed1 || ty == printed2) {
+                    format!(
+                        "The equality constraints make `{}` equal to `{}`, which contains `{}`.",
+                        application, ty, application
+                    )
+                } else {
+                    format!(
+                        "The equality constraints make `{}` equal to both `{}` and `{}`, and so \
+                         make `{}` equal to `{}`, which contains `{}`.",
+                        application, printed1, printed2, var, ty, var
+                    )
+                }
+            }
+        };
+        let mut distinct_srcs: Vec<&Option<Span>> = vec![];
+        for src in srcs {
+            if !distinct_srcs.contains(src) {
+                distinct_srcs.push(src);
+            }
+        }
+        Err(Errors::from_msg_srcs(msg, &distinct_srcs))
     }
 
     /// Reject an associated type application whose first argument is not assumed to implement the
