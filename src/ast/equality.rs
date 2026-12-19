@@ -21,7 +21,8 @@ pub struct Equality {
 }
 
 impl Equality {
-    // Find the minimum expression node which includes the specified source code position.
+    /// The innermost node of this equality whose source covers `pos`: a node in an argument or in
+    /// the value, or the name of the associated type. `None` where `pos` is outside the equality.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         if self.src.is_none() {
             return None;
@@ -56,10 +57,8 @@ impl Equality {
         self.value.free_vars_to_vec(buf);
     }
 
-    // Collect type variables that are "fixed" by this equality constraint.
-    // Per the `Fixv` rule `Fixv ((η = τ) ⇒ ρ) = Fixv τ ∪ Fixv ρ`, only the
-    // right-hand side contributes; the arguments of the associated type
-    // application on the left-hand side do not.
+    /// Adds to `out` the type variables this equality "fixes" in the sense of `Fixv`: by the rule
+    /// `Fixv ((η = τ) ⇒ ρ) = Fixv τ ∪ Fixv ρ`, those of the right-hand side alone.
     pub fn fixed_vars_to_set(&self, out: &mut Set<Name>) {
         self.value.fixed_vars_to_set(out);
     }
@@ -102,7 +101,7 @@ impl Equality {
         &self.assoc_type == assoc_type && &self.args[0] == first_arg
     }
 
-    // Check if this equality is on a specific type variable.
+    /// Whether the first argument of the associated type is the type variable `tyvar_name`.
     pub fn on_tyvar(&self, tyvar_name: &str) -> bool {
         if let Type::TyVar(tv) = &self.args[0].ty {
             tv.name == tyvar_name
@@ -111,7 +110,7 @@ impl Equality {
         }
     }
 
-    // Convert all global FullNames to absolute paths.
+    /// This equality with every global name in it written as an absolute path.
     pub fn global_to_absolute(&self) -> Equality {
         Equality {
             assoc_type: self.assoc_type.global_to_absolute(),
@@ -196,7 +195,7 @@ impl Equality {
         format!("{} = {}", self.lhs().to_string(), self.value.to_string())
     }
 
-    // Get the type of the left-hand side of the equality.
+    /// The left-hand side, the associated type application this equality gives a type.
     pub fn lhs(&self) -> Arc<TypeNode> {
         type_assocty(self.assoc_type.clone(), self.args.clone())
     }
