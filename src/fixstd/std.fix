@@ -162,8 +162,7 @@ namespace Array {
 
     // Updates an array by applying a function to the element at the specified index.
     //
-    // If the array is shared when the result of the function is written into it, this function clones the array.
-    // The function may read the array. Once the function returns, it no longer holds the array, so the result is written in place if nothing else holds the array by then.
+    // This function clones the given array if it is shared.
     // 
     // If you call `arr.mod(i, f)` when both of `arr` and `arr.@(i)` are unique, it is assured that `f` receives the element value which is unique. 
     // 
