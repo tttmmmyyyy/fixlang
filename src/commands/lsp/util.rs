@@ -5,10 +5,11 @@ use crate::ast::name::FullName;
 use crate::ast::program::{EndNode, Program};
 use crate::ast::traits::TraitId;
 use crate::ast::typedecl::TypeDeclValue;
-use crate::ast::types::TyCon;
+use crate::ast::types::{TyCon, TypeNode};
 use crate::commands::docs::MarkdownSection;
 use crate::constants::chars_allowed_in_identifiers;
 use crate::doc_test::docstring_for_display;
+use crate::elaboration::desugar_opaque::OpaqueApplicationForms;
 use crate::misc::{char_pos_to_utf16_pos, to_absolute_path, utf16_pos_to_utf8_byte_pos, Map};
 use crate::parse::sourcefile::{SourceFile, SourcePos, Span};
 use crate::write_log;
@@ -19,6 +20,7 @@ use lsp_types::{
 use std::env;
 use std::path::{Component, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// The path a `lsp_types::Uri` names. `None` says the percent-escapes of the URI decode to bytes
 /// that are not UTF-8.
@@ -524,7 +526,10 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
         }
     }
 
-    // Create a hover message.
+    // Create a hover message. A type prints an opaque type the compiler made for an associated
+    // type as that associated type, as the signature writes it.
+    let opaque_forms = OpaqueApplicationForms::new(&program.trait_env);
+    let type_string = |ty: &Arc<TypeNode>| opaque_forms.written(ty).to_string_normalize();
     let mut docs = String::new();
     match node {
         EndNode::Expr(var, ty) => {
@@ -537,7 +542,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
                     docs += &format!(
                         "```\n{} : {}\n```",
                         full_name.display_name(),
-                        ty.to_string_normalize()
+                        type_string(ty)
                     );
                 } else {
                     docs += &format!("```\n{}\n```", full_name.display_name());
@@ -552,7 +557,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
                     docs += &format!("```\n{}\n```", full_name.to_string());
                 }
                 if let Some(ty) = ty.as_ref() {
-                    let ty_string = ty.to_string_normalize();
+                    let ty_string = type_string(ty);
                     if scm_string != ty_string {
                         docs += &format!("\nInstantiated as:\n```\n{}\n```", ty_string);
                     }
@@ -575,7 +580,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
                 docs += &format!(
                     "```\n{} : {}\n```",
                     var.name.display_name(),
-                    ty.to_string_normalize()
+                    type_string(ty)
                 );
             } else {
                 docs += &format!("```\n{}\n```", var.name.display_name());
@@ -586,7 +591,7 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
         }
         EndNode::InferredType(ty) => {
             // The type a `_` wildcard was inferred to.
-            docs += &format!("```\n_ = {}\n```", ty.to_string_normalize());
+            docs += &format!("```\n_ = {}\n```", type_string(ty));
         }
         EndNode::Trait(trait_id) => {
             document_trait_or_alias(program, &mut docs, trait_id);

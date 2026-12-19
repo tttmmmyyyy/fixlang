@@ -9,10 +9,10 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
 use crate::constants::{
     TraverserWorkType, APPLICATION_TYVAR_PREFIX, GENERATED_NAME_PREFIX, I128_NAME, I16_NAME,
-    I32_NAME, I64_NAME, I8_NAME, INFERENCE_TYVAR_PREFIX, PUNCHED_TYPE_SYMBOL, STD_NAME,
-    TRAVERSER_WORK_MARK_GLOBAL, TRAVERSER_WORK_MARK_THREADED, TRAVERSER_WORK_RELEASE,
-    TYPE_WILDCARD_VAR_PREFIX, U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
-    WRAP_OPAQUE_TYVAR_PREFIX,
+    I32_NAME, I64_NAME, I8_NAME, INFERENCE_TYVAR_PREFIX, OPAQUE_APPLICATION_TYVAR_PREFIX,
+    PUNCHED_TYPE_SYMBOL, STD_NAME, TRAVERSER_WORK_MARK_GLOBAL, TRAVERSER_WORK_MARK_THREADED,
+    TRAVERSER_WORK_RELEASE, TYPE_WILDCARD_VAR_PREFIX, U128_NAME, U16_NAME, U32_NAME, U64_NAME,
+    U8_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionType};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext};
@@ -782,6 +782,33 @@ impl TypeNode {
         self.find_assoc_ty_with_first_arg(&|arg| !arg.is_tyvar_or_assoc_ty())
     }
 
+    /// This type with each associated type application in it, innermost first, replaced by what
+    /// `replace` gives for it. `replace` receives the application with its arguments already
+    /// replaced, and the application as this type writes it.
+    ///
+    /// # Examples
+    /// For `Array (Item (Item c))`, `replace` is called with `Item c`, then with `Item x` where `x`
+    /// is what the first call gave.
+    pub fn map_assoc_tys_innermost(
+        self: &Arc<TypeNode>,
+        replace: &mut impl FnMut(Arc<TypeNode>, &Arc<TypeNode>) -> Arc<TypeNode>,
+    ) -> Arc<TypeNode> {
+        match &self.ty {
+            Type::TyVar(_) | Type::TyCon(_) => self.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(
+                fun.map_assoc_tys_innermost(replace),
+                arg.map_assoc_tys_innermost(replace),
+            ),
+            Type::AssocTy(assoc_type, args) => {
+                let args = args
+                    .iter()
+                    .map(|arg| arg.map_assoc_tys_innermost(replace))
+                    .collect();
+                replace(type_assocty(assoc_type.clone(), args), self)
+            }
+        }
+    }
+
     /// This type with each occurrence of `target` in it replaced by `replacement`.
     pub fn replaced(
         self: &Arc<TypeNode>,
@@ -887,6 +914,12 @@ impl TypeNode {
     /// Whether this type is an opaque type variable, one whose name starts with `?`.
     pub fn is_opaque_tyvar(&self) -> bool {
         matches!(&self.ty, Type::TyVar(tv) if is_opaque_tyvar(&tv.name))
+    }
+
+    /// Whether this type is an opaque type variable the compiler made to stand for an associated
+    /// type of an opaque type (see `Scheme::with_opaque_applications_named`).
+    pub fn is_opaque_application_tyvar(&self) -> bool {
+        matches!(&self.ty, Type::TyVar(tv) if is_opaque_application_tyvar(&tv.name))
     }
 
     /// Whether this type is a type constructor standing on its own, with no argument applied.
@@ -2870,8 +2903,23 @@ pub fn is_generated_tyvar(name: &str) -> bool {
 /// # Examples
 /// For `used` of `{"#app0", "a"}`, the name is `"#app1"`.
 pub fn fresh_application_tyvar_name(used: &Set<Name>) -> Name {
+    fresh_name_with_prefix(APPLICATION_TYVAR_PREFIX, used)
+}
+
+/// A name for an opaque type variable the compiler makes to stand for an associated type of an
+/// opaque type, which `is_opaque_application_tyvar` recognizes: `OPAQUE_APPLICATION_TYVAR_PREFIX`
+/// followed by the smallest number that makes a name not in `used`.
+///
+/// # Examples
+/// For `used` of `{"?#app0", "?it"}`, the name is `"?#app1"`.
+pub fn fresh_opaque_application_tyvar_name(used: &Set<Name>) -> Name {
+    fresh_name_with_prefix(OPAQUE_APPLICATION_TYVAR_PREFIX, used)
+}
+
+/// `prefix` followed by the smallest number that makes a name not in `used`.
+fn fresh_name_with_prefix(prefix: &str, used: &Set<Name>) -> Name {
     (0..)
-        .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
+        .map(|number| format!("{}{}", prefix, number))
         .find(|name| !used.contains(name))
         .unwrap()
 }
@@ -2880,6 +2928,12 @@ pub fn fresh_application_tyvar_name(used: &Set<Name>) -> Name {
 /// application, which starts with `APPLICATION_TYVAR_PREFIX`.
 pub fn is_application_tyvar(name: &str) -> bool {
     name.starts_with(APPLICATION_TYVAR_PREFIX)
+}
+
+/// Whether a type variable name is one the compiler made to stand for an associated type of an
+/// opaque type, which starts with `OPAQUE_APPLICATION_TYVAR_PREFIX`.
+pub fn is_opaque_application_tyvar(name: &str) -> bool {
+    name.starts_with(OPAQUE_APPLICATION_TYVAR_PREFIX)
 }
 
 /// Whether a type variable name is one that stands for the concrete type behind an opaque type,

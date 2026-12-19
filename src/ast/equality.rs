@@ -4,6 +4,7 @@ use crate::ast::program::EndNode;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::{type_assocty, AssocType, TyVar, Type, TypeNode};
 use crate::elaboration::name_resolution::NameResolutionContext;
+use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
 use crate::misc::Set;
 use crate::parse::sourcefile::{SourcePos, Span};
@@ -67,6 +68,27 @@ impl Equality {
     /// `Item ?it = I64`.
     pub fn on_opaque_tyvar(&self) -> bool {
         self.args[0].is_opaque_tyvar()
+    }
+
+    /// The type this equality gives `application`, an application of its associated type, where
+    /// the left side of this equality matches `application`.
+    ///
+    /// # Examples
+    /// `Rebuild ?c b = Array b` gives `Rebuild ?c I64` the type `Array I64`, and gives
+    /// `Rebuild ?d I64` none.
+    pub fn value_given_to(&self, application: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        let parameters = Substitution::matching_no_kind_check(&self.lhs(), application, &[])?;
+        Some(parameters.substitute_type(&self.value))
+    }
+
+    /// The type this equality on an opaque type variable gives `application`, an application of its
+    /// associated type to its first argument.
+    pub fn value_at(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+        // The extra arguments of an equality on an opaque type variable are its formal parameters:
+        // distinct type variables, as `Scheme::validate_opaque_equalities` checks. So the left side
+        // matches `application`.
+        self.value_given_to(application)
+            .expect("the extra arguments of an equality on an opaque type are its parameters")
     }
 
     /// Whether this equality gives a type to an application of `assoc_type` whose first argument is

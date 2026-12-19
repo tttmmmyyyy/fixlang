@@ -27,6 +27,7 @@ use crate::{
         ERR_AMBIGUOUS_NAME, ERR_CANNOT_INFER_TYPE, ERR_MISSING_STRUCT_FIELD, ERR_NO_VALUE_MATCH,
         ERR_UNKNOWN_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
     },
+    elaboration::desugar_opaque::OpaqueApplicationForms,
     elaboration::name_resolution::NameResolutionContext,
     elaboration::report_tyvar_names::ReportTyVarNames,
     error::{Error, Errors},
@@ -289,22 +290,7 @@ impl Substitution {
     /// `e` with the types it carries substituted, so that it is reported in terms of this
     /// substitution.
     pub fn substitute_unification_error(&self, e: &UnificationErr) -> UnificationErr {
-        let mut e = e.clone();
-        match &mut e {
-            UnificationErr::Unsatisfiable(predicate) => {
-                self.substitute_predicate(predicate);
-            }
-            UnificationErr::Circular(way) | UnificationErr::Endless(way) => {
-                for predicate in way {
-                    self.substitute_predicate(predicate);
-                }
-            }
-            UnificationErr::Disjoint(ty1, ty2) | UnificationErr::IndivisibleOpaque(ty1, ty2) => {
-                *ty1 = self.substitute_type(ty1);
-                *ty2 = self.substitute_type(ty2);
-            }
-        }
-        e
+        e.map_types(|ty| self.substitute_type(ty))
     }
 
     /// Replaces the type variables this substitution replaces throughout `scm`: in its type, its
@@ -1099,7 +1085,11 @@ impl TypeCheckContext {
             .iter()
             .map(|(name, application)| (name.clone(), self.substitute_type(application)))
             .collect();
-        ReportTyVarNames::new(vars, &applications)
+        ReportTyVarNames::new(
+            vars,
+            &applications,
+            OpaqueApplicationForms::new(&self.trait_env),
+        )
     }
 
     /// Build the error reported at `source` where a unification failed with
@@ -4030,6 +4020,31 @@ pub enum UnificationErr {
 }
 
 impl UnificationErr {
+    /// This error with each type it carries, the types of its predicates included, replaced by what
+    /// `f` gives for it.
+    pub fn map_types(&self, f: impl Fn(&Arc<TypeNode>) -> Arc<TypeNode>) -> UnificationErr {
+        let map_predicate = |pred: &Predicate| {
+            let mut pred = pred.clone();
+            pred.ty = f(&pred.ty);
+            pred
+        };
+        match self {
+            UnificationErr::Unsatisfiable(pred) => {
+                UnificationErr::Unsatisfiable(map_predicate(pred))
+            }
+            UnificationErr::Circular(way) => {
+                UnificationErr::Circular(way.iter().map(map_predicate).collect())
+            }
+            UnificationErr::Endless(way) => {
+                UnificationErr::Endless(way.iter().map(map_predicate).collect())
+            }
+            UnificationErr::Disjoint(ty1, ty2) => UnificationErr::Disjoint(f(ty1), f(ty2)),
+            UnificationErr::IndivisibleOpaque(ty1, ty2) => {
+                UnificationErr::IndivisibleOpaque(f(ty1), f(ty2))
+            }
+        }
+    }
+
     /// The constraint the report names, printed: the predicate that cannot be deduced, or an
     /// equation between the two types that cannot be made equal.
     pub fn to_constraint_string(&self) -> String {

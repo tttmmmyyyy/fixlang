@@ -217,6 +217,9 @@ pub const INFERENCE_TYVAR_PREFIX: &str = "#a";
 /// The prefix of the name of a type variable the compiler makes to stand for an associated type
 /// application, followed by a number (`#app0`). No name the inference creates starts with it.
 pub const APPLICATION_TYVAR_PREFIX: &str = "#app";
+/// The prefix of the name of an opaque type variable the compiler makes to stand for an associated
+/// type of an opaque type that a trait constraint is on, followed by a number (`?#app0`).
+pub const OPAQUE_APPLICATION_TYVAR_PREFIX: &str = "?#app";
 /// The name of the global generated in the namespace of each value whose signature has an opaque
 /// type. It wraps the value's definition so that type inference records the concrete type behind the
 /// opaque type; instantiation then removes the applications of it.

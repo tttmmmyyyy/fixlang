@@ -15,13 +15,13 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    fresh_application_tyvar_name, is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar,
-    type_assocty, type_from_tyvar, type_tyapp, unfixed_type_variable_error, Scheme, TyVar, Type,
-    TypeNode,
+    fresh_application_tyvar_name, fresh_opaque_application_tyvar_name, is_application_tyvar,
+    is_opaque_application_tyvar, is_opaque_tyvar, make_tyvar, type_assocty, type_from_tyvar,
+    unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
 };
 use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
-use crate::misc::{generate_fresh_varnames, Map, Set};
+use crate::misc::{Map, Set};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -36,12 +36,15 @@ impl Scheme {
     /// qualify keeps its applications, which the type checker reduces by the equalities.
     ///
     /// An equality on an opaque type variable (`Item ?it = I64`) is kept as it is written: it states
-    /// what the definition hides.
+    /// what the definition hides. A trait constraint on an associated type of an opaque type
+    /// variable is first moved onto an opaque type variable standing for the associated type (see
+    /// `Scheme::with_opaque_applications_named`).
     ///
     /// The reports name the constraints as the signature writes them. It rejects:
     /// - a constraint that no flattened form expresses: a trait constraint on a type other than a
     ///   type variable or an associated type application, a trait constraint on an associated type
-    ///   application involving an opaque type variable, an equality on an associated type whose
+    ///   application involving an opaque type variable that stands for no type the signature hides,
+    ///   an equality on an associated type whose
     ///   first argument is a type other than a type variable or an associated type application,
     ///   equalities that make an application equal to two different types or to a type containing
     ///   itself, and an application the equalities make equal to a type other than a type variable
@@ -58,7 +61,10 @@ impl Scheme {
     /// `[a : Iterator, b : Iterator, Item a = #app1, Item #app1 = I64, Item b = #app1] a -> b`.
     pub fn flattened(&self, trait_env: &TraitEnv) -> Result<Arc<Scheme>, Errors> {
         self.validate_written_constraints()?;
-        let mut flattening = Flattening::new(self, trait_env);
+        let named = self.with_opaque_applications_named(trait_env);
+        let opaque_written_forms = expansion_of(&named.named_opaque_applications());
+        self.validate_trait_constraints_on_opaque_assoc_tys(&named, &opaque_written_forms)?;
+        let mut flattening = Flattening::new(&named, trait_env, opaque_written_forms);
         let (predicates, equalities) = flattening.flatten()?;
         let mut gen_vars = self.gen_vars.clone();
         gen_vars.extend(flattening.unbound_made_vars());
@@ -83,13 +89,71 @@ impl Scheme {
     /// cannot write and an equality gives as its value; the first such equality gives the
     /// application.
     pub fn named_applications(&self) -> Map<Name, Arc<TypeNode>> {
+        self.applications_named_by(|_, var| {
+            is_application_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name)
+        })
+    }
+
+    /// This scheme with each trait constraint on an associated type of an opaque type variable
+    /// moved onto a new opaque type variable that stands for the associated type: `Item ?it : T`
+    /// becomes `Item ?it = ?x, ?x : T`. The scheme states the same things about the types it hides,
+    /// in the form `Scheme::flattened` and the desugaring of opaque types read.
+    ///
+    /// An application in a trait constraint is replaced, innermost first, where its first argument
+    /// is an opaque type variable. Where an equality gives the application an opaque type variable,
+    /// that variable replaces it. Where no equality gives it a type and it has no further argument,
+    /// a new opaque type variable named by `fresh_opaque_application_tyvar_name` replaces it,
+    /// through a new equality; one application gets one variable. Any other application is left in
+    /// place, and `Scheme::flattened` rejects the constraint holding it.
+    ///
+    /// # Examples
+    /// `[?it : Iterator, Item ?it : Iterator, Item (Item ?it) : ToString] I64 -> ?it` gives
+    /// `[?it : Iterator, ?#app0 : Iterator, ?#app1 : ToString, Item ?it = ?#app0,
+    /// Item ?#app0 = ?#app1] I64 -> ?it`.
+    pub fn with_opaque_applications_named(&self, trait_env: &TraitEnv) -> Arc<Scheme> {
+        let mut naming = OpaqueApplicationNaming {
+            equalities: self.equalities.clone(),
+            used: self.all_vars().iter().map(|var| var.name.clone()).collect(),
+            trait_env,
+        };
+        let predicates = self
+            .predicates
+            .iter()
+            .map(|pred| {
+                let mut named = pred.clone();
+                named.ty = naming.name_applications(&pred.ty, &pred.src);
+                named
+            })
+            .collect();
+        Scheme::new_arc(
+            self.gen_vars.clone(),
+            self.kind_signs.clone(),
+            predicates,
+            naming.equalities,
+            self.ty.clone(),
+        )
+    }
+
+    /// The associated type application each opaque type variable `with_opaque_applications_named`
+    /// made stands for, by the variable's name.
+    pub fn named_opaque_applications(&self) -> Map<Name, Arc<TypeNode>> {
+        self.applications_named_by(|eq, var| {
+            eq.on_opaque_tyvar() && is_opaque_application_tyvar(&var.name)
+        })
+    }
+
+    /// The left side of each equality whose value is a type variable that `is_named` accepts, by
+    /// the variable's name; the first such equality gives the application.
+    fn applications_named_by(
+        &self,
+        is_named: impl Fn(&Equality, &TyVar) -> bool,
+    ) -> Map<Name, Arc<TypeNode>> {
         let mut applications = Map::default();
         for eq in &self.equalities {
             let Type::TyVar(var) = &eq.value.ty else {
                 continue;
             };
-            if is_application_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name)
-            {
+            if is_named(eq, var) {
                 applications
                     .entry(var.name.clone())
                     .or_insert_with(|| eq.lhs());
@@ -99,8 +163,7 @@ impl Scheme {
     }
 
     /// Reject a constraint whose shape no flattened form can express, an equality that breaks the
-    /// rules for opaque type variables, a trait constraint on an associated type application
-    /// involving an opaque type variable, and a variable the signature leaves undetermined.
+    /// rules for opaque type variables, and a variable the signature leaves undetermined.
     fn validate_written_constraints(&self) -> Result<(), Errors> {
         for pred in &self.predicates {
             if !pred.ty.is_tyvar_or_assoc_ty() {
@@ -138,104 +201,84 @@ impl Scheme {
             }
         }
         self.validate_opaque_equalities()?;
-        // The hints of this check rely on the equalities on opaque type variables being valid.
-        self.validate_trait_constraints_on_opaque_assoc_tys()?;
         self.validate_fixed_vars()
     }
 
     /// Reject a trait constraint on an associated type application involving an opaque type
-    /// variable.
+    /// variable that `with_opaque_applications_named` leaves in place.
     ///
-    /// A constraint on an opaque type is a promise the definition keeps, and its forms are
-    /// `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on an
-    /// associated type of `?it` reads as a promise too, yet has nothing to promise. Where an
-    /// equality gives the associated type a type variable `a`, the use site chooses `a`, so the
-    /// definition cannot prove `a : Trait`: the constraint is a requirement on the use site, which
-    /// `a : Trait` states. Where an equality gives a type without type variables, the use site sees
-    /// that type, and with it the traits it implements.
-    fn validate_trait_constraints_on_opaque_assoc_tys(&self) -> Result<(), Errors> {
-        for pred in &self.predicates {
+    /// Such a constraint states a promise of the definition only where the application stands for
+    /// a type the signature hides, which an opaque type variable then stands for. An application an
+    /// equality gives another type stands for a type the use site sees, or chooses where the type is
+    /// a type variable, so a trait constraint on it is a requirement on the use site, stated on
+    /// that type.
+    ///
+    /// The equalities on opaque type variables are valid here, as `validate_written_constraints`
+    /// checks.
+    ///
+    /// # Arguments
+    /// * `named` — this scheme as `with_opaque_applications_named` gives it.
+    /// * `written_forms` — replaces each opaque type variable of `named` that this scheme does not
+    ///   have by the application it stands for.
+    fn validate_trait_constraints_on_opaque_assoc_tys(
+        &self,
+        named: &Scheme,
+        written_forms: &Substitution,
+    ) -> Result<(), Errors> {
+        for (pred, named_pred) in self.predicates.iter().zip(&named.predicates) {
             let mut vars = vec![];
-            pred.free_vars_to_vec(&mut vars);
-            if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
-                let mut msg = format!(
-                    "The trait constraint `{}` is not allowed, because it is on an associated type \
-                     of an opaque type.",
-                    pred.to_string()
-                );
-                if let Some(hint) = self.opaque_assoc_ty_constraint_hint(pred) {
-                    msg += "\nHINT: ";
-                    msg += &hint;
-                }
-                return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
+            named_pred.free_vars_to_vec(&mut vars);
+            if named_pred.ty.is_tyvar() || !vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
+                continue;
             }
+            let reason = match named_pred
+                .ty
+                .find_assoc_ty_with_first_arg(&|arg| arg.is_opaque_tyvar())
+            {
+                None => "it is on an associated type of an opaque type".to_string(),
+                Some(application) => {
+                    let (assoc_type, args) = application.as_assoc_ty();
+                    let written_application = written_forms.substitute_type(&application);
+                    match named
+                        .equalities
+                        .iter()
+                        .find(|eq| eq.is_on(assoc_type, &args[0]))
+                    {
+                        None => format!(
+                            "`{}` has arguments after the opaque type, and no equality constraint \
+                             gives it a type",
+                            written_application.to_string()
+                        ),
+                        Some(equality) => {
+                            let msg = format!(
+                                "The trait constraint `{}` is not allowed, because the equality \
+                                 constraint `{}` gives `{}` a type other than an opaque type.\n\
+                                 HINT: {}",
+                                pred.to_string(),
+                                equality.to_string(),
+                                written_application.to_string(),
+                                constraint_on_given_type_hint(
+                                    named_pred,
+                                    &application,
+                                    equality,
+                                    written_forms
+                                ),
+                            );
+                            return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
+                        }
+                    }
+                }
+            };
+            return Err(Errors::from_msg_srcs(
+                format!(
+                    "The trait constraint `{}` is not allowed, because {}.",
+                    pred.to_string(),
+                    reason
+                ),
+                &[&pred.src],
+            ));
         }
         Ok(())
-    }
-
-    /// The hint for `pred`, a trait constraint on an associated type application involving an
-    /// opaque type variable: a constraint to write in its place, or the advice to remove it. `None`
-    /// where no application in `pred` has an opaque type variable as its first
-    /// argument, as in `Rebuild c ?it : ToString`.
-    ///
-    /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
-    /// does, the hint has the signature give it a new type variable, which the type of the value
-    /// has to have too, so that a use site determines it.
-    ///
-    /// # Examples
-    /// For `Item (Item ?it) : ToString` with no equality on `Item ?it`, the hint has the signature
-    /// write `Item ?it = a` and `Item a : ToString`. With `Item ?it = b` written, it has the
-    /// signature write `Item b : ToString`. With `Item ?it = Array I64` written, it has the
-    /// signature drop the constraint.
-    fn opaque_assoc_ty_constraint_hint(&self, pred: &Predicate) -> Option<String> {
-        let application = pred
-            .ty
-            .find_assoc_ty_with_first_arg(&|arg| arg.is_opaque_tyvar())?;
-        let (assoc_type, args) = application.as_assoc_ty();
-        let equality = self
-            .equalities
-            .iter()
-            .find(|eq| eq.is_on(assoc_type, &args[0]));
-        let Some(equality) = equality else {
-            let used: Set<Name> = self.all_vars().iter().map(|var| var.name.clone()).collect();
-            let name = generate_fresh_varnames(1, &used).pop().unwrap();
-            let var = type_from_tyvar(make_tyvar(&name, &kind_star()));
-            let replaced = pred.ty.replaced(&application, &var);
-            return Some(format!(
-                "Give `{}` a type by an equality constraint, as in `{} = {}` where the type of \
-                 the value also has `{}`, and write the trait constraint in terms of `{}`, as in \
-                 `{} : {}`.",
-                application.to_string(),
-                application.to_string(),
-                name,
-                name,
-                name,
-                replaced.to_string(),
-                pred.trait_id.to_string(),
-            ));
-        };
-        // The extra arguments of the equality are its formal parameters: distinct type variables, as
-        // `validate_opaque_equalities` checks. So the left side of the equality matches
-        // `application`.
-        let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])
-            .expect("the extra arguments of an equality on an opaque type are its parameters");
-        let value = parameters.substitute_type(&equality.value);
-        let replaced = pred.ty.replaced(&application, &value);
-        Some(if replaced.fits_trait_constraint() {
-            format!(
-                "Write the trait constraint in terms of the type the equality constraint `{}` \
-                 gives, as in `{} : {}`.",
-                equality.to_string(),
-                replaced.to_string(),
-                pred.trait_id.to_string(),
-            )
-        } else {
-            format!(
-                "Remove the trait constraint. The equality constraint `{}` shows the use site the \
-                 type, and with it the traits the type implements.",
-                equality.to_string(),
-            )
-        })
     }
 
     /// Reject an equality that breaks the rules for opaque type variables.
@@ -392,6 +435,108 @@ impl Scheme {
     }
 }
 
+/// The hint for `pred`, a trait constraint on `application`, an associated type application of an
+/// opaque type variable that `equality` gives a type other than an opaque type variable: the
+/// constraint written in terms of that type, or the advice to remove the constraint where the type
+/// has no form a trait constraint is on.
+///
+/// # Arguments
+/// * `written_forms` — replaces each opaque type variable `Scheme::with_opaque_applications_named`
+///   made by the application it stands for.
+///
+/// # Examples
+/// For `Item ?it : ToString` and `Item ?it = b`, the hint has the signature write `b : ToString`.
+/// For `Item ?it : ToString` and `Item ?it = I64`, it has the signature drop the constraint.
+fn constraint_on_given_type_hint(
+    pred: &Predicate,
+    application: &Arc<TypeNode>,
+    equality: &Equality,
+    written_forms: &Substitution,
+) -> String {
+    let value = equality.value_at(application);
+    let replaced = written_forms.substitute_type(&pred.ty.replaced(application, &value));
+    if replaced.fits_trait_constraint() {
+        format!(
+            "Write the trait constraint in terms of the type the equality constraint `{}` gives, \
+             as in `{} : {}`.",
+            equality.to_string(),
+            replaced.to_string(),
+            pred.trait_id.to_string(),
+        )
+    } else {
+        format!(
+            "Remove the trait constraint. The equality constraint `{}` shows the use site the type, \
+             and with it the traits the type implements.",
+            equality.to_string(),
+        )
+    }
+}
+
+/// The state of `Scheme::with_opaque_applications_named` as it goes through the trait constraints.
+struct OpaqueApplicationNaming<'a> {
+    /// The equalities of the scheme, followed by those made so far.
+    equalities: Vec<Equality>,
+    /// The names of the type variables of the scheme and of those made so far.
+    used: Set<Name>,
+    /// The traits the scheme's constraints name.
+    trait_env: &'a TraitEnv,
+}
+
+impl<'a> OpaqueApplicationNaming<'a> {
+    /// `ty` with each application in it, innermost first, replaced by the opaque type variable
+    /// standing for it, as `Scheme::with_opaque_applications_named` describes.
+    ///
+    /// # Arguments
+    /// * `src` — the trait constraint `ty` is written in.
+    fn name_applications(&mut self, ty: &Arc<TypeNode>, src: &Option<Span>) -> Arc<TypeNode> {
+        ty.map_assoc_tys_innermost(&mut |application, _| self.name_application(application, src))
+    }
+
+    /// The opaque type variable standing for `application`, whose arguments are already replaced,
+    /// or `application` itself where none does (see `Scheme::with_opaque_applications_named`).
+    ///
+    /// # Arguments
+    /// * `src` — the trait constraint the application is written in.
+    fn name_application(
+        &mut self,
+        application: Arc<TypeNode>,
+        src: &Option<Span>,
+    ) -> Arc<TypeNode> {
+        let (assoc_type, args) = application.as_assoc_ty();
+        if !args[0].is_opaque_tyvar() {
+            return application;
+        }
+        if let Some(eq) = self
+            .equalities
+            .iter()
+            .find(|eq| eq.is_on(assoc_type, &args[0]))
+        {
+            let value = eq.value_at(&application);
+            return if value.is_opaque_tyvar() {
+                value
+            } else {
+                application
+            };
+        }
+        if args.len() > 1 {
+            return application;
+        }
+        let name = fresh_opaque_application_tyvar_name(&self.used);
+        self.used.insert(name.clone());
+        let var = type_from_tyvar(make_tyvar(
+            &name,
+            &self.trait_env.assoc_type_value_kind(assoc_type),
+        ));
+        self.equalities.push(Equality {
+            assoc_type: assoc_type.clone(),
+            args: args.clone(),
+            value: var.clone(),
+            src: src.clone(),
+        });
+        var
+    }
+}
+
 /// The report that an extra argument of an equality on an opaque type variable breaks a rule.
 ///
 /// # Arguments
@@ -450,19 +595,31 @@ struct Flattening<'a> {
     /// Replaces each variable made for an application by the application as the signature writes
     /// it.
     written_forms: Substitution,
+    /// Replaces each opaque type variable `Scheme::with_opaque_applications_named` made by the
+    /// application as the signature writes it.
+    opaque_written_forms: Substitution,
     /// Replaces each bound variable made for an application by the type it is equal to.
     bindings: Substitution,
 }
 
 impl<'a> Flattening<'a> {
     /// The state before any constraint of `scheme` is flattened.
-    fn new(scheme: &'a Scheme, trait_env: &'a TraitEnv) -> Self {
+    ///
+    /// # Arguments
+    /// * `opaque_written_forms` — replaces each opaque type variable
+    ///   `Scheme::with_opaque_applications_named` made in `scheme` by the application it stands for.
+    fn new(
+        scheme: &'a Scheme,
+        trait_env: &'a TraitEnv,
+        opaque_written_forms: Substitution,
+    ) -> Self {
         Flattening {
             scheme,
             trait_env,
             equalities: vec![],
             made_vars: vec![],
             written_forms: Substitution::default(),
+            opaque_written_forms,
             bindings: Substitution::default(),
         }
     }
@@ -572,20 +729,9 @@ impl<'a> Flattening<'a> {
     /// # Arguments
     /// * `src` — the constraint of the signature `ty` is written in.
     fn replace_applications(&mut self, ty: &Arc<TypeNode>, src: &Option<Span>) -> Arc<TypeNode> {
-        match &ty.ty {
-            Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
-            Type::TyApp(fun, arg) => type_tyapp(
-                self.replace_applications(fun, src),
-                self.replace_applications(arg, src),
-            ),
-            Type::AssocTy(assoc_type, args) => {
-                let args = args
-                    .iter()
-                    .map(|arg| self.replace_applications(arg, src))
-                    .collect();
-                self.value_of_application(type_assocty(assoc_type.clone(), args), ty, src)
-            }
-        }
+        ty.map_assoc_tys_innermost(&mut |application, written| {
+            self.value_of_application(application, written, src)
+        })
     }
 
     /// The value found for `application`, whose arguments hold no associated type application.
@@ -784,9 +930,16 @@ impl<'a> Flattening<'a> {
             .filter(|eq| eq.on_opaque_tyvar());
         for eq in opaque_equalities {
             let required = Predicate::make(eq.assoc_type.trait_id(), eq.args[0].clone());
-            if !assumed.contains(&required) {
-                return Err(not_assumed_error(&eq.to_string(), &required, &eq.src));
+            if assumed.contains(&required) {
+                continue;
             }
+            let mut written_required = required.clone();
+            written_required.ty = self.written(&required.ty);
+            return Err(if eq.value.is_opaque_application_tyvar() {
+                not_assumed_application_error(&self.written(&eq.lhs()), &written_required, &eq.src)
+            } else {
+                not_assumed_error(&eq.to_string(), &written_required, &eq.src)
+            });
         }
         for flat in &self.equalities {
             let (assoc_type, args) = flat.application.as_assoc_ty();
@@ -798,15 +951,7 @@ impl<'a> Flattening<'a> {
             written_required.ty = self.written(&required.ty);
             return Err(match &flat.written_equality {
                 Some(eq) => not_assumed_error(&eq.to_string(), &written_required, &flat.src),
-                None => Errors::from_msg_srcs(
-                    format!(
-                        "The associated type application `{}` is invalid here because `{}` is not \
-                         assumed.",
-                        flat.written.to_string(),
-                        written_required.to_string(),
-                    ),
-                    &[&flat.src],
-                ),
+                None => not_assumed_application_error(&flat.written, &written_required, &flat.src),
             });
         }
         Ok(())
@@ -825,7 +970,8 @@ impl<'a> Flattening<'a> {
     /// `ty` as the signature writes it: each variable made for an application replaced by that
     /// application.
     fn written(&self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-        self.written_forms.substitute_type(ty)
+        self.opaque_written_forms
+            .substitute_type(&self.written_forms.substitute_type(ty))
     }
 
     /// The variables made for applications that no binding replaces.
@@ -845,6 +991,23 @@ fn not_assumed_error(equality: &str, required: &Predicate, src: &Option<Span>) -
         format!(
             "The equality constraint `{}` is invalid here because `{}` is not assumed.",
             equality,
+            required.to_string(),
+        ),
+        &[src],
+    )
+}
+
+/// The report that the associated type application `application`, as the signature writes it,
+/// needs the trait constraint `required`, which the signature does not assume.
+fn not_assumed_application_error(
+    application: &Arc<TypeNode>,
+    required: &Predicate,
+    src: &Option<Span>,
+) -> Errors {
+    Errors::from_msg_srcs(
+        format!(
+            "The associated type application `{}` is invalid here because `{}` is not assumed.",
+            application.to_string(),
             required.to_string(),
         ),
         &[src],
