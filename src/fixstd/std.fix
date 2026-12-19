@@ -163,7 +163,7 @@ namespace Array {
     // Updates an array by applying a function to the element at the specified index.
     //
     // If the array is shared when the result of the function is written into it, this function clones the array.
-    // The function may read the array: a reference to the array that the function holds is released when the function returns, so the result is written in place if the array is unique by then.
+    // The function may read the array. Once the function returns, it no longer holds the array, so the result is written in place if nothing else holds the array by then.
     // 
     // If you call `arr.mod(i, f)` when both of `arr` and `arr.@(i)` are unique, it is assured that `f` receives the element value which is unique. 
     // 
@@ -177,9 +177,9 @@ namespace Array {
         let idx = _check_range(idx, arr.@size);
         let (unique, arr) = arr._unsafe_is_storage_unique;
         if unique {
-            // The array is unique here, so this punch never clones; punching through the checking
-            // version says so to the optimizer, which then knows the punched array is unique and drops
-            // the check of the plug below.
+            // The array is unique here, so this punch never clones. The punch checks uniqueness all
+            // the same, so the optimizer learns that the punched array is unique and drops the check
+            // of the plug below.
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             parr._unsafe_plug_bounds_unchecked(fun(elm))
         } else {

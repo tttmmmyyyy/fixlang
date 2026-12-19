@@ -6977,7 +6977,8 @@ pub fn struct_act(
     (expr, qual_ty)
 }
 
-/// The function `name` the compiler defines in the namespace of the struct `struct_name`.
+/// The expression reading the function `name` that the compiler defines in the namespace of the
+/// struct `struct_name`.
 fn struct_function(struct_name: &FullName, name: String) -> Arc<ExprNode> {
     expr_var(FullName::new(&struct_name.to_namespace(), &name), None)
 }

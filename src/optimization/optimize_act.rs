@@ -31,8 +31,8 @@ use crate::{
 use std::{mem::replace, sync::Arc};
 
 /// Replaces the body of each instantiated act-family function whose functor is `Std::Const C` with
-/// a call to the specialized implementation. An error here
-/// panics in development mode and is otherwise reported as information.
+/// a call to the specialized implementation. An error here panics in development mode and is
+/// otherwise reported as information.
 pub fn run(prg: &mut Program, config: &Configuration) {
     match run_internal(prg, config) {
         Ok(_) => {}
@@ -62,7 +62,7 @@ fn run_internal(prg: &mut Program, config: &Configuration) -> Result<(), Errors>
 }
 
 /// Replaces the body of `sym` when it is an instance of `Std::Array::act` or of a struct field's
-/// `act_{field}` at the functor this optimization knows.
+/// `act_{field}` at the functor `Std::Const C`.
 fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> Result<(), Errors> {
     if is_builtin_array_act(&sym.generic_name) {
         return run_on_array_act(sym, prg, tc);
