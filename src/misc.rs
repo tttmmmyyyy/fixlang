@@ -4,14 +4,17 @@ use crate::{
     error::Errors,
     hash::{md5_hex, md5_u64},
     parse::sourcefile::{SourceFile, SourceOrigin},
-    project_fs::{create_dir_guarding_project_links, DOT_FIXLANG_LINK_HINT},
+    project_fs::{
+        create_dir_guarding_project_links, remove_abandoned_temporary_files, replace_file,
+        DOT_FIXLANG_LINK_HINT,
+    },
 };
 use colored::{control, Colorize};
 use fxhash::{FxHashMap, FxHashSet};
 use std::{
     env, fs,
     hash::Hash,
-    io::{self, ErrorKind, IsTerminal, Write},
+    io::{self, IsTerminal},
     mem,
     panic::resume_unwind,
     path::{Path, PathBuf},
@@ -219,37 +222,27 @@ pub fn temporary_source_path(file_name: &str, hash: &str) -> PathBuf {
 /// Saves `source` in the temporary directory, under a name built from `file_name` and a digest of
 /// the content, and answers with the source file it was saved as.
 ///
-/// A file already saved at that path holds this same content, since the digest is taken over it, so
-/// it is kept as it stands.
+/// A regular file at the path that already holds the source is kept, so a build whose sources are
+/// all saved writes nothing. Otherwise the source is written to a new file in the same directory and
+/// renamed onto the path, so a build that reads the file while another thread or process saves the
+/// same source reads all of it; whatever was at the path is replaced, and what a symbolic link there
+/// points to is left as it was. A save that writes also removes the new files that interrupted saves
+/// left in the directory long ago.
 pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile, Errors> {
     let hash = md5_hex(source);
     let path = temporary_source_path(file_name, &hash);
     let dir = create_dir_guarding_project_links(path.parent().unwrap(), DOT_FIXLANG_LINK_HINT)?;
-
-    // Use create_new(true) for atomic check-and-create operation. It also refuses to follow a
-    // symbolic link at the path.
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dir.join(path.file_name().unwrap()))
-    {
-        Ok(mut file) => {
-            file.write_all(source.as_bytes()).map_err(|e| {
-                Errors::from_msg(format!(
-                    "Failed to write temporary file \"{}\": {}",
-                    file_name, e
-                ))
-            })?;
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            // File already exists, which is fine
-        }
-        Err(e) => {
-            return Err(Errors::from_msg(format!(
-                "Failed to create temporary file \"{}\": {}",
+    let file = dir.join(path.file_name().unwrap());
+    let saved = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
+        && fs::read(&file).is_ok_and(|content| content == source.as_bytes());
+    if !saved {
+        remove_abandoned_temporary_files(&dir);
+        replace_file(&file, |tmp_path| fs::write(tmp_path, source)).map_err(|e| {
+            Errors::from_msg(format!(
+                "Failed to write temporary file \"{}\": {}",
                 file_name, e
-            )));
-        }
+            ))
+        })?;
     }
 
     let source_file = SourceFile::from_file_path_and_content(path, source.to_string());
@@ -585,16 +578,112 @@ pub fn upper_camel_to_lower_snake(s: &str) -> String {
 mod tests {
     use super::{
         char_pos_to_utf16_pos, consume_on_compiler_threads, join_compiler_threads,
-        map_on_compiler_threads, spawn_compiler_thread, split_at_name_boundaries,
-        split_string_by_unquoted_spaces, upper_camel_to_lower_snake, utf16_pos_to_utf8_byte_pos,
-        Set,
+        map_on_compiler_threads, save_temporary_source, spawn_compiler_thread,
+        split_at_name_boundaries, split_string_by_unquoted_spaces, upper_camel_to_lower_snake,
+        utf16_pos_to_utf8_byte_pos, Set,
     };
-    use crate::error::any_to_string;
+    use crate::error::{any_to_string, panic_if_err};
+    use std::fs;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::process;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::thread::{self, JoinHandle};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// A comment line that no other run of the tests writes, so that a source opening with it is
+    /// saved at a path no earlier run left a file at.
+    fn comment_unique_to_this_run() -> String {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!("// {} {}", process::id(), nonce)
+    }
+
+    /// Verifies that when several threads save one source at once, each reads the whole source back
+    /// from the file it is answered with, including a thread that finds the file already there.
+    #[test]
+    fn test_a_source_saved_by_several_threads_at_once_reads_back_whole() {
+        const THREAD_COUNT: usize = 8;
+        const ROUNDS: usize = 20;
+        for _ in 0..ROUNDS {
+            // A source no earlier run saved, long enough that writing it takes a while.
+            let source = Arc::new(format!(
+                "{}\n{}",
+                comment_unique_to_this_run(),
+                "module Main;\n".repeat(1 << 14)
+            ));
+            let barrier = Arc::new(Barrier::new(THREAD_COUNT));
+            let threads = (0..THREAD_COUNT)
+                .map(|_| {
+                    let source = source.clone();
+                    let barrier = barrier.clone();
+                    thread::spawn(move || {
+                        barrier.wait();
+                        let saved = panic_if_err(save_temporary_source(&source, "concurrent_save"));
+                        let read = fs::read_to_string(&saved.file_path).unwrap();
+                        (saved.file_path, read.len())
+                    })
+                })
+                .collect::<Vec<_>>();
+            let results = threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>();
+            let _ = fs::remove_file(&results[0].0);
+            for (_, read_len) in results {
+                assert_eq!(read_len, source.len(), "a thread read the source in part");
+            }
+        }
+    }
+
+    /// Verifies that a file part-written at the path a source is saved at is replaced by the whole
+    /// source.
+    #[test]
+    fn test_saving_a_source_replaces_a_part_written_file_at_its_path() {
+        use super::{md5_hex, temporary_source_path};
+
+        let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
+        let path = temporary_source_path("part_written", &md5_hex(&source));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &source[..source.len() / 2]).unwrap();
+
+        let saved = save_temporary_source(&source, "part_written");
+        let content = fs::read_to_string(&path);
+        let _ = fs::remove_file(&path);
+        panic_if_err(saved);
+
+        assert_eq!(content.unwrap(), source);
+    }
+
+    /// Verifies that a symbolic link at the path a source is saved at is replaced by a file holding
+    /// the source, and that what the link pointed to is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn test_saving_a_source_replaces_a_link_at_its_path_leaving_the_target() {
+        use super::{md5_hex, temporary_source_path};
+        use std::os::unix::fs::symlink;
+        use tempfile::TempDir;
+
+        let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
+        let target_dir = TempDir::new().unwrap();
+        let target = target_dir.path().join("data.txt");
+        fs::write(&target, "important").unwrap();
+        let path = temporary_source_path("link_at_path", &md5_hex(&source));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(&target, &path).unwrap();
+
+        let saved = save_temporary_source(&source, "link_at_path");
+        let is_file = fs::symlink_metadata(&path).map(|meta| meta.is_file());
+        let content = fs::read_to_string(&path);
+        let _ = fs::remove_file(&path);
+        panic_if_err(saved);
+
+        assert!(is_file.unwrap(), "the link at the path was kept");
+        assert_eq!(content.unwrap(), source);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "important");
+    }
 
     /// Every thread has finished by the time a worker's panic is carried on, so unwinding never
     /// tears down state that a thread still running is working on.
