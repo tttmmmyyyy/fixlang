@@ -2797,6 +2797,66 @@ pub fn test_opaque_type_under_a_higher_kinded_associated_type_is_reported() {
     );
 }
 
+/// An opaque type meeting an application of a higher-kinded associated type is reported as an
+/// opaque type read as a type constructor: `Repr fmt` is fixed by the signature, and matching
+/// `Repr fmt I64` against the opaque type would take the opaque type apart.
+#[test]
+pub fn test_opaque_type_under_a_higher_kinded_associated_type_is_not_read_as_a_type_constructor() {
+    let source = r#"
+        module Main;
+
+        trait fmt : Formatter {
+            type Repr fmt : * -> *;
+        }
+
+        impl () : Formatter {
+            type Repr () = Array;
+        }
+
+        take : [fmt : Formatter] fmt -> Repr fmt I64 -> I64;
+        take = |_, _| 0;
+
+        use_it : [fmt : Formatter] fmt -> I64;
+        use_it = |f| take(f, Array::to_iter([1, 2, 3]));
+
+        main : IO ();
+        main = println(use_it(()).to_string);
+    "#;
+    test_source_fail(
+        source,
+        Configuration::develop_mode(),
+        "An opaque type cannot be read as a type constructor applied to an argument.",
+    );
+}
+
+/// An opaque type required to equal an application of another type constructor is reported as two
+/// types that do not match, and the report says nothing of reading the opaque type as a type
+/// constructor: no choice of type variables makes the two equal, taken apart or not.
+#[test]
+pub fn test_opaque_type_against_another_type_constructor_is_a_plain_mismatch() {
+    let source = r#"
+        module Main;
+
+        main : IO ();
+        main = (
+            let y : Result String I64 = Array::to_iter(["a"]);
+            pure()
+        );
+    "#;
+    let errmsg = run_source_assert_failed(source, Configuration::develop_mode());
+    assert!(
+        errmsg.contains("`Std::Array::to_iter::?it ")
+            && errmsg.contains("` and `Std::Result Std::String Std::I64` do not match."),
+        "Expected the two whole types to be reported, got: {}",
+        errmsg
+    );
+    assert!(
+        !errmsg.contains("An opaque type cannot be read as a type constructor"),
+        "Expected a plain mismatch, got: {}",
+        errmsg
+    );
+}
+
 /// The value a higher-kinded opaque type carries reaches the caller. `Functor` alone gives a use
 /// site no way to read what it holds, so the sibling tests of a higher-kinded opaque type end by
 /// discarding the value; a constraint that takes the value out is what lets one be read, and the
