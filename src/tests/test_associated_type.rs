@@ -1871,25 +1871,39 @@ pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected
 }
 
 /// An associated type application in a constraint whose first argument is written as a type
-/// constructor application is rejected.
+/// constructor application, or as an associated type application applied to a further type, is
+/// rejected, naming that argument.
 #[test]
 pub fn test_associated_type_on_a_type_constructor_application_in_a_constraint_is_rejected() {
-    let source = r##"
-        module Main;
+    let cases = [
+        (
+            "Item (Array a) : ToString",
+            "The associated type application `Std::Iterator::Item (Std::Array a)` is not allowed \
+             in a constraint, because its first argument `Std::Array a` is neither a type variable \
+             nor an associated type application.",
+        ),
+        (
+            "Item (Item a a) : ToString",
+            "The associated type application `Std::Iterator::Item (Std::Iterator::Item a a)` is \
+             not allowed in a constraint, because its first argument `Std::Iterator::Item a a` is \
+             neither a type variable nor an associated type application.",
+        ),
+    ];
+    for (constraint, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
 
-        f : [a : Iterator, Item (Array a) : ToString] a -> I64;
-        f = |_| 0;
+            f : [a : Iterator, {}] a -> I64;
+            f = |_| 0;
 
-        main : IO ();
-        main = println(f([1].to_iter).to_string);
-    "##;
-    test_source_fail(
-        &source,
-        Configuration::develop_mode(),
-        "The associated type application `Std::Iterator::Item (Std::Array a)` is not allowed in a \
-         constraint: the first argument of an associated type there has to be a type variable or \
-         an associated type application.",
-    );
+            main : IO ();
+            main = println(f([1].to_iter).to_string);
+        "##,
+            constraint
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
 }
 
 /// An associated type application whose first argument the equality constraints make equal to a

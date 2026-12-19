@@ -147,12 +147,14 @@ impl Scheme {
             );
         for (ty, src) in written_types {
             if let Some(application) = ty.find_assoc_ty_on_other_than_tyvar_or_assoc_ty() {
+                let (_, args) = application.as_assoc_ty();
                 return Err(Errors::from_msg_srcs(
                     format!(
-                        "The associated type application `{}` is not allowed in a constraint: the \
-                         first argument of an associated type there has to be a type variable or \
-                         an associated type application.",
-                        application.to_string()
+                        "The associated type application `{}` is not allowed in a constraint, \
+                         because its first argument `{}` is neither a type variable nor an \
+                         associated type application.",
+                        application.to_string(),
+                        args[0].to_string(),
                     ),
                     &[src],
                 ));
