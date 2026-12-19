@@ -119,11 +119,7 @@ impl Scheme {
         let predicates = self
             .predicates
             .iter()
-            .map(|pred| {
-                let mut named = pred.clone();
-                named.ty = naming.name_applications(&pred.ty, &pred.src);
-                named
-            })
+            .map(|pred| pred.map_ty(|ty| naming.name_applications(ty, &pred.src)))
             .collect();
         Scheme::new_arc(
             self.gen_vars.clone(),
@@ -225,6 +221,11 @@ impl Scheme {
         named: &Scheme,
         written_forms: &Substitution,
     ) -> Result<(), Errors> {
+        assert_eq!(
+            self.predicates.len(),
+            named.predicates.len(),
+            "`with_opaque_applications_named` keeps each trait constraint in its place"
+        );
         for (pred, named_pred) in self.predicates.iter().zip(&named.predicates) {
             let mut vars = vec![];
             named_pred.free_vars_to_vec(&mut vars);
@@ -933,8 +934,7 @@ impl<'a> Flattening<'a> {
             if assumed.contains(&required) {
                 continue;
             }
-            let mut written_required = required.clone();
-            written_required.ty = self.written(&required.ty);
+            let written_required = required.map_ty(|ty| self.written(ty));
             return Err(if eq.value.is_opaque_application_tyvar() {
                 not_assumed_application_error(&self.written(&eq.lhs()), &written_required, &eq.src)
             } else {

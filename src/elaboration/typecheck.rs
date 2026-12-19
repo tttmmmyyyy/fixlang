@@ -4023,11 +4023,7 @@ impl UnificationErr {
     /// This error with each type it carries, the types of its predicates included, replaced by what
     /// `f` gives for it.
     pub fn map_types(&self, f: impl Fn(&Arc<TypeNode>) -> Arc<TypeNode>) -> UnificationErr {
-        let map_predicate = |pred: &Predicate| {
-            let mut pred = pred.clone();
-            pred.ty = f(&pred.ty);
-            pred
-        };
+        let map_predicate = |pred: &Predicate| pred.map_ty(&f);
         match self {
             UnificationErr::Unsatisfiable(pred) => {
                 UnificationErr::Unsatisfiable(map_predicate(pred))

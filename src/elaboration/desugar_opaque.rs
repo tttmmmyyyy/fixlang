@@ -131,11 +131,15 @@ impl OpaqueApplicationForms {
 
     /// Whether `ty` is the application of such a TyCon to its type arguments.
     pub fn stands_for_application(&self, ty: &Arc<TypeNode>) -> bool {
-        ty.toplevel_tycon().is_some_and(|tycon| {
-            self.equalities.get(&tycon.name).is_some_and(|eq| {
-                Substitution::matching_no_kind_check(&eq.value, ty, &[]).is_some()
-            })
-        })
+        self.application_of(ty).is_some()
+    }
+
+    /// The associated type application `ty` stands for, where `ty` is the application of such a
+    /// TyCon to its type arguments.
+    fn application_of(&self, ty: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        let eq = self.equalities.get(&ty.toplevel_tycon()?.name)?;
+        let args = Substitution::matching_no_kind_check(&eq.value, ty, &[])?;
+        Some(args.substitute_type(&eq.lhs()))
     }
 
     /// `ty` with each application of such a TyCon to its type arguments replaced, innermost first,
@@ -156,23 +160,10 @@ impl OpaqueApplicationForms {
                 args.iter().map(|arg| self.written(arg)).collect(),
             ),
         };
-        let Some(tycon) = ty.toplevel_tycon() else {
-            return ty;
-        };
-        let Some(eq) = self.equalities.get(&tycon.name) else {
-            return ty;
-        };
-        match Substitution::matching_no_kind_check(&eq.value, &ty, &[]) {
-            Some(args) => self.written(&args.substitute_type(&eq.lhs())),
+        match self.application_of(&ty) {
+            Some(application) => self.written(&application),
             None => ty,
         }
-    }
-
-    /// `pred` with its type as `written` gives it.
-    pub fn written_predicate(&self, pred: &Predicate) -> Predicate {
-        let mut pred = pred.clone();
-        pred.ty = self.written(&pred.ty);
-        pred
     }
 
     /// `scm` with its types as `written` gives them.
@@ -195,7 +186,7 @@ impl OpaqueApplicationForms {
             scm.kind_signs.clone(),
             scm.predicates
                 .iter()
-                .map(|pred| self.written_predicate(pred))
+                .map(|pred| pred.map_ty(|ty| self.written(ty)))
                 .collect(),
             equalities,
             self.written(&scm.ty),
