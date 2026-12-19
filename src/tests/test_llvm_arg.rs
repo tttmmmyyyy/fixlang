@@ -16,8 +16,10 @@ mod tests {
     };
     use inkwell::context::Context;
     use inkwell::memory_buffer::MemoryBuffer;
+    use inkwell::module::Module;
     use inkwell::passes::PassBuilderOptions;
-    use inkwell::targets::FileType;
+    use inkwell::targets::{FileType, TargetMachine};
+    use inkwell::values::InstructionOpcode;
     use inkwell::OptimizationLevel;
     use std::fs;
     use std::path::Path;
@@ -441,6 +443,22 @@ mod tests {
             .count()
     }
 
+    /// The module the textual IR `ir` holds, set to the triple and the data layout of
+    /// `target_machine`, which LLVM's code generation and its cost model read off the module.
+    fn module_for_target<'ctx>(
+        context: &'ctx Context,
+        target_machine: &TargetMachine,
+        ir: &str,
+    ) -> Module<'ctx> {
+        let buffer = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "test_ir");
+        let module = context
+            .create_module_from_ir(buffer)
+            .expect("the test's IR should parse");
+        module.set_triple(&target_machine.get_triple());
+        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+        module
+    }
+
     /// The copy of a value leaving a loop is made once, on the edge out of the loop: the loop of
     /// `VALUE_LEAVING_A_LOOP` keeps the two copies its `or` needs and no third. This is what
     /// `LLVM_OPTIONS_OF_EVERY_BUILD` asks of LLVM, so the test fails where LLVM renames or drops the
@@ -451,15 +469,7 @@ mod tests {
         let config = Configuration::develop_mode();
         let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let buffer = MemoryBuffer::create_from_memory_range_copy(
-            VALUE_LEAVING_A_LOOP.as_bytes(),
-            "value_leaving_a_loop",
-        );
-        let module = context
-            .create_module_from_ir(buffer)
-            .expect("the test's IR should parse");
-        module.set_triple(&target_machine.get_triple());
-        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+        let module = module_for_target(&context, &target_machine, VALUE_LEAVING_A_LOOP);
         let assembly = target_machine
             .write_to_memory_buffer(&module, FileType::Assembly)
             .expect("LLVM should compile the test's IR");
@@ -541,18 +551,20 @@ mod tests {
         !0 = !{!"branch_weights", i32 1, i32 1000}
     "#;
 
-    /// The block `grow` of the function `function` in `ir`, a module printed by LLVM.
-    fn grow_block_of<'a>(ir: &'a str, function: &str) -> &'a str {
-        ir.split(&format!("define ptr @{}(", function))
-            .nth(1)
-            .and_then(|body| body.split("\ngrow:").nth(1))
-            .and_then(|block| block.split("\n\n").next())
-            .unwrap_or_else(|| {
-                panic!(
-                    "the IR should keep the block `grow` of `{}`:\n{}",
-                    function, ir
-                )
-            })
+    /// The opcodes of the instructions in the block `grow` of the function `function`.
+    fn grow_block_opcodes(module: &Module, function: &str) -> Vec<InstructionOpcode> {
+        let function_value = module
+            .get_function(function)
+            .unwrap_or_else(|| panic!("the module should define `{}`", function));
+        let block = function_value
+            .get_basic_blocks()
+            .into_iter()
+            .find(|block| block.get_name().to_bytes() == b"grow")
+            .unwrap_or_else(|| panic!("`{}` should keep its block `grow`", function));
+        block
+            .get_instructions()
+            .map(|instruction| instruction.get_opcode())
+            .collect()
     }
 
     /// `speculative-execution` leaves an arm in place when hoisting it would cost anything, and
@@ -567,15 +579,7 @@ mod tests {
         let config = Configuration::develop_mode();
         let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let buffer = MemoryBuffer::create_from_memory_range_copy(
-            RARE_GROWTH_IN_A_LOOP.as_bytes(),
-            "rare_growth_in_a_loop",
-        );
-        let module = context
-            .create_module_from_ir(buffer)
-            .expect("the test's IR should parse");
-        module.set_triple(&target_machine.get_triple());
-        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+        let module = module_for_target(&context, &target_machine, RARE_GROWTH_IN_A_LOOP);
         module
             .run_passes(
                 "speculative-execution",
@@ -583,17 +587,17 @@ mod tests {
                 PassBuilderOptions::create(),
             )
             .expect("LLVM should run the pass");
-        let ir = module.print_to_string().to_string();
-        let costly = grow_block_of(&ir, "push_all");
+        let costly = grow_block_opcodes(&module, "push_all");
         assert!(
-            costly.contains("shl i64") && costly.contains("add i64"),
+            costly.contains(&InstructionOpcode::Shl) && costly.contains(&InstructionOpcode::Add),
             "the computation of the new capacity should stay in the arm that grows the buffer:\n{}",
-            ir
+            module.print_to_string()
         );
         assert!(
-            !grow_block_of(&ir, "push_all_doubling").contains("getelementptr"),
+            !grow_block_opcodes(&module, "push_all_doubling")
+                .contains(&InstructionOpcode::GetElementPtr),
             "the address the arm computes for free should move above the branch:\n{}",
-            ir
+            module.print_to_string()
         );
     }
 }
