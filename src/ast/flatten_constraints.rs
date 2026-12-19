@@ -15,13 +15,13 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    is_application_tyvar, is_opaque_tyvar, make_tyvar, type_assocty, type_from_tyvar, type_tyapp,
-    unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
+    is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar, type_assocty, type_from_tyvar,
+    type_tyapp, unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
 };
 use crate::constants::APPLICATION_TYVAR_PREFIX;
 use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
-use crate::misc::{Map, Set};
+use crate::misc::{number_to_varname, Map, Set};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -120,19 +120,16 @@ impl Scheme {
             let mut vars = vec![];
             pred.free_vars_to_vec(&mut vars);
             if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
-                return Err(Errors::from_msg_srcs(
-                    format!(
-                        "The trait constraint `{}` is not allowed, because it is on an associated \
-                         type of an opaque type.\n\
-                         HINT: Give `{}` a type by an equality constraint, as in `{} = a`, and \
-                         write the trait constraint on that type, as in `a : {}`.",
-                        pred.to_string(),
-                        pred.ty.to_string(),
-                        pred.ty.to_string(),
-                        pred.trait_id.to_string(),
-                    ),
-                    &[&pred.src],
-                ));
+                let mut msg = format!(
+                    "The trait constraint `{}` is not allowed, because it is on an associated type \
+                     of an opaque type.",
+                    pred.to_string()
+                );
+                if let Some(hint) = self.opaque_assoc_ty_constraint_hint(pred) {
+                    msg += "\nHINT: ";
+                    msg += &hint;
+                }
+                return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
             }
         }
         let written_types = self
@@ -162,6 +159,73 @@ impl Scheme {
         }
         self.validate_opaque_equalities()?;
         self.validate_fixed_vars()
+    }
+
+    /// What to write in place of `pred`, a trait constraint on an associated type application
+    /// involving an opaque type variable, or `None` where no constraint replaces it.
+    ///
+    /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
+    /// does, the hint has the signature give it a new type variable.
+    ///
+    /// # Examples
+    /// For `Item (Item ?it) : ToString` with no equality on `Item ?it`, the hint has the signature
+    /// write `Item ?it = a` and `Item a : ToString`. With `Item ?it = b` written, it has the
+    /// signature write `Item b : ToString`. With `Item ?it = Array I64` written, it has the
+    /// signature drop the constraint.
+    fn opaque_assoc_ty_constraint_hint(&self, pred: &Predicate) -> Option<String> {
+        let application = application_on_opaque_tyvar(&pred.ty)?;
+        let (assoc_type, args) = application.as_assoc_ty();
+        let equality = self.equalities.iter().find(|eq| {
+            eq.on_opaque_tyvar() && &eq.assoc_type == assoc_type && eq.args[0] == args[0]
+        });
+        let Some(equality) = equality else {
+            let used: Set<Name> = self.all_vars().iter().map(|var| var.name.clone()).collect();
+            let name = (0..)
+                .map(number_to_varname)
+                .find(|name| !used.contains(name))
+                .unwrap();
+            let var = type_from_tyvar(make_tyvar(&name, &kind_star()));
+            let replaced = replace_type(&pred.ty, &application, &var);
+            return Some(format!(
+                "Give `{}` a type by an equality constraint, as in `{} = {}`, and write the trait \
+                 constraint in terms of `{}`, as in `{} : {}`.",
+                application.to_string(),
+                application.to_string(),
+                name,
+                name,
+                replaced.to_string(),
+                pred.trait_id.to_string(),
+            ));
+        };
+        // The extra arguments of the equality are its formal parameters.
+        let mut parameters = Substitution::default();
+        for (param, arg) in equality.args[1..].iter().zip(&args[1..]) {
+            let Type::TyVar(param) = &param.ty else {
+                return None;
+            };
+            parameters.merge(&Substitution::single(&param.name, arg.clone()));
+        }
+        let value = parameters.substitute_type(&equality.value);
+        let replaced = replace_type(&pred.ty, &application, &value);
+        let fits_a_constraint = replaced.is_tyvar_or_assoc_ty()
+            && replaced
+                .find_assoc_ty_on_other_than_tyvar_or_assoc_ty()
+                .is_none();
+        Some(if fits_a_constraint {
+            format!(
+                "Write the trait constraint in terms of the type the equality constraint `{}` \
+                 gives, as in `{} : {}`.",
+                equality.to_string(),
+                replaced.to_string(),
+                pred.trait_id.to_string(),
+            )
+        } else {
+            format!(
+                "Remove the trait constraint. The equality constraint `{}` shows the use site the \
+                 type, and with it the traits the type implements.",
+                equality.to_string(),
+            )
+        })
     }
 
     /// Reject an equality that breaks the rules for opaque type variables.
@@ -314,6 +378,44 @@ impl Scheme {
                 eq.to_string()
             );
         }
+    }
+}
+
+/// An associated type application in `ty` whose first argument is an opaque type variable.
+fn application_on_opaque_tyvar(ty: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+    match &ty.ty {
+        Type::TyVar(_) | Type::TyCon(_) => None,
+        Type::TyApp(fun, arg) => {
+            application_on_opaque_tyvar(fun).or_else(|| application_on_opaque_tyvar(arg))
+        }
+        Type::AssocTy(_, args) => match &args[0].ty {
+            Type::TyVar(tv) if is_opaque_tyvar(&tv.name) => Some(ty.clone()),
+            _ => args.iter().find_map(application_on_opaque_tyvar),
+        },
+    }
+}
+
+/// `ty` with each occurrence of `target` in it replaced by `replacement`.
+fn replace_type(
+    ty: &Arc<TypeNode>,
+    target: &Arc<TypeNode>,
+    replacement: &Arc<TypeNode>,
+) -> Arc<TypeNode> {
+    if ty == target {
+        return replacement.clone();
+    }
+    match &ty.ty {
+        Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
+        Type::TyApp(fun, arg) => type_tyapp(
+            replace_type(fun, target, replacement),
+            replace_type(arg, target, replacement),
+        ),
+        Type::AssocTy(assoc_type, args) => type_assocty(
+            assoc_type.clone(),
+            args.iter()
+                .map(|arg| replace_type(arg, target, replacement))
+                .collect(),
+        ),
     }
 }
 

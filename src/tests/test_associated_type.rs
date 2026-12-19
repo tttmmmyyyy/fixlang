@@ -1840,32 +1840,69 @@ pub fn test_trait_constraint_on_a_type_constructor_application_is_rejected() {
     );
 }
 
-/// A trait constraint on an associated type of an opaque type is rejected, whether an equality
-/// constraint gives the associated type no type, an associated type application, or a type
-/// variable.
+/// A trait constraint on an associated type of an opaque type is rejected, with a hint that writes
+/// the constraint in terms of the type an equality constraint gives the associated type: a new
+/// type variable where no equality gives one, and no constraint where the type has no type
+/// variable to constrain.
 #[test]
 pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected() {
-    for equalities in ["", "Item ?out = Item it, ", "Item ?out = a, Item it = a, "] {
+    let cases = [
+        (
+            "Item ?out : ToString",
+            "Std::Iterator::Item ?out : Std::ToString",
+            "Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
+             `Std::Iterator::Item ?out = a`, and write the trait constraint in terms of `a`, as in \
+             `a : Std::ToString`.",
+        ),
+        (
+            "Item (Item ?out) : ToString",
+            "Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString",
+            "Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
+             `Std::Iterator::Item ?out = a`, and write the trait constraint in terms of `a`, as in \
+             `Std::Iterator::Item a : Std::ToString`.",
+        ),
+        (
+            "Item ?out = Item it, Item ?out : ToString",
+            "Std::Iterator::Item ?out : Std::ToString",
+            "Write the trait constraint in terms of the type the equality constraint \
+             `Std::Iterator::Item ?out = Std::Iterator::Item it` gives, as in \
+             `Std::Iterator::Item it : Std::ToString`.",
+        ),
+        (
+            "Item ?out = a, Item it = a, Item ?out : ToString",
+            "Std::Iterator::Item ?out : Std::ToString",
+            "Write the trait constraint in terms of the type the equality constraint \
+             `Std::Iterator::Item ?out = a` gives, as in `a : Std::ToString`.",
+        ),
+        (
+            "Item ?out = I64, Item ?out : ToString",
+            "Std::Iterator::Item ?out : Std::ToString",
+            "Remove the trait constraint. The equality constraint \
+             `Std::Iterator::Item ?out = Std::I64` shows the use site the type, and with it the \
+             traits the type implements.",
+        ),
+    ];
+    for (constraints, rejected, hint) in cases {
         let source = format!(
             r##"
             module Main;
 
-            f : [?out : Iterator, it : Iterator, {}Item ?out : ToString] it -> ?out;
+            f : [?out : Iterator, it : Iterator, {}] it -> ?out;
             f = |it| it;
 
             main : IO ();
             main = println(f([1].to_iter).advance.as_some.@1.to_string);
         "##,
-            equalities
+            constraints
         );
         test_source_fail(
             &source,
             Configuration::develop_mode(),
-            "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
-             because it is on an associated type of an opaque type.\n\
-             HINT: Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
-             `Std::Iterator::Item ?out = a`, and write the trait constraint on that type, as in \
-             `a : Std::ToString`.",
+            &format!(
+                "The trait constraint `{}` is not allowed, because it is on an associated type of \
+                 an opaque type.\nHINT: {}",
+                rejected, hint
+            ),
         );
     }
 }
