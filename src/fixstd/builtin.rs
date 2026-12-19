@@ -5025,9 +5025,8 @@ impl BuiltinOp for ArrayPunchOp {
     ) -> Provenance {
         // The result is `(PunchedArray a, a)`: the array with a hole, and the element moved out of it.
         // The punched array is uniquely owned either way — force-uniquing clones it when it is shared,
-        // and the version without that check runs only where uniqueness is established already, by the
-        // optimizer having proven it or by the caller of the unsafe primitive having promised it. That
-        // is what lets the `plug` completing the update drop its own check. The element is moved out
+        // and the op goes without that check only where the uniqueness analysis proved the array
+        // unique. That is what lets the `plug` completing the update drop its own check. The element is moved out
         // without a retain, so another holder of it may still be live: its leaves stay `Unknown`, since
         // calling them `Fresh` would let a later in-place update overwrite shared data.
         Provenance::fresh_under(result_ty, type_env, &[PUNCH_RESULT_ARRAY_FIELD])
@@ -6290,7 +6289,7 @@ impl BuiltinOp for StructPunchOp {
 
     /// The punched struct is laid out as the struct, and the field moved out is the struct's.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let s = flow.operand(0);
+        let s = flow.operand(PUNCH_STRUCT_ARG);
         let result = flow.result();
         let punched = flow.field(&result, PUNCHED_STRUCT_FIELD);
         flow.same(&punched, &s);
@@ -6307,7 +6306,7 @@ impl BuiltinOp for StructPunchOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(PUNCH_STRUCT_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -6349,7 +6348,7 @@ impl BuiltinOp for StructPunchOp {
             return Provenance::fresh_under(result_ty, type_env, &[PUNCHED_STRUCT_FIELD]);
         }
         Provenance::build_shape(result_ty, type_env, &|path| {
-            sole_origin(LeafOrigin::Arg(0, self.arg_leaf_path(path)))
+            sole_origin(LeafOrigin::Arg(PUNCH_STRUCT_ARG, self.arg_leaf_path(path)))
         })
     }
 
@@ -6368,10 +6367,10 @@ impl BuiltinOp for StructPunchOp {
         // field, the punched-struct component the operand's leaf at the same path.
         let punched_ty = &result_ty.field_types(type_env)[PUNCHED_STRUCT_FIELD];
         if punched_ty.is_box(type_env) {
-            return punched_out_locality(result_ty, type_env, 0, PUNCHED_STRUCT_FIELD);
+            return punched_out_locality(result_ty, type_env, PUNCH_STRUCT_ARG, PUNCHED_STRUCT_FIELD);
         }
         ExtShape::build_shape(result_ty, type_env, &|path| {
-            LeafCond::input_leaf(0, self.arg_leaf_path(path))
+            LeafCond::input_leaf(PUNCH_STRUCT_ARG, self.arg_leaf_path(path))
         })
     }
 
@@ -6382,6 +6381,8 @@ impl BuiltinOp for StructPunchOp {
 
 /// The index of the punched struct in the result of a struct punch, `(field, punched struct)`.
 const PUNCHED_STRUCT_FIELD: usize = 1;
+/// The operand position of the struct a struct punch moves the field out of.
+const PUNCH_STRUCT_ARG: usize = 0;
 
 /// The `punch_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
 /// type `S -> (F, Sx)` that moves the field out. `Sx` is `S` punched at `x` — the memory layout of
@@ -6561,9 +6562,8 @@ const PLUG_IN_FIELD_ARG: usize = 1;
 /// The provenance of a struct rebuilt with the field at `field_idx` replaced, given the operand
 /// positions of the struct and of the new field value.
 ///
-/// A boxed struct comes back uniquely owned: the op clones it when shared, and the version without
-/// that check runs only where uniqueness is established already, by the optimizer having proven it or
-/// by the caller of the unsafe primitive having promised it. The result's uniqueness therefore does
+/// A boxed struct comes back uniquely owned: the op clones it when shared, and goes without that
+/// check only where the uniqueness analysis proved it unique. The result's uniqueness therefore does
 /// not depend on the input, like an array set, which is what lets a chain of field updates drop every
 /// check after the first.
 ///
@@ -6622,8 +6622,8 @@ fn read_component_locality(
 /// The locality of a struct rebuilt with the field at `field_idx` replaced, given the operand
 /// positions of the struct and of the new field value.
 ///
-/// A boxed struct comes back force-uniqued (or unique by the caller's promise, where the check is
-/// dropped), so its root is local and it holds what the operands held. An unboxed struct is
+/// A boxed struct comes back force-uniqued (or proved unique, where the check is dropped), so its
+/// root is local and it holds what the operands held. An unboxed struct is
 /// repackaged in registers, so the replaced field names the value operand's object and every other
 /// field the struct operand's.
 fn replaced_field_locality(
@@ -9580,8 +9580,8 @@ impl BuiltinOp for MutatePtrOp {
         arg_tys: &[Arc<TypeNode>],
         type_env: &TypeEnv,
     ) -> ExtShape {
-        // The value comes back force-uniqued (or unique by the caller's promise, where the check is
-        // dropped), so its root is local. What it reaches is another matter: the function may write a
+        // The value comes back force-uniqued (or proved unique, where the check is dropped), so its
+        // root is local. What it reaches is another matter: the function may write a
         // reference to any object through the pointer it was given, so a payload that can hold one
         // loses the deep fact. A payload of scalars reaches nothing at all, which is the bottom. The
         // function's result comes out of an indirect call.
