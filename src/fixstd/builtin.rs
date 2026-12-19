@@ -3194,7 +3194,7 @@ pub struct ArrayTruncateBoundsUncheckedOp {
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the shrink lands in a uniquely owned
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
-    /// unique (`force_unique_or_assert`).
+    /// unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -3349,7 +3349,7 @@ pub struct ArrayAppendValueCapacityUncheckedOp {
     count_name: FullName,
     /// When true, clone the array first if it is shared, so the appended slots land in a uniquely
     /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
-    /// array unique (`force_unique_or_assert`).
+    /// array unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -3704,7 +3704,7 @@ pub struct ArraySetCapacityBoundsUncheckedOp {
     cap_name: FullName,
     /// When true, branch on uniqueness: `realloc` a unique array in place, or allocate a new one
     /// and retain-copy a shared array's elements. Only `assuming_unique` sets it false, where the
-    /// uniqueness analysis proved the array unique (`force_unique_or_assert`), leaving just the
+    /// uniqueness analysis proved the array unique (see `force_unique_or_assert`), leaving just the
     /// `realloc`.
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
@@ -3894,7 +3894,7 @@ pub struct ArrayAppendCapacityUncheckedOp {
     src_name: FullName,
     /// When true, clone `dst` first if it is shared, so the appended slots land in a uniquely owned
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved `dst`
-    /// unique (`force_unique_or_assert`). `src` is read either way.
+    /// unique (see `force_unique_or_assert`). `src` is read either way.
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -4082,7 +4082,7 @@ pub struct ArrayCopyCapacityBoundsUncheckedOp {
     end_name: FullName,
     /// When true, clone `dst` first if it is shared, so the copied elements land in a uniquely
     /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved
-    /// `dst` unique (`force_unique_or_assert`). `src` is borrowed either way.
+    /// `dst` unique (see `force_unique_or_assert`). `src` is borrowed either way.
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -4267,7 +4267,7 @@ pub struct ArrayGrowSizeOp {
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the length grows on a uniquely owned
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
-    /// unique (`force_unique_or_assert`).
+    /// unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -4546,7 +4546,7 @@ pub struct ArraySetOp {
     value_name: FullName,
     /// When true, clone the array first if it is shared, so the write lands in a uniquely owned
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
-    /// unique (`force_unique_or_assert`).
+    /// unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// When true, panic where `idx` is out of range, unless the build disables runtime checks. It is
     /// fixed where the primitive is registered: `Array::set` sets it and
@@ -4741,7 +4741,7 @@ pub struct ArraySwapOp {
     j_name: FullName,
     /// When true, clone the array first if it is shared, so the swap writes into a uniquely owned
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
-    /// unique (`force_unique_or_assert`).
+    /// unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
     /// It is fixed where the primitive is registered: `Array::swap` sets it and
@@ -4912,7 +4912,7 @@ pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
 pub struct ArrayPunchOp {
     /// When true, clone the array first if it is shared, so the element is moved out of a uniquely
     /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
-    /// array unique (`force_unique_or_assert`).
+    /// array unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The local binding holding the index of the element to move out.
     idx_name: FullName,
@@ -5023,11 +5023,11 @@ impl BuiltinOp for ArrayPunchOp {
         type_env: &TypeEnv,
     ) -> Provenance {
         // The result is `(PunchedArray a, a)`: the array with a hole, and the element moved out of it.
-        // The punched array is uniquely owned either way — force-uniquing clones it when it is shared,
-        // and the op goes without that check only where the uniqueness analysis proved the array
-        // unique. That is what lets the `plug` completing the update drop its own check. The element is moved out
-        // without a retain, so another holder of it may still be live: its leaves stay `Unknown`, since
-        // calling them `Fresh` would let a later in-place update overwrite shared data.
+        // The punched array is uniquely owned either way: the op clones a shared array, and it goes
+        // without that check only where the uniqueness analysis proved the array unique. That is
+        // what lets the `plug` completing the update drop its own check. The element is moved out
+        // without a retain, so another holder of it may still be live: its leaves stay `Unknown`,
+        // since calling them `Fresh` would let a later in-place update overwrite shared data.
         Provenance::fresh_under(result_ty, type_env, &[PUNCH_RESULT_ARRAY_FIELD])
     }
 
@@ -5116,7 +5116,7 @@ pub fn array_punch() -> (Arc<ExprNode>, QualType) {
 pub struct PunchedArrayPlugOp {
     /// When true, clone the punched array first if it is shared, skipping the hole, so the write
     /// lands in a uniquely owned array. Only `assuming_unique` sets it false, where the uniqueness
-    /// analysis proved the array unique (`force_unique_or_assert`).
+    /// analysis proved the array unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The local binding holding the element to write into the hole.
     elem_name: FullName,
@@ -6215,7 +6215,7 @@ pub struct StructPunchOp {
     field_idx: usize,
     /// When true, clone the struct first if it is shared, so the field is moved out of a uniquely
     /// owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
-    /// struct unique (`force_unique_or_assert`).
+    /// struct unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -6334,8 +6334,9 @@ impl BuiltinOp for StructPunchOp {
         //
         // A punched boxed struct is uniquely owned either way: the punch clones a shared struct, and
         // it goes without its check only where the uniqueness analysis proved the struct unique.
-        // That is what lets the `plug_in` completing the update drop its own check. The field is moved out without a retain, so another holder of
-        // it may still be live and its leaves stay `Unknown`.
+        // That is what lets the `plug_in` completing the update drop its own check. The field is
+        // moved out without a retain, so another holder of it may still be live and its leaves stay
+        // `Unknown`.
         //
         // Punching an unboxed struct only takes it apart in registers: the field and the remaining
         // fields carry the argument's, and nothing is retained or released. Declaring those
@@ -6395,9 +6396,9 @@ const PUNCH_STRUCT_ARG: usize = 0;
 /// The field is handed over without being reference counted, so the struct it is taken out of has to
 /// be uniquely owned: the function clones a shared struct first. That is what keeps `S` and `Sx`
 /// apart — a shared struct punched without a clone leaves the two types naming one region of memory.
-/// The clone is the function's own, so that rewriting an expression — folding two equal ones into
-/// one, or moving a use of the struct next to the punch — never makes it write into a shared struct;
-/// only the uniqueness analysis drops the check, where it proves the struct unique.
+/// The function makes this check itself, so an optimization that folds two equal expressions into
+/// one, or moves a use of the struct next to the punch, cannot make it write into a shared struct.
+/// Only the uniqueness analysis drops the check, where it proves the struct unique.
 pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
@@ -6436,7 +6437,7 @@ pub struct StructPlugInOp {
     field_idx: usize,
     /// When true, clone the punched struct first if it is shared, so the field is plugged into a
     /// uniquely owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis
-    /// proved the punched struct unique (`force_unique_or_assert`).
+    /// proved the punched struct unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -6657,8 +6658,8 @@ fn replaced_field_locality(
 /// Field plugging-in function for a given struct.
 /// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
 ///
-/// Plugging in writes into the punched struct's memory, so the function clones a punched struct that
-/// is shared first, for the reason `struct_punch` gives.
+/// Plugging in writes into the punched struct's memory, so the function clones a shared punched
+/// struct first, for the reason `struct_punch` gives.
 pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
@@ -7142,7 +7143,7 @@ pub struct StructSetOp {
     field_idx: u32,
     /// When true, clone the struct first if it is shared, so the write lands in a uniquely owned
     /// struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
-    /// struct unique (`force_unique_or_assert`).
+    /// struct unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -9180,8 +9181,8 @@ const COPY_SRC_ARG: usize = 1;
 ///   development mode checks that against its reference count.
 ///
 ///   Every op that writes into a value it must own is built with `force_unique` true, and only
-///   `assuming_unique` sets it false. Do not build such an op with it false, nor provide a function
-///   that does on the promise of its caller that the value is unique. A write without its own
+///   `assuming_unique` sets it false. Do not build such an op with it false, even for a caller that
+///   promises the value is unique. A write without its own
 ///   check breaks once an optimization folds two equal expressions into one, or moves a use of the
 ///   value next to the op: the value is then shared at the write, and nothing clones it. A check
 ///   the op carries is cheap where the value is unique, and the uniqueness analysis removes the
@@ -9480,7 +9481,7 @@ pub struct MutatePtrOp {
     ios_name: FullName,
     /// When true, clone the value first if it is shared, so the function writes into a uniquely
     /// owned one. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
-    /// value unique (`force_unique_or_assert`).
+    /// value unique (see `force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
