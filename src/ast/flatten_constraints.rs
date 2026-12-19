@@ -454,7 +454,7 @@ fn constraint_on_given_type_hint(
     equality: &Equality,
     opaque_written_forms: &Substitution,
 ) -> String {
-    let value = equality.opaque_value_given_to(application);
+    let value = equality.value_given_to_on_opaque_tyvar(application);
     let replaced = opaque_written_forms.substitute_type(&pred.ty.replaced(application, &value));
     if replaced.fits_trait_constraint() {
         format!(
@@ -512,7 +512,7 @@ impl<'a> OpaqueApplicationNaming<'a> {
             .iter()
             .find(|eq| eq.is_on(assoc_type, &args[0]))
         {
-            let value = eq.opaque_value_given_to(&application);
+            let value = eq.value_given_to_on_opaque_tyvar(&application);
             return if value.is_opaque_tyvar() {
                 value
             } else {

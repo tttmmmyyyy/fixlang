@@ -83,7 +83,7 @@ impl Equality {
 
     /// The type this equality on an opaque type variable gives `application`, an application of its
     /// associated type to its first argument.
-    pub fn opaque_value_given_to(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+    pub fn value_given_to_on_opaque_tyvar(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
         assert!(
             self.on_opaque_tyvar(),
             "the equality `{}` is not on an opaque type variable",
