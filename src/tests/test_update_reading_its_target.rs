@@ -2,7 +2,8 @@
 //! value being updated: `Array::mod`, `act` and `imod` on an element, and `mod_<field>`, `act_<field>`
 //! and `imod` on a field. The function captures the value, so the value is shared while the function
 //! runs; the update writes after the call, where the capture is gone, and so writes in place at
-//! every optimization level.
+//! every optimization level. An update of a unique value hands its function the element or field
+//! unique.
 
 use crate::tests::test_uniqueness_trace::build_and_trace;
 use crate::tests::test_util::{assert_succeeded, build_program};
@@ -95,6 +96,50 @@ main = (
             "[[1, 2, 3], [3, 2, 3], [1, 5, 3], [1, 2, 4]]\n[3, 1, 10, 11, 11, 100, 10]\n",
             "each update leaves the value another name holds as it was, at -O {}",
             opt_level
+        );
+    }
+}
+
+/// An update whose container and whose element or field are both unique hands its function the
+/// element or field unique, so a write the function makes to it is made in place: `Array::mod`, `imod`
+/// and `act` on an element, and `mod_<field>`, `imod` and `act_<field>` on a field of a boxed struct.
+#[test]
+pub fn test_an_update_of_a_unique_value_hands_its_function_a_unique_element() {
+    let source = r#"
+module Main;
+
+type Holder = box struct { xs : Array I64 };
+
+main : IO ();
+main = (
+    let n = (*get_args).@size;
+    let arr = Array::from_map(2, |i| Array::fill(1, i + n));
+    let arr = arr.mod(0, |xs| xs.push_back(1));
+    let arr = arr[0].imod(|xs| xs.push_back(2));
+    let (_, arr) = arr.act(0, |xs| ((), xs.push_back(3)));
+    let h = Holder { xs : Array::fill(1, n) };
+    let h = h.mod_xs(|xs| xs.push_back(1));
+    let h = h[^xs].imod(|xs| xs.push_back(2));
+    let (_, h) = h.act_xs(|xs| ((), xs.push_back(3)));
+    println $ [arr.@(0), h.@xs].to_string
+);
+"#;
+    for opt_level in ["none", "max"] {
+        let (output, trace) = build_and_trace(source, opt_level, &[]);
+        assert_eq!(
+            output, "[[1, 1, 2, 3], [1, 1, 2, 3]]\n",
+            "the updates compute their results at -O {}",
+            opt_level
+        );
+        let shared = trace
+            .iter()
+            .filter(|(_, counts)| counts.shared > 0)
+            .collect::<Vec<_>>();
+        assert!(
+            shared.is_empty(),
+            "no update finds its value or the element it hands over shared at -O {}: {:?}",
+            opt_level,
+            shared
         );
     }
 }
