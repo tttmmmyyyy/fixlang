@@ -1881,6 +1881,13 @@ pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected
              `Std::Iterator::Item ?out = Std::I64` shows the use site the type, and with it the \
              traits the type implements.",
         ),
+        (
+            "Item ?out = Array I64, Item (Item ?out) : ToString",
+            "Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString",
+            "Remove the trait constraint. The equality constraint \
+             `Std::Iterator::Item ?out = Std::Array Std::I64` shows the use site the type, and with \
+             it the traits the type implements.",
+        ),
     ];
     for (constraints, rejected, hint) in cases {
         let source = format!(
@@ -2282,4 +2289,84 @@ pub fn test_equality_constraints_failing_inside_the_values_they_give() {
         );
         test_source_fail(&source, Configuration::develop_mode(), message);
     }
+}
+
+/// Two equality constraints on one associated type of an opaque type are reported where they write
+/// different formal parameters for its extra argument.
+#[test]
+pub fn test_two_equalities_on_a_higher_arity_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Rebuildable {
+            type Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Rebuild (Array a) b = Array b;
+        }
+
+        make_rebuildable : [?c : Rebuildable, Rebuild ?c a = Array a, Rebuild ?c b = Array b] () -> ?c;
+        make_rebuildable = |_| [1, 2, 3];
+
+        main : IO ();
+        main = (eval make_rebuildable(); pure());
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Multiple equality constraints on one associated type of an opaque type are not allowed.",
+    );
+}
+
+/// The hint for a trait constraint on an associated type application of an opaque type gives the
+/// formal parameters of the equality constraint on it the arguments the application writes.
+#[test]
+pub fn test_hint_for_a_constraint_on_a_higher_arity_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Rebuildable {
+            type Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Rebuild (Array a) b = b;
+        }
+
+        make_rebuildable : [?c : Rebuildable, Rebuild ?c b = b, Rebuild ?c a : ToString] a -> ?c;
+        make_rebuildable = |_| [1, 2, 3];
+
+        main : IO ();
+        main = (eval make_rebuildable(1); pure());
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "HINT: Write the trait constraint in terms of the type the equality constraint \
+         `Main::Rebuildable::Rebuild ?c b = b` gives, as in `a : Std::ToString`.",
+    );
+}
+
+/// An implementation of a trait member whose type has an opaque type may write trait constraints on
+/// two associated types where the trait writes type variables with the trait constraints, and each
+/// use of the member finds the implementation's opaque type.
+#[test]
+pub fn test_impl_signature_of_an_opaque_member_with_trait_constraints_on_two_associated_types() {
+    let source = r##"
+        module Main;
+
+        trait c : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d = e, e : ToString, f : Iterator, Item f = g, g : ToString] c -> d -> f -> ?it;
+        }
+
+        impl I64 : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString, f : Iterator, Item f : ToString] I64 -> d -> f -> ?it;
+            count_after = |n, it, jt| Iterator::range(0, n + it.advance.as_some.@1.to_string.get_size + jt.advance.as_some.@1.to_string.get_size);
+        }
+
+        main : IO ();
+        main = assert_eq(|_| "", Counter::count_after(1, ["ab"].to_iter, [100].to_iter).fold(0, add), 15);
+    "##;
+    test_source(&source, Configuration::develop_mode());
 }
