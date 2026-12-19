@@ -656,9 +656,7 @@ impl<'a> Flattening<'a> {
         }
         let mut predicates = vec![];
         for pred in &scheme.predicates {
-            let mut flat = pred.clone();
-            flat.ty = self.replace_applications(&pred.ty, &pred.src);
-            predicates.push(flat);
+            predicates.push(pred.map_ty(|ty| self.replace_applications(ty, &pred.src)));
         }
         self.merge_equal_applications()?;
 

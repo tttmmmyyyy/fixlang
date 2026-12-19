@@ -501,10 +501,10 @@ impl Program {
     /// replaced in the same way, and an associated type of an opaque TyCon application is replaced
     /// by the type those constraints give it. The constraints on a variable replacing an opaque
     /// TyCon that stands for an associated type (see `OpaqueApplicationForms`) are then written on
-    /// that associated type, as the signature that made the TyCon writes them, wherever that
-    /// associated type is the variable's one occurrence outside the trait constraints (see
-    /// `fold_opaque_applications`). A generalized variable that appears only in the arguments of a
-    /// replaced application is dropped.
+    /// that associated type, as the signature that made the TyCon writes them, where the scheme
+    /// says nothing else of the variable (see `fold_opaque_applications` for the condition). A
+    /// generalized variable that appears only in the arguments of a replaced application is
+    /// dropped.
     ///
     /// # Examples
     /// `Std::Iterator::range::?it` gives `[?a : Std::Iterator, Std::Iterator::Item ?a = Std::I64] ?a`,
