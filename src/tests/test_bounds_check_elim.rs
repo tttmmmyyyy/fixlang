@@ -1,0 +1,197 @@
+//! Tests for RC IR bounds-check elimination: which range checks the emitted program no longer
+//! makes, read from the `--emit-rc-ir` dump, and that every index it no longer checks is in range.
+
+use crate::tests::test_util::{
+    build_run_and_read_rc_ir, rc_ir_function_bodies, runtime_checked_config, test_source_fail,
+};
+
+/// The bodies of the loops `fold` became in `dump`.
+fn fold_bodies(dump: &str) -> Vec<String> {
+    rc_ir_function_bodies(dump, "fn Std::Iterator::fold")
+}
+
+/// Assert that some body among `bodies` makes `unchecked` and none makes `checked`, where `what`
+/// names the loop in a failure message.
+fn assert_check_dropped(bodies: &[String], checked: &str, unchecked: &str, what: &str) {
+    assert!(
+        bodies.iter().any(|body| body.contains(unchecked)),
+        "no {} reads the array, so the case no longer has the shape it is written around:\n{}",
+        what,
+        bodies.join("\n")
+    );
+    for body in bodies {
+        assert!(
+            !body.contains(checked),
+            "{} still checks its index against the array's size:\n{}",
+            what,
+            body
+        );
+    }
+}
+
+/// `range(0, arr.@size).fold` reads `arr.@(i)` with no range check: the loop is entered with the
+/// counter at 0 and the bound at the size of the array it captured, and calls itself with the
+/// counter one larger under the guard that it is below the bound.
+#[test]
+fn test_read_over_the_arrays_own_range_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size).fold(0, |i, acc| acc + arr.@(i));
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "135",
+        "a fold reading an array over its own range",
+    );
+    assert_check_dropped(
+        &fold_bodies(&dump),
+        "array_check_range(",
+        "array_check_range_unchecked(",
+        "the fold reading the array",
+    );
+}
+
+/// A loop threading an array through its calls writes `arr.set(i, ..)` with no range check: `set`
+/// returns an array of the size of the one it was given, so the bound the loop was entered with
+/// stays the size of the array each call receives.
+#[test]
+fn test_write_over_the_arrays_own_range_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::fill(6, 0);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.set(i, i * i));
+            println(arr.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "[0, 1, 4, 9, 16, 25]",
+        "a fold writing an array over its own range",
+    );
+    assert_check_dropped(
+        &fold_bodies(&dump),
+        "array_set(",
+        "array_set_unchecked",
+        "the fold writing the array",
+    );
+}
+
+/// A `loop` that stops where its counter equals the array's size reads `arr.@(i)` with no range
+/// check: the counter is at most the size at every call, so in the arm where it differs from the
+/// size it is below it.
+#[test]
+fn test_loop_stopping_at_the_size_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |i| i + 1);
+            let sum = loop((0, 0), |(i, acc)|
+                if i == arr.@size { break $ acc } else { continue $ (i + 1, acc + arr.@(i)) }
+            );
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "15",
+        "a loop stopping where its counter equals the array's size",
+    );
+    assert_check_dropped(
+        &rc_ir_function_bodies(&dump, "fn Std::loop"),
+        "array_check_range(",
+        "array_check_range_unchecked(",
+        "the loop reading the array",
+    );
+}
+
+/// A fold over a range whose bound is not the array's size keeps the range check of `arr.@(i)`.
+#[test]
+fn test_read_over_another_range_keeps_the_check() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size - 1).fold(0, |i, acc| acc + arr.@(i));
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "108",
+        "a fold reading an array over a range shorter than it",
+    );
+    assert!(
+        fold_bodies(&dump)
+            .iter()
+            .any(|body| body.contains("array_check_range(")),
+        "the fold over a range other than the array's own should keep its range check:\n{}",
+        fold_bodies(&dump).join("\n")
+    );
+}
+
+/// A fold over a range one longer than the array stops at the read past the end.
+#[test]
+fn test_read_past_the_end_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size + 1).fold(0, |i, acc| acc + arr.@(i));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}
+
+/// A fold over a range starting below 0 stops at the read before the start.
+#[test]
+fn test_read_before_the_start_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(-1, arr.@size).fold(0, |i, acc| acc + arr.@(i));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=-1, size=10",
+    );
+}
+
+/// A loop whose array shrinks as it runs stops at the write past the end of the shrunk array: the
+/// bound the loop was entered with is the size of the array before it shrank.
+#[test]
+fn test_write_into_a_shrinking_array_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::fill(6, 0);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.pop_back.set(i, i));
+            println(arr.to_string)
+        );
+    "#;
+    test_source_fail(source, runtime_checked_config(), "Index out of range");
+}

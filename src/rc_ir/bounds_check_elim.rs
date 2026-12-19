@@ -289,68 +289,144 @@ enum Comparison {
     Equal,
 }
 
-/// The facts known at a point of a body, about the terms of the values in scope there.
-#[derive(Clone, Default)]
+/// A fact as `Facts` recorded it, for `Facts::retract_to` to take back.
+enum Fact {
+    /// That the term is non-negative.
+    NonNeg(Term),
+    /// A `less` fact with the term on its left.
+    Less(Term),
+    /// A `less_eq` fact with the term on its left.
+    LessEq(Term),
+}
+
+/// The facts known at a point of a body, about the terms of the values in scope there. A walk adds
+/// facts on its way down a body, and takes back what an arm of a `match` added when it leaves the
+/// arm (`mark`, `retract_to`).
+#[derive(Default)]
 struct Facts {
     /// The terms known to be non-negative, beside those that are by their form.
     nonneg: Set<Term>,
-    /// `(a, b)` for each `a < b` known.
-    less: Vec<(Term, Term)>,
-    /// `(a, b)` for each `a <= b` known.
-    less_eq: Vec<(Term, Term)>,
+    /// For each term, the terms it is known to be less than.
+    less: Map<Term, Vec<Term>>,
+    /// For each term, the terms it is known to be at most.
+    less_eq: Map<Term, Vec<Term>>,
+    /// The facts in the order they were added.
+    log: Vec<Fact>,
 }
 
 impl Facts {
-    fn is_nonneg(&self, t: &Term) -> bool {
-        match t {
-            Term::Const(c) => *c >= 0,
-            Term::SizeOf(_) => true,
-            Term::Value(_) => {
-                self.nonneg.contains(t)
-                    || self.less_eq.iter().any(|(a, b)| b == t && matches!(a, Term::Const(c) if *c >= 0))
-                    || self.less.iter().any(|(a, b)| b == t && matches!(a, Term::Const(c) if *c >= -1))
+    /// The point `retract_to` takes the facts back to.
+    fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    /// Take back every fact added since `mark`.
+    fn retract_to(&mut self, mark: usize) {
+        while self.log.len() > mark {
+            match self.log.pop().unwrap() {
+                Fact::NonNeg(t) => {
+                    self.nonneg.remove(&t);
+                }
+                // Facts are taken back in the reverse of the order they were added, so the fact is
+                // the last one in the list it was added to.
+                Fact::Less(a) => {
+                    self.less.get_mut(&a).unwrap().pop();
+                }
+                Fact::LessEq(a) => {
+                    self.less_eq.get_mut(&a).unwrap().pop();
+                }
             }
         }
     }
 
+    /// Add that `t` is non-negative.
+    fn add_nonneg(&mut self, t: Term) {
+        if !self.is_nonneg(&t) {
+            self.nonneg.insert(t.clone());
+            self.log.push(Fact::NonNeg(t));
+        }
+    }
+
+    /// Add that `a < b`.
+    fn add_less(&mut self, a: Term, b: Term) {
+        if matches!(a, Term::Const(c) if c >= -1) {
+            self.add_nonneg(b.clone());
+        }
+        self.less.entry(a.clone()).or_default().push(b);
+        self.log.push(Fact::Less(a));
+    }
+
+    /// Add that `a <= b`.
+    fn add_less_eq(&mut self, a: Term, b: Term) {
+        if matches!(a, Term::Const(c) if c >= 0) {
+            self.add_nonneg(b.clone());
+        }
+        self.less_eq.entry(a.clone()).or_default().push(b);
+        self.log.push(Fact::LessEq(a));
+    }
+
+    fn is_nonneg(&self, t: &Term) -> bool {
+        match t {
+            Term::Const(c) => *c >= 0,
+            Term::SizeOf(_) => true,
+            Term::Value(_) => self.nonneg.contains(t),
+        }
+    }
+
+    /// The terms `a` is known to be less than.
+    fn less_than(&self, a: &Term) -> &[Term] {
+        self.less.get(a).map_or(&[], Vec::as_slice)
+    }
+
+    /// The terms `a` is known to be at most.
+    fn at_most(&self, a: &Term) -> &[Term] {
+        self.less_eq.get(a).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether `a < b` follows from the facts, directly or through one term in between.
     fn is_less(&self, a: &Term, b: &Term) -> bool {
-        if let (Term::Const(x), Term::Const(y)) = (a, b) {
-            return x < y;
+        if let Term::Const(x) = a {
+            match b {
+                Term::Const(y) => return x < y,
+                _ if *x < 0 && self.is_nonneg(b) => return true,
+                _ => {}
+            }
         }
-        self.less.iter().any(|(x, y)| {
-            x == a && (y == b || self.less_eq.iter().any(|(y2, z)| y2 == y && z == b))
-        }) || self
-            .less_eq
+        self.less_than(a)
             .iter()
-            .any(|(x, y)| x == a && self.less.iter().any(|(y2, z)| y2 == y && z == b))
+            .any(|y| y == b || self.at_most(y).contains(b))
+            || self.at_most(a).iter().any(|y| self.less_than(y).contains(b))
     }
 
     /// Whether `a <= b` follows from the facts.
     fn is_less_eq(&self, a: &Term, b: &Term) -> bool {
         a == b
-            || self.less_eq.iter().any(|(x, y)| x == a && y == b)
+            || self.at_most(a).contains(b)
             || self.is_less(a, b)
-            || matches!((a, b), (Term::Const(x), Term::Const(y)) if x <= y)
+            || match (a, b) {
+                (Term::Const(x), Term::Const(y)) => x <= y,
+                (Term::Const(x), _) => *x <= 0 && self.is_nonneg(b),
+                _ => false,
+            }
     }
 
     /// Add what holds where comparing `a` with `b` by `comparison` gave `outcome`.
     fn assume(&mut self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) {
         match (comparison, outcome) {
-            (Comparison::Less, true) => self.less.push((a.clone(), b.clone())),
-            (Comparison::Less, false) => self.less_eq.push((b.clone(), a.clone())),
-            (Comparison::LessEq, true) => self.less_eq.push((a.clone(), b.clone())),
-            (Comparison::LessEq, false) => self.less.push((b.clone(), a.clone())),
+            (Comparison::Less, true) => self.add_less(a.clone(), b.clone()),
+            (Comparison::Less, false) => self.add_less_eq(b.clone(), a.clone()),
+            (Comparison::LessEq, true) => self.add_less_eq(a.clone(), b.clone()),
+            (Comparison::LessEq, false) => self.add_less(b.clone(), a.clone()),
             (Comparison::Equal, true) => {
-                self.less_eq.push((a.clone(), b.clone()));
-                self.less_eq.push((b.clone(), a.clone()));
+                self.add_less_eq(a.clone(), b.clone());
+                self.add_less_eq(b.clone(), a.clone());
             }
             (Comparison::Equal, false) => {
                 if self.is_less_eq(a, b) {
-                    self.less.push((a.clone(), b.clone()));
+                    self.add_less(a.clone(), b.clone());
                 }
                 if self.is_less_eq(b, a) {
-                    self.less.push((b.clone(), a.clone()));
+                    self.add_less(b.clone(), a.clone());
                 }
             }
         }
@@ -389,11 +465,11 @@ impl<'a> Round<'a> {
             proven: Set::default(),
         };
         for (fref, func) in &prog.funcs {
-            let entry = round.enter(func, facts.get(fref));
-            round.walk(&func.body, entry);
+            let mut entry = round.enter(func, facts.get(fref));
+            round.walk(&func.body, &mut entry);
         }
         for g in &prog.globals {
-            round.walk(&g.init, Facts::default());
+            round.walk(&g.init, &mut Facts::default());
         }
         (round.observed, round.proven)
     }
@@ -410,16 +486,16 @@ impl<'a> Round<'a> {
             return entry;
         };
         for leaf in &facts.nonneg {
-            entry.nonneg.insert(Self::input_term(leaf, facts));
+            entry.add_nonneg(Self::input_term(leaf, facts));
         }
         for ((int, array), relations) in &facts.size_relations {
             let int = Self::input_term(int, facts);
             let size = Term::SizeOf(Origin::Input(array.clone()));
             if relations & LT != 0 {
-                entry.less.push((int.clone(), size.clone()));
+                entry.add_less(int.clone(), size.clone());
             }
             if relations & LE != 0 {
-                entry.less_eq.push((int, size));
+                entry.add_less_eq(int, size);
             }
         }
         entry
@@ -497,17 +573,18 @@ impl<'a> Round<'a> {
         }
     }
 
-    /// Walk `node` under `facts`, binding the shape of every variable it binds.
-    fn walk(&mut self, node: &RcExprNode, facts: Facts) {
+    /// Walk `node` under `facts`, binding the shape of every variable it binds and adding to `facts`
+    /// what holds past each binding.
+    fn walk(&mut self, node: &RcExprNode, facts: &mut Facts) {
         grow_stack(|| self.walk_chain(node, facts))
     }
 
     /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
-    fn walk_chain(&mut self, mut node: &RcExprNode, mut facts: Facts) {
+    fn walk_chain(&mut self, mut node: &RcExprNode, facts: &mut Facts) {
         loop {
             match node.expr.as_ref() {
                 RcExpr::Let(x, rhs, k) => {
-                    self.bind(x, rhs, &mut facts);
+                    self.bind(x, rhs, facts);
                     node = k;
                 }
                 RcExpr::DestructureUnboxed(container, fields, k) => {
@@ -547,24 +624,26 @@ impl<'a> Round<'a> {
         self.shapes.insert(x.name.clone(), shape);
     }
 
-    /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says.
-    fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &Facts) {
+    /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
+    /// leaving `facts` as it found them.
+    fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
         let comparison = match self.shape_of(scrutinee) {
             Shape::Comparison(a, comparison, b) => Some((a, comparison, b)),
             _ => None,
         };
         for (i, arm) in arms.iter().enumerate() {
-            let mut arm_facts = facts.clone();
+            let mark = facts.mark();
             if let Some((a, comparison, b)) = &comparison {
                 if let Some(outcome) = bool_arm_outcome(arms, i) {
-                    arm_facts.assume(a, *comparison, b, outcome);
+                    facts.assume(a, *comparison, b, outcome);
                 }
             }
             if let Some(binder) = &arm.binder {
                 let shape = self.unknown_shape(binder);
                 self.shapes.insert(binder.name.clone(), shape);
             }
-            self.walk(&arm.body, arm_facts);
+            self.walk(&arm.body, facts);
+            facts.retract_to(mark);
         }
     }
 
@@ -585,8 +664,8 @@ impl<'a> Round<'a> {
             for check in &checks {
                 let index = self.term_of(&args[check.index]);
                 let bound = self.bound_term(check, args);
-                facts.nonneg.insert(index.clone());
-                facts.less.push((index, bound));
+                facts.add_nonneg(index.clone());
+                facts.add_less(index, bound);
             }
         }
 
@@ -652,20 +731,15 @@ impl<'a> Round<'a> {
     /// Add what holds of `succ = counter + 1`. Where `counter < b`, `succ <= b`; and since `b` is an
     /// `I64`, `counter + 1` then does not wrap, so `succ` is non-negative where `counter` is.
     fn add_successor_facts(&self, counter: &Term, succ: &Term, facts: &mut Facts) {
-        let bounds: Vec<Term> = facts
-            .less
-            .iter()
-            .filter(|(a, _)| a == counter)
-            .map(|(_, b)| b.clone())
-            .collect();
+        let bounds = facts.less_than(counter).to_vec();
         if bounds.is_empty() {
             return;
         }
         if facts.is_nonneg(counter) {
-            facts.nonneg.insert(succ.clone());
+            facts.add_nonneg(succ.clone());
         }
         for b in bounds {
-            facts.less_eq.push((succ.clone(), b));
+            facts.add_less_eq(succ.clone(), b);
         }
     }
 

@@ -1223,11 +1223,15 @@ mod integration_tests {
         let mut fns_with_elided_set = vec![];
         let mut current_fn = "";
         for line in dump.lines() {
+            // The name reads `array_set`, then `_unchecked` where the range check is dropped, then
+            // `[unique]` where the uniqueness check is.
             if line.starts_with("fn ") {
                 current_fn = line;
-            } else if line.contains("array_set[unique]") {
+            } else if !line.contains("= array_set") {
+                continue;
+            } else if line.contains("[unique](") {
                 fns_with_elided_set.push(current_fn);
-            } else if line.contains("array_set(") {
+            } else {
                 fns_with_checked_set.push(current_fn);
             }
         }
