@@ -6747,11 +6747,8 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
 // Field act function for a given struct.
 // If the struct is `S` and the field is `F`, then the function has the type `[f : Functor] (F -> f F) -> S -> f S`.
 // The implementation uses `#punch_{field}` and `#plug_in_{field}` for the struct.
-pub fn struct_act(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     // Find the index and the `Field` instance of `field_name` in the given struct.
     let (_field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6931,11 +6928,8 @@ fn expr_var_struct_method(struct_name: &FullName, name: &str) -> Arc<ExprNode> {
 //     Const { data : r } // wrap back into `Const r S`
 // )
 // ```
-pub fn struct_act_const(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+pub fn struct_act_const(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
@@ -7237,11 +7231,7 @@ const STRUCT_SET_VALUE_ARG: usize = 0;
 const STRUCT_SET_STRUCT_ARG: usize = 1;
 
 // `set` built-in function for a given struct.
-pub fn struct_set(
-    _struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+pub fn struct_set(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "val";
     const STRUCT_NAME: &str = "str";
 
