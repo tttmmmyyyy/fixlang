@@ -2118,3 +2118,28 @@ pub fn test_many_trait_constraints_on_associated_types() {
     );
     test_source(&source, Configuration::develop_mode());
 }
+
+/// Two equality constraints on one associated type of an opaque type are reported, whether they
+/// give it one type or two.
+#[test]
+pub fn test_two_equalities_on_an_associated_type_of_an_opaque_type() {
+    for values in [("I64", "I64"), ("I64", "Bool")] {
+        let source = format!(
+            r##"
+            module Main;
+
+            count_up : [?it : Iterator, Item ?it = {}, Item ?it = {}] I64 -> ?it;
+            count_up = |n| Iterator::range(0, n);
+
+            main : IO ();
+            main = assert_eq(|_| "", count_up(3).fold(0, add), 3);
+        "##,
+            values.0, values.1
+        );
+        test_source_fail(
+            &source,
+            Configuration::develop_mode(),
+            "Multiple equality constraints with the same left side are not allowed.",
+        );
+    }
+}

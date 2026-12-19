@@ -88,7 +88,8 @@ impl Scheme {
             let Type::TyVar(var) = &eq.value.ty else {
                 continue;
             };
-            if is_application_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name) {
+            if is_application_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name)
+            {
                 applications
                     .entry(var.name.clone())
                     .or_insert_with(|| eq.lhs());
@@ -171,7 +172,7 @@ impl Scheme {
     ///
     /// The extra arguments (`args[1..]`) of an equality on an opaque type variable are its formal
     /// parameters, so they are mutually distinct type variables appearing nowhere else in the
-    /// scheme.
+    /// scheme. One equality at most is on each associated type of an opaque type variable.
     fn validate_opaque_equalities(&self) -> Result<(), Errors> {
         for eq in &self.equalities {
             if eq.on_opaque_tyvar() {
@@ -232,6 +233,23 @@ impl Scheme {
                 ));
             }
             outside_vars.extend(param_set);
+        }
+        let opaque_equalities = self
+            .equalities
+            .iter()
+            .filter(|eq| eq.on_opaque_tyvar())
+            .collect::<Vec<_>>();
+        for (j, second) in opaque_equalities.iter().enumerate() {
+            let first = opaque_equalities[..j].iter().find(|first| {
+                first.assoc_type == second.assoc_type && first.args[0] == second.args[0]
+            });
+            if let Some(first) = first {
+                return Err(Errors::from_msg_srcs(
+                    "Multiple equality constraints with the same left side are not allowed."
+                        .to_string(),
+                    &[&first.src, &second.src],
+                ));
+            }
         }
         Ok(())
     }
