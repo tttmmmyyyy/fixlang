@@ -221,14 +221,18 @@ pub fn temporary_source_path(file_name: &str, hash: &str) -> PathBuf {
 ///
 /// The source is written to a new file in the same directory and renamed onto the path, so a build
 /// that reads the file while another thread or process saves the same source reads all of it. A
-/// regular file already at the path holds this same content, since the digest is taken over it, and
-/// is kept as it stands; a symbolic link there is replaced, and what it points to is left as it was.
+/// regular file of the source's length already at the path holds this same content, since the digest
+/// is taken over it, and is kept as it stands; anything else there is replaced, and what a symbolic
+/// link there points to is left as it was.
 pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile, Errors> {
     let hash = md5_hex(source);
     let path = temporary_source_path(file_name, &hash);
     let dir = create_dir_guarding_project_links(path.parent().unwrap(), DOT_FIXLANG_LINK_HINT)?;
     let file = dir.join(path.file_name().unwrap());
-    let saved = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
+    // A file of another length is one an earlier compiler, which wrote the path in place, left
+    // part-written when it was stopped.
+    let saved = fs::symlink_metadata(&file)
+        .is_ok_and(|meta| meta.is_file() && meta.len() == source.len() as u64);
     if !saved {
         replace_file(&file, |tmp_path| fs::write(tmp_path, source)).map_err(|e| {
             Errors::from_msg(format!(
@@ -629,6 +633,25 @@ mod tests {
                 assert_eq!(read_len, source.len(), "a thread read the source in part");
             }
         }
+    }
+
+    /// Verifies that a file part-written at the path a source is saved at is replaced by the whole
+    /// source.
+    #[test]
+    fn test_saving_a_source_replaces_a_part_written_file_at_its_path() {
+        use super::{md5_hex, temporary_source_path};
+
+        let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
+        let path = temporary_source_path("part_written", &md5_hex(&source));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &source[..source.len() / 2]).unwrap();
+
+        let saved = save_temporary_source(&source, "part_written");
+        let content = fs::read_to_string(&path);
+        let _ = fs::remove_file(&path);
+        panic_if_err(saved);
+
+        assert_eq!(content.unwrap(), source);
     }
 
     /// Verifies that a symbolic link at the path a source is saved at is replaced by a file holding
