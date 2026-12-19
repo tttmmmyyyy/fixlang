@@ -1987,6 +1987,36 @@ pub fn test_cycle_through_an_associated_type_of_an_opaque_type_is_reported_as_wr
     );
 }
 
+/// A cycle running through the hidden associated type of an opaque type and another opaque type is
+/// reported with that associated type written as the signature writes it.
+#[test]
+pub fn test_cycle_of_two_opaque_types_through_an_associated_type_is_reported_as_written() {
+    let source = r##"
+        module Main;
+
+        f : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+        f = |n| Iterator::range(0, n).map(|_| [g(n - 1)]);
+
+        g : [?a : ToString] I64 -> ?a;
+        g = |n| [f(n - 1).advance.as_some.@1];
+
+        main : IO ();
+        main = println(g(3).to_string);
+    "##;
+    let errmsg = run_source_assert_failed(&source, Configuration::develop_mode());
+    assert!(
+        errmsg.contains("cannot be determined, because they are written in terms of each other"),
+        "{}",
+        errmsg
+    );
+    assert!(
+        errmsg.contains("`Std::Iterator::Item Main::f::?it`"),
+        "{}",
+        errmsg
+    );
+    assert!(errmsg.contains("`Main::g::?a`"), "{}", errmsg);
+}
+
 /// A trait member declared with a trait constraint on an associated type of an opaque type is
 /// implemented with a signature written the same way, with the constraint written on an opaque
 /// type that an equality gives the associated type, and with no signature.
