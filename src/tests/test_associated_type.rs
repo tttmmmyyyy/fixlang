@@ -2417,5 +2417,10 @@ pub fn test_trait_constraint_on_an_opaque_associated_type_beside_an_equality_wit
         main : IO ();
         main = assert_eq(|_| "", foo([1]).rebuild(|x| x).get_size, 1);
     "##;
-    test_source_fail(&source, Configuration::develop_mode(), "an opaque type");
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Extra arguments on the left side of an equality constraint involving an opaque type must \
+         be type variables.",
+    );
 }
