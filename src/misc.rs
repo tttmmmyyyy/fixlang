@@ -219,9 +219,10 @@ pub fn temporary_source_path(file_name: &str, hash: &str) -> PathBuf {
 /// Saves `source` in the temporary directory, under a name built from `file_name` and a digest of
 /// the content, and answers with the source file it was saved as.
 ///
-/// The file is written beside its path and renamed onto it (`replace_file`), so a build that reads it
-/// while another thread or process saves the same source reads the whole of it. A file already at
-/// that path holds this same content, since the digest is taken over it, and is kept as it stands.
+/// The source is written to a new file in the same directory and renamed onto the path, so a build
+/// that reads the file while another thread or process saves the same source reads all of it. A
+/// regular file already at the path holds this same content, since the digest is taken over it, and
+/// is kept as it stands; a symbolic link there is replaced, and what it points to is left as it was.
 pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile, Errors> {
     let hash = md5_hex(source);
     let path = temporary_source_path(file_name, &hash);
@@ -593,8 +594,8 @@ mod tests {
         format!("// {} {}", process::id(), nonce)
     }
 
-    /// Threads saving one source at once each read the whole of it back from the file they are
-    /// answered with, the thread that finds the file already there included.
+    /// Verifies that when several threads save one source at once, each reads the whole source back
+    /// from the file it is answered with, including a thread that finds the file already there.
     #[test]
     fn test_a_source_saved_by_several_threads_at_once_reads_back_whole() {
         const THREAD_COUNT: usize = 8;
@@ -631,8 +632,8 @@ mod tests {
         }
     }
 
-    /// A symbolic link at the path a source is saved at is replaced by a file holding the source,
-    /// and what the link pointed to is left as it was.
+    /// Verifies that a symbolic link at the path a source is saved at is replaced by a file holding
+    /// the source, and that what the link pointed to is left as it was.
     #[cfg(unix)]
     #[test]
     fn test_saving_a_source_replaces_a_link_at_its_path_leaving_the_target() {
