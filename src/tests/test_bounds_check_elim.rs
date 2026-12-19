@@ -200,3 +200,112 @@ fn test_write_into_a_shrinking_array_stops() {
     "#;
     test_source_fail(source, runtime_checked_config(), "Index out of range");
 }
+
+/// A read after an `if` on whether the counter is below the size keeps its range check: what the
+/// branch learned holds only inside it, and the read past the end still stops the program.
+#[test]
+fn test_guard_holds_only_inside_its_arm() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size + 1).fold(0, |i, acc| (
+                let acc = if i < arr.@size { acc + 1 } else { acc * 2 };
+                acc + arr.@(i)
+            ));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}
+
+/// A function called once with the array's size as its bound and once with a bound past it keeps
+/// the range check of its read: a fact about its inputs must hold at every call, in either order.
+#[test]
+fn test_input_facts_hold_at_every_call() {
+    let sum_from = r#"
+        sum_from : Array I64 -> I64 -> I64 -> I64 -> I64;
+        sum_from = |arr, n, i, acc| (
+            if i < n { sum_from(arr, n, i + 1, acc + arr.@(i)) } else { acc }
+        );
+    "#;
+    for (first, second) in [("arr.@size", "arr.@size + 1"), ("arr.@size + 1", "arr.@size")] {
+        let source = format!(
+            r#"
+            module Main;
+            {}
+            main : IO () = (
+                let arr = Array::from_map(10, |i| i * 3);
+                let a = sum_from(arr, {}, 0, 0);
+                let b = sum_from(arr, {}, 0, 0);
+                println((a + b).to_string)
+            );
+        "#,
+            sum_from, first, second
+        );
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            "Index out of range: index=10, size=10",
+        );
+    }
+}
+
+/// A swap whose first index is proven in range but whose second is not keeps its check, and the
+/// swap one past the end stops the program.
+#[test]
+fn test_swap_with_one_unproven_index_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(6, |i| i);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.swap(i, i + 1));
+            println(arr.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// A fold threading an array through `swap` and `set` at its counter makes neither check: `swap`
+/// returns an array of the size of the one it was given, like `set`.
+#[test]
+fn test_swap_over_the_arrays_own_range_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(6, |i| i);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.swap(i, i).set(i, i * i));
+            println(arr.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "[0, 1, 4, 9, 16, 25]",
+        "a fold swapping and writing an array over its own range",
+    );
+    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64");
+    assert_check_dropped(
+        &bodies,
+        "array_swap(",
+        "array_swap_unchecked",
+        "the fold swapping the array",
+    );
+    assert_check_dropped(
+        &bodies,
+        "array_set(",
+        "array_set_unchecked",
+        "the fold writing the array",
+    );
+}
