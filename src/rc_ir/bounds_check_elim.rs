@@ -44,8 +44,8 @@ use crate::fixstd::builtin::{
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    collect_mentions, map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck, RcExpr,
-    RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+    collect_mentions, for_each_node, map_children, FieldPath, FuncRef, MatchArm, RangeBound,
+    RangeCheck, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
 use std::sync::Arc;
 
@@ -97,7 +97,7 @@ fn called_only_by_name(prog: &RcProgram) -> Set<FuncRef> {
         .chain(prog.globals.iter().map(|g| &g.init));
     for body in bodies {
         collect_mentions(body, &mut |name| *mentions.entry(name.clone()).or_default() += 1);
-        crate::rc_ir::ast::for_each_node(body, &mut |node| {
+        for_each_node(body, &mut |node| {
             if let RcExpr::Let(_, RcRhs::App(callee, args), _) = node.expr.as_ref() {
                 let fref = FuncRef {
                     name: callee.name.clone(),
