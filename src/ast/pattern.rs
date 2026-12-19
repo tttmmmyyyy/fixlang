@@ -570,8 +570,14 @@ impl PatternNode {
         PatternNode::make_struct(
             tycon(make_tuple_name_abs(2)),
             vec![
-                ("0".to_string(), PatternNode::make_var(var_local(first), None)),
-                ("1".to_string(), PatternNode::make_var(var_local(second), None)),
+                (
+                    "0".to_string(),
+                    PatternNode::make_var(var_local(first), None),
+                ),
+                (
+                    "1".to_string(),
+                    PatternNode::make_var(var_local(second), None),
+                ),
             ],
         )
     }

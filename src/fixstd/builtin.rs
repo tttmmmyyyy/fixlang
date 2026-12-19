@@ -6719,14 +6719,22 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // #plug_in_{field}(p, f(e))
     let unique_branch = expr_let(
         PatternNode::make_local_pair("e", "p"),
-        expr_app(field_function(STRUCT_PUNCH_SYMBOL), vec![expr_var_local("x")], None),
+        expr_app(
+            field_function(STRUCT_PUNCH_SYMBOL),
+            vec![expr_var_local("x")],
+            None,
+        ),
         expr_app(
             expr_app(
                 field_function(STRUCT_PLUG_IN_SYMBOL),
                 vec![expr_var_local("p")],
                 None,
             ),
-            vec![expr_app(expr_var_local("f"), vec![expr_var_local("e")], None)],
+            vec![expr_app(
+                expr_var_local("f"),
+                vec![expr_var_local("e")],
+                None,
+            )],
             None,
         ),
         None,
