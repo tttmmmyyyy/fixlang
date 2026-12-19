@@ -1880,6 +1880,32 @@ pub fn test_trait_constraints_on_nested_associated_types_of_an_opaque_type() {
     }
 }
 
+/// A trait constraint on an associated type of kind `* -> *` of an opaque type states what the
+/// hidden type constructor implements, and a use site can rely on it.
+#[test]
+pub fn test_trait_constraint_on_a_higher_kinded_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Container {
+            type Wrap c : * -> *;
+            wrap : c -> Wrap c I64;
+        }
+
+        impl I64 : Container {
+            type Wrap I64 = Option;
+            wrap = |n| some(n);
+        }
+
+        wrapper : [?c : Container, Wrap ?c : Functor] I64 -> ?c;
+        wrapper = |n| n;
+
+        main : IO ();
+        main = (eval wrapper(3).wrap.map(|x| x + 1); pure());
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A trait constraint on an associated type of an opaque type that an equality constraint gives
 /// another opaque type is a trait constraint on that opaque type.
 #[test]

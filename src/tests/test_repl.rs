@@ -1247,6 +1247,41 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "[0, 0]\n", "{}", stderr);
     }
 
+    /// Verifies that a definition whose type holds an associated type of an opaque type beside the
+    /// opaque type keeps the two related: the element the iterator yields and the element held
+    /// beside it are one type.
+    #[test]
+    fn test_repl_relates_an_associated_type_of_an_opaque_type_held_beside_it() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             w = (numbers(3), numbers(3).advance.as_some.@1);\n\
+             [w.@0.advance.as_some.@1, w.@1].map(to_string)\n",
+        );
+        assert_eq!(stdout_of(&output), "[0, 0]\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a definition whose type holds a type built from an associated type of an
+    /// opaque type keeps the trait constraint on that associated type inside the built type: the
+    /// elements of the array the iterator yields are shown.
+    #[test]
+    fn test_repl_keeps_a_trait_constraint_on_an_associated_type_of_an_opaque_type_inside_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             arr : [?it : Iterator, Item ?it = Array a] a -> ?it = |x| range(0, 2).map(|_| [x]);\n\
+             v = arr(numbers(3).advance.as_some.@1);\n\
+             v.advance.as_some.@1.map(to_string)\n",
+        );
+        assert_eq!(stdout_of(&output), "[0]\n", "{}", stderr_of(&output));
+    }
+
     /// Verifies that, in the type inferred for a definition, each distinct application of the
     /// opaque type of a generic function to type arguments is declared as an opaque type variable
     /// whose constraints use the definition's own type variables, and that a definition built from
