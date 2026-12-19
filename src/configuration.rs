@@ -105,11 +105,11 @@ fn llvm_passes_for_speed() -> Vec<String> {
 /// limit a computation on a path that rarely runs, such as working out the new capacity of an array
 /// that has to grow, runs every time the branch is reached (fixlang issue #1180). The free
 /// instructions it still hoists are worth keeping: without the pass, the register allocation of
-/// the loops around them changes, and one yukicoder solution runs 0.24% more instructions. Against the default limit, the option takes
-/// 0.35% off the instruction counts of 48 yukicoder solutions — No.1587 13.4% — with none going
-/// up. Over the 124 cases of `benchmark/speedtest` run with `--langarena`, it takes 1.7% off
-/// `Template::Regex` against 1.3% back on `Template::Parse`, 0.3% on `Etc::LogParser` and
-/// `Sort::Merge`, and 0.1% on `get_sub`.
+/// the loops around them changes, and one yukicoder solution runs 0.24% more instructions. Against
+/// the default limit, the option takes 0.35% off the instruction counts of 48 yukicoder solutions
+/// — No.1587 13.4% — with none going up. Over the 124 cases of `benchmark/speedtest` run with
+/// `--langarena`, it takes 1.7% off `Template::Regex` against 1.3% back on `Template::Parse`, 0.3%
+/// on `Etc::LogParser` and `Sort::Merge`, and 0.1% on `get_sub`.
 /// `test_speculative_execution_hoists_only_what_costs_nothing` checks that the option still has
 /// this effect.
 const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
