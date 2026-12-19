@@ -2854,7 +2854,7 @@ impl TypeCheckContext {
             },
             Type::TyApp(fun1, arg1) => match &ty2.ty {
                 Type::TyApp(fun2, arg2) => {
-                    if let Some(err) = self.opaque_type_mismatch(&ty1, &ty2) {
+                    if let Some(err) = self.check_opaque_application_split(&ty1, &ty2) {
                         return Err(err.into());
                     }
                     self.unify(&fun1, &fun2)?;
@@ -2910,8 +2910,9 @@ impl TypeCheckContext {
         Ok(UnifOrOtherErr::extract_others(tc.unify(&ty1, &ty2))?.is_ok())
     }
 
-    /// The error two type applications give at once, because one of them is an opaque type: an
-    /// opaque TyCon applied to every argument it takes.
+    /// Checks that `unify` may split the type applications `ty1` and `ty2` into a function and an
+    /// argument, and gives the error the two types give whole where one of them is an opaque type:
+    /// an opaque TyCon applied to every argument it takes.
     ///
     /// An opaque type is an atom of the kind it was declared with: a signature writing `?it`
     /// promises a type, and never a type constructor an argument can be split off from. The
@@ -2932,7 +2933,7 @@ impl TypeCheckContext {
     /// `Std::Array::to_iter::?it` takes one argument. Unifying `?it Std::I64` with `f Std::I64` for
     /// a type variable `f` gives `IndivisibleOpaque` of the two, where splitting would bind `f` to
     /// the bare `?it`.
-    fn opaque_type_mismatch(
+    fn check_opaque_application_split(
         &self,
         ty1: &Arc<TypeNode>,
         ty2: &Arc<TypeNode>,

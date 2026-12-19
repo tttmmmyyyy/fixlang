@@ -921,8 +921,9 @@ fn collect_opaque_applications_inner(
             let arity = opaque_tycon_arity(resolutions);
             let args = ty.collect_type_arguments();
             // `TypeCheckContext::unify` binds a type variable to an opaque TyCon only when the
-            // TyCon carries every argument it takes, so one short of its arguments never reaches
-            // here — the same invariant `resolve_opaque_type_in_type` asserts.
+            // TyCon carries every argument it takes
+            // (`TypeCheckContext::check_opaque_application_split`), so one short of its arguments
+            // never reaches here — the same invariant `resolve_opaque_type_in_type` asserts.
             assert!(
                 args.len() >= arity,
                 "Opaque tycon `{}` expects arity {} but only {} args applied",
@@ -961,7 +962,8 @@ fn collect_opaque_applications_inner(
 /// Read off a resolution's left hand side, which `build_opaque_resolutions` writes as the TyCon
 /// applied to `OpaqueInfo::tycon_vars`. `Program::register_opaque_tycon` puts that same list in the
 /// type environment as `TyConInfo::tyvars`, which is what
-/// `TypeCheckContext::opaque_type_mismatch` counts, so the two answers agree by construction.
+/// `TypeCheckContext::check_opaque_application_split` counts, so the two answers agree by
+/// construction.
 fn opaque_tycon_arity(resolutions: &[OpaqueTyConResolution]) -> usize {
     resolutions[0].lhs.collect_type_arguments().len()
 }
@@ -1300,7 +1302,8 @@ pub fn resolve_opaque_type_in_type(
         // Split the type args into prefix (arity args) and rest.
         let all_args = ty.collect_type_arguments();
         // `TypeCheckContext::unify` binds a type variable to an opaque TyCon only when the TyCon
-        // carries every argument it takes, so one short of its arguments never reaches here.
+        // carries every argument it takes (`TypeCheckContext::check_opaque_application_split`), so
+        // one short of its arguments never reaches here.
         assert!(
             all_args.len() >= arity,
             "Opaque tycon `{}` expects arity {} but only {} args applied",
