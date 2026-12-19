@@ -6214,6 +6214,12 @@ pub struct StructPunchOp {
     /// The index of the field moved out, in the struct's layout — the slot the result's punched
     /// struct carries as a hole.
     field_idx: usize,
+    /// Whether a struct that is shared is cloned before the field is moved out. Where false, the
+    /// operand is taken to be uniquely owned already.
+    pub(crate) force_unique: bool,
+    /// The reference-counting state the object this op's declared uniqueness check tests is known
+    /// to be in, which the check runs under; `Unknown` has it read the state.
+    pub(crate) assumed_state: RcState,
 }
 
 impl StructPunchOp {
@@ -6247,14 +6253,13 @@ impl BuiltinOp for StructPunchOp {
         // Get the argument object (the struct value).
         let struct_obj = gc.get_scoped_obj(&self.var_name);
 
-        // Punching moves a field out of the struct, so the struct has to be uniquely owned, as the
-        // caller guarantees.
+        // Punching moves a field out of the struct, so the struct has to be uniquely owned.
         let struct_obj = force_unique_or_assert(
             gc,
             struct_obj,
             Some(ReplacedPart::Field(self.field_idx)),
-            false,
-            RcState::Unknown,
+            self.force_unique,
+            self.assumed_state,
         );
 
         // Move out struct field value without releasing the struct itself.
@@ -6270,8 +6275,9 @@ impl BuiltinOp for StructPunchOp {
 
     fn name(&self) -> String {
         format!(
-            "struct_punch_{}[unique]({})",
+            "struct_punch_{}{}({})",
             self.field_idx,
+            if self.force_unique { "" } else { "[unique]" },
             self.var_name.to_string()
         )
     }
@@ -6289,6 +6295,33 @@ impl BuiltinOp for StructPunchOp {
         let moved = flow.field(&result, 0);
         let field = flow.field(&s, self.field_idx);
         flow.same(&moved, &field);
+    }
+
+    fn unique_check_operand(
+        &self,
+        arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> Option<UniqueCheckOperand> {
+        if !self.force_unique {
+            return None;
+        }
+        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+    }
+
+    fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.assumed_state = state;
+        Box::new(c)
+    }
+
+    fn assumed_state(&self) -> RcState {
+        self.assumed_state
+    }
+
+    fn assuming_unique(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.force_unique = false;
+        Box::new(c)
     }
 
     fn result_prov(
@@ -6372,8 +6405,10 @@ pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, 
         vec![var_local(VAR_NAME)],
         expr_builtin(
             Box::new(StructPunchOp {
+                assumed_state: RcState::Unknown,
                 var_name: FullName::local(VAR_NAME),
                 field_idx: field_idx as usize,
+                force_unique: false,
             }),
             dst_ty,
             None,
