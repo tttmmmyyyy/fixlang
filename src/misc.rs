@@ -4,7 +4,10 @@ use crate::{
     error::Errors,
     hash::{md5_hex, md5_u64},
     parse::sourcefile::{SourceFile, SourceOrigin},
-    project_fs::{create_dir_guarding_project_links, replace_file, DOT_FIXLANG_LINK_HINT},
+    project_fs::{
+        create_dir_guarding_project_links, remove_abandoned_temporary_files, replace_file,
+        DOT_FIXLANG_LINK_HINT,
+    },
 };
 use colored::{control, Colorize};
 use fxhash::{FxHashMap, FxHashSet};
@@ -223,7 +226,8 @@ pub fn temporary_source_path(file_name: &str, hash: &str) -> PathBuf {
 /// that reads the file while another thread or process saves the same source reads all of it. A
 /// regular file of the source's length already at the path holds this same content, since the digest
 /// is taken over it, and is kept as it stands; anything else there is replaced, and what a symbolic
-/// link there points to is left as it was.
+/// link there points to is left as it was. A save that writes also removes the new files that
+/// interrupted saves left in the directory long ago.
 pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile, Errors> {
     let hash = md5_hex(source);
     let path = temporary_source_path(file_name, &hash);
@@ -234,6 +238,7 @@ pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile
     let saved = fs::symlink_metadata(&file)
         .is_ok_and(|meta| meta.is_file() && meta.len() == source.len() as u64);
     if !saved {
+        remove_abandoned_temporary_files(&dir);
         replace_file(&file, |tmp_path| fs::write(tmp_path, source)).map_err(|e| {
             Errors::from_msg(format!(
                 "Failed to write temporary file \"{}\": {}",
