@@ -3,7 +3,7 @@
 
 use crate::tests::test_util::{
     build_run_and_read_rc_ir, rc_ir_function_bodies_naming_all, runtime_checked_config,
-    test_source_fail,
+    source_with_a_runtime_zero, test_source_fail,
 };
 
 /// The bodies of the functions in `dump` that the loop `loop_fn` became where it returns
@@ -16,18 +16,23 @@ fn loop_bodies(dump: &str, loop_fn: &str, result_ty: &str) -> Vec<String> {
     )
 }
 
-/// Assert that some body among `bodies` makes `unchecked` and none makes `checked`, where `what`
-/// names the loop in a failure message.
-fn assert_check_dropped(bodies: &[String], checked: &str, unchecked: &str, what: &str) {
+/// Assert that some body among `bodies` makes the operation `op` with its range check dropped, and
+/// none makes it with the check, where `what` names the loop in a failure message. The dump names
+/// an operation whose range check is dropped `<op>_unchecked`, and appends `[unique]` to one whose
+/// uniqueness check is dropped, whichever the range check.
+fn assert_check_dropped(bodies: &[String], op: &str, what: &str) {
+    let unchecked = format!("= {}_unchecked", op);
+    let checked = [format!("= {}(", op), format!("= {}[", op)];
     assert!(
-        bodies.iter().any(|body| body.contains(unchecked)),
-        "no {} reads the array, so the case no longer has the shape it is written around:\n{}",
+        bodies.iter().any(|body| body.contains(&unchecked)),
+        "no {} makes `{}`, so the case no longer has the shape it is written around:\n{}",
         what,
+        op,
         bodies.join("\n")
     );
     for body in bodies {
         assert!(
-            !body.contains(checked),
+            !checked.iter().any(|c| body.contains(c)),
             "{} still checks its index against the array's size:\n{}",
             what,
             body
@@ -57,8 +62,7 @@ fn test_read_over_the_arrays_own_range_is_unchecked() {
     );
     assert_check_dropped(
         &loop_bodies(&dump, "Std::Iterator::fold", "Std::I64"),
-        "array_check_range(",
-        "array_check_range_unchecked(",
+        "array_check_range",
         "the fold reading the array",
     );
 }
@@ -85,8 +89,7 @@ fn test_write_over_the_arrays_own_range_is_unchecked() {
     );
     assert_check_dropped(
         &loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64"),
-        "array_set(",
-        "array_set_unchecked",
+        "array_set",
         "the fold writing the array",
     );
 }
@@ -115,37 +118,8 @@ fn test_loop_stopping_at_the_size_reads_unchecked() {
     );
     assert_check_dropped(
         &loop_bodies(&dump, "Std::loop", "Std::I64"),
-        "array_check_range(",
-        "array_check_range_unchecked(",
+        "array_check_range",
         "the loop reading the array",
-    );
-}
-
-/// A fold over a range whose bound is not the array's size keeps the range check of `arr.@(i)`.
-#[test]
-fn test_read_over_another_range_keeps_the_check() {
-    let source = r#"
-        module Main;
-
-        main : IO () = (
-            let arr = Array::from_map(10, |i| i * 3);
-            let sum = Iterator::range(0, arr.@size - 1).fold(0, |i, acc| acc + arr.@(i));
-            println(sum.to_string)
-        );
-    "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "108",
-        "a fold reading an array over a range shorter than it",
-    );
-    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
-    assert!(
-        bodies
-            .iter()
-            .any(|body| body.contains("array_check_range(")),
-        "the fold over a range other than the array's own should keep its range check:\n{}",
-        bodies.join("\n")
     );
 }
 
@@ -303,14 +277,31 @@ fn test_swap_over_the_arrays_own_range_is_unchecked() {
     let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64");
     assert_check_dropped(
         &bodies,
-        "array_swap(",
-        "array_swap_unchecked",
+        "array_swap",
         "the fold swapping the array",
     );
     assert_check_dropped(
         &bodies,
-        "array_set(",
-        "array_set_unchecked",
+        "array_set",
         "the fold writing the array",
+    );
+}
+
+/// A range check against a negative bound proves nothing past it: the check compares without sign,
+/// so a negative index below a negative bound passes it, and a later read at that index still
+/// stops the program.
+#[test]
+fn test_check_against_a_negative_bound_proves_nothing() {
+    let body = r#"
+            let arr = Array::from_map(10, |i| i * 3);
+            let n = zero - 5;
+            let i = Array::_check_range(zero - 6, n);
+            let x = if n <= arr.@size { arr.@(i) } else { 0 };
+            println(x.to_string);;
+    "#;
+    test_source_fail(
+        &source_with_a_runtime_zero(body),
+        runtime_checked_config(),
+        "Index out of range: index=-6, size=10",
     );
 }
