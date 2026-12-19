@@ -51,19 +51,19 @@ use std::sync::Arc;
 
 /// Drop every range check of `prog` whose index the pass proves in range.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
-    let inputs: Map<FuncRef, InputLeaves> = called_only_by_name(prog)
+    let input_leaves: Map<FuncRef, InputLeaves> = called_only_by_name(prog)
         .into_iter()
         .map(|fref| {
             let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
             (fref, leaves)
         })
         .collect();
-    let mut facts: Map<FuncRef, InputFacts> = inputs
+    let mut facts: Map<FuncRef, InputFacts> = input_leaves
         .iter()
         .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
         .collect();
     let proven = loop {
-        let (observed, proven) = Round::run(prog, type_env, &inputs, &facts);
+        let (observed, proven) = Round::run(prog, type_env, &input_leaves, &facts);
         let mut changed = false;
         for (fref, current) in facts.iter_mut() {
             // A function no call reaches keeps the facts it has. No execution enters it, so the facts
@@ -454,12 +454,12 @@ impl<'a> Round<'a> {
     fn run(
         prog: &RcProgram,
         type_env: &'a TypeEnv,
-        inputs: &'a Map<FuncRef, InputLeaves>,
+        input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &Map<FuncRef, InputFacts>,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
         let mut round = Round {
             type_env,
-            inputs,
+            inputs: input_leaves,
             shapes: Map::default(),
             observed: Map::default(),
             proven: Set::default(),
@@ -528,13 +528,13 @@ impl<'a> Round<'a> {
     /// The term of the `I64` input leaf `leaf`: the size of an array input it equals, where the facts
     /// say it equals one, so that it compares equal to that size wherever the body reads it.
     fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
-        let equal_size = facts
+        let array_of_equal_size = facts
             .size_relations
             .iter()
             .filter(|((int, _), relations)| int == leaf && *relations & EQ != 0)
             .map(|((_, array), _)| array)
             .min();
-        match equal_size {
+        match array_of_equal_size {
             Some(array) => Term::SizeOf(Origin::Input(array.clone())),
             None => Term::Value(Origin::Input(leaf.clone())),
         }
@@ -629,13 +629,13 @@ impl<'a> Round<'a> {
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them.
     fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
-        let comparison = match self.shape_of(scrutinee) {
+        let guard = match self.shape_of(scrutinee) {
             Shape::Comparison(a, comparison, b) => Some((a, comparison, b)),
             _ => None,
         };
         for (i, arm) in arms.iter().enumerate() {
             let mark = facts.mark();
-            if let Some((a, comparison, b)) = &comparison {
+            if let Some((a, comparison, b)) = &guard {
                 if let Some(outcome) = bool_arm_outcome(arms, i) {
                     facts.assume(a, *comparison, b, outcome);
                 }
