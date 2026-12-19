@@ -757,15 +757,17 @@ main = (
 
     // Borrowing must not change the answer a uniqueness observation gives.
     //
-    // A parameter the body never consumes is inferred borrowed, so the borrowing version drops its
-    // release and the caller holds that reference until after the call. Where the observed value is
-    // the same object under another name, the count the observation reads is one higher than it was,
-    // and a value that was unique reads as shared. `Std::unsafe_is_unique` documents the opposite
-    // change -- shared to unique, as optimization drops a use -- and not this one.
+    // A parameter the body never consumes is inferred borrowed. Lending it an owned value whose
+    // object ends at the call would leave the release to the caller, after the call, so the object
+    // would live through the rest of the callee. Where the observed value is the same object under
+    // another name, the count the observation reads would be one higher than it was, and a value
+    // that was unique would read as shared. `Std::unsafe_is_unique` documents the opposite change --
+    // shared to unique, as optimization drops a use -- and not this one. `RewriteCtx::lendable`
+    // passes such a value to an owning position instead.
     //
-    // The third argument is what makes the call worth routing to the borrowing version, and it is
-    // neither the borrowed parameter nor the observed one: the routing test is an `any` over the
-    // arguments, so one argument alone can enable the routing that breaks another.
+    // The argument used after the call is lent, so the call is routed to a borrowing version all
+    // the same. The test needs that version: a call routed to it lends some arguments and keeps
+    // others, and the test pins which.
     const OBSERVED_UNIQUENESS_SOURCE: &str = r#"
 module Main;
 
@@ -791,11 +793,8 @@ main = (
 );
 "#;
 
-    // The same, where the observation is reached by an indirect call.
-    //
-    // A call through a local holding a closure names no function, so a call graph built from named
-    // callees alone stops there. The observation sits in the closure's body, one edge past the stop,
-    // and the function making the indirect call is the one whose parameters get borrowed.
+    // The same, where the observation sits in a closure the borrowing callee calls through a local,
+    // so it runs in a function no call of the callee names.
     //
     // Which closure the local holds is decided from the program's arguments, so no pass can resolve
     // it and specialize the call away.
@@ -832,10 +831,6 @@ main = (
 "#;
 
     // The same, where the closure the indirect call arrives at was built in a global's initializer.
-    //
-    // A global initializer is not a function of the program and gets no borrowing version, so nothing
-    // about the gate is recorded against it — but the closures it builds are ones an indirect call
-    // anywhere can arrive at, so its body has to be scanned all the same.
     const OBSERVED_UNIQUENESS_THROUGH_A_GLOBAL_CLOSURE_SOURCE: &str = r#"
 module Main;
 
@@ -864,11 +859,8 @@ main = (
 );
 "#;
 
-    // The same, where the observation is reached by a builtin operation applying an operand.
-    //
-    // `Option::mod_some` names no function: the modifier arrives as an operand and the operation's
-    // generated code applies it. A call graph built from the callees of `App` alone stops there, and
-    // the observation sits in the modifier, one edge past the stop.
+    // The same, where the observation sits in the modifier `Option::mod_some` applies: the modifier
+    // arrives as an operand, and the code generated for the operation applies it.
     const OBSERVED_UNIQUENESS_THROUGH_AN_APPLIED_OPERAND_SOURCE: &str = r#"
 module Main;
 
@@ -903,8 +895,7 @@ main = (
     //
     // A release runs the destructor function of the object it takes to a count of zero, before that
     // object's own references are released. The function names no call site: it comes out of the
-    // object's field, and the `IO` action it returns is run by the release as well. A call graph
-    // built from what a body calls stops at the release.
+    // object's field, and the `IO` action it returns is run by the release as well.
     const OBSERVED_UNIQUENESS_THROUGH_A_DESTRUCTOR_SOURCE: &str = r#"
 module Main;
 
@@ -940,6 +931,10 @@ main = (
 );
 "#;
 
+    /// Verifies that routing a call to a borrowing version leaves a uniqueness check in the callee
+    /// answering unique, where the value it checks is the object of another argument that ends at
+    /// the call.
+    ///
     /// `Debug::assert_unique` halts the program when the value it is given is shared, so a run that
     /// completes is the whole check. Valgrind is off: nothing here is a memory error, and the
     /// observation is what the test is about.
@@ -962,7 +957,7 @@ main = (
     }
 
     /// As `test_observed_uniqueness_survives_borrowing`, reached by a builtin operation that
-    /// applies one of its operands rather than by a call.
+    /// applies one of its operands.
     #[test]
     pub fn test_observed_uniqueness_survives_borrowing_through_an_applied_operand() {
         test_source_without_valgrind(OBSERVED_UNIQUENESS_THROUGH_AN_APPLIED_OPERAND_SOURCE);
@@ -972,6 +967,209 @@ main = (
     #[test]
     pub fn test_observed_uniqueness_survives_borrowing_through_a_destructor() {
         test_source_without_valgrind(OBSERVED_UNIQUENESS_THROUGH_A_DESTRUCTOR_SOURCE);
+    }
+
+    // An owned value whose object ends at the call is passed to an owning position, whatever
+    // names lie between the argument and its object (`RewriteCtx::held_after`). Each source below
+    // reaches the object through one kind of alias, and passes it to the borrowed `x` and the
+    // observed `y` of the same callee. Lending `x` would leave the release to the caller, after the
+    // call, and the value `y` names would read as shared.
+
+    // The argument is a field a pattern took out of an unboxed struct, and nothing names the
+    // struct after the call.
+    const OBSERVED_UNIQUENESS_OF_A_PATTERN_FIELD_SOURCE: &str = r#"
+module Main;
+
+type B = box struct { v : I64 };
+type Env = unbox struct { b : B, k : I64 };
+
+// `x` is never consumed, so it is inferred borrowed. `y` is observed. `w` is used after the call.
+observe : I64 -> B -> B -> B -> I64;
+observe = |n, x, y, w| (
+    if n > 0 { observe(n - 1, x, y, w) };
+    let y = y.Debug::assert_unique(|_| "the observed value is shared");
+    y.@v
+);
+
+// Recursive, so the inliner leaves it a call and the struct it answers with is taken apart by the
+// caller.
+build : I64 -> Env;
+build = |n| (
+    if n == 0 { Env { b : B { v : 1 }, k : 0 } };
+    build(n - 1).mod_k(|k| k + 1)
+);
+
+main : IO ();
+main = (
+    let w = B { v : 2 };
+    let Env { b : a, k : k } = build(1);
+    let r = observe(0, a, a, w);
+    eval w.@v;
+    assert_eq(|_|"observe returned the wrong value", r + k, 2);;
+    pure()
+);
+"#;
+
+    // The argument is an element read out of an array, and nothing names the array after the
+    // read.
+    const OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_ENDING_CONTAINER_SOURCE: &str = r#"
+module Main;
+
+type B = box struct { v : I64 };
+
+// `x` is never consumed, so it is inferred borrowed. `y` is observed. `w` is used after the call.
+observe : I64 -> B -> B -> B -> I64;
+observe = |n, x, y, w| (
+    if n > 0 { observe(n - 1, x, y, w) };
+    let y = y.Debug::assert_unique(|_| "the observed value is shared");
+    y.@v
+);
+
+main : IO ();
+main = (
+    let w = B { v : 2 };
+    let arr = [B { v : 1 }];
+    let a = arr.@(0);
+    let r = observe(0, a, a, w);
+    eval w.@v;
+    assert_eq(|_|"observe returned the wrong value", r, 1);;
+    pure()
+);
+"#;
+
+    // The argument is an element read out of a parameter the function owns, and nothing names the
+    // parameter after the read.
+    const OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_OWNED_PARAMETER_SOURCE: &str = r#"
+module Main;
+
+type B = box struct { v : I64 };
+
+// `x` is never consumed, so it is inferred borrowed. `y` is observed. `w` is used after the call.
+observe : I64 -> B -> B -> B -> I64;
+observe = |n, x, y, w| (
+    if n > 0 { observe(n - 1, x, y, w) };
+    let y = y.Debug::assert_unique(|_| "the observed value is shared");
+    y.@v
+);
+
+// `arr` is consumed on the recursive branch, so it is inferred owned. `w` is used after the call of
+// `observe`.
+via : I64 -> Array B -> B -> I64;
+via = |n, arr, w| (
+    if n > 0 { via(n - 1, arr.push_back(B { v : 0 }), w) + 1 };
+    let a = arr.@(0);
+    let r = observe(0, a, a, w);
+    r + w.@v
+);
+
+main : IO ();
+main = (
+    let args = *IO::get_args;
+    // The argument count decides the depth, so the call survives to run time.
+    let n = if args.@size > 100 { 1 } else { 0 };
+    let w = B { v : 2 };
+    let r = via(n, [B { v : 1 }], w);
+    eval w.@v;
+    assert_eq(|_|"via returned the wrong value", r, 3);;
+    pure()
+);
+"#;
+
+    // The argument is an unboxed union built around the object, and nothing names the object after
+    // the call.
+    const OBSERVED_UNIQUENESS_OF_A_UNION_BUILT_FOR_THE_CALL_SOURCE: &str = r#"
+module Main;
+
+type B = box struct { v : I64 };
+type Slot = unbox union { empty : (), full : B };
+
+// `x` is never consumed, so it is inferred borrowed. `y` is observed. `w` is used after the call.
+observe : I64 -> Slot -> B -> B -> I64;
+observe = |n, x, y, w| (
+    if n > 0 { observe(n - 1, x, y, w) };
+    let y = y.Debug::assert_unique(|_| "the observed value is shared");
+    y.@v
+);
+
+main : IO ();
+main = (
+    let w = B { v : 2 };
+    let p = B { v : 1 };
+    let r = observe(0, Slot::full(p), p, w);
+    eval w.@v;
+    assert_eq(|_|"observe returned the wrong value", r, 1);;
+    pure()
+);
+"#;
+
+    // The argument is a match binding that is one of two objects, and only one of them is named
+    // after the call.
+    const OBSERVED_UNIQUENESS_OF_A_MATCH_BINDING_SOURCE: &str = r#"
+module Main;
+
+type B = box struct { v : I64 };
+
+// `x` is never consumed, so it is inferred borrowed. `y` is observed. `w` is used after the call.
+observe : I64 -> B -> B -> B -> I64;
+observe = |n, x, y, w| (
+    if n > 0 { observe(n - 1, x, y, w) };
+    let y = y.Debug::assert_unique(|_| "the observed value is shared");
+    y.@v
+);
+
+main : IO ();
+main = (
+    let args = *IO::get_args;
+    let w = B { v : 2 };
+    let p = B { v : 1 };
+    let q = B { v : 3 };
+    // The argument count decides which one, so the match survives to run time. It takes `p`.
+    let e = if args.@size > 100 { q } else { p };
+    let r = observe(0, e, p, w);
+    eval w.@v;
+    eval q.@v;
+    assert_eq(|_|"observe returned the wrong value", r, 1);;
+    pure()
+);
+"#;
+
+    /// As `test_observed_uniqueness_survives_borrowing`, where the argument is a field a pattern
+    /// took out of a struct that ends at the call.
+    #[test]
+    pub fn test_observed_uniqueness_survives_borrowing_a_pattern_field() {
+        test_source_without_valgrind(OBSERVED_UNIQUENESS_OF_A_PATTERN_FIELD_SOURCE);
+    }
+
+    /// As `test_observed_uniqueness_survives_borrowing`, where the argument is read out of a
+    /// container that ends at the read.
+    #[test]
+    pub fn test_observed_uniqueness_survives_borrowing_a_read_out_of_an_ending_container() {
+        test_source_without_valgrind(
+            OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_ENDING_CONTAINER_SOURCE,
+        );
+    }
+
+    /// As `test_observed_uniqueness_survives_borrowing`, where the argument is read out of a
+    /// parameter the function owns and ends at the read.
+    #[test]
+    pub fn test_observed_uniqueness_survives_borrowing_a_read_out_of_an_owned_parameter() {
+        test_source_without_valgrind(
+            OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_OWNED_PARAMETER_SOURCE,
+        );
+    }
+
+    /// As `test_observed_uniqueness_survives_borrowing`, where the argument is a union built
+    /// around an object that ends at the call.
+    #[test]
+    pub fn test_observed_uniqueness_survives_borrowing_a_union_built_for_the_call() {
+        test_source_without_valgrind(OBSERVED_UNIQUENESS_OF_A_UNION_BUILT_FOR_THE_CALL_SOURCE);
+    }
+
+    /// As `test_observed_uniqueness_survives_borrowing`, where the argument is a match binding
+    /// one of whose objects ends at the call.
+    #[test]
+    pub fn test_observed_uniqueness_survives_borrowing_a_match_binding() {
+        test_source_without_valgrind(OBSERVED_UNIQUENESS_OF_A_MATCH_BINDING_SOURCE);
     }
 
     // A union payload built from a value a match binding carries and a second value. The binding
