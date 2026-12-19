@@ -2144,8 +2144,8 @@ pub fn test_trait_alias_constraint_on_associated_type() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A signature with more trait constraints on associated types than there are letters, so the
-/// type variables made for its applications outnumber the letters, is accepted and runs.
+/// A signature with thirty trait constraints on associated types, each of which the compiler gives
+/// a type variable of its own, is accepted and runs.
 #[test]
 pub fn test_many_trait_constraints_on_associated_types() {
     let vars: Vec<String> = (0..30).map(|k| format!("i{}", k)).collect();

@@ -163,8 +163,8 @@ impl Scheme {
         self.validate_fixed_vars()
     }
 
-    /// What to write in place of `pred`, a trait constraint on an associated type application
-    /// involving an opaque type variable, or `None` where no constraint replaces it.
+    /// The hint for `pred`, a trait constraint on an associated type application involving an
+    /// opaque type variable: what the signature writes in its place.
     ///
     /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
     /// does, the hint has the signature give it a new type variable, which the type of the value
@@ -237,7 +237,7 @@ impl Scheme {
     ///
     /// The extra arguments (`args[1..]`) of an equality on an opaque type variable are its formal
     /// parameters, so they are mutually distinct type variables appearing nowhere else in the
-    /// scheme. One equality at most is on each associated type of an opaque type variable.
+    /// scheme. At most one equality is on each associated type of an opaque type variable.
     fn validate_opaque_equalities(&self) -> Result<(), Errors> {
         for eq in &self.equalities {
             if eq.on_opaque_tyvar() {
@@ -414,10 +414,11 @@ struct FlatEquality {
 enum UnificationFailure {
     /// The equalities make two different types equal.
     Conflict,
-    /// The equalities make the variable `var`, made for an application, equal to `ty`, a type
-    /// containing `var`.
+    /// The equalities make a variable made for an application equal to a type containing it.
     Infinite {
+        /// The variable made for an application.
         var: Arc<TypeNode>,
+        /// The type containing `var` that the equalities make `var` equal to.
         ty: Arc<TypeNode>,
     },
 }
@@ -695,8 +696,8 @@ impl<'a> Flattening<'a> {
         }
     }
 
-    /// Make `value1` and `value2`, two values the equalities give one application, equal, or
-    /// report that the equalities fail to give the application a single value.
+    /// Unifies `value1` and `value2`, the two values the equalities give one application, and
+    /// reports an error where they cannot be made equal.
     ///
     /// # Arguments
     /// * `written` — the application as the signature writes it.
@@ -708,8 +709,8 @@ impl<'a> Flattening<'a> {
         value2: &Arc<TypeNode>,
         srcs: &[&Option<Span>],
     ) -> Result<(), Errors> {
-        // The values are written as the bindings stand before the unification, which may bind
-        // some of their variables before it fails.
+        // Render the values before unifying: a failing unification may already have bound some of
+        // their variables.
         let written1 = self.written(&self.resolve(value1));
         let written2 = self.written(&self.resolve(value2));
         let Err(failure) = self.unify(value1, value2) else {

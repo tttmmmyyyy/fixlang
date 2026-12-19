@@ -2268,8 +2268,8 @@ impl TypeCheckContext {
             tc.add_equality(eq).ok()?;
         }
 
-        // A type given to a variable of `general` is written in the variables of `instance` as
-        // written: a variable made for an associated type application is that application.
+        // Write each type given to a variable of `general` in the variables `instance` writes, with
+        // each variable made for an associated type application replaced by that application.
         let expansion = expansion_of(&tc.named_applications);
         let mut general_to_instance = Substitution::default();
         let related_vars = general

@@ -859,10 +859,10 @@ impl OpaqueInfo {
 ///
 /// `src` is the source of the definition whose type-checking fills in the rhs.
 ///
-/// The lhs is the pattern `resolve_opaque_type_in_type` matches a type against, and a match sees
-/// through no associated type application. So each associated type application `defn_to_impl`
-/// writes in the lhs is replaced by a new type variable. The other arguments decide the
-/// application, since each variable of the application stands in the lhs outside of it too.
+/// The lhs is the pattern `resolve_opaque_type_in_type` matches a type against, and that match
+/// compares an associated type application only as written. So each associated type application
+/// `defn_to_impl` writes in the lhs is replaced by a new type variable. Each variable of such an
+/// application also stands in the lhs outside it, so the rest of the lhs determines the application.
 ///
 /// Example (simple): for `repeat`, lhs = `?it a`.
 /// Example (method): for `impl Array a : ToIter`, defn_to_impl maps `c -> Array a`,
@@ -903,9 +903,9 @@ fn build_opaque_resolutions(
     resolutions_by_tycon_name
 }
 
-/// `ty` with each associated type application in it, outermost first, replaced by a new type
-/// variable of the kind of the application, named apart from `used`, to which its name is added.
-/// The applications replaced are appended to `applications`.
+/// `ty` with each outermost associated type application in it replaced by a new type variable of
+/// the application's kind. Each new name is chosen apart from `used` and then added to it, and each
+/// replaced application is appended to `applications`.
 fn replace_assoc_ty_applications(
     ty: &Arc<TypeNode>,
     trait_env: &TraitEnv,
