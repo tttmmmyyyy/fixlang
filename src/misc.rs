@@ -626,6 +626,38 @@ mod tests {
         }
     }
 
+    /// A symbolic link at the path a source is saved at is replaced by a file holding the source,
+    /// and what the link pointed to is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn test_saving_a_source_replaces_a_link_at_its_path_leaving_the_target() {
+        use super::{md5_hex, temporary_source_name, TEMPORARY_SRC_PATH};
+        use std::os::unix::fs::symlink;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source = format!("// {} {}\nmodule Main;\n", std::process::id(), nonce);
+        let victim_dir = tempfile::TempDir::new().unwrap();
+        let victim = victim_dir.path().join("data.txt");
+        fs::write(&victim, "important").unwrap();
+        fs::create_dir_all(TEMPORARY_SRC_PATH).unwrap();
+        let path = std::path::Path::new(TEMPORARY_SRC_PATH)
+            .join(temporary_source_name("link_at_path", &md5_hex(&source)));
+        symlink(&victim, &path).unwrap();
+
+        let saved = save_temporary_source(&source, "link_at_path");
+        let is_file = fs::symlink_metadata(&path).map(|meta| meta.is_file());
+        let content = fs::read_to_string(&path);
+        let _ = fs::remove_file(&path);
+        panic_if_err(saved);
+
+        assert!(is_file.unwrap(), "the link at the path was kept");
+        assert_eq!(content.unwrap(), source);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "important");
+    }
+
     /// Every thread has finished by the time a worker's panic is carried on, so unwinding never
     /// tears down state that a thread still running is working on.
     #[test]
