@@ -1106,8 +1106,9 @@ impl Configuration {
     }
 
     /// Replace an act-family function — `Std::Array::act(i)` and a struct's `act_{field}` — at the
-    /// functor `Std::Const` by an implementation written for that functor. It rewrites the definitions of global symbols, so it is placed above the
-    /// inlining that would otherwise dissolve them. Runs at `Max` and above.
+    /// functor `Std::Const` by an implementation written for that functor. It rewrites the
+    /// definitions of global symbols, so it is placed above the inlining that would otherwise
+    /// dissolve them. Runs at `Max` and above.
     pub fn enable_act_optimization(&self) -> bool {
         self.runs_from(FixOptimizationLevel::Max)
     }
