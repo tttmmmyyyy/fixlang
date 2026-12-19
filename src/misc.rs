@@ -577,6 +577,7 @@ mod tests {
     use crate::error::{any_to_string, panic_if_err};
     use std::fs;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::process;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
     use std::thread::{self, JoinHandle};
@@ -589,7 +590,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        format!("// {} {}", std::process::id(), nonce)
+        format!("// {} {}", process::id(), nonce)
     }
 
     /// Threads saving one source at once each read the whole of it back from the file they are
@@ -637,9 +638,10 @@ mod tests {
     fn test_saving_a_source_replaces_a_link_at_its_path_leaving_the_target() {
         use super::{md5_hex, temporary_source_path};
         use std::os::unix::fs::symlink;
+        use tempfile::TempDir;
 
         let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
-        let target_dir = tempfile::TempDir::new().unwrap();
+        let target_dir = TempDir::new().unwrap();
         let target = target_dir.path().join("data.txt");
         fs::write(&target, "important").unwrap();
         let path = temporary_source_path("link_at_path", &md5_hex(&source));
