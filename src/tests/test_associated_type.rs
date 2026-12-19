@@ -2027,19 +2027,36 @@ pub fn test_impl_signature_disagreeing_with_a_trait_constraint_on_an_associated_
     );
 }
 
-/// A trait constraint on an associated type of an opaque type that does not stand for a type the
-/// signature hides is rejected: where an equality constraint gives the associated type a type
-/// other than an opaque type, with a hint that writes the constraint in terms of that type or
-/// drops it; and where a nested associated type needs a trait constraint the signature does not
-/// write.
+/// A trait constraint on a nested associated type of an opaque type is rejected where the signature
+/// does not assume the trait of the outer associated type for the inner one, naming both as the
+/// signature writes them.
 #[test]
-pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected() {
+pub fn test_trait_constraint_on_a_nested_associated_type_of_an_opaque_type_needs_the_inner_constraint(
+) {
+    let source = r##"
+        module Main;
+
+        f : [?out : Iterator, it : Iterator, Item (Item ?out) : ToString] it -> ?out;
+        f = |it| it;
+
+        main : IO ();
+        main = println(f([1].to_iter).advance.as_some.@1.to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item (Std::Iterator::Item ?out)` is \
+         invalid here because `Std::Iterator::Item ?out : Std::Iterator` is not assumed.",
+    );
+}
+
+/// A trait constraint on an associated type of an opaque type that an equality constraint gives a
+/// type other than an opaque type is rejected, with a hint that writes the constraint in terms of
+/// that type or drops it.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_given_another_type_is_rejected(
+) {
     let cases = [
-        (
-            "Item (Item ?out) : ToString",
-            "The associated type application `Std::Iterator::Item (Std::Iterator::Item ?out)` is \
-             invalid here because `Std::Iterator::Item ?out : Std::Iterator` is not assumed.",
-        ),
         (
             "Item ?out = Item it, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
