@@ -144,22 +144,22 @@ fn test_unreadable_passes_file_is_reported() {
 #[test]
 fn test_unknown_pass_in_passes_file_is_reported_once() {
     let dir = TempDir::new().expect("Failed to create a temporary directory");
-    let passes_file = dir.path().join("passes.txt");
-    fs::write(&passes_file, "no-such-pass\n").expect("Failed to write the passes file");
 
-    let output = fix_build_source_command(dir.path(), SOURCE, "basic")
-        .arg("--llvm-passes-file")
-        .arg(&passes_file)
-        .arg("--verbose")
-        .output()
-        .expect("Failed to run the build");
+    let output = build_with_passes(
+        dir.path(),
+        "passes.txt",
+        &format!("{}\n", MISSING_PASS),
+        &["--verbose"],
+    );
     assert!(
         !output.status.success(),
         "a build given a pass LLVM does not know should fail"
     );
     let message = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
-        message.matches("unknown pass name 'no-such-pass'").count(),
+        message
+            .matches(&format!("unknown pass name '{}'", MISSING_PASS))
+            .count(),
         1,
         "the unknown pass should be reported once, but the build reported:\n{}",
         message
