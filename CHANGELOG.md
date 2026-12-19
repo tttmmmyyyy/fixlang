@@ -7,7 +7,7 @@
 #### Language
 
 - #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
-- #1153: The constraints of a type signature and of an `impl` can now put a trait constraint on an associated type, as in `Item c : ToString`, equate two associated types, as in `Item c1 = Item c2`, and apply an associated type to another, as in `Item (Item c) = I64`.
+- #1153, #1186: The constraints of a type signature and of an `impl` can now put a trait constraint on an associated type, as in `Item c : ToString`, equate two associated types, as in `Item c1 = Item c2`, and apply an associated type to another, as in `Item (Item c) = I64`.
 
 #### Tool
 
