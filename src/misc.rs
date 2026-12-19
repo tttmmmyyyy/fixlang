@@ -614,8 +614,7 @@ mod tests {
                     let barrier = barrier.clone();
                     thread::spawn(move || {
                         barrier.wait();
-                        let saved =
-                            panic_if_err(save_temporary_source(&source, "concurrent_save"));
+                        let saved = panic_if_err(save_temporary_source(&source, "concurrent_save"));
                         let read = fs::read_to_string(&saved.file_path).unwrap();
                         (saved.file_path, read.len())
                     })
