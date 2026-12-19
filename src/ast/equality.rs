@@ -83,7 +83,7 @@ impl Equality {
 
     /// The type this equality on an opaque type variable gives `application`, an application of its
     /// associated type to its first argument.
-    pub fn value_at(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+    pub fn opaque_value_given_to(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
         // The extra arguments of an equality on an opaque type variable are its formal parameters:
         // distinct type variables, as `Scheme::validate_opaque_equalities` checks. So the left side
         // matches `application`.
