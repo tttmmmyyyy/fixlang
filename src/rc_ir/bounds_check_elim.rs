@@ -561,7 +561,7 @@ impl<'a> Round<'a> {
     fn term_of(&self, var: &RcVar) -> Term {
         match self.shape_of(var) {
             Shape::Int(term) => term,
-            _ => Term::Value(Origin::Local(var.name.clone())),
+            _ => unreachable!("`{}` is not an `I64`", var.name.to_string()),
         }
     }
 
@@ -569,7 +569,7 @@ impl<'a> Round<'a> {
     fn size_origin_of(&self, var: &RcVar) -> Origin {
         match self.shape_of(var) {
             Shape::Array(origin) => origin,
-            _ => Origin::Local(var.name.clone()),
+            _ => unreachable!("`{}` holds no array", var.name.to_string()),
         }
     }
 
@@ -591,7 +591,9 @@ impl<'a> Round<'a> {
                     let shape = self.shape_of(container);
                     for (i, field) in fields {
                         let field_shape = match &shape {
-                            Shape::Struct(shapes) => shapes[*i].clone(),
+                            Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
+                                shapes[*i].clone()
+                            }
                             _ => self.unknown_shape(field),
                         };
                         self.shapes.insert(field.name.clone(), field_shape);
@@ -825,10 +827,10 @@ impl<'a> Round<'a> {
 
 /// The shape at `leaf` of the inputs whose shapes are `inputs`, where the shapes reach that far.
 fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
-    let mut shape = inputs.get(leaf.0)?;
+    let mut shape = &inputs[leaf.0];
     for i in &leaf.1 {
         match shape {
-            Shape::Struct(fields) => shape = fields.get(*i)?,
+            Shape::Struct(fields) => shape = &fields[*i],
             _ => return None,
         }
     }
