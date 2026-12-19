@@ -10477,9 +10477,8 @@ pub fn test_struct_act_dropping_the_punched_struct_beside_a_sibling_field() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// `act` at the pair functor, whose implementation punches with the clone and plugs without the
-/// uniqueness check, a combination only this functor uses. The field is shared with a binding
-/// that outlives the update, for a boxed and for an unboxed struct.
+/// `act` at the pair functor, where the field is shared with a binding that outlives the update,
+/// for a boxed and for an unboxed struct.
 #[test]
 pub fn test_struct_act_at_the_pair_functor() {
     let source = r##"

@@ -1,7 +1,7 @@
 //! Uniqueness-driven specialization and unique-check elimination on the RC IR.
 //!
 //! An operation that force-uniques its container before mutating it in place (`Array::set`, `swap`,
-//! the punch and the plug of an array's `mod`/`act`, struct `set`) carries a runtime check that
+//! the punch and the plug of an array or a struct, struct `set`) carries a runtime check that
 //! clones the container when it is shared. Where the provenance analysis proves the container
 //! statically `Unique` at the operation, that check is redundant and this pass drops it. The same
 //! holds for `is_unique`, which reports a container's uniqueness at run time: where the container

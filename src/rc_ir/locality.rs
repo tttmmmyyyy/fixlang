@@ -332,8 +332,8 @@ impl ExtShape {
     }
 
     /// The result of an op that produces a container the analysis knows the root state of: freshly
-    /// allocated, force-uniqued by this op, or updated in place under a uniqueness the caller
-    /// guarantees. Its root is local; what it reaches is whatever any operand reaches.
+    /// allocated, force-uniqued by this op, or updated in place where the uniqueness analysis proved
+    /// it unique. Its root is local; what it reaches is whatever any operand reaches.
     ///
     /// Force-uniquing is where the contract bites: a global object never passes a uniqueness check
     /// (`build_branch_by_is_unique` sends its global arm to the shared arm), so a force-uniqued

@@ -176,9 +176,8 @@ namespace Array {
         let idx = _check_range(idx, arr.@size);
         let (unique, arr) = arr._unsafe_is_storage_unique;
         if unique {
-            // The array is unique here, so this punch never clones. The punch checks uniqueness all
-            // the same, so the optimizer learns that the punched array is unique and drops the check
-            // of the plug below.
+            // The array is unique here, so the punch does not clone. The uniqueness analysis sees the
+            // array unique on this branch and drops the checks of the punch and of the plug.
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             parr._unsafe_plug_bounds_unchecked(fun(elm))
         } else {
@@ -240,10 +239,10 @@ namespace Array {
     _unsafe_act_bounds_unchecked = |idx, fun, arr| (
         let (unique, arr) = arr._unsafe_is_storage_unique;
         if unique {
-            // The array is unique here, so this punch never clones; punching through the checking
-            // version says so to the optimizer, which then knows the punched array is unique and drops
-            // the check of the plug below. The plug has to be the checking one: `map` may run its
-            // function more than once, and each run must plug into a private array.
+            // The array is unique here, so the punch does not clone, and the uniqueness analysis drops
+            // its check. `map` may run its function more than once, and each run must plug into a
+            // private array: the plug's own check clones the punched array where a run finds it
+            // shared.
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             fun(elm).map(|elm| parr._unsafe_plug_bounds_unchecked(elm))
         } else {
