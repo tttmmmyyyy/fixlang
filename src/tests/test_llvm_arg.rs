@@ -547,7 +547,12 @@ mod tests {
             .nth(1)
             .and_then(|body| body.split("\ngrow:").nth(1))
             .and_then(|block| block.split("\n\n").next())
-            .unwrap_or_else(|| panic!("the IR should keep the block `grow` of `{}`:\n{}", function, ir))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the IR should keep the block `grow` of `{}`:\n{}",
+                    function, ir
+                )
+            })
     }
 
     /// `speculative-execution` leaves an arm in place when hoisting it would cost anything, and
