@@ -6216,6 +6216,12 @@ pub struct StructPunchOp {
     field_idx: usize,
     /// Whether a struct that is shared is cloned before the field is moved out. Where false, the
     /// operand is taken to be uniquely owned already.
+    ///
+    /// Build the op with it true (`struct_punch`). Only the uniqueness analysis sets it false, through
+    /// `assuming_unique`, where it proves the struct unique; do not build the op with it false, nor
+    /// register a punch function that does. A write without its own check breaks once an
+    /// optimization folds two equal expressions into one or moves a use of the struct next to the
+    /// op: the struct is then shared at the write, and nothing clones it.
     pub(crate) force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -6427,6 +6433,11 @@ pub struct StructPlugInOp {
     punched_struct_name: FullName,
     pub field_name: FullName,
     field_idx: usize,
+    /// Whether a punched struct that is shared is cloned before the field is plugged in. Where
+    /// false, the operand is taken to be uniquely owned already.
+    ///
+    /// Build the op with it true (`struct_plug_in`), for the reason `StructPunchOp::force_unique`
+    /// gives: only the uniqueness analysis sets it false.
     pub(crate) force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
