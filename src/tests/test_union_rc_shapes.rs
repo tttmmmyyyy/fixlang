@@ -1140,14 +1140,18 @@ main = (
     /// container that ends at the read.
     #[test]
     pub fn test_observed_uniqueness_survives_borrowing_a_read_out_of_an_ending_container() {
-        test_source_without_valgrind(OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_ENDING_CONTAINER_SOURCE);
+        test_source_without_valgrind(
+            OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_ENDING_CONTAINER_SOURCE,
+        );
     }
 
     /// As `test_observed_uniqueness_survives_borrowing`, where the argument is read out of a
     /// parameter the function owns and ends at the read.
     #[test]
     pub fn test_observed_uniqueness_survives_borrowing_a_read_out_of_an_owned_parameter() {
-        test_source_without_valgrind(OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_OWNED_PARAMETER_SOURCE);
+        test_source_without_valgrind(
+            OBSERVED_UNIQUENESS_OF_A_READ_OUT_OF_AN_OWNED_PARAMETER_SOURCE,
+        );
     }
 
     /// As `test_observed_uniqueness_survives_borrowing`, where the argument is a union built
