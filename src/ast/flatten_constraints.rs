@@ -138,14 +138,23 @@ impl Scheme {
             }
         }
         self.validate_opaque_equalities()?;
+        // The hints of this check rely on the equalities on opaque type variables being valid.
+        self.validate_trait_constraints_on_opaque_assoc_tys()?;
+        self.validate_fixed_vars()
+    }
+
+    /// Reject a trait constraint on an associated type application involving an opaque type
+    /// variable.
+    ///
+    /// A constraint on an opaque type is a promise the definition keeps, and its forms are
+    /// `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on an
+    /// associated type of `?it` reads as a promise too, yet has nothing to promise. Where an
+    /// equality gives the associated type a type variable `a`, the use site chooses `a`, so the
+    /// definition cannot prove `a : Trait`: the constraint is a requirement on the use site, which
+    /// `a : Trait` states. Where an equality gives a type without type variables, the use site sees
+    /// that type, and with it the traits it implements.
+    fn validate_trait_constraints_on_opaque_assoc_tys(&self) -> Result<(), Errors> {
         for pred in &self.predicates {
-            // A constraint on an opaque type is a promise the definition keeps, and its forms are
-            // `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on
-            // an associated type of `?it` reads as a promise too, yet has nothing to promise. Where
-            // an equality gives the associated type a type variable `a`, the use site chooses `a`,
-            // so the definition cannot prove `a : Trait`: the constraint is a requirement on the
-            // use site, which `a : Trait` states. Where an equality gives a type without type
-            // variables, the use site sees that type, and with it the traits it implements.
             let mut vars = vec![];
             pred.free_vars_to_vec(&mut vars);
             if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
@@ -161,7 +170,7 @@ impl Scheme {
                 return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
             }
         }
-        self.validate_fixed_vars()
+        Ok(())
     }
 
     /// The hint for `pred`, a trait constraint on an associated type application involving an
