@@ -2370,3 +2370,25 @@ pub fn test_impl_signature_of_an_opaque_member_with_trait_constraints_on_two_ass
     "##;
     test_source(&source, Configuration::develop_mode());
 }
+
+/// A trait constraint on an associated type application of a type constructor applied to an
+/// opaque type is reported for the first argument that no constraint can hold.
+#[test]
+pub fn test_trait_constraint_on_an_application_unfit_for_constraints_involving_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        count_up : [?it : Iterator, Item (Array ?it) : ToString] I64 -> ?it;
+        count_up = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_| "", count_up(3).fold(0, add), 3);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item (Std::Array ?it)` is not allowed in a \
+         constraint, because its first argument `Std::Array ?it` is neither a type variable nor an \
+         associated type application.",
+    );
+}

@@ -110,27 +110,6 @@ impl Scheme {
                     &[&pred.src],
                 ));
             }
-            // A constraint on an opaque type is a promise the definition keeps, and its forms are
-            // `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on
-            // an associated type of `?it` reads as a promise too, yet has nothing to promise. Where
-            // an equality gives the associated type a type variable `a`, the use site chooses `a`,
-            // so the definition cannot prove `a : Trait`: the constraint is a requirement on the
-            // use site, which `a : Trait` states. Where an equality gives a type without type
-            // variables, the use site sees that type, and with it the traits it implements.
-            let mut vars = vec![];
-            pred.free_vars_to_vec(&mut vars);
-            if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
-                let mut msg = format!(
-                    "The trait constraint `{}` is not allowed, because it is on an associated type \
-                     of an opaque type.",
-                    pred.to_string()
-                );
-                if let Some(hint) = self.opaque_assoc_ty_constraint_hint(pred) {
-                    msg += "\nHINT: ";
-                    msg += &hint;
-                }
-                return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
-            }
         }
         let written_types = self
             .predicates
@@ -158,6 +137,29 @@ impl Scheme {
             }
         }
         self.validate_opaque_equalities()?;
+        for pred in &self.predicates {
+            // A constraint on an opaque type is a promise the definition keeps, and its forms are
+            // `?it : Trait` and an equality on an associated type of `?it`. A trait constraint on
+            // an associated type of `?it` reads as a promise too, yet has nothing to promise. Where
+            // an equality gives the associated type a type variable `a`, the use site chooses `a`,
+            // so the definition cannot prove `a : Trait`: the constraint is a requirement on the
+            // use site, which `a : Trait` states. Where an equality gives a type without type
+            // variables, the use site sees that type, and with it the traits it implements.
+            let mut vars = vec![];
+            pred.free_vars_to_vec(&mut vars);
+            if !pred.ty.is_tyvar() && vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
+                let mut msg = format!(
+                    "The trait constraint `{}` is not allowed, because it is on an associated type \
+                     of an opaque type.",
+                    pred.to_string()
+                );
+                if let Some(hint) = self.opaque_assoc_ty_constraint_hint(pred) {
+                    msg += "\nHINT: ";
+                    msg += &hint;
+                }
+                return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
+            }
+        }
         self.validate_fixed_vars()
     }
 
@@ -200,8 +202,10 @@ impl Scheme {
                 pred.trait_id.to_string(),
             ));
         };
-        // The extra arguments of the equality are its formal parameters.
-        let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])?;
+        // The extra arguments of the equality are its formal parameters, which
+        // `validate_opaque_equalities` checks are distinct type variables.
+        let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])
+            .expect("the extra arguments of an equality on an opaque type are its parameters");
         let value = parameters.substitute_type(&equality.value);
         let replaced = pred.ty.replaced(&application, &value);
         let fits_a_constraint = replaced.is_tyvar_or_assoc_ty()
@@ -704,32 +708,40 @@ impl<'a> Flattening<'a> {
         value2: &Arc<TypeNode>,
         srcs: &[&Option<Span>],
     ) -> Result<(), Errors> {
-        // The values are printed as the bindings stand before the unification, which may bind
+        // The values are written as the bindings stand before the unification, which may bind
         // some of their variables before it fails.
-        let printed1 = self.written(&self.resolve(value1)).to_string();
-        let printed2 = self.written(&self.resolve(value2)).to_string();
+        let written1 = self.written(&self.resolve(value1));
+        let written2 = self.written(&self.resolve(value2));
         let Err(failure) = self.unify(value1, value2) else {
             return Ok(());
         };
-        let application = written.to_string();
         let msg = match failure {
             UnificationFailure::Conflict => format!(
                 "The equality constraints make `{}` equal to both `{}` and `{}`.",
-                application, printed1, printed2
+                written.to_string(),
+                written1.to_string(),
+                written2.to_string()
             ),
             UnificationFailure::Infinite { var, ty } => {
-                let var = self.written(&var).to_string();
-                let ty = self.written(&ty).to_string();
-                if var == application && (ty == printed1 || ty == printed2) {
+                let var = self.written(&var);
+                let ty = self.written(&ty);
+                if &var == written && (ty == written1 || ty == written2) {
                     format!(
                         "The equality constraints make `{}` equal to `{}`, which contains `{}`.",
-                        application, ty, application
+                        written.to_string(),
+                        ty.to_string(),
+                        written.to_string()
                     )
                 } else {
                     format!(
                         "The equality constraints make `{}` equal to both `{}` and `{}`, and so \
                          make `{}` equal to `{}`, which contains `{}`.",
-                        application, printed1, printed2, var, ty, var
+                        written.to_string(),
+                        written1.to_string(),
+                        written2.to_string(),
+                        var.to_string(),
+                        ty.to_string(),
+                        var.to_string()
                     )
                 }
             }
