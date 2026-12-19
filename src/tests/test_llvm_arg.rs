@@ -16,6 +16,7 @@ mod tests {
     };
     use inkwell::context::Context;
     use inkwell::memory_buffer::MemoryBuffer;
+    use inkwell::passes::PassBuilderOptions;
     use inkwell::targets::FileType;
     use inkwell::OptimizationLevel;
     use std::fs;
@@ -469,6 +470,125 @@ mod tests {
             "the loop should copy only what its `or` needs, and leave the copy of the value it \
              returns to the edge out of it:\n{}",
             assembly
+        );
+    }
+
+    /// Two loops that push onto a buffer and grow it on the rare iteration that finds it full. The
+    /// growing arm of `push_all` works out the new capacity with a `shl` and an `add`, each costing
+    /// the target something; that of `push_all_doubling` has the grown buffer work out the capacity
+    /// itself, and computes nothing but an address, which costs nothing.
+    const RARE_GROWTH_IN_A_LOOP: &str = r#"
+        declare ptr @grow(ptr, i64)
+        declare ptr @grow_doubling(ptr)
+
+        define ptr @push_all(ptr %buf0, i64 %cap0, i64 %n) {
+        entry:
+          br label %head
+
+        head:
+          %i = phi i64 [ 0, %entry ], [ %i.next, %pushed ]
+          %buf = phi ptr [ %buf0, %entry ], [ %buf.next, %pushed ]
+          %cap = phi i64 [ %cap0, %entry ], [ %cap.next, %pushed ]
+          %full = icmp eq i64 %i, %cap
+          br i1 %full, label %grow, label %pushed, !prof !0
+
+        grow:
+          %doubled = shl i64 %cap, 1
+          %new.cap = add i64 %doubled, 8
+          %grown = call ptr @grow(ptr %buf, i64 %new.cap)
+          br label %pushed
+
+        pushed:
+          %buf.next = phi ptr [ %grown, %grow ], [ %buf, %head ]
+          %cap.next = phi i64 [ %new.cap, %grow ], [ %cap, %head ]
+          %slot = getelementptr i64, ptr %buf.next, i64 %i
+          store i64 %i, ptr %slot, align 8
+          %i.next = add i64 %i, 1
+          %done = icmp eq i64 %i.next, %n
+          br i1 %done, label %exit, label %head
+
+        exit:
+          ret ptr %buf.next
+        }
+
+        define ptr @push_all_doubling(ptr %buf0, i64 %cap, i64 %n) {
+        entry:
+          br label %head
+
+        head:
+          %i = phi i64 [ 0, %entry ], [ %i.next, %pushed ]
+          %buf = phi ptr [ %buf0, %entry ], [ %buf.next, %pushed ]
+          %full = icmp eq i64 %i, %cap
+          br i1 %full, label %grow, label %pushed, !prof !0
+
+        grow:
+          %header = getelementptr i8, ptr %buf, i64 16
+          %grown = call ptr @grow_doubling(ptr %header)
+          br label %pushed
+
+        pushed:
+          %buf.next = phi ptr [ %grown, %grow ], [ %buf, %head ]
+          %slot = getelementptr i64, ptr %buf.next, i64 %i
+          store i64 %i, ptr %slot, align 8
+          %i.next = add i64 %i, 1
+          %done = icmp eq i64 %i.next, %n
+          br i1 %done, label %exit, label %head
+
+        exit:
+          ret ptr %buf.next
+        }
+
+        !0 = !{!"branch_weights", i32 1, i32 1000}
+    "#;
+
+    /// The block `grow` of the function `function` in `ir`, a module printed by LLVM.
+    fn grow_block_of<'a>(ir: &'a str, function: &str) -> &'a str {
+        ir.split(&format!("define ptr @{}(", function))
+            .nth(1)
+            .and_then(|body| body.split("\ngrow:").nth(1))
+            .and_then(|block| block.split("\n\n").next())
+            .unwrap_or_else(|| panic!("the IR should keep the block `grow` of `{}`:\n{}", function, ir))
+    }
+
+    /// `speculative-execution` leaves an arm in place when hoisting it would cost anything, and
+    /// still hoists an arm that costs nothing: the `shl` and the `add` of `push_all` in
+    /// `RARE_GROWTH_IN_A_LOOP` stay in their block, while the `getelementptr` of
+    /// `push_all_doubling` moves above the branch. This is what `LLVM_OPTIONS_OF_EVERY_BUILD` asks
+    /// of LLVM, so the test fails where LLVM renames or drops the option, which LLVM otherwise does
+    /// silently.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_speculative_execution_hoists_only_what_costs_nothing() {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+        let context = Context::create();
+        let buffer = MemoryBuffer::create_from_memory_range_copy(
+            RARE_GROWTH_IN_A_LOOP.as_bytes(),
+            "rare_growth_in_a_loop",
+        );
+        let module = context
+            .create_module_from_ir(buffer)
+            .expect("the test's IR should parse");
+        module.set_triple(&target_machine.get_triple());
+        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+        module
+            .run_passes(
+                "speculative-execution",
+                &target_machine,
+                PassBuilderOptions::create(),
+            )
+            .expect("LLVM should run the pass");
+        let ir = module.print_to_string().to_string();
+        let costly = grow_block_of(&ir, "push_all");
+        assert!(
+            costly.contains("shl i64") && costly.contains("add i64"),
+            "the computation of the new capacity should stay in the arm that grows the buffer:\n{}",
+            ir
+        );
+        assert!(
+            !grow_block_of(&ir, "push_all_doubling").contains("getelementptr"),
+            "the address the arm computes for free should move above the branch:\n{}",
+            ir
         );
     }
 }

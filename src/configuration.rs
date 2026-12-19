@@ -97,7 +97,25 @@ fn llvm_passes_for_speed() -> Vec<String> {
 /// instruction counts — `Compress::HuffEncode` 7.4%, `Compress::ArithDecode` 4.4%, `Sort::Quick`
 /// 3.5%, `Maze::BFS` 3.2% — against 1.05% back on `Compress::ArithEncode`.
 /// `test_a_value_leaving_a_loop_is_copied_outside_it` checks that the option still has this effect.
-const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 1] = ["-no-phi-elim-live-out-early-exit"];
+///
+/// `-spec-exec-max-speculation-cost=0` lets `speculative-execution` in `LLVM_TAIL_PASSES` hoist an
+/// arm of a branch only when every instruction it would hoist is one the target executes for free,
+/// such as a bitcast or an address folded into the instruction that uses it. The pass hoists the
+/// instructions of an arm above the branch whatever the branch weights say, so at its default
+/// limit a computation on a path that rarely runs, such as working out the new capacity of an array
+/// that has to grow, runs every time the branch is reached (fixlang issue #1180). The free
+/// instructions it still hoists are worth keeping: without the pass, the register allocation of
+/// the loops around them changes, and one yukicoder solution runs 0.24% more instructions. Against the default limit, the option takes
+/// 0.35% off the instruction counts of 48 yukicoder solutions — No.1587 13.4% — with none going
+/// up. Over the 124 cases of `benchmark/speedtest` run with `--langarena`, it takes 1.7% off
+/// `Template::Regex` against 1.3% back on `Template::Parse`, 0.3% on `Etc::LogParser` and
+/// `Sort::Merge`, and 0.1% on `get_sub`.
+/// `test_speculative_execution_hoists_only_what_costs_nothing` checks that the option still has
+/// this effect.
+const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
+    "-no-phi-elim-live-out-early-exit",
+    "-spec-exec-max-speculation-cost=0",
+];
 
 /// How a linked library is bound to the program.
 #[derive(Clone, Copy)]
