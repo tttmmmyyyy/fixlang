@@ -723,7 +723,7 @@ impl Default for DeprecationMode {
 pub enum FixOptimizationLevel {
     /// For debugging: even tail call optimization is skipped.
     None,
-    /// Almost every optimization, leaving out LLVM-level LTO.
+    /// Runs LLVM's optimization pipeline once, and some of the compiler's own optimizations.
     Basic,
     /// For fast execution.
     Max,
@@ -1030,8 +1030,8 @@ impl Configuration {
         self.fix_opt_level
     }
 
-    /// The effort the LLVM pass pipeline is asked for. Every Fix level above `None` asks for the
-    /// same default effort, so the levels above it differ in the compiler's own passes alone.
+    /// The optimization level of LLVM's code generator, which the target machine is created with.
+    /// The LLVM passes each level runs over the module are `llvm_passes`.
     pub fn get_llvm_opt_level(&self) -> OptimizationLevel {
         match self.fix_opt_level {
             FixOptimizationLevel::None => OptimizationLevel::None,
