@@ -766,8 +766,8 @@ main = (
     // passes such a value to an owning position instead.
     //
     // The argument used after the call is lent, so the call is routed to a borrowing version all
-    // the same. The test needs that version: with it, the test pins which arguments the call lends
-    // rather than whether the call lends any.
+    // the same. The test needs that version: a call routed to it lends some arguments and keeps
+    // others, and the test pins which.
     const OBSERVED_UNIQUENESS_SOURCE: &str = r#"
 module Main;
 

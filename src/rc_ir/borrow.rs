@@ -771,8 +771,8 @@ impl<'a, 'v> RewriteCtx<'a, 'v> {
     /// for the whole call, so the release after the call frees nothing. A check inside the callee
     /// reads a reference the callee owns, distinct from the one the caller keeps, so the object's
     /// count there is at least two with or without borrowing, and the check answers shared both
-    /// ways. The third kind has no such reference to keep its count at two, and lending it is what
-    /// would make a unique value read as shared.
+    /// ways. The third kind has no such reference to keep its count at two, and lending it would
+    /// make a unique value read as shared.
     fn lendable(
         &self,
         callee: &FuncRef,

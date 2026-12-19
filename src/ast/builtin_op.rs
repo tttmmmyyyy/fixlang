@@ -87,8 +87,7 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// An op answering `true` makes the own slot of the operand it applies Dynamic in its
     /// `lambda_set_flow`; the lambda set inference asserts that some operand's own slot is.
     /// `Generator::apply_lambda` checks this answer in develop mode, so an op that starts applying
-    /// an operand and does not say so here fails the test suite rather than leaving that assertion
-    /// unchecked.
+    /// an operand without saying so here fails the test suite.
     fn applies_a_function_operand(&self) -> bool {
         self.env_operand().is_some()
     }

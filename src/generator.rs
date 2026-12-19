@@ -1887,8 +1887,8 @@ impl<'c, 'm> Generator<'c, 'm> {
         tail: bool,
     ) -> Option<Object<'c>> {
         // A builtin op that applies a function has to declare it. The code generated here calls the
-        // operand as a closure, and the declaration is what makes the lambda set inference require
-        // the operand's own slot to be Dynamic, where a function value is a closure.
+        // operand as a closure, and the declaration has the lambda set inference make the operand's
+        // own slot Dynamic, so that the values it holds are closures.
         if let Some((name, declares)) = &self.generating_builtin_op {
             assert!(
                 declares,
