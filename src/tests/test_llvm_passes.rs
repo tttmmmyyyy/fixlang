@@ -1,5 +1,9 @@
+use crate::build::build_object_files::get_target_machine;
 use crate::configuration::{Configuration, FixOptimizationLevel};
 use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
+use inkwell::context::Context;
+use inkwell::passes::PassBuilderOptions;
+use inkwell::OptimizationLevel;
 use std::fs;
 use std::path::Path;
 use std::process::Output;
@@ -212,5 +216,77 @@ fn test_pass_pipeline_per_optimization_level() {
             "unexpected pipeline at -O {}",
             config.fix_opt_level()
         );
+    }
+}
+
+/// The text of `passes_optimizer.py`.
+fn passes_optimizer_script() -> String {
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("passes_optimizer.py");
+    fs::read_to_string(&script_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", script_path.display(), e))
+}
+
+/// The text `passes_optimizer.py` assigns to `name`, from the `=` up to the first occurrence of
+/// `end` after it.
+fn passes_optimizer_assignment(script: &str, name: &str, end: &str) -> String {
+    script
+        .split_once(&format!("\n{} = ", name))
+        .unwrap_or_else(|| panic!("`passes_optimizer.py` should assign `{}`", name))
+        .1
+        .split_once(end)
+        .unwrap_or_else(|| panic!("the assignment of `{}` should end at `{}`", name, end))
+        .0
+        .to_string()
+}
+
+/// Every pass `passes_optimizer.py` draws from is one LLVM runs: an add phase that draws a name
+/// LLVM rejects builds nothing, and the search throws the phase away without saying so.
+#[test]
+fn test_passes_optimizer_draws_only_passes_llvm_knows() {
+    let script = passes_optimizer_script();
+    let passes = passes_optimizer_assignment(&script, "PASSES", "\n'''");
+    let passes = passes.trim_start_matches("'''").split_whitespace().collect::<Vec<_>>();
+    assert!(!passes.is_empty(), "`PASSES` should list some passes");
+    let config = Configuration::develop_mode();
+    let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+    let context = Context::create();
+    let module = context.create_module("empty");
+    module.set_triple(&target_machine.get_triple());
+    module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+    let rejected = passes
+        .iter()
+        .filter_map(|pass| {
+            module
+                .run_passes(pass, &target_machine, PassBuilderOptions::create())
+                .err()
+                .map(|e| format!("{}: {}", pass, e))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rejected.is_empty(),
+        "LLVM rejects these passes of `PASSES` in `passes_optimizer.py`:\n{}",
+        rejected.join("\n")
+    );
+}
+
+/// Every case `passes_optimizer.py` builds is a case of `benchmark/speedtest`: the script builds
+/// each one in its directory, and a missing one stops every mode of the script.
+#[test]
+fn test_passes_optimizer_builds_only_existing_cases() {
+    let script = passes_optimizer_script();
+    let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmark/speedtest/cases");
+    for list in ["SEARCH_CASES", "HOLDOUT_CASES"] {
+        let assignment = passes_optimizer_assignment(&script, list, "]");
+        let cases = assignment.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+        assert!(!cases.is_empty(), "`{}` should name some cases", list);
+        for case in cases {
+            assert!(
+                cases_dir.join(case).is_dir(),
+                "`{}` in `passes_optimizer.py` names `{}`, which is not a case of \
+                 `benchmark/speedtest`",
+                list,
+                case
+            );
+        }
     }
 }

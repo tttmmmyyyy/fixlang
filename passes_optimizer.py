@@ -67,12 +67,12 @@ INITIAL_PASSES = ["function(tailcallelim)"] + ["default<O3>"] * 3 + [
 # together they cover array loops, allocation, recursion, floating point and string work.
 SEARCH_CASES = [
     "arrayrw", "binary_trees", "fannkuch", "fannkuch_scratch", "fib", "levenshtein",
-    "mandelbrot", "nbody", "sort", "cp_lib_lsegtree",
+    "mandelbrot", "nbody", "sort", "cp_lsegtree",
 ]
 
 # Measured only when a candidate becomes the new optimum, and never used to choose one. A pipeline
 # that wins on the search cases and loses on these was fitted to the search cases.
-HOLDOUT_CASES = ["cp_lib_scc", "cp_lib_dijkstra", "cp_lib_segtree", "nbody_fold", "get_sub"]
+HOLDOUT_CASES = ["cp_scc", "cp_dijkstra", "cp_segtree", "nbody_fold", "get_sub"]
 
 # Rounds of the alternating measurement. The minimum over this many is what a figure reports.
 ROUNDS = 12
@@ -130,7 +130,7 @@ div-rem-pairs
 dse
 early-cse
 elim-avail-extern
-flattencfg
+flatten-cfg
 float2int
 forceattrs
 function-attrs
@@ -172,7 +172,6 @@ loop-interchange
 loop-load-elim
 loop-predication
 loop-reduce
-loop-reroll
 loop-rotate
 loop-simplify
 loop-simplifycfg
@@ -218,7 +217,6 @@ speculative-execution
 sroa
 strip-dead-prototypes
 tailcallelim
-tlshoist
 typepromotion
 vector-combine
 '''
