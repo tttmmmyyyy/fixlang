@@ -2,12 +2,18 @@
 //! makes, read from the `--emit-rc-ir` dump, and that every index it no longer checks is in range.
 
 use crate::tests::test_util::{
-    build_run_and_read_rc_ir, rc_ir_function_bodies, runtime_checked_config, test_source_fail,
+    build_run_and_read_rc_ir, rc_ir_function_bodies_naming_all, runtime_checked_config,
+    test_source_fail,
 };
 
-/// The bodies of the loops `fold` became in `dump`.
-fn fold_bodies(dump: &str) -> Vec<String> {
-    rc_ir_function_bodies(dump, "fn Std::Iterator::fold")
+/// The bodies of the functions in `dump` that the loop `loop_fn` became where it returns
+/// `result_ty`. The result type tells a case's loop apart from the loops the standard library runs
+/// to print its answer.
+fn loop_bodies(dump: &str, loop_fn: &str, result_ty: &str) -> Vec<String> {
+    rc_ir_function_bodies_naming_all(
+        dump,
+        &[&format!("fn {}", loop_fn), &format!(") -> {}:", result_ty)],
+    )
 }
 
 /// Assert that some body among `bodies` makes `unchecked` and none makes `checked`, where `what`
@@ -50,7 +56,7 @@ fn test_read_over_the_arrays_own_range_is_unchecked() {
         "a fold reading an array over its own range",
     );
     assert_check_dropped(
-        &fold_bodies(&dump),
+        &loop_bodies(&dump, "Std::Iterator::fold", "Std::I64"),
         "array_check_range(",
         "array_check_range_unchecked(",
         "the fold reading the array",
@@ -78,7 +84,7 @@ fn test_write_over_the_arrays_own_range_is_unchecked() {
         "a fold writing an array over its own range",
     );
     assert_check_dropped(
-        &fold_bodies(&dump),
+        &loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64"),
         "array_set(",
         "array_set_unchecked",
         "the fold writing the array",
@@ -108,7 +114,7 @@ fn test_loop_stopping_at_the_size_reads_unchecked() {
         "a loop stopping where its counter equals the array's size",
     );
     assert_check_dropped(
-        &rc_ir_function_bodies(&dump, "fn Std::loop"),
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
         "array_check_range(",
         "array_check_range_unchecked(",
         "the loop reading the array",
@@ -133,12 +139,11 @@ fn test_read_over_another_range_keeps_the_check() {
         "108",
         "a fold reading an array over a range shorter than it",
     );
+    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
     assert!(
-        fold_bodies(&dump)
-            .iter()
-            .any(|body| body.contains("array_check_range(")),
+        bodies.iter().any(|body| body.contains("array_check_range(")),
         "the fold over a range other than the array's own should keep its range check:\n{}",
-        fold_bodies(&dump).join("\n")
+        bodies.join("\n")
     );
 }
 
