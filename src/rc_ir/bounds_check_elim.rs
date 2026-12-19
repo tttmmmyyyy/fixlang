@@ -96,7 +96,9 @@ fn called_only_by_name(prog: &RcProgram) -> Set<FuncRef> {
         .map(|f| &f.body)
         .chain(prog.globals.iter().map(|g| &g.init));
     for body in bodies {
-        collect_mentions(body, &mut |name| *mentions.entry(name.clone()).or_default() += 1);
+        collect_mentions(body, &mut |name| {
+            *mentions.entry(name.clone()).or_default() += 1
+        });
         for_each_node(body, &mut |node| {
             if let RcExpr::Let(_, RcRhs::App(callee, args), _) = node.expr.as_ref() {
                 let fref = FuncRef {
@@ -147,7 +149,13 @@ impl InputLeaves {
     }
 
     /// Push the leaves of input `input` under `path`, where the value has type `ty`.
-    fn collect(&mut self, input: usize, ty: &Arc<TypeNode>, path: &mut FieldPath, type_env: &TypeEnv) {
+    fn collect(
+        &mut self,
+        input: usize,
+        ty: &Arc<TypeNode>,
+        path: &mut FieldPath,
+        type_env: &TypeEnv,
+    ) {
         match ValueKind::of(ty, type_env) {
             ValueKind::Int => self.ints.push((input, path.clone())),
             ValueKind::Array => self.arrays.push((input, path.clone())),
@@ -184,10 +192,7 @@ impl ValueKind {
             ValueKind::Int
         } else if ty.is_array() || ty.is_punched_array() {
             ValueKind::Array
-        } else if ty.toplevel_tycon().is_some()
-            && ty.is_unbox(type_env)
-            && ty.is_struct(type_env)
-        {
+        } else if ty.toplevel_tycon().is_some() && ty.is_unbox(type_env) && ty.is_struct(type_env) {
             ValueKind::Struct
         } else {
             ValueKind::Other
@@ -402,7 +407,10 @@ impl Facts {
         self.less_than(a)
             .iter()
             .any(|y| y == b || self.at_most(y).contains(b))
-            || self.at_most(a).iter().any(|y| self.less_than(y).contains(b))
+            || self
+                .at_most(a)
+                .iter()
+                .any(|y| self.less_than(y).contains(b))
     }
 
     /// Whether `a <= b` follows from the facts.
@@ -510,7 +518,12 @@ impl<'a> Round<'a> {
     }
 
     /// The shape of the input leaf `leaf`, where the value there has type `ty`.
-    fn input_shape(&self, ty: &Arc<TypeNode>, leaf: &mut Leaf, facts: Option<&InputFacts>) -> Shape {
+    fn input_shape(
+        &self,
+        ty: &Arc<TypeNode>,
+        leaf: &mut Leaf,
+        facts: Option<&InputFacts>,
+    ) -> Shape {
         match ValueKind::of(ty, self.type_env) {
             ValueKind::Int => Shape::Int(match facts {
                 Some(facts) => Self::input_term(leaf, facts),
@@ -668,7 +681,10 @@ impl<'a> Round<'a> {
     ) -> Shape {
         let checks = op.range_checks();
         if !checks.is_empty() {
-            if checks.iter().all(|check| self.is_in_range(check, args, facts)) {
+            if checks
+                .iter()
+                .all(|check| self.is_in_range(check, args, facts))
+            {
                 self.proven.insert(x.name.clone());
             }
             for check in &checks {
@@ -720,7 +736,11 @@ impl<'a> Round<'a> {
         };
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
-                return Shape::Comparison(self.term_of(&args[0]), comparison, self.term_of(&args[1]));
+                return Shape::Comparison(
+                    self.term_of(&args[0]),
+                    comparison,
+                    self.term_of(&args[1]),
+                );
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {

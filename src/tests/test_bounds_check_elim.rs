@@ -141,7 +141,9 @@ fn test_read_over_another_range_keeps_the_check() {
     );
     let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
     assert!(
-        bodies.iter().any(|body| body.contains("array_check_range(")),
+        bodies
+            .iter()
+            .any(|body| body.contains("array_check_range(")),
         "the fold over a range other than the array's own should keep its range check:\n{}",
         bodies.join("\n")
     );
@@ -234,7 +236,10 @@ fn test_input_facts_hold_at_every_call() {
             if i < n { sum_from(arr, n, i + 1, acc + arr.@(i)) } else { acc }
         );
     "#;
-    for (first, second) in [("arr.@size", "arr.@size + 1"), ("arr.@size + 1", "arr.@size")] {
+    for (first, second) in [
+        ("arr.@size", "arr.@size + 1"),
+        ("arr.@size + 1", "arr.@size"),
+    ] {
         let source = format!(
             r#"
             module Main;
