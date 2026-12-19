@@ -2232,7 +2232,10 @@ impl TypeCheckContext {
     /// variable it writes in its equalities alone is given the type the equalities of `instance`
     /// deduce for it: for `general` of `[?it : Iterator, Item ?it = e] c -> ?it` and `instance` of
     /// `[?iter : Iterator, Item ?iter = f] Src -> ?iter`, the answer is
-    /// `{c -> Src, ?it -> ?iter, e -> f}`.
+    /// `{c -> Src, ?it -> ?iter, e -> f}`. A type the equalities deduce may be an associated type
+    /// application `instance` writes: for `general` of `[d : Iterator, Item d = e, e : ToString]
+    /// d -> I64` and `instance` of `[d : Iterator, Item d : ToString] d -> I64`, `e` is given
+    /// `Item d`.
     ///
     /// # Returns
     /// `None` where `instance` is not `general` with its type variables given types.
@@ -2265,15 +2268,19 @@ impl TypeCheckContext {
             tc.add_equality(eq).ok()?;
         }
 
+        // A type given to a variable of `general` is written in the variables of `instance` as
+        // written: a variable made for an associated type application is that application.
+        let expansion = expansion_of(&tc.named_applications);
         let mut general_to_instance = Substitution::default();
         let related_vars = general
             .all_vars()
             .into_iter()
             .filter(|tv| is_opaque_tyvar(&tv.name) || general.generalizes(&tv.name));
         for tv in related_vars {
-            let ty = tc
-                .substitution
-                .substitute_type(&fresh.substitute_type(&type_from_tyvar(tv.clone())));
+            let ty = expansion.substitute_type(
+                &tc.substitution
+                    .substitute_type(&fresh.substitute_type(&type_from_tyvar(tv.clone()))),
+            );
             let given_a_type = ty
                 .free_vars_vec()
                 .iter()

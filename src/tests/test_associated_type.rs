@@ -2143,3 +2143,35 @@ pub fn test_two_equalities_on_an_associated_type_of_an_opaque_type() {
         );
     }
 }
+
+/// An implementation of a trait member whose type has an opaque type may write its signature with
+/// a trait constraint on an associated type where the trait writes a type variable with the trait
+/// constraint: the two signatures agree, whether or not the type the implementation hides holds
+/// that associated type.
+#[test]
+pub fn test_impl_signature_of_an_opaque_member_with_a_trait_constraint_on_an_associated_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d = e, e : ToString] c -> d -> ?it;
+        }
+
+        impl I64 : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString] I64 -> d -> ?it;
+            count_after = |n, it| Iterator::range(0, n + it.advance.as_some.@1.to_string.get_size);
+        }
+
+        impl Bool : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString] Bool -> d -> ?it;
+            count_after = |_, it| it.map(|x| x.to_string.get_size);
+        }
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "I64", Counter::count_after(1, ["ab"].to_iter).fold(0, add), 3);;
+            assert_eq(|_| "Bool", Counter::count_after(true, ["ab", "c"].to_iter).fold(0, add), 3)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}

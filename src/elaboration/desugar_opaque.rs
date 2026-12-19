@@ -58,13 +58,14 @@ use crate::ast::program::{
     impl_signature_mismatch_error, GlobalValue, Program, SymbolExpr, TraitMemberImpl,
 };
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
+use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
     apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar, kind_arrow, make_tyvar,
     tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
     OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
-use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
+use crate::constants::{APPLICATION_TYVAR_PREFIX, WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
 use crate::error::Errors;
 use crate::graph::Graph;
@@ -215,8 +216,12 @@ impl Program {
             match &mut gv.expr {
                 SymbolExpr::Simple(te) => {
                     te.expr = wrap_with_opaque(&wrap_name, te.expr.clone());
-                    te.opaque_types =
-                        build_opaque_resolutions(opaque_infos, &Substitution::default(), decl_src);
+                    te.opaque_types = build_opaque_resolutions(
+                        opaque_infos,
+                        &Substitution::default(),
+                        &self.trait_env,
+                        decl_src,
+                    );
                 }
                 SymbolExpr::Method(impls) => {
                     let impl_correspondences = correspondences.remove(gv_name).unwrap();
@@ -253,6 +258,7 @@ impl Program {
                         impl_.expr.opaque_types = build_opaque_resolutions(
                             opaque_infos,
                             &defn_to_impl,
+                            &self.trait_env,
                             impl_.first_lhs_src(),
                         );
                     }
@@ -852,17 +858,37 @@ impl OpaqueInfo {
 ///
 /// `src` is the source of the definition whose type-checking fills in the rhs.
 ///
+/// The lhs is the pattern `resolve_opaque_type_in_type` matches a type against, and a match sees
+/// through no associated type application. So each associated type application `defn_to_impl`
+/// writes in the lhs is replaced by a new type variable. The other arguments decide the
+/// application, since each variable of the application stands in the lhs outside of it too.
+///
 /// Example (simple): for `repeat`, lhs = `?it a`.
 /// Example (method): for `impl Array a : ToIter`, defn_to_impl maps `c -> Array a`,
-/// so lhs = `?it (Array a)`.
+/// so lhs = `?it (Array a)`. Where `defn_to_impl` maps `c -> I64, d -> d, e -> Item d`, lhs =
+/// `?it I64 d #app0`.
 fn build_opaque_resolutions(
     opaque_infos: &[OpaqueInfo],
     defn_to_impl: &Substitution,
+    trait_env: &TraitEnv,
     src: Option<Span>,
 ) -> Map<FullName, Vec<OpaqueTyConResolution>> {
     let mut resolutions_by_tycon_name: Map<FullName, Vec<OpaqueTyConResolution>> = Map::default();
     for info in opaque_infos {
         let lhs = defn_to_impl.substitute_type(&info.opaque_tycon_applied());
+        let mut applications = vec![];
+        let lhs = replace_assoc_ty_applications(&lhs, trait_env, &mut applications);
+        let lhs_vars = lhs.free_vars_vec();
+        for application in &applications {
+            for var in application.free_vars_vec() {
+                assert!(
+                    lhs_vars.iter().any(|v| v.name == var.name),
+                    "the variable `{}` of `{}` stands in the lhs of a resolution only inside it",
+                    var.name,
+                    application.to_string()
+                );
+            }
+        }
         resolutions_by_tycon_name
             .entry(info.tycon.name.clone())
             .or_default()
@@ -873,6 +899,31 @@ fn build_opaque_resolutions(
             });
     }
     resolutions_by_tycon_name
+}
+
+/// `ty` with each associated type application in it, outermost first, replaced by a new type
+/// variable of the kind of the application. The applications replaced are appended to
+/// `applications`, whose length numbers the next new variable.
+fn replace_assoc_ty_applications(
+    ty: &Arc<TypeNode>,
+    trait_env: &TraitEnv,
+    applications: &mut Vec<Arc<TypeNode>>,
+) -> Arc<TypeNode> {
+    match &ty.ty {
+        Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
+        Type::TyApp(fun, arg) => type_tyapp(
+            replace_assoc_ty_applications(fun, trait_env, applications),
+            replace_assoc_ty_applications(arg, trait_env, applications),
+        ),
+        Type::AssocTy(assoc_type, _) => {
+            let name = format!("{}{}", APPLICATION_TYVAR_PREFIX, applications.len());
+            applications.push(ty.clone());
+            type_from_tyvar(make_tyvar(
+                &name,
+                &trait_env.assoc_type_value_kind(assoc_type),
+            ))
+        }
+    }
 }
 
 /// Apply a substitution to a scheme's type and remove predicates/equalities on opaque TyVars.
