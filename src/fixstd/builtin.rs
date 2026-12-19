@@ -6678,7 +6678,7 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     );
     let struct_name = &definition.name;
     let field_function =
-        |symbol: &str| struct_function(struct_name, format!("{}{}", symbol, field_name));
+        |symbol: &str| expr_var_struct_method(struct_name, &format!("{}{}", symbol, field_name));
 
     // let (e, p) = x.#punch_{field};
     // #plug_in_{field}(p, f(e))
@@ -6803,25 +6803,13 @@ pub fn struct_act(
     // We should use `#plug_in_fu_{field}` here, not `#plug_in_{field}`:
     // `map` can call `#plug_in_fu_{field}(ps)` multiple times, so the argument to `#plug_in_fu_{field}` can be shared.
     let expr_unique = expr_let(
-        PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("x"), None)),
-                (
-                    "1".to_string(),
-                    PatternNode::make_var(var_local("ps"), None),
-                ),
-            ],
-        ),
+        PatternNode::make_local_pair("x", "ps"),
         expr_app(
-            expr_var(
-                FullName::new(
-                    &struct_name.to_namespace(),
-                    &format!("{}{}", STRUCT_PUNCH_SYMBOL, field_name),
-                ),
-                None,
+            expr_var_struct_method(
+                struct_name,
+                &format!("{}{}", STRUCT_PUNCH_SYMBOL, field_name),
             ),
-            vec![expr_var(FullName::local("s"), None)],
+            vec![expr_var_local("s")],
             None,
         )
         .set_app_order(AppSourceCodeOrderType::XDotF),
@@ -6832,26 +6820,21 @@ pub fn struct_act(
                     None,
                 ),
                 vec![expr_app(
-                    expr_var(
-                        FullName::new(
-                            &struct_name.to_namespace(),
-                            &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, field_name),
-                        ),
-                        None,
+                    expr_var_struct_method(
+                        struct_name,
+                        &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, field_name),
                     ),
-                    vec![expr_var(FullName::local("ps"), None)],
+                    vec![expr_var_local("ps")],
                     None,
                 )
                 .set_app_order(AppSourceCodeOrderType::XDotF)],
                 None,
             )
             .set_app_order(AppSourceCodeOrderType::FX),
-            vec![expr_app(
-                expr_var(FullName::local("f"), None),
-                vec![expr_var(FullName::local("x"), None)],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::FX)],
+            vec![
+                expr_app(expr_var_local("f"), vec![expr_var_local("x")], None)
+                    .set_app_order(AppSourceCodeOrderType::FX),
+            ],
             None,
         )
         .set_app_order(AppSourceCodeOrderType::XDotF),
@@ -6868,18 +6851,15 @@ pub fn struct_act(
                 vec![var_local("e")],
                 expr_app(
                     expr_app(
-                        expr_var(
-                            FullName::new(
-                                &struct_name.to_namespace(),
-                                &format!("{}{}", STRUCT_SETTER_SYMBOL, field_name),
-                            ),
-                            None,
+                        expr_var_struct_method(
+                            struct_name,
+                            &format!("{}{}", STRUCT_SETTER_SYMBOL, field_name),
                         ),
-                        vec![expr_var(FullName::local("e"), None)],
+                        vec![expr_var_local("e")],
                         None,
                     )
                     .set_app_order(AppSourceCodeOrderType::FX),
-                    vec![expr_var(FullName::local("s"), None)],
+                    vec![expr_var_local("s")],
                     None,
                 )
                 .set_app_order(AppSourceCodeOrderType::XDotF),
@@ -6889,16 +6869,13 @@ pub fn struct_act(
         )
         .set_app_order(AppSourceCodeOrderType::FX),
         vec![expr_app(
-            expr_var(FullName::local("f"), None),
+            expr_var_local("f"),
             vec![expr_app(
-                expr_var(
-                    FullName::new(
-                        &struct_name.to_namespace(),
-                        &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-                    ),
-                    None,
+                expr_var_struct_method(
+                    struct_name,
+                    &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
                 ),
-                vec![expr_var(FullName::local("s"), None)],
+                vec![expr_var_local("s")],
                 None,
             )
             .set_app_order(AppSourceCodeOrderType::XDotF)],
@@ -6915,28 +6892,14 @@ pub fn struct_act(
     // struct keeps the runtime check that selects the branch.
     let body = if definition.as_struct().is_boxed() {
         expr_let(
-            PatternNode::make_struct(
-                tycon(make_tuple_name_abs(2)),
-                vec![
-                    (
-                        "0".to_string(),
-                        PatternNode::make_var(var_local("unique"), None),
-                    ),
-                    ("1".to_string(), PatternNode::make_var(var_local("s"), None)),
-                ],
-            ),
+            PatternNode::make_local_pair("unique", "s"),
             expr_app(
                 expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![expr_var(FullName::local("s"), None)],
+                vec![expr_var_local("s")],
                 None,
             )
             .set_app_order(AppSourceCodeOrderType::XDotF),
-            expr_if(
-                expr_var(FullName::local("unique"), None),
-                expr_unique,
-                expr_shared,
-                None,
-            ),
+            expr_if(expr_var_local("unique"), expr_unique, expr_shared, None),
             None,
         )
     } else {
@@ -6952,8 +6915,8 @@ pub fn struct_act(
 
 /// The expression reading the function `name` that the compiler defines in the namespace of the
 /// struct `struct_name`.
-fn struct_function(struct_name: &FullName, name: String) -> Arc<ExprNode> {
-    expr_var(FullName::new(&struct_name.to_namespace(), &name), None)
+fn expr_var_struct_method(struct_name: &FullName, name: &str) -> Arc<ExprNode> {
+    expr_var(FullName::new(&struct_name.to_namespace(), name), None)
 }
 
 // Field act function for a given struct, specialized for constant functor.
@@ -7010,32 +6973,21 @@ pub fn struct_act_const(
     // )
 
     // `@{field}`
-    let getter_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-        ),
-        None,
+    let getter_func = expr_var_struct_method(
+        struct_name,
+        &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
     );
     // `s.@{field}`
-    let getter_expr = expr_app(
-        getter_func,
-        vec![expr_var(FullName::local("s"), None)],
-        None,
-    )
-    .set_app_order(AppSourceCodeOrderType::XDotF);
+    let getter_expr = expr_app(getter_func, vec![expr_var_local("s")], None)
+        .set_app_order(AppSourceCodeOrderType::XDotF);
 
     // `f(x)`
-    let fx = expr_app(
-        expr_var(FullName::local("f"), None),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
+    let fx = expr_app(expr_var_local("f"), vec![expr_var_local("x")], None);
 
     // `Const { data : r }`
     let wrap_const = expr_make_struct(
         const_tycon.clone(),
-        vec![("data".to_string(), expr_var(FullName::local("r"), None))],
+        vec![("data".to_string(), expr_var_local("r"))],
     );
 
     // let Const { data : r } = f(x);
