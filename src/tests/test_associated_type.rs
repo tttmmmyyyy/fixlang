@@ -2067,3 +2067,21 @@ pub fn test_constraints_on_higher_kinded_associated_types() {
     "##;
     test_source(&source, Configuration::develop_mode());
 }
+
+/// A trait constraint naming a trait alias on an associated type application gives the body every
+/// trait the alias stands for.
+#[test]
+pub fn test_trait_alias_constraint_on_associated_type() {
+    let source = r##"
+        module Main;
+
+        trait Shown = ToString + Eq;
+
+        show_alias : [c : Iterator, Item c : Shown] c -> String;
+        show_alias = |it| let x = it.advance.as_some.@1; if x == x { x.to_string } else { "" };
+
+        main : IO ();
+        main = assert_eq(|_| "alias", show_alias([2].to_iter), "2");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
