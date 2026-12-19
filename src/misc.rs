@@ -222,22 +222,28 @@ pub fn temporary_source_path(file_name: &str, hash: &str) -> PathBuf {
 /// Saves `source` in the temporary directory, under a name built from `file_name` and a digest of
 /// the content, and answers with the source file it was saved as.
 ///
-/// The source is written to a new file in the same directory and renamed onto the path, so a build
-/// that reads the file while another thread or process saves the same source reads all of it.
-/// Whatever was at the path is replaced, and what a symbolic link there points to is left as it was.
-/// The save also removes the new files that interrupted saves left in the directory long ago.
+/// A regular file at the path that already holds the source is kept, so a build whose sources are
+/// all saved writes nothing. Otherwise the source is written to a new file in the same directory and
+/// renamed onto the path, so a build that reads the file while another thread or process saves the
+/// same source reads all of it; whatever was at the path is replaced, and what a symbolic link there
+/// points to is left as it was. A save that writes also removes the new files that interrupted saves
+/// left in the directory long ago.
 pub fn save_temporary_source(source: &str, file_name: &str) -> Result<SourceFile, Errors> {
     let hash = md5_hex(source);
     let path = temporary_source_path(file_name, &hash);
     let dir = create_dir_guarding_project_links(path.parent().unwrap(), DOT_FIXLANG_LINK_HINT)?;
-    remove_abandoned_temporary_files(&dir);
     let file = dir.join(path.file_name().unwrap());
-    replace_file(&file, |tmp_path| fs::write(tmp_path, source)).map_err(|e| {
-        Errors::from_msg(format!(
-            "Failed to write temporary file \"{}\": {}",
-            file_name, e
-        ))
-    })?;
+    let saved = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
+        && fs::read(&file).is_ok_and(|content| content == source.as_bytes());
+    if !saved {
+        remove_abandoned_temporary_files(&dir);
+        replace_file(&file, |tmp_path| fs::write(tmp_path, source)).map_err(|e| {
+            Errors::from_msg(format!(
+                "Failed to write temporary file \"{}\": {}",
+                file_name, e
+            ))
+        })?;
+    }
 
     let source_file = SourceFile::from_file_path_and_content(path, source.to_string());
     Ok(source_file)
