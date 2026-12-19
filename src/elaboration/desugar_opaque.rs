@@ -138,8 +138,8 @@ impl OpaqueApplicationForms {
     /// TyCon to its type arguments.
     fn application_of(&self, ty: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
         let eq = self.equalities.get(&ty.toplevel_tycon()?.name)?;
-        let args = Substitution::matching_no_kind_check(&eq.value, ty, &[])?;
-        Some(args.substitute_type(&eq.lhs()))
+        let parameters = Substitution::matching_no_kind_check(&eq.value, ty, &[])?;
+        Some(parameters.substitute_type(&eq.lhs()))
     }
 
     /// `ty` with each application of such a TyCon to its type arguments replaced, innermost first,

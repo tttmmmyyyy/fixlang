@@ -214,12 +214,12 @@ impl Scheme {
     ///
     /// # Arguments
     /// * `named` — this scheme as `with_opaque_applications_named` gives it.
-    /// * `written_forms` — replaces each opaque type variable of `named` that this scheme does not
-    ///   have by the application it stands for.
+    /// * `opaque_written_forms` — replaces each opaque type variable of `named` that this scheme
+    ///   does not have by the application it stands for.
     fn validate_trait_constraints_on_opaque_assoc_tys(
         &self,
         named: &Scheme,
-        written_forms: &Substitution,
+        opaque_written_forms: &Substitution,
     ) -> Result<(), Errors> {
         assert_eq!(
             self.predicates.len(),
@@ -239,7 +239,7 @@ impl Scheme {
                 None => "it is on an associated type of an opaque type".to_string(),
                 Some(application) => {
                     let (assoc_type, args) = application.as_assoc_ty();
-                    let written_application = written_forms.substitute_type(&application);
+                    let written_application = opaque_written_forms.substitute_type(&application);
                     match named
                         .equalities
                         .iter()
@@ -262,7 +262,7 @@ impl Scheme {
                                     named_pred,
                                     &application,
                                     equality,
-                                    written_forms
+                                    opaque_written_forms
                                 ),
                             );
                             return Err(Errors::from_msg_srcs(msg, &[&pred.src]));
@@ -442,8 +442,8 @@ impl Scheme {
 /// has no form a trait constraint is on.
 ///
 /// # Arguments
-/// * `written_forms` — replaces each opaque type variable `Scheme::with_opaque_applications_named`
-///   made by the application it stands for.
+/// * `opaque_written_forms` — replaces each opaque type variable
+///   `Scheme::with_opaque_applications_named` made by the application it stands for.
 ///
 /// # Examples
 /// For `Item ?it : ToString` and `Item ?it = b`, the hint has the signature write `b : ToString`.
@@ -452,10 +452,10 @@ fn constraint_on_given_type_hint(
     pred: &Predicate,
     application: &Arc<TypeNode>,
     equality: &Equality,
-    written_forms: &Substitution,
+    opaque_written_forms: &Substitution,
 ) -> String {
     let value = equality.value_at(application);
-    let replaced = written_forms.substitute_type(&pred.ty.replaced(application, &value));
+    let replaced = opaque_written_forms.substitute_type(&pred.ty.replaced(application, &value));
     if replaced.fits_trait_constraint() {
         format!(
             "Write the trait constraint in terms of the type the equality constraint `{}` gives, \
