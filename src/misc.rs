@@ -639,12 +639,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let source = format!("{}\nmodule Main;\n", comment_unique_to_this_run());
-        let victim_dir = tempfile::TempDir::new().unwrap();
-        let victim = victim_dir.path().join("data.txt");
-        fs::write(&victim, "important").unwrap();
+        let target_dir = tempfile::TempDir::new().unwrap();
+        let target = target_dir.path().join("data.txt");
+        fs::write(&target, "important").unwrap();
         let path = temporary_source_path("link_at_path", &md5_hex(&source));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        symlink(&victim, &path).unwrap();
+        symlink(&target, &path).unwrap();
 
         let saved = save_temporary_source(&source, "link_at_path");
         let is_file = fs::symlink_metadata(&path).map(|meta| meta.is_file());
@@ -654,7 +654,7 @@ mod tests {
 
         assert!(is_file.unwrap(), "the link at the path was kept");
         assert_eq!(content.unwrap(), source);
-        assert_eq!(fs::read_to_string(&victim).unwrap(), "important");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "important");
     }
 
     /// Every thread has finished by the time a worker's panic is carried on, so unwinding never
