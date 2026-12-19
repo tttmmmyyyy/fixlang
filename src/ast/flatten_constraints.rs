@@ -15,13 +15,13 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar, type_assocty, type_from_tyvar,
-    type_tyapp, unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
+    application_tyvar_name, is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar,
+    type_assocty, type_from_tyvar, type_tyapp, unfixed_type_variable_error, Scheme, TyVar, Type,
+    TypeNode,
 };
-use crate::constants::APPLICATION_TYVAR_PREFIX;
 use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
-use crate::misc::{number_to_varname, Map, Set};
+use crate::misc::{generate_fresh_varnames, Map, Set};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -143,7 +143,7 @@ impl Scheme {
                     .flat_map(|eq| [(eq.lhs(), &eq.src), (eq.value.clone(), &eq.src)]),
             );
         for (ty, src) in written_types {
-            if let Some(application) = ty.find_assoc_ty_on_other_than_tyvar_or_assoc_ty() {
+            if let Some(application) = ty.find_assoc_ty_unfit_for_constraints() {
                 let (_, args) = application.as_assoc_ty();
                 return Err(Errors::from_msg_srcs(
                     format!(
@@ -174,17 +174,17 @@ impl Scheme {
     /// signature write `Item b : ToString`. With `Item ?it = Array I64` written, it has the
     /// signature drop the constraint.
     fn opaque_assoc_ty_constraint_hint(&self, pred: &Predicate) -> Option<String> {
-        let application = application_on_opaque_tyvar(&pred.ty)?;
+        let application = pred
+            .ty
+            .find_assoc_ty_with_first_arg(&|arg| arg.is_opaque_tyvar())?;
         let (assoc_type, args) = application.as_assoc_ty();
-        let equality = self.equalities.iter().find(|eq| {
-            eq.on_opaque_tyvar() && &eq.assoc_type == assoc_type && eq.args[0] == args[0]
-        });
+        let equality = self
+            .equalities
+            .iter()
+            .find(|eq| eq.is_on(assoc_type, &args[0]));
         let Some(equality) = equality else {
             let used: Set<Name> = self.all_vars().iter().map(|var| var.name.clone()).collect();
-            let name = (0..)
-                .map(number_to_varname)
-                .find(|name| !used.contains(name))
-                .unwrap();
+            let name = generate_fresh_varnames(1, &used).pop().unwrap();
             let var = type_from_tyvar(make_tyvar(&name, &kind_star()));
             let replaced = replace_type(&pred.ty, &application, &var);
             return Some(format!(
@@ -201,19 +201,11 @@ impl Scheme {
             ));
         };
         // The extra arguments of the equality are its formal parameters.
-        let mut parameters = Substitution::default();
-        for (param, arg) in equality.args[1..].iter().zip(&args[1..]) {
-            let Type::TyVar(param) = &param.ty else {
-                return None;
-            };
-            parameters.merge(&Substitution::single(&param.name, arg.clone()));
-        }
+        let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])?;
         let value = parameters.substitute_type(&equality.value);
         let replaced = replace_type(&pred.ty, &application, &value);
         let fits_a_constraint = replaced.is_tyvar_or_assoc_ty()
-            && replaced
-                .find_assoc_ty_on_other_than_tyvar_or_assoc_ty()
-                .is_none();
+            && replaced.find_assoc_ty_unfit_for_constraints().is_none();
         Some(if fits_a_constraint {
             format!(
                 "Write the trait constraint in terms of the type the equality constraint `{}` \
@@ -309,9 +301,9 @@ impl Scheme {
             .filter(|eq| eq.on_opaque_tyvar())
             .collect::<Vec<_>>();
         for (j, second) in opaque_equalities.iter().enumerate() {
-            let first = opaque_equalities[..j].iter().find(|first| {
-                first.assoc_type == second.assoc_type && first.args[0] == second.args[0]
-            });
+            let first = opaque_equalities[..j]
+                .iter()
+                .find(|first| first.is_on(&second.assoc_type, &second.args[0]));
             if let Some(first) = first {
                 return Err(Errors::from_msg_srcs(
                     "Multiple equality constraints on one associated type of an opaque type are \
@@ -382,20 +374,6 @@ impl Scheme {
                 eq.to_string()
             );
         }
-    }
-}
-
-/// An associated type application in `ty` whose first argument is an opaque type variable.
-fn application_on_opaque_tyvar(ty: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
-    match &ty.ty {
-        Type::TyVar(_) | Type::TyCon(_) => None,
-        Type::TyApp(fun, arg) => {
-            application_on_opaque_tyvar(fun).or_else(|| application_on_opaque_tyvar(arg))
-        }
-        Type::AssocTy(_, args) => match &args[0].ty {
-            Type::TyVar(tv) if is_opaque_tyvar(&tv.name) => Some(ty.clone()),
-            _ => args.iter().find_map(application_on_opaque_tyvar),
-        },
     }
 }
 
@@ -647,7 +625,7 @@ impl<'a> Flattening<'a> {
     }
 
     /// A new variable standing for the application `written`, of the kind of that application,
-    /// named by `APPLICATION_TYVAR_PREFIX` and a number so that no variable of the scheme and no
+    /// named by `application_tyvar_name` so that no variable of the scheme and no
     /// variable the inference creates has its name.
     fn make_var(&mut self, written: &Arc<TypeNode>) -> Arc<TyVar> {
         let (assoc_type, _) = written.as_assoc_ty();
@@ -659,7 +637,7 @@ impl<'a> Flattening<'a> {
             .map(|var| var.name.clone())
             .collect();
         let name = (0..)
-            .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
+            .map(application_tyvar_name)
             .find(|name| !used.contains(name))
             .unwrap();
         let var = make_tyvar(&name, &self.trait_env.assoc_type_value_kind(assoc_type));

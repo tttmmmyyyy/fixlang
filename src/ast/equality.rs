@@ -69,6 +69,12 @@ impl Equality {
         self.args[0].is_opaque_tyvar()
     }
 
+    /// Whether this equality gives a type to an application of `assoc_type` whose first argument is
+    /// `first_arg`, whatever its other arguments are.
+    pub fn is_on(&self, assoc_type: &AssocType, first_arg: &Arc<TypeNode>) -> bool {
+        &self.assoc_type == assoc_type && &self.args[0] == first_arg
+    }
+
     // Check if this equality is on a specific type variable.
     pub fn on_tyvar(&self, tyvar_name: &str) -> bool {
         if let Type::TyVar(tv) = &self.args[0].ty {

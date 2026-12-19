@@ -754,24 +754,32 @@ impl TypeNode {
         }
     }
 
-    /// An associated type application in this type whose first argument is neither a type variable
-    /// nor an associated type application, if there is one.
-    pub fn find_assoc_ty_on_other_than_tyvar_or_assoc_ty(
+    /// An associated type application in this type whose first argument satisfies `first_arg`, if
+    /// there is one. An application is looked at before the applications inside it.
+    pub fn find_assoc_ty_with_first_arg(
         self: &Arc<TypeNode>,
+        first_arg: &impl Fn(&Arc<TypeNode>) -> bool,
     ) -> Option<Arc<TypeNode>> {
         match &self.ty {
             Type::TyVar(_) | Type::TyCon(_) => None,
             Type::TyApp(fun, arg) => fun
-                .find_assoc_ty_on_other_than_tyvar_or_assoc_ty()
-                .or_else(|| arg.find_assoc_ty_on_other_than_tyvar_or_assoc_ty()),
+                .find_assoc_ty_with_first_arg(first_arg)
+                .or_else(|| arg.find_assoc_ty_with_first_arg(first_arg)),
             Type::AssocTy(_, args) => {
-                if !args[0].is_tyvar_or_assoc_ty() {
+                if first_arg(&args[0]) {
                     return Some(self.clone());
                 }
                 args.iter()
-                    .find_map(|arg| arg.find_assoc_ty_on_other_than_tyvar_or_assoc_ty())
+                    .find_map(|arg| arg.find_assoc_ty_with_first_arg(first_arg))
             }
         }
+    }
+
+    /// An associated type application in this type whose first argument is neither a type variable
+    /// nor an associated type application, if there is one. No flattened form of a constraint
+    /// holds such an application.
+    pub fn find_assoc_ty_unfit_for_constraints(self: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        self.find_assoc_ty_with_first_arg(&|arg| !arg.is_tyvar_or_assoc_ty())
     }
 
     /// Whether this type is a type variable standing on its own or an associated type application.
@@ -2822,6 +2830,15 @@ pub fn is_type_wildcard_tyvar(name: &str) -> bool {
 /// `GENERATED_NAME_PREFIX`.
 pub fn is_generated_tyvar(name: &str) -> bool {
     name.starts_with(GENERATED_NAME_PREFIX)
+}
+
+/// The name of the type variable the compiler makes to stand for an associated type application as
+/// its `number`-th, which `is_application_tyvar` recognizes.
+///
+/// # Examples
+/// `application_tyvar_name(0)` is `"#app0"`.
+pub fn application_tyvar_name(number: usize) -> Name {
+    format!("{}{}", APPLICATION_TYVAR_PREFIX, number)
 }
 
 /// Whether a type variable name is one the compiler made to stand for an associated type

@@ -60,12 +60,13 @@ use crate::ast::program::{
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar, kind_arrow, make_tyvar,
-    tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
-    OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
+    application_tyvar_name, apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar,
+    kind_arrow, make_tyvar, tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp,
+    type_tycon, AssocType, Kind, OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant,
+    TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
-use crate::constants::{APPLICATION_TYVAR_PREFIX, WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
+use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
 use crate::error::Errors;
 use crate::graph::Graph;
@@ -919,7 +920,7 @@ fn replace_assoc_ty_applications(
         ),
         Type::AssocTy(assoc_type, _) => {
             let name = (applications.len()..)
-                .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
+                .map(application_tyvar_name)
                 .find(|name| !used.contains(name))
                 .unwrap();
             applications.push(ty.clone());
