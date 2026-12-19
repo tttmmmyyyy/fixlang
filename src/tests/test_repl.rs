@@ -1282,6 +1282,30 @@ Input1::sum(4)
         assert_eq!(stdout_of(&output), "[0]\n", "{}", stderr_of(&output));
     }
 
+    /// Verifies that the type `:type` writes for a function asking that the elements of its
+    /// argument be the hidden elements of another value keeps that request as an equality, and
+    /// that a call passing other elements is rejected.
+    #[test]
+    fn test_repl_keeps_an_equality_with_an_associated_type_of_an_opaque_type_on_a_type_variable() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             :type |it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string)\n\
+             (|it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string))(numbers(5))\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "[?a : Std::ToString, a : Std::Iterator, Std::Iterator::Item a = ?a] a -> Std::Array \
+             Std::String\n\
+             [0, 0]\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
     /// Verifies that, in the type inferred for a definition, each distinct application of the
     /// opaque type of a generic function to type arguments is declared as an opaque type variable
     /// whose constraints use the definition's own type variables, and that a definition built from

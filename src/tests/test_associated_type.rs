@@ -1963,6 +1963,30 @@ pub fn test_use_site_report_writes_an_associated_type_of_an_opaque_type() {
     }
 }
 
+/// A definition giving the hidden associated type of an opaque type a type that contains it is
+/// reported with that associated type written as the signature writes it.
+#[test]
+pub fn test_cycle_through_an_associated_type_of_an_opaque_type_is_reported_as_written() {
+    let source = r##"
+        module Main;
+
+        f : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+        f = |n| (
+            let x = f(n - 1).advance.as_some.@1;
+            Iterator::range(0, n).map(|_| [x])
+        );
+
+        main : IO ();
+        main = println(f(3).map(to_string).join(","));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The concrete type of the opaque type `Std::Iterator::Item Main::f::?it` cannot be \
+         determined, because the definition gives it a type which contains that opaque type itself.",
+    );
+}
+
 /// A trait member declared with a trait constraint on an associated type of an opaque type is
 /// implemented with a signature written the same way, with the constraint written on an opaque
 /// type that an equality gives the associated type, and with no signature.

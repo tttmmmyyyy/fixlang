@@ -636,7 +636,11 @@ impl Program {
         // Each cycle is reported before the cycles it reaches.
         for component in graph.components_dependencies_first().iter().rev() {
             if graph.is_cycle(component) {
-                errors.append(opaque_cycle_error(&graph, component));
+                errors.append(opaque_cycle_error(
+                    &graph,
+                    component,
+                    &OpaqueApplicationForms::new(&self.trait_env),
+                ));
             }
         }
         errors.to_result()
@@ -836,16 +840,25 @@ fn source_of_type_or(ty: &Arc<TypeNode>, fallback: &Option<Span>) -> Option<Span
 
 /// The error reported for `cycle_nodes`, the resolutions of one cycle: each one's concrete type is
 /// written in terms of another of them, so none of them names a type.
-fn opaque_cycle_error(graph: &Graph<&OpaqueTyConResolution>, cycle_nodes: &[usize]) -> Errors {
+///
+/// # Arguments
+/// * `opaque_forms` — prints an opaque type the compiler made for an associated type as that
+///   associated type.
+fn opaque_cycle_error(
+    graph: &Graph<&OpaqueTyConResolution>,
+    cycle_nodes: &[usize],
+    opaque_forms: &OpaqueApplicationForms,
+) -> Errors {
+    let name_of = |node: usize| opaque_forms.written(&graph.get(node).lhs).to_string();
     let msg = if cycle_nodes.len() == 1 {
         format!(
             "The concrete type of the opaque type `{}` cannot be determined, because the definition gives it a type which contains that opaque type itself.",
-            graph.get(cycle_nodes[0]).lhs.to_string(),
+            name_of(cycle_nodes[0]),
         )
     } else {
         let opaque_type_names = cycle_nodes
             .iter()
-            .map(|node| format!("`{}`", graph.get(*node).lhs.to_string()))
+            .map(|node| format!("`{}`", name_of(*node)))
             .collect::<Vec<_>>()
             .join(", ");
         format!(
@@ -1500,9 +1513,11 @@ pub fn resolve_opaque_tycon_in_expr(
 /// equality: `Item ?a = ?b, ?b : ToString` becomes `Item ?a : ToString`. This is the inverse of
 /// `Scheme::with_opaque_applications_named`.
 ///
-/// A variable is folded only where that equality is its one occurrence outside the trait
-/// constraints: the variable stands nowhere in `ty`, nowhere in the arguments of an equality, and
-/// as the value of that equality alone. A variable in the arguments of an equality is folded once
+/// A variable is folded only where that equality is on an opaque type variable and is its one
+/// occurrence outside the trait constraints: the variable stands nowhere in `ty`, nowhere in the
+/// arguments of an equality, and as the value of that equality alone. An equality on another
+/// type, as `Item a = ?b` on a generalized `a`, asks the use site for the hidden type itself, which
+/// a trait constraint on `Item a` does not. A variable in the arguments of an equality is folded once
 /// that equality has been folded in turn, so `Item ?a = ?b`,
 /// `Item ?b = ?c`, `?b : Iterator`, `?c : ToString` becomes `Item ?a : Iterator`,
 /// `Item (Item ?a) : ToString`.
@@ -1525,7 +1540,7 @@ fn fold_opaque_applications(
                     return None;
                 }
                 if mentions(&eq.value, name) {
-                    if position.is_some() || !eq.value.is_tyvar() {
+                    if position.is_some() || !eq.value.is_tyvar() || !eq.on_opaque_tyvar() {
                         return None;
                     }
                     position = Some(i);
