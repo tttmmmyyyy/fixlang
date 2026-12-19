@@ -2175,3 +2175,23 @@ pub fn test_impl_signature_of_an_opaque_member_with_a_trait_constraint_on_an_ass
     "##;
     test_source(&source, Configuration::develop_mode());
 }
+
+/// An equality constraint giving an associated type of kind `*` a type variable that a trait
+/// constraint gives kind `*->*` is reported at the equality, with both kinds.
+#[test]
+pub fn test_kind_mismatch_on_the_value_of_an_equality_constraint() {
+    let source = r##"
+        module Main;
+
+        first_count : [c : Iterator, a : Functor, Item c = a] c -> I64;
+        first_count = |_| 0;
+
+        main : IO ();
+        main = assert_eq(|_| "", first_count([1].to_iter), 0);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Kind mismatch in `a`. Expect: *, found: *->*.",
+    );
+}
