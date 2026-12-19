@@ -526,8 +526,8 @@ pub(super) fn document_from_endnode(node: &EndNode, program: &Program) -> Markup
         }
     }
 
-    // Create a hover message. A type prints an opaque type the compiler made for an associated
-    // type as that associated type, as the signature writes it.
+    // Create a hover message. An opaque type the compiler made for an associated type is printed
+    // as that associated type, as the signature writes it.
     let opaque_forms = OpaqueApplicationForms::new(&program.trait_env);
     let type_string = |ty: &Arc<TypeNode>| opaque_forms.written(ty).to_string_normalize();
     let mut docs = String::new();

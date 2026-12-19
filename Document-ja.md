@@ -1890,7 +1890,7 @@ repeat = |x, n| Iterator::range(0, n).map(|_| x);
 repeat_shown : [?it : Iterator, Item ?it = a, a : ToString] a -> I64 -> ?it;
 ```
 
-等式制約が型を与えない関連型は、不透明型と同じく呼び出し側から隠されます。その関連型へのトレイト制約は、呼び出し側がそれで何をできるかを宣言します。
+等式制約が型を与えない関連型は、不透明型と同じく呼び出し側から隠されます。その関連型へのトレイト制約は、呼び出し側がその関連型をどう扱えるかを宣言します。
 
 ```
 numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it;

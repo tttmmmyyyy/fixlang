@@ -44,8 +44,8 @@ impl Scheme {
     /// - a constraint that no flattened form expresses: a trait constraint on a type other than a
     ///   type variable or an associated type application, a trait constraint on an associated type
     ///   application involving an opaque type variable that stands for no type the signature hides,
-    ///   an equality on an associated type whose
-    ///   first argument is a type other than a type variable or an associated type application,
+    ///   an equality on an associated type whose first argument is a type other than a type variable
+    ///   or an associated type application,
     ///   equalities that make an application equal to two different types or to a type containing
     ///   itself, and an application the equalities make equal to a type other than a type variable
     ///   where the flattened form needs a type variable;
@@ -96,8 +96,8 @@ impl Scheme {
 
     /// This scheme with each trait constraint on an associated type of an opaque type variable
     /// moved onto a new opaque type variable that stands for the associated type: `Item ?it : T`
-    /// becomes `Item ?it = ?x, ?x : T`. The scheme states the same things about the types it hides,
-    /// in the form `Scheme::flattened` and the desugaring of opaque types read.
+    /// becomes `Item ?it = ?x, ?x : T`. The result states the same things about the types the
+    /// scheme hides.
     ///
     /// An application in a trait constraint is replaced, innermost first, where its first argument
     /// is an opaque type variable. Where an equality gives the application an opaque type variable,
@@ -203,11 +203,11 @@ impl Scheme {
     /// Reject a trait constraint on an associated type application involving an opaque type
     /// variable that `with_opaque_applications_named` leaves in place.
     ///
-    /// Such a constraint states a promise of the definition only where the application stands for
-    /// a type the signature hides, which an opaque type variable then stands for. An application an
-    /// equality gives another type stands for a type the use site sees, or chooses where the type is
-    /// a type variable, so a trait constraint on it is a requirement on the use site, stated on
-    /// that type.
+    /// Such a constraint is a promise of the definition only where the application stands for a
+    /// type the signature hides; an opaque type variable then stands for it. Where an equality
+    /// gives the application another type, the use site sees that type, or chooses it if it is a
+    /// type variable. A trait constraint on the application is then a requirement on the use site,
+    /// and is written on that type.
     ///
     /// The equalities on opaque type variables are valid here, as `validate_written_constraints`
     /// checks.
@@ -438,8 +438,8 @@ impl Scheme {
 
 /// The hint for `pred`, a trait constraint on `application`, an associated type application of an
 /// opaque type variable that `equality` gives a type other than an opaque type variable: the
-/// constraint written in terms of that type, or the advice to remove the constraint where the type
-/// has no form a trait constraint is on.
+/// constraint written in terms of that type, or the advice to remove the constraint where no trait
+/// constraint can be written in terms of that type.
 ///
 /// # Arguments
 /// * `opaque_written_forms` — replaces each opaque type variable

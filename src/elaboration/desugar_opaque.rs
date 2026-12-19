@@ -98,9 +98,9 @@ struct OpaqueInfo {
     tycon_kind: Arc<Kind>,
 }
 
-/// The associated type application each opaque TyCon standing for an opaque type variable that
-/// `Scheme::with_opaque_applications_named` made stands for, which a report prints in the TyCon's
-/// place, as the signature writes it.
+/// For each opaque TyCon that stands for an opaque type variable made by
+/// `Scheme::with_opaque_applications_named`, the associated type application the variable stands
+/// for. A report prints that application in the TyCon's place, as the signature writes it.
 pub struct OpaqueApplicationForms {
     /// For each such TyCon, by its name, the equality the desugaring gives the trait environment
     /// for it: the application on the left, and the TyCon applied to its type arguments on the
@@ -138,6 +138,8 @@ impl OpaqueApplicationForms {
     /// TyCon to its type arguments.
     fn application_of(&self, ty: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
         let eq = self.equalities.get(&ty.toplevel_tycon()?.name)?;
+        // A `ty` that applies the TyCon to fewer arguments than it takes, as the function part of
+        // a `TyApp` does, matches nothing.
         let parameters = Substitution::matching_no_kind_check(&eq.value, ty, &[])?;
         Some(parameters.substitute_type(&eq.lhs()))
     }
@@ -1493,14 +1495,15 @@ pub fn resolve_opaque_tycon_in_expr(
     }
 }
 
-/// Writes the trait constraints on each variable of `foldable` on the associated type an equality
-/// gives it, and drops that equality: `Item ?a = ?b, ?b : ToString` becomes `Item ?a : ToString`.
-/// This is the inverse of `Scheme::with_opaque_applications_named`.
+/// For each variable of `foldable` that an equality gives an associated type application as its
+/// type, writes the trait constraints on the variable on that application, and drops the
+/// equality: `Item ?a = ?b, ?b : ToString` becomes `Item ?a : ToString`. This is the inverse of
+/// `Scheme::with_opaque_applications_named`.
 ///
-/// A variable is written so where that equality is its one occurrence outside the trait
+/// A variable is folded only where that equality is its one occurrence outside the trait
 /// constraints: the variable stands nowhere in `ty`, nowhere in the arguments of an equality, and
-/// as the value of that equality alone. A variable whose associated type an equality takes as an
-/// argument is written so once that equality has been folded in turn, so `Item ?a = ?b`,
+/// as the value of that equality alone. A variable in the arguments of an equality is folded once
+/// that equality has been folded in turn, so `Item ?a = ?b`,
 /// `Item ?b = ?c`, `?b : Iterator`, `?c : ToString` becomes `Item ?a : Iterator`,
 /// `Item (Item ?a) : ToString`.
 fn fold_opaque_applications(
