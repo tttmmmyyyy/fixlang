@@ -5744,8 +5744,8 @@ pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         );
         expr_let(
             pattern,
-            expr_var(FullName::local(VAR_NAME), None),
-            expr_var(FullName::local(FIELD_NAME), None),
+            expr_var_local(VAR_NAME),
+            expr_var_local(FIELD_NAME),
             None,
         )
     };
@@ -6609,11 +6609,11 @@ fn replaced_field_locality(
     })
 }
 
-// Field plugging-in function for a given struct.
-// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
-//
-// In principle, `plug_in_x : Sx -> F -> S` should clone the punched struct if it is shared,
-// because the memory region will be modified by plugging-in the field value.
+/// Field plugging-in function for a given struct.
+/// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
+///
+/// In principle, `plug_in_x : Sx -> F -> S` should clone the punched struct if it is shared,
+/// because the memory region will be modified by plugging-in the field value.
 pub fn struct_plug_in(
     definition: &TypeDefn,
     field_name: &str,
@@ -6745,14 +6745,11 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     (expr, QualType::from_type(ty))
 }
 
-// Field act function for a given struct.
-// If the struct is `S` and the field is `F`, then the function has the type `[f : Functor] (F -> f F) -> S -> f S`.
-// The implementation uses `#punch_{field}` and `#plug_in_{field}` for the struct.
-pub fn struct_act(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// Field act function for a given struct.
+/// If the struct is `S` and the field is `F`, then the function has the type `[f : Functor] (F -> f F) -> S -> f S`.
+/// The implementation uses `#punch_{field}` and `#plug_in_{field}` for the struct.
+pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     // Find the index and the `Field` instance of `field_name` in the given struct.
     let (_field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6920,23 +6917,20 @@ fn expr_var_struct_method(struct_name: &FullName, name: &str) -> Arc<ExprNode> {
     expr_var(FullName::new(&struct_name.to_namespace(), name), None)
 }
 
-// Field act function for a given struct, specialized for constant functor.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Const r F) -> S -> Std::Const r S`.
-//
-// The implementation is optimized for the constant functor:
-// ```
-// |f, s| (
-//     let x = s.@{field}; // get the field value
-//     let Const { data : r } = f(x); // unwrap `Const r F`
-//     Const { data : r } // wrap back into `Const r S`
-// )
-// ```
-pub fn struct_act_const(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// Field act function for a given struct, specialized for constant functor.
+///
+/// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Const r F) -> S -> Std::Const r S`.
+///
+/// The implementation is optimized for the constant functor:
+/// ```text
+/// |f, s| (
+///     let x = s.@{field}; // get the field value
+///     let Const { data : r } = f(x); // unwrap `Const r F`
+///     Const { data : r } // wrap back into `Const r S`
+/// )
+/// ```
+pub fn struct_act_const(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
@@ -7237,12 +7231,8 @@ impl BuiltinOp for StructSetOp {
 const STRUCT_SET_VALUE_ARG: usize = 0;
 const STRUCT_SET_STRUCT_ARG: usize = 1;
 
-// `set` built-in function for a given struct.
-pub fn struct_set(
-    _struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// `set` built-in function for a given struct.
+pub fn struct_set(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "val";
     const STRUCT_NAME: &str = "str";
 

@@ -61,8 +61,8 @@ fn run_internal(prg: &mut Program, config: &Configuration) -> Result<(), Errors>
     Ok(())
 }
 
-/// Replaces the body of `sym` when it is an instance of `Std::Array::act` or of a struct field's
-/// `act_{field}` at the functor `Std::Const C`.
+/// Replaces the body of `sym` when it is an instance of `Std::Array::_unsafe_act_bounds_unchecked`
+/// or of a struct field's `act_{field}` at the functor `Std::Const C`.
 fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> Result<(), Errors> {
     if is_builtin_array_act(&sym.generic_name) {
         return run_on_array_act(sym, prg, tc);
@@ -72,8 +72,8 @@ fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> 
     Ok(())
 }
 
-/// Replaces the body of `sym`, an instance of `Std::Array::act`, with the implementation
-/// specialized for `Std::Const C` when that is its functor.
+/// Replaces the body of `sym`, an instance of `Std::Array::_unsafe_act_bounds_unchecked`, with the
+/// implementation specialized for `Std::Const C` when that is its functor.
 fn run_on_array_act(
     sym: &mut Symbol,
     prg: &mut Program,
@@ -93,7 +93,8 @@ fn run_on_array_act(
     replace_body_with_instance(sym, &opt_func_name, prg, tc)
 }
 
-/// Whether `generic_name` names `Std::Array::act`.
+/// Whether `generic_name` names `Std::Array::_unsafe_act_bounds_unchecked`, which `Std::Array::act`
+/// calls once it has checked the index.
 fn is_builtin_array_act(generic_name: &FullName) -> bool {
     generic_name.is(&[STD_NAME, ARRAY_NAME], BUILTIN_ACT_NAME)
 }

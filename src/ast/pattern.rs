@@ -954,13 +954,7 @@ mod tests {
             tuple_field_pattern(3, 0).to_string(),
             tuple_field_pattern(3, 2).to_string()
         );
-        let whole = PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("a"), None)),
-                ("1".to_string(), PatternNode::make_var(var_local("b"), None)),
-            ],
-        );
+        let whole = PatternNode::make_local_pair("a", "b");
         assert_eq!(whole.to_string(), "(a, b)");
     }
 }

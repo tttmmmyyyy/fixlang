@@ -3243,7 +3243,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_SETTER_SYMBOL, &field.name),
                             ),
-                            struct_set(&struct_name, defn, &field.name),
+                            struct_set(defn, &field.name),
                             Some(format!(
                                 "Updates a value of `{}` by setting field `{}` to a specified one.",
                                 struct_name.name, &field.name,
@@ -3267,7 +3267,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_ACT_SYMBOL, &field.name),
                             ),
-                            struct_act(&struct_name, defn, &field.name),
+                            struct_act(defn, &field.name),
                             Some(format!(
                                 "Updates a value of `{}` by applying a functorial action to field `{}`.",
                                 struct_name.name, &field.name,
@@ -3278,7 +3278,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("_{}{}_const", STRUCT_ACT_SYMBOL, &field.name),
                             ),
-                            struct_act_const(&struct_name, defn, &field.name),
+                            struct_act_const(defn, &field.name),
                             Some(format!(
                                 "Optimized implementation of `act_{{field}}` function for `Const r` functor."
                             )),
