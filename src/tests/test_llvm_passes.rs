@@ -7,7 +7,7 @@ use inkwell::passes::PassBuilderOptions;
 use inkwell::OptimizationLevel;
 use std::fs;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 use tempfile::TempDir;
 
 /// A program small enough that the whole build is dominated by the pipeline under test, and whose
@@ -247,61 +247,30 @@ fn test_pass_pipeline_per_optimization_level() {
     }
 }
 
-/// The text of `passes_optimizer.py`.
-fn passes_optimizer_script() -> String {
+/// The strings `expression` evaluates to in the namespace of `passes_optimizer.py`, as Python itself
+/// reads the script: the test sees the lists the search uses, comments and quoting included.
+fn passes_optimizer_strings(expression: &str) -> Vec<String> {
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("passes_optimizer.py");
-    fs::read_to_string(&script_path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {}", script_path.display(), e))
-}
-
-/// The text `passes_optimizer.py` assigns to `name`, from the `=` up to the first occurrence of
-/// `end` after it.
-fn passes_optimizer_assignment(script: &str, name: &str, end: &str) -> String {
-    script
-        .split_once(&format!("\n{} = ", name))
-        .unwrap_or_else(|| panic!("`passes_optimizer.py` should assign `{}`", name))
-        .1
-        .split_once(end)
-        .unwrap_or_else(|| panic!("the assignment of `{}` should end at `{}`", name, end))
-        .0
-        .to_string()
-}
-
-/// The strings `text` writes between double quotes, in order.
-///
-/// # Examples
-/// `quoted_strings(r#"["a", "b"] * 3"#)` yields `["a", "b"]`.
-fn quoted_strings(text: &str) -> Vec<&str> {
-    text.split('"').skip(1).step_by(2).collect()
-}
-
-/// The pass list `passes_optimizer.py` starts its search from, read out of its `INITIAL_PASSES`
-/// assignment: `+`-separated Python lists of pass names, each list optionally repeated with
-/// `* n`.
-fn initial_passes_of_passes_optimizer() -> Vec<String> {
-    let assignment =
-        passes_optimizer_assignment(&passes_optimizer_script(), "INITIAL_PASSES", "\n]");
-    let mut passes = Vec::new();
-    for term in assignment.split('+') {
-        let (list, repeat_count) = match term.split_once('*') {
-            Some((list, count)) => (
-                list,
-                count.trim().parse::<usize>().unwrap_or_else(|e| {
-                    panic!(
-                        "Failed to read the repeat count of `{}`: {}",
-                        term.trim(),
-                        e
-                    )
-                }),
-            ),
-            None => (term, 1),
-        };
-        let pass_names = quoted_strings(list);
-        for _ in 0..repeat_count {
-            passes.extend(pass_names.iter().map(|name| name.to_string()));
-        }
-    }
-    passes
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(
+            "import json, runpy, sys\n\
+             namespace = runpy.run_path(sys.argv[1], run_name='passes_optimizer')\n\
+             print(json.dumps(list(eval(sys.argv[2], namespace))))",
+        )
+        .arg(&script_path)
+        .arg(expression)
+        .output()
+        .expect("Failed to run python3");
+    assert!(
+        output.status.success(),
+        "python3 failed to evaluate `{}` in `passes_optimizer.py`:\n{}",
+        expression,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("`{}` should be a list of strings: {}", expression, e))
 }
 
 /// `passes_optimizer.py` searches for a faster pipeline starting from the one the compiler
@@ -311,7 +280,7 @@ fn initial_passes_of_passes_optimizer() -> Vec<String> {
 #[test]
 fn test_passes_optimizer_starts_from_the_shipped_pipeline() {
     assert_eq!(
-        initial_passes_of_passes_optimizer(),
+        passes_optimizer_strings("INITIAL_PASSES"),
         llvm_passes_for_speed(),
         "`INITIAL_PASSES` in `passes_optimizer.py` is out of sync with the pipeline the \
          optimization levels built for speed run"
@@ -319,15 +288,10 @@ fn test_passes_optimizer_starts_from_the_shipped_pipeline() {
 }
 
 /// Every pass `passes_optimizer.py` draws from is one LLVM runs: an add phase that draws a name
-/// LLVM rejects builds nothing, and the search throws the phase away without saying so.
+/// LLVM rejects fails to build, and the search spends the phase on nothing.
 #[test]
 fn test_passes_optimizer_draws_only_passes_llvm_knows() {
-    let script = passes_optimizer_script();
-    let assignment = passes_optimizer_assignment(&script, "PASSES", "\n'''");
-    let passes = assignment
-        .trim_start_matches("'''")
-        .split_whitespace()
-        .collect::<Vec<_>>();
+    let passes = passes_optimizer_strings("all_passes()");
     assert!(!passes.is_empty(), "`PASSES` should list some passes");
     let config = Configuration::develop_mode();
     let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
@@ -349,19 +313,18 @@ fn test_passes_optimizer_draws_only_passes_llvm_knows() {
     );
 }
 
-/// Every case `passes_optimizer.py` builds is a case of `benchmark/speedtest`: the script builds
-/// each one in its directory, and a missing one stops every mode of the script.
+/// Every case `passes_optimizer.py` builds is a project of `benchmark/speedtest`: the script runs
+/// `fix build -f main.fix` in each case's directory, and a missing one stops the script at the
+/// first build that reaches it.
 #[test]
 fn test_passes_optimizer_builds_only_existing_cases() {
-    let script = passes_optimizer_script();
     let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmark/speedtest/cases");
     for list_name in ["SEARCH_CASES", "HOLDOUT_CASES"] {
-        let assignment = passes_optimizer_assignment(&script, list_name, "]");
-        let cases = quoted_strings(&assignment);
+        let cases = passes_optimizer_strings(list_name);
         assert!(!cases.is_empty(), "`{}` should name some cases", list_name);
         for case in cases {
             assert!(
-                cases_dir.join(case).is_dir(),
+                cases_dir.join(&case).join("main.fix").is_file(),
                 "`{}` in `passes_optimizer.py` names `{}`, which is not a case of \
                  `benchmark/speedtest`",
                 list_name,
