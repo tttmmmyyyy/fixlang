@@ -6,12 +6,22 @@ use std::sync::OnceLock;
 /// A program that reaches every region of memory the compiler names. A boxed struct and a boxed
 /// union give it fields and a payload buffer, an array gives it elements, a global gives it storage
 /// of its own, and every boxed value it builds carries a control block that the program allocates,
-/// counts references to and frees.
+/// counts references to and frees. `spread` returns nine integers, more than any target listed in
+/// `return_abi` returns in registers, so its result travels in an out-pointer buffer.
 const MEMORY_ACCESS_SOURCE: &str = r#"
     module Main;
 
     type Pair = box struct { left : I64, right : Array I64 };
     type Choice = box union { one : I64, many : Array I64 };
+    type Wide = unbox struct {
+        a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64, i : I64
+    };
+
+    spread : I64 -> Wide;
+    spread = |k| Wide {
+        a : k, b : k + 1, c : k + 2, d : k + 3, e : k + 4, f : k + 5, g : k + 6, h : k + 7,
+        i : k + 8
+    };
 
     squares : Array I64;
     squares = Array::from_map(4, |i| i * i);
@@ -26,7 +36,8 @@ const MEMORY_ACCESS_SOURCE: &str = r#"
         let pair = Pair { left : k, right : Array::from_map(k + 3, |i| i) };
         let choice = if k == 1 { Choice::one(pair.@left) } else { Choice::many(pair.@right) };
         let offset = |i| pair.@left + squares.@(i);
-        println $ (width(choice) + offset(1)).to_string
+        let wide = spread(k);
+        println $ (width(choice) + offset(1) + wide.@a + wide.@i).to_string
     );
 "#;
 
