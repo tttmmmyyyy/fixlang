@@ -27,9 +27,8 @@ use crate::constants::{
     FUNCTOR_NAME, FUNC_ARGS_MAX, FUNC_NAME, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
     IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME, PUNCHED_ARRAY_ARRAY_IDX,
     PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX, STRING_NAME,
-    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL,
-    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME,
-    U32_NAME, U64_NAME, U8_NAME,
+    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL,
+    TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
 };
 use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
@@ -6367,7 +6366,12 @@ impl BuiltinOp for StructPunchOp {
         // field, the punched-struct component the operand's leaf at the same path.
         let punched_ty = &result_ty.field_types(type_env)[PUNCHED_STRUCT_FIELD];
         if punched_ty.is_box(type_env) {
-            return punched_out_locality(result_ty, type_env, PUNCH_STRUCT_ARG, PUNCHED_STRUCT_FIELD);
+            return punched_out_locality(
+                result_ty,
+                type_env,
+                PUNCH_STRUCT_ARG,
+                PUNCHED_STRUCT_FIELD,
+            );
         }
         ExtShape::build_shape(result_ty, type_env, &|path| {
             LeafCond::input_leaf(PUNCH_STRUCT_ARG, self.arg_leaf_path(path))
