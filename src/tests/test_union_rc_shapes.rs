@@ -931,6 +931,10 @@ main = (
 );
 "#;
 
+    /// Verifies that routing a call to a borrowing version leaves a uniqueness check in the callee
+    /// answering unique, where the value it checks is the object of another argument that ends at
+    /// the call.
+    ///
     /// `Debug::assert_unique` halts the program when the value it is given is shared, so a run that
     /// completes is the whole check. Valgrind is off: nothing here is a memory error, and the
     /// observation is what the test is about.
@@ -953,7 +957,7 @@ main = (
     }
 
     /// As `test_observed_uniqueness_survives_borrowing`, reached by a builtin operation that
-    /// applies one of its operands rather than by a call.
+    /// applies one of its operands.
     #[test]
     pub fn test_observed_uniqueness_survives_borrowing_through_an_applied_operand() {
         test_source_without_valgrind(OBSERVED_UNIQUENESS_THROUGH_AN_APPLIED_OPERAND_SOURCE);
