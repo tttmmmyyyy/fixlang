@@ -189,7 +189,11 @@ fn test_pass_pipeline_per_optimization_level() {
             FixOptimizationLevel::Max | FixOptimizationLevel::Experimental => {
                 let mut passes = vec!["function(tailcallelim)".to_string()];
                 passes.extend(vec![full_pipeline; 3]);
-                passes.push("loop-vectorize".to_string());
+                passes.extend(
+                    ["speculative-execution", "loop-vectorize"]
+                        .iter()
+                        .map(|pass| pass.to_string()),
+                );
                 passes
             }
         }
