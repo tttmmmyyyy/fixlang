@@ -365,8 +365,6 @@ pub fn build_object_files<'c>(
         obj_paths: unit_paths.clone(),
     };
 
-    check_llvm_passes(config);
-
     // Generate the code of each unit in parallel.
     let mut threads = vec![];
     let units_count = units.len();
@@ -722,17 +720,6 @@ fn run_passes_or_panic(
             ));
         }
     }
-}
-
-/// Runs the LLVM pass pipeline the configuration selects over an empty module, aborting the
-/// compilation if LLVM cannot parse a pass of it. Every unit runs the same pipeline, so checking it
-/// here, before the units are generated, reports a pass name or parameter in a
-/// `--llvm-passes-file` that LLVM does not know a single time.
-fn check_llvm_passes(config: &Configuration) {
-    let context = Context::create();
-    let target_machine = get_target_machine(config.get_llvm_opt_level(), config);
-    let module = Generator::create_module("llvm_passes_check", &context, &target_machine);
-    run_passes_or_panic(&module, &config.llvm_passes(), &target_machine);
 }
 
 /// Verifies `module`, runs the LLVM optimization pipeline the configuration selects over it,

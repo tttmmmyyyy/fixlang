@@ -139,33 +139,6 @@ fn test_unreadable_passes_file_is_reported() {
     );
 }
 
-/// A passes file naming a pass LLVM does not know stops the build with one error naming the pass,
-/// however many compile units the program is divided into.
-#[test]
-fn test_unknown_pass_in_passes_file_is_reported_once() {
-    let dir = TempDir::new().expect("Failed to create a temporary directory");
-
-    let output = build_with_passes(
-        dir.path(),
-        "passes.txt",
-        &format!("{}\n", MISSING_PASS),
-        &["--verbose"],
-    );
-    assert!(
-        !output.status.success(),
-        "a build given a pass LLVM does not know should fail"
-    );
-    let message = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        message
-            .matches(&format!("unknown pass name '{}'", MISSING_PASS))
-            .count(),
-        1,
-        "the unknown pass should be reported once, but the build reported:\n{}",
-        message
-    );
-}
-
 /// The pipeline a passes file supplies replaces the one the optimization level implies, so an empty
 /// file leaves the module unoptimized even at `-O max`: its stack slots survive, where a
 /// `default<O3>` run would have promoted every one of them to a register.

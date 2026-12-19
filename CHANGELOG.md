@@ -58,7 +58,6 @@
 
 #### Tool
 
-- A pass that `--llvm-passes-file` names and LLVM does not know is now reported once. It used to be reported once per compilation unit.
 - #1133: In the language server, completion asked for before the first analysis of the project ends, or while every analysis fails, now answers an empty list marked incomplete, so that the editor asks again as you type and shows the candidates once an analysis succeeds. It used to answer a plain empty list, after which an editor could keep showing no candidates.
 - #1133: In the language server, document symbols and workspace symbols asked for before the first analysis ends are now answered as soon as it ends. They used to wait for the editor's next message.
 - #1133: The language server now answers requests sent after `shutdown` with `InvalidRequest`, and answers document symbol and workspace symbol requests still waiting for an analysis at `shutdown` with `RequestFailed`. It used to answer the former as usual and leave the latter unanswered.
