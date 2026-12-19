@@ -14,13 +14,13 @@ use std::process::{Command, Output};
 
 /// The counts of one fingerprint in a trace.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
-struct Counts {
+pub(crate) struct Counts {
     /// Answers that found the value unique, including checks dropped because it was proven unique.
-    unique: u64,
+    pub(crate) unique: u64,
     /// Answers that found a local or threaded value shared.
-    shared: u64,
+    pub(crate) shared: u64,
     /// Answers that found a global value.
-    global: u64,
+    pub(crate) global: u64,
 }
 
 /// Runs the program at `program_path` with its trace going to `trace_path`, and with `extra_env`
@@ -60,7 +60,7 @@ fn read_trace(path: &Path) -> Map<String, Counts> {
 
 /// Builds `source` with the trace and `build_args` at `opt_level`, runs it, and returns what it
 /// printed and its trace.
-fn build_and_trace(
+pub(crate) fn build_and_trace(
     source: &str,
     opt_level: &str,
     build_args: &[&str],

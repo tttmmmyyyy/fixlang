@@ -15095,12 +15095,11 @@ main = (
     test_source(&source, Configuration::develop_mode());
 }
 
-/// Checks `act_y` on a one-field struct that the compiler keeps as a struct, at the functors
-/// the field-update code handles specially: `Option`, which may discard the rest of the struct;
-/// a tuple, which carries it beside another value; and `Identity`, which `mod_` is written
-/// with.
+/// Checks `act_y` on a one-field struct that the compiler keeps as a struct, at three functors:
+/// `Option`, which may discard the rest of the struct; a tuple, which carries it beside another
+/// value; and `Identity`.
 #[test]
-pub fn test_kept_newtype_act_at_the_specialized_functors() {
+pub fn test_kept_newtype_act_at_option_tuple_and_identity() {
     let source = r##"
 module Main;
 
@@ -15125,9 +15124,9 @@ main = (
 }
 
 /// Checks `act_next` on `Std::DynIterator`, whose one field is a closure, at the tuple and
-/// `Identity` functors that the field-update code handles specially.
+/// `Identity` functors.
 #[test]
-pub fn test_dyn_iterator_act_at_the_specialized_functors() {
+pub fn test_dyn_iterator_act_at_the_tuple_and_identity_functors() {
     let source = r##"
 module Main;
 
