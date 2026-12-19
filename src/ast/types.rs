@@ -754,23 +754,23 @@ impl TypeNode {
         }
     }
 
-    /// An associated type application in this type whose first argument satisfies `first_arg`, if
-    /// there is one. An application is looked at before the applications inside it.
+    /// An associated type application in this type whose first argument passes `first_arg_test`,
+    /// if there is one. An application is looked at before the applications inside it.
     pub fn find_assoc_ty_with_first_arg(
         self: &Arc<TypeNode>,
-        first_arg: &impl Fn(&Arc<TypeNode>) -> bool,
+        first_arg_test: &impl Fn(&Arc<TypeNode>) -> bool,
     ) -> Option<Arc<TypeNode>> {
         match &self.ty {
             Type::TyVar(_) | Type::TyCon(_) => None,
             Type::TyApp(fun, arg) => fun
-                .find_assoc_ty_with_first_arg(first_arg)
-                .or_else(|| arg.find_assoc_ty_with_first_arg(first_arg)),
+                .find_assoc_ty_with_first_arg(first_arg_test)
+                .or_else(|| arg.find_assoc_ty_with_first_arg(first_arg_test)),
             Type::AssocTy(_, args) => {
-                if first_arg(&args[0]) {
+                if first_arg_test(&args[0]) {
                     return Some(self.clone());
                 }
                 args.iter()
-                    .find_map(|arg| arg.find_assoc_ty_with_first_arg(first_arg))
+                    .find_map(|arg| arg.find_assoc_ty_with_first_arg(first_arg_test))
             }
         }
     }
