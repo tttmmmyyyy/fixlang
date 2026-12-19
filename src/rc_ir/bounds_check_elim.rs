@@ -176,6 +176,7 @@ enum ValueKind {
 }
 
 impl ValueKind {
+    /// The kind of a value of type `ty`.
     fn of(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> ValueKind {
         if ty.is_arrow() {
             ValueKind::Other
@@ -251,7 +252,9 @@ impl InputFacts {
 /// variable that binds it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Origin {
+    /// A leaf of the inputs of the function the value is read in.
     Input(Leaf),
+    /// The local variable that binds the value.
     Local(FullName),
 }
 
@@ -284,8 +287,11 @@ enum Shape {
 /// A comparison of two `I64`s.
 #[derive(Clone, Copy)]
 enum Comparison {
+    /// `a < b`.
     Less,
+    /// `a <= b`.
     LessEq,
+    /// `a == b`.
     Equal,
 }
 
@@ -365,6 +371,7 @@ impl Facts {
         self.log.push(Fact::LessEq(a));
     }
 
+    /// Whether `t` is known to be non-negative, by its form or by the facts.
     fn is_nonneg(&self, t: &Term) -> bool {
         match t {
             Term::Const(c) => *c >= 0,
@@ -435,6 +442,7 @@ impl Facts {
 
 /// One round of the fixpoint: a walk over every body under the input facts of the round before.
 struct Round<'a> {
+    /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
     /// The input leaves of each function whose every call the pass sees.
     inputs: &'a Map<FuncRef, InputLeaves>,
