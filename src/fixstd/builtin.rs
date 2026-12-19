@@ -6702,12 +6702,13 @@ pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>
 ///     #plug_in_{field}(p, f(e))
 /// )
 /// ```
-/// The punch moves the field out, so `f` receives it without the struct holding it too, and a write
-/// `f` makes to the field can be made in place. Where `x` is shared — `f` capturing it is one way —
-/// the punch first clones the struct, which copies one reference per field: the field `f` receives
-/// is then held by the clone's hole and by `x` alone, and once `f` lets go of `x` the field is
-/// unique again. The plug clones a shared punched struct, for the same reason. On a unique `x` the
-/// uniqueness analysis drops both checks.
+/// The punch moves the field out, so the struct it returns does not hold the field `f` receives. On
+/// a unique `x` nothing else holds it either, and a write `f` makes to the field is made in place.
+/// Where `x` is shared — `f` capturing it is one way — the punch first clones the struct, which
+/// copies one reference per field, and moves the field out of the clone: the field is then held by
+/// `f`'s argument and by `x`, and once `f` lets go of `x`, and nothing else holds `x`, the field is
+/// unique again. The plug writes into the struct the punch returned, which is unique. The uniqueness
+/// analysis drops both checks where it proves `x` unique.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
@@ -6800,11 +6801,11 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
     //
     // The punch moves the field out, cloning a shared struct first, as in `struct_mod`: a clone
-    // copies one reference per field, and leaves the field `f` receives free of the struct `f` may
-    // capture. `map` may call its function several times, and then each call after the first plugs
+    // copies one reference per field, and the struct the punch returns does not hold the field `f`
+    // receives. `map` may call its function several times, and then each call after the first plugs
     // into a shared punched struct, which the plug's check clones. On a unique `s` the uniqueness
     // analysis drops the punch's check, and the plug's where `map` calls its function once.
-    let expr_unique = expr_let(
+    let body = expr_let(
         PatternNode::make_local_pair("x", "ps"),
         expr_app(
             expr_var_struct_method(
@@ -6843,7 +6844,6 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         None,
     );
 
-    let body = expr_unique;
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("s")], body, None),
@@ -8397,9 +8397,7 @@ impl BuiltinOp for IsUniqueOp {
 //
 // The `Boxed` bound keeps this off unboxed types, whose answer is always the constant `true`. A
 // flipped `Array` is unboxed, so `arr.unsafe_is_unique` is rejected; array uniqueness goes through
-// `Array::_unsafe_is_storage_unique`, which reads the storage refcount. The generated field `act`
-// on an unbox struct emits its unique branch directly instead of this op, so it does not need the
-// bound (see `struct_act`).
+// `Array::_unsafe_is_storage_unique`, which reads the storage refcount.
 pub fn is_unique_function() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAR_NAME: &str = "x";
