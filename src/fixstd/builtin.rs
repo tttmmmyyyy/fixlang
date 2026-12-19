@@ -3044,7 +3044,7 @@ pub struct ArrayUnsafeGetBoundsUncheckedOp {
     idx_name: FullName,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -3194,11 +3194,12 @@ pub struct ArrayTruncateBoundsUncheckedOp {
     arr_name: FullName,
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the shrink lands in a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3348,11 +3349,12 @@ pub struct ArrayAppendValueCapacityUncheckedOp {
     value_name: FullName,
     count_name: FullName,
     /// When true, clone the array first if it is shared, so the appended slots land in a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// array unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3701,13 +3703,14 @@ pub struct ArraySetCapacityBoundsUncheckedOp {
     arr_name: FullName,
     /// The local binding holding the new capacity, in elements.
     cap_name: FullName,
-    /// When true, branch on uniqueness: `realloc` a unique array in place, or allocate a new one and
-    /// retain-copy a shared array's elements. Set false only where the array is statically known to
-    /// be unique, leaving just the `realloc`.
-    pub(crate) force_unique: bool,
+    /// When true, branch on uniqueness: `realloc` a unique array in place, or allocate a new one
+    /// and retain-copy a shared array's elements. Only `assuming_unique` sets it false, where the
+    /// uniqueness analysis proved the array unique (`force_unique_or_assert`), leaving just the
+    /// `realloc`.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3891,11 +3894,12 @@ pub struct ArrayAppendCapacityUncheckedOp {
     dst_name: FullName,
     src_name: FullName,
     /// When true, clone `dst` first if it is shared, so the appended slots land in a uniquely owned
-    /// array. Set false only where `dst` is statically known to be unique. `src` is read either way.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved `dst`
+    /// unique (`force_unique_or_assert`). `src` is read either way.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4078,12 +4082,12 @@ pub struct ArrayCopyCapacityBoundsUncheckedOp {
     begin_name: FullName,
     end_name: FullName,
     /// When true, clone `dst` first if it is shared, so the copied elements land in a uniquely
-    /// owned array. Set false only where `dst` is statically known to be unique. `src` is borrowed
-    /// either way.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved
+    /// `dst` unique (`force_unique_or_assert`). `src` is borrowed either way.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4263,11 +4267,12 @@ pub struct ArrayGrowSizeOp {
     arr_name: FullName,
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the length grows on a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4541,15 +4546,16 @@ pub struct ArraySetOp {
     idx_name: FullName,
     value_name: FullName,
     /// When true, clone the array first if it is shared, so the write lands in a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// When true, panic where `idx` is out of range, unless the build disables runtime checks. It is
     /// fixed where the primitive is registered: `Array::set` sets it and
     /// `Array::unsafe_set_bounds_unchecked` clears it.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4734,16 +4740,17 @@ pub struct ArraySwapOp {
     array_name: FullName,
     i_name: FullName,
     j_name: FullName,
-    /// When true, clone the array first if it is shared, so the swap writes into a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// When true, clone the array first if it is shared, so the swap writes into a uniquely owned
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
     /// It is fixed where the primitive is registered: `Array::swap` sets it and
     /// `Array::unsafe_swap_bounds_unchecked` clears it.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4905,15 +4912,16 @@ pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArrayPunchOp {
     /// When true, clone the array first if it is shared, so the element is moved out of a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// array unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The local binding holding the index of the element to move out.
     idx_name: FullName,
     /// The local binding holding the array to punch.
     arr_name: FullName,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -5113,16 +5121,16 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PunchedArrayPlugOp {
     /// When true, clone the punched array first if it is shared, skipping the hole, so the write
-    /// lands in a uniquely owned array. Set false only where the array is statically known to be
-    /// unique.
-    pub(crate) force_unique: bool,
+    /// lands in a uniquely owned array. Only `assuming_unique` sets it false, where the uniqueness
+    /// analysis proved the array unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The local binding holding the element to write into the hole.
     elem_name: FullName,
     /// The local binding holding the punched array.
     punched_name: FullName,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -5533,7 +5541,7 @@ pub struct StructGetOp {
     field_idx: usize,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -6214,14 +6222,9 @@ pub struct StructPunchOp {
     /// The index of the field moved out, in the struct's layout — the slot the result's punched
     /// struct carries as a hole.
     field_idx: usize,
-    /// Whether a struct that is shared is cloned before the field is moved out. Where false, the
-    /// operand is taken to be uniquely owned already.
-    ///
-    /// Build the op with it true (`struct_punch`). Only the uniqueness analysis sets it false, through
-    /// `assuming_unique`, where it proves the struct unique; do not build the op with it false, nor
-    /// register a punch function that does. A write without its own check breaks once an
-    /// optimization folds two equal expressions into one or moves a use of the struct next to the
-    /// op: the struct is then shared at the write, and nothing clones it.
+    /// When true, clone the struct first if it is shared, so the field is moved out of a uniquely
+    /// owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// struct unique (`force_unique_or_assert`).
     force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
@@ -6433,15 +6436,13 @@ pub struct StructPlugInOp {
     punched_struct_name: FullName,
     pub field_name: FullName,
     field_idx: usize,
-    /// Whether a punched struct that is shared is cloned before the field is plugged in. Where
-    /// false, the operand is taken to be uniquely owned already.
-    ///
-    /// Build the op with it true (`struct_plug_in`), for the reason `StructPunchOp::force_unique`
-    /// gives: only the uniqueness analysis sets it false.
-    pub(crate) force_unique: bool,
+    /// When true, clone the punched struct first if it is shared, so the field is plugged into a
+    /// uniquely owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis
+    /// proved the punched struct unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -7143,11 +7144,12 @@ pub struct StructSetOp {
     pub struct_name: FullName,
     field_idx: u32,
     /// When true, clone the struct first if it is shared, so the write lands in a uniquely owned
-    /// struct. Set false only where the struct is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// struct unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -7515,7 +7517,7 @@ pub struct UnionAsOp {
     variant_known: bool,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -8329,7 +8331,7 @@ pub struct IsUniqueOp {
     pub(crate) assume_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 /// The operand `is_unique` reports on: the value whose reference count it tests and hands back.
@@ -8544,7 +8546,7 @@ pub struct ArrayIsStorageUniqueOp {
     pub(crate) assume_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -9179,6 +9181,14 @@ const COPY_SRC_ARG: usize = 1;
 /// * `force_unique` — false where the uniqueness analysis proved the value unique and dropped the
 ///   op's check (`BuiltinOp::assuming_unique`). The value is then returned as it stands, and compiler
 ///   development mode checks that against its reference count.
+///
+///   Every op that writes into a value it must own is built with `force_unique` true, and only
+///   `assuming_unique` sets it false. Do not build such an op with it false, nor provide a function
+///   that does on the promise of its caller that the value is unique. A write without its own
+///   check breaks once an optimization folds two equal expressions into one, or moves a use of the
+///   value next to the op: the value is then shared at the write, and nothing clones it. A check
+///   the op carries is cheap where the value is unique, and the uniqueness analysis removes the
+///   ones it can prove.
 /// * `replaced` — the one element or field the caller sets, or punches out, which the uniqueness
 ///   trace leaves out of the value's fingerprint (`Generator::build_uniqueness_fingerprint`); a
 ///   dropped check is counted there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
@@ -9472,11 +9482,12 @@ pub struct MutatePtrOp {
     /// The `IOState` the function is applied to.
     ios_name: FullName,
     /// When true, clone the value first if it is shared, so the function writes into a uniquely
-    /// owned one. Set false only where the value is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned one. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// value unique (`force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
