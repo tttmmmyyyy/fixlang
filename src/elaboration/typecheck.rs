@@ -2910,28 +2910,29 @@ impl TypeCheckContext {
         Ok(UnifOrOtherErr::extract_others(tc.unify(&ty1, &ty2))?.is_ok())
     }
 
-    /// Checks that `unify` may split the type applications `ty1` and `ty2` into a function and an
-    /// argument, and gives the error the two types give whole where one of them is an opaque type:
-    /// an opaque TyCon applied to every argument it takes.
+    /// Checks whether `unify` may split the type applications `ty1` and `ty2` each into a function
+    /// and an argument. Where one of them is an opaque type, that is, an opaque TyCon applied to
+    /// every argument it takes, the answer is the error the two types give as whole types.
     ///
     /// An opaque type is an atom of the kind it was declared with: a signature writing `?it`
     /// promises a type, and never a type constructor an argument can be split off from. The
     /// arguments its TyCon takes stand for the generic type variables of that signature, so the
-    /// TyCon carrying fewer of them is no type, and `unify` keeps the application whole instead of
-    /// splitting it into a function and an argument. Against an application of the same TyCon to
-    /// as many arguments the answer is `None`, and splitting the two unifies their arguments. Against
-    /// any other type the answer carries both types whole: `UnificationErr::IndivisibleOpaque` where
-    /// that type is headed by a type variable or an associated type, which could match the opaque
-    /// type only by taking it apart, and `UnificationErr::Disjoint` where it is headed by another
-    /// TyCon.
+    /// TyCon with fewer of them is no type, and `unify` keeps the application whole.
     ///
     /// `desugar_opaque::resolve_opaque_type_in_type` asserts that no opaque TyCon short of its
     /// arguments reaches it, so a path that bound a type variable to one would abort the compiler
     /// rather than report anything.
     ///
+    /// # Returns
+    /// * `None` where neither type is an opaque type, or where the other applies the same TyCon to
+    ///   as many arguments; `unify` then splits the two and unifies their arguments.
+    /// * `UnificationErr::IndivisibleOpaque` of both types where the other is headed by a type
+    ///   variable or an associated type, which could match the opaque type only by taking it apart.
+    /// * `UnificationErr::Disjoint` of both types where the other is headed by another TyCon.
+    ///
     /// # Examples
     /// `Std::Array::to_iter::?it` takes one argument. Unifying `?it Std::I64` with `f Std::I64` for
-    /// a type variable `f` gives `IndivisibleOpaque` of the two, where splitting would bind `f` to
+    /// a type variable `f` gives `IndivisibleOpaque` of the two. Splitting them would bind `f` to
     /// the bare `?it`.
     fn check_opaque_application_split(
         &self,
@@ -2943,9 +2944,10 @@ impl TypeCheckContext {
                 continue;
             };
             let arity = info.tyvars.len();
-            // An application carrying fewer arguments is the function half of two applications of
-            // one opaque TyCon that `unify` split, and one carrying more is split down to the
-            // application to `arity` arguments; `unify` splits both as it would any application.
+            // `unify` splits an application with another number of arguments as it splits any
+            // application: one with fewer is the function half left after `unify` split two
+            // applications of one opaque TyCon, and one with more splits down to the application
+            // to `arity` arguments.
             if opaque.collect_type_arguments().len() != arity {
                 continue;
             }
