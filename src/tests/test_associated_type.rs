@@ -2081,9 +2081,9 @@ pub fn test_impl_signature_disagreeing_with_a_trait_constraint_on_an_associated_
     );
 }
 
-/// A trait constraint on a nested associated type of an opaque type is rejected where the signature
-/// does not assume the trait of the outer associated type for the inner one, naming both as the
-/// signature writes them.
+/// A trait constraint on a nested associated type of an opaque type, as `Item (Item ?out)`, is
+/// rejected where the signature does not assume `Item ?out : Iterator`, and the error writes both
+/// as the signature writes them.
 #[test]
 pub fn test_trait_constraint_on_a_nested_associated_type_of_an_opaque_type_needs_the_inner_constraint(
 ) {

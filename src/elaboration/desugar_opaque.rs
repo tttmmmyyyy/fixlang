@@ -1513,9 +1513,9 @@ pub fn resolve_opaque_tycon_in_expr(
 /// A variable is folded only where that equality is on an opaque type variable and is its one
 /// occurrence outside the trait constraints: the variable stands nowhere in `ty`, nowhere in the
 /// arguments of an equality, and as the value of that equality alone. An equality on another
-/// type, as `Item a = ?b` on a generalized `a`, asks the use site for the hidden type itself, which
-/// a trait constraint on `Item a` does not. A variable in the arguments of an equality is folded once
-/// that equality has been folded in turn, so `Item ?a = ?b`,
+/// type, as `Item a = ?b` on a generalized `a`, requires `Item a` to be the hidden type `?b`
+/// itself, which a trait constraint on `Item a` cannot express. A variable in the arguments of an
+/// equality is folded once that equality has been folded in turn, so `Item ?a = ?b`,
 /// `Item ?b = ?c`, `?b : Iterator`, `?c : ToString` becomes `Item ?a : Iterator`,
 /// `Item (Item ?a) : ToString`.
 fn fold_opaque_applications(
