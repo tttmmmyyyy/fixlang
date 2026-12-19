@@ -60,8 +60,8 @@ use crate::ast::program::{
 use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    application_tyvar_name, apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar,
-    kind_arrow, make_tyvar, tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp,
+    apply_tycon_args, apply_type_args, collect_free_vars, is_opaque_tyvar,
+    fresh_application_tyvar_name, kind_arrow, make_tyvar, tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp,
     type_tycon, AssocType, Kind, OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant,
     TyVar, Type, TypeNode,
 };
@@ -70,7 +70,7 @@ use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext, UnifOrOtherErr};
 use crate::error::Errors;
 use crate::graph::Graph;
-use crate::misc::{insert_to_map_vec, number_to_varname, Map};
+use crate::misc::{insert_to_map_vec, number_to_varname, Map, Set};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -877,9 +877,9 @@ fn build_opaque_resolutions(
     let mut resolutions_by_tycon_name: Map<FullName, Vec<OpaqueTyConResolution>> = Map::default();
     for info in opaque_infos {
         let lhs = defn_to_impl.substitute_type(&info.opaque_tycon_applied());
-        let used: Vec<Name> = lhs.free_vars_vec().iter().map(|v| v.name.clone()).collect();
+        let mut used: Set<Name> = lhs.free_vars_vec().iter().map(|v| v.name.clone()).collect();
         let mut applications = vec![];
-        let lhs = replace_assoc_ty_applications(&lhs, trait_env, &used, &mut applications);
+        let lhs = replace_assoc_ty_applications(&lhs, trait_env, &mut used, &mut applications);
         let lhs_vars = lhs.free_vars_vec();
         for application in &applications {
             for var in application.free_vars_vec() {
@@ -904,12 +904,12 @@ fn build_opaque_resolutions(
 }
 
 /// `ty` with each associated type application in it, outermost first, replaced by a new type
-/// variable of the kind of the application, named apart from `used`. The applications replaced are
-/// appended to `applications`.
+/// variable of the kind of the application, named apart from `used`, to which its name is added.
+/// The applications replaced are appended to `applications`.
 fn replace_assoc_ty_applications(
     ty: &Arc<TypeNode>,
     trait_env: &TraitEnv,
-    used: &[Name],
+    used: &mut Set<Name>,
     applications: &mut Vec<Arc<TypeNode>>,
 ) -> Arc<TypeNode> {
     match &ty.ty {
@@ -919,10 +919,8 @@ fn replace_assoc_ty_applications(
             replace_assoc_ty_applications(arg, trait_env, used, applications),
         ),
         Type::AssocTy(assoc_type, _) => {
-            let name = (applications.len()..)
-                .map(application_tyvar_name)
-                .find(|name| !used.contains(name))
-                .unwrap();
+            let name = fresh_application_tyvar_name(used);
+            used.insert(name.clone());
             applications.push(ty.clone());
             type_from_tyvar(make_tyvar(
                 &name,

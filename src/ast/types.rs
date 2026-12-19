@@ -782,6 +782,30 @@ impl TypeNode {
         self.find_assoc_ty_with_first_arg(&|arg| !arg.is_tyvar_or_assoc_ty())
     }
 
+    /// This type with each occurrence of `target` in it replaced by `replacement`.
+    pub fn replaced(
+        self: &Arc<TypeNode>,
+        target: &Arc<TypeNode>,
+        replacement: &Arc<TypeNode>,
+    ) -> Arc<TypeNode> {
+        if self == target {
+            return replacement.clone();
+        }
+        match &self.ty {
+            Type::TyVar(_) | Type::TyCon(_) => self.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(
+                fun.replaced(target, replacement),
+                arg.replaced(target, replacement),
+            ),
+            Type::AssocTy(assoc_type, args) => type_assocty(
+                assoc_type.clone(),
+                args.iter()
+                    .map(|arg| arg.replaced(target, replacement))
+                    .collect(),
+            ),
+        }
+    }
+
     /// Whether this type is a type variable standing on its own or an associated type application.
     pub fn is_tyvar_or_assoc_ty(&self) -> bool {
         matches!(&self.ty, Type::TyVar(_) | Type::AssocTy(..))
@@ -2832,13 +2856,17 @@ pub fn is_generated_tyvar(name: &str) -> bool {
     name.starts_with(GENERATED_NAME_PREFIX)
 }
 
-/// The name of the type variable the compiler makes to stand for an associated type application as
-/// its `number`-th, which `is_application_tyvar` recognizes.
+/// A name for a type variable the compiler makes to stand for an associated type application, which
+/// `is_application_tyvar` recognizes: `APPLICATION_TYVAR_PREFIX` followed by the smallest number
+/// that makes a name not in `used`.
 ///
 /// # Examples
-/// `application_tyvar_name(0)` is `"#app0"`.
-pub fn application_tyvar_name(number: usize) -> Name {
-    format!("{}{}", APPLICATION_TYVAR_PREFIX, number)
+/// For `used` of `{"#app0", "a"}`, the name is `"#app1"`.
+pub fn fresh_application_tyvar_name(used: &Set<Name>) -> Name {
+    (0..)
+        .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
+        .find(|name| !used.contains(name))
+        .unwrap()
 }
 
 /// Whether a type variable name is one the compiler made to stand for an associated type

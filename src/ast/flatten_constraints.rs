@@ -15,7 +15,7 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    application_tyvar_name, is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar,
+    fresh_application_tyvar_name, is_application_tyvar, is_opaque_tyvar, kind_star, make_tyvar,
     type_assocty, type_from_tyvar, type_tyapp, unfixed_type_variable_error, Scheme, TyVar, Type,
     TypeNode,
 };
@@ -186,7 +186,7 @@ impl Scheme {
             let used: Set<Name> = self.all_vars().iter().map(|var| var.name.clone()).collect();
             let name = generate_fresh_varnames(1, &used).pop().unwrap();
             let var = type_from_tyvar(make_tyvar(&name, &kind_star()));
-            let replaced = replace_type(&pred.ty, &application, &var);
+            let replaced = pred.ty.replaced(&application, &var);
             return Some(format!(
                 "Give `{}` a type by an equality constraint, as in `{} = {}` where the type of \
                  the value also has `{}`, and write the trait constraint in terms of `{}`, as in \
@@ -203,7 +203,7 @@ impl Scheme {
         // The extra arguments of the equality are its formal parameters.
         let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])?;
         let value = parameters.substitute_type(&equality.value);
-        let replaced = replace_type(&pred.ty, &application, &value);
+        let replaced = pred.ty.replaced(&application, &value);
         let fits_a_constraint = replaced.is_tyvar_or_assoc_ty()
             && replaced.find_assoc_ty_unfit_for_constraints().is_none();
         Some(if fits_a_constraint {
@@ -374,30 +374,6 @@ impl Scheme {
                 eq.to_string()
             );
         }
-    }
-}
-
-/// `ty` with each occurrence of `target` in it replaced by `replacement`.
-fn replace_type(
-    ty: &Arc<TypeNode>,
-    target: &Arc<TypeNode>,
-    replacement: &Arc<TypeNode>,
-) -> Arc<TypeNode> {
-    if ty == target {
-        return replacement.clone();
-    }
-    match &ty.ty {
-        Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
-        Type::TyApp(fun, arg) => type_tyapp(
-            replace_type(fun, target, replacement),
-            replace_type(arg, target, replacement),
-        ),
-        Type::AssocTy(assoc_type, args) => type_assocty(
-            assoc_type.clone(),
-            args.iter()
-                .map(|arg| replace_type(arg, target, replacement))
-                .collect(),
-        ),
     }
 }
 
@@ -625,7 +601,7 @@ impl<'a> Flattening<'a> {
     }
 
     /// A new variable standing for the application `written`, of the kind of that application,
-    /// named by `application_tyvar_name` so that no variable of the scheme and no
+    /// named by `fresh_application_tyvar_name` so that no variable of the scheme and no
     /// variable the inference creates has its name.
     fn make_var(&mut self, written: &Arc<TypeNode>) -> Arc<TyVar> {
         let (assoc_type, _) = written.as_assoc_ty();
@@ -636,10 +612,7 @@ impl<'a> Flattening<'a> {
             .chain(self.made_vars.iter().cloned())
             .map(|var| var.name.clone())
             .collect();
-        let name = (0..)
-            .map(application_tyvar_name)
-            .find(|name| !used.contains(name))
-            .unwrap();
+        let name = fresh_application_tyvar_name(&used);
         let var = make_tyvar(&name, &self.trait_env.assoc_type_value_kind(assoc_type));
         self.made_vars.push(var.clone());
         self.written_forms
