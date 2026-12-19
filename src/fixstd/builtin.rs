@@ -6702,13 +6702,13 @@ pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>
 ///     #plug_in_{field}(p, f(e))
 /// )
 /// ```
-/// The punch moves the field out, so the struct it returns does not hold the field `f` receives. On
-/// a unique `x` nothing else holds it either, and a write `f` makes to the field is made in place.
-/// Where `x` is shared — `f` capturing it is one way — the punch first clones the struct, which
-/// copies one reference per field, and moves the field out of the clone: the field is then held by
-/// `f`'s argument and by `x`, and once `f` lets go of `x`, and nothing else holds `x`, the field is
-/// unique again. The plug writes into the struct the punch returned, which is unique. The uniqueness
-/// analysis drops both checks where it proves `x` unique.
+/// The punch moves the field out: `f` receives the field, and the struct the punch returns no longer
+/// holds it. On a unique `x`, `f` holds the only reference to the field, so a write `f` makes to it
+/// is made in place. On a shared `x` (for example, when `f` captures `x`), the punch first clones the
+/// struct, which copies one reference per field, and moves the field out of the clone. The field is
+/// then held by `f`'s argument and by `x`. Once `f` drops `x` and nothing else holds `x`, the field
+/// is unique again. The plug writes into the struct the punch returned, which is unique. The
+/// uniqueness analysis drops both checks where it proves `x` unique.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
@@ -6798,11 +6798,11 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // ```
     // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
     //
-    // The punch moves the field out, cloning a shared struct first, as in `struct_mod`: a clone
-    // copies one reference per field, and the struct the punch returns does not hold the field `f`
-    // receives. `map` may call its function several times, and then each call after the first plugs
-    // into a shared punched struct, which the plug's check clones. On a unique `s` the uniqueness
-    // analysis drops the punch's check, and the plug's where `map` calls its function once.
+    // As in `struct_mod`, the punch moves the field out, and clones a shared struct first; the clone
+    // copies one reference per field. `map` may call its function several times. Each call after the
+    // first plugs into a shared punched struct, and the plug's check clones it. On a unique `s` the
+    // uniqueness analysis drops the punch's check, and also the plug's where `map` calls its
+    // function once.
     let body = expr_let(
         PatternNode::make_local_pair("x", "ps"),
         expr_app(
@@ -6844,9 +6844,11 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     (expr, qual_ty)
 }
 
-/// The expression reading the function the compiler defines for the field `field_name` of the
-/// struct `struct_name`, in the struct's namespace: the one whose name is `symbol` followed by the
-/// field's name, as `#punch_x` is for `STRUCT_PUNCH_SYMBOL` and the field `x`.
+/// The expression reading a function the compiler defines in the struct's namespace for one of its
+/// fields. The function's name is `symbol` followed by the field's name.
+///
+/// # Examples
+/// `expr_var_struct_method(S, STRUCT_PUNCH_SYMBOL, "x")` reads `S::#punch_x`.
 fn expr_var_struct_method(struct_name: &FullName, symbol: &str, field_name: &str) -> Arc<ExprNode> {
     expr_var(
         FullName::new(
