@@ -15,13 +15,13 @@ use crate::ast::name::Name;
 use crate::ast::predicate::Predicate;
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
-    is_generated_tyvar, is_opaque_tyvar, make_tyvar, type_assocty, type_from_tyvar, type_tyapp,
+    is_application_tyvar, is_opaque_tyvar, make_tyvar, type_assocty, type_from_tyvar, type_tyapp,
     unfixed_type_variable_error, Scheme, TyVar, Type, TypeNode,
 };
-use crate::constants::GENERATED_NAME_PREFIX;
+use crate::constants::APPLICATION_TYVAR_PREFIX;
 use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
-use crate::misc::{number_to_varname, Map, Set};
+use crate::misc::{Map, Set};
 use crate::parse::sourcefile::Span;
 use std::sync::Arc;
 
@@ -53,9 +53,9 @@ impl Scheme {
     ///
     /// # Examples
     /// `[a : Iterator, Item a : ToString] a -> Option String` gives
-    /// `[a : Iterator, #b : ToString, Item a = #b] a -> Option String`, and
+    /// `[a : Iterator, #app0 : ToString, Item a = #app0] a -> Option String`, and
     /// `[a : Iterator, b : Iterator, Item (Item a) = I64, Item a = Item b] a -> b` gives
-    /// `[a : Iterator, b : Iterator, Item a = #c, Item #c = I64, Item b = #c] a -> b`.
+    /// `[a : Iterator, b : Iterator, Item a = #app1, Item #app1 = I64, Item b = #app1] a -> b`.
     pub fn flattened(&self, trait_env: &TraitEnv) -> Result<Arc<Scheme>, Errors> {
         self.validate_written_constraints()?;
         let mut flattening = Flattening::new(self, trait_env);
@@ -88,7 +88,7 @@ impl Scheme {
             let Type::TyVar(var) = &eq.value.ty else {
                 continue;
             };
-            if is_generated_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name) {
+            if is_application_tyvar(&var.name) && self.gen_vars.iter().any(|gv| gv.name == var.name) {
                 applications
                     .entry(var.name.clone())
                     .or_insert_with(|| eq.lhs());
@@ -518,7 +518,8 @@ impl<'a> Flattening<'a> {
     }
 
     /// A new variable standing for the application `written`, of the kind of that application,
-    /// named by `GENERATED_NAME_PREFIX` and a letter so that no variable of the scheme has its name.
+    /// named by `APPLICATION_TYVAR_PREFIX` and a number so that no variable of the scheme and no
+    /// variable the inference creates has its name.
     fn make_var(&mut self, written: &Arc<TypeNode>) -> Arc<TyVar> {
         let (assoc_type, _) = written.as_assoc_ty();
         let used: Set<Name> = self
@@ -529,7 +530,7 @@ impl<'a> Flattening<'a> {
             .map(|var| var.name.clone())
             .collect();
         let name = (0..)
-            .map(|number| format!("{}{}", GENERATED_NAME_PREFIX, number_to_varname(number)))
+            .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
             .find(|name| !used.contains(name))
             .unwrap();
         let var = make_tyvar(&name, &self.trait_env.assoc_type_value_kind(assoc_type));
@@ -731,7 +732,7 @@ fn not_assumed_error(equality: &str, required: &Predicate, src: &Option<Span>) -
 /// replaced in turn. A variable met again inside its own replacement stays there as it is.
 ///
 /// # Examples
-/// `{#a -> Item c, #b -> Item #a}` gives `{#a -> Item c, #b -> Item (Item c)}`.
+/// `{#app0 -> Item c, #app1 -> Item #app0}` gives `{#app0 -> Item c, #app1 -> Item (Item c)}`.
 pub fn expansion_of(applications: &Map<Name, Arc<TypeNode>>) -> Substitution {
     /// The replacement of the variable `name`, recorded in `expanded`. `None` where `name` has no
     /// application, or is already on `on_path`, the variables whose replacements are being built.

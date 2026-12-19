@@ -8,7 +8,7 @@ use crate::ast::traits::{KindSignature, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
 use crate::constants::{
-    TraverserWorkType, GENERATED_NAME_PREFIX, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
+    TraverserWorkType, APPLICATION_TYVAR_PREFIX, GENERATED_NAME_PREFIX, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
     INFERENCE_TYVAR_PREFIX, PUNCHED_TYPE_SYMBOL, STD_NAME, TRAVERSER_WORK_MARK_GLOBAL,
     TRAVERSER_WORK_MARK_THREADED, TRAVERSER_WORK_RELEASE, TYPE_WILDCARD_VAR_PREFIX, U128_NAME,
     U16_NAME, U32_NAME, U64_NAME, U8_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
@@ -2821,6 +2821,12 @@ pub fn is_type_wildcard_tyvar(name: &str) -> bool {
 /// `GENERATED_NAME_PREFIX`.
 pub fn is_generated_tyvar(name: &str) -> bool {
     name.starts_with(GENERATED_NAME_PREFIX)
+}
+
+/// Whether a type variable name is one `Scheme::flattened` made to stand for an associated type
+/// application, which starts with `APPLICATION_TYVAR_PREFIX`.
+pub fn is_application_tyvar(name: &str) -> bool {
+    name.starts_with(APPLICATION_TYVAR_PREFIX)
 }
 
 /// Whether a type variable name is one that stands for the concrete type behind an opaque type,

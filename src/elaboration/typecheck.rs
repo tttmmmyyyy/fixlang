@@ -1157,7 +1157,7 @@ impl TypeCheckContext {
     /// The type is written in the variables of the signature as written, which a use site
     /// instantiates: a variable `Scheme::flattened` made for an associated type application is
     /// replaced by that application. Where `Std::Iterator::flatten` was checked under
-    /// `Item input = #a`, its opaque type comes out as `FlattenIterator input (Item input)`.
+    /// `Item input = #app0`, its opaque type comes out as `FlattenIterator input (Item input)`.
     pub fn fill_opaque_concrete_types(
         &mut self,
         opaque_types: &mut Map<FullName, Vec<OpaqueTyConResolution>>,

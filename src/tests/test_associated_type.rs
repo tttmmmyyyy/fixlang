@@ -2085,3 +2085,36 @@ pub fn test_trait_alias_constraint_on_associated_type() {
     "##;
     test_source(&source, Configuration::develop_mode());
 }
+
+/// A signature with more trait constraints on associated types than there are letters, so the
+/// type variables made for its applications outnumber the letters, is accepted and runs.
+#[test]
+pub fn test_many_trait_constraints_on_associated_types() {
+    let vars: Vec<String> = (0..30).map(|k| format!("i{}", k)).collect();
+    let constraints = vars
+        .iter()
+        .map(|v| format!("{} : Iterator", v))
+        .chain(vars.iter().map(|v| format!("Item {} : ToString", v)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        r##"
+        module Main;
+
+        show_last : [{constraints}] {params} -> String;
+        show_last = |{args}| {last}.advance.as_some.@1.to_string;
+
+        main : IO ();
+        main = assert_eq(|_| "", show_last({iters}), "29");
+    "##,
+        constraints = constraints,
+        params = vars.join(" -> "),
+        args = vars.join(", "),
+        last = vars.last().unwrap(),
+        iters = (0..30)
+            .map(|k| format!("[{}].to_iter", k))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    test_source(&source, Configuration::develop_mode());
+}
