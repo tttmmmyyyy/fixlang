@@ -2717,3 +2717,26 @@ pub fn test_trait_constraint_on_an_opaque_associated_type_beside_an_equality_wit
          be type variables.",
     );
 }
+
+/// The hidden associated types of two opaque types of one value are two types, even where the
+/// definition gives them one concrete type.
+#[test]
+pub fn test_hidden_associated_types_of_two_opaque_types_differ() {
+    let source = r##"
+        module Main;
+
+        two : [?a : Iterator, ?b : Iterator, Item ?a : ToString, Item ?b : ToString] I64 -> (?a, ?b);
+        two = |n| (Iterator::range(0, n), Iterator::range(0, n));
+
+        main : IO ();
+        main = (
+            let (a, b) = two(2);
+            println([a.advance.as_some.@1, b.advance.as_some.@1].map(to_string).to_string)
+        );
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "`Std::Iterator::Item Main::two::?b` and `Std::Iterator::Item Main::two::?a` do not match.",
+    );
+}
