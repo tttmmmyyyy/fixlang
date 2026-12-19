@@ -2942,6 +2942,9 @@ impl TypeCheckContext {
                 continue;
             };
             let arity = info.tyvars.len();
+            // An application carrying fewer arguments is the function half of two applications of
+            // one opaque TyCon that `unify` split, and one carrying more is split down to the
+            // application to `arity` arguments; `unify` splits both as it would any application.
             if opaque.collect_type_arguments().len() != arity {
                 continue;
             }
