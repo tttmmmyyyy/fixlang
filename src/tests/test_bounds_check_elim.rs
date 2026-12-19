@@ -275,16 +275,8 @@ fn test_swap_over_the_arrays_own_range_is_unchecked() {
         "a fold swapping and writing an array over its own range",
     );
     let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64");
-    assert_check_dropped(
-        &bodies,
-        "array_swap",
-        "the fold swapping the array",
-    );
-    assert_check_dropped(
-        &bodies,
-        "array_set",
-        "the fold writing the array",
-    );
+    assert_check_dropped(&bodies, "array_swap", "the fold swapping the array");
+    assert_check_dropped(&bodies, "array_set", "the fold writing the array");
 }
 
 /// A range check against a negative bound proves nothing past it: the check compares without sign,

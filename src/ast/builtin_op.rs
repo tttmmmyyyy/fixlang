@@ -3,9 +3,7 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::generator::{Generator, Object};
 use crate::optimization::lambda_set::BuiltinFlow;
-use crate::rc_ir::ast::{
-    FieldPath, KeptSize, RangeCheck, RcState, RcTarget, UniqueCheckOperand,
-};
+use crate::rc_ir::ast::{FieldPath, KeptSize, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
