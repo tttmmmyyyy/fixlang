@@ -23,9 +23,9 @@ use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
     STRUCT_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
-    STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
-    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES,
-    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
+    STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL,
+    STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES, UNION_AS_SYMBOL,
+    UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
 use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
@@ -43,9 +43,8 @@ use crate::error::{
 use crate::ffi::{c_entry_point_signature, unpassable_variadic_type_msg, CSignature};
 use crate::fixstd::builtin::{
     boxed_trait_instance, builtin_tycons, make_io_unit_ty, make_unit_ty, struct_act,
-    struct_act_const, struct_act_identity, struct_act_tuple2, struct_act_tuple2_name, struct_get,
-    struct_mod, struct_plug_in, struct_punch, struct_set, tuple_defn, union_as, union_is,
-    union_mod_function, union_new,
+    struct_act_const, struct_get, struct_mod, struct_plug_in, struct_punch, struct_set, tuple_defn,
+    union_as, union_is, union_mod_function, union_new,
 };
 use crate::graph::Graph;
 use crate::hash::HashSource;
@@ -3277,31 +3276,11 @@ impl Program {
                         errors.eat_err(self.add_compiler_defined_method(
                             FullName::new(
                                 &defn.name.to_namespace(),
-                                &format!("_{}{}_identity", STRUCT_ACT_SYMBOL, &field.name),
-                            ),
-                            struct_act_identity(&struct_name, defn, &field.name),
-                            Some(format!(
-                                "Optimized implementation of `act_{{field}}` function for `Identity` functor."
-                            )),
-                        ));
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
                                 &format!("_{}{}_const", STRUCT_ACT_SYMBOL, &field.name),
                             ),
                             struct_act_const(&struct_name, defn, &field.name),
                             Some(format!(
                                 "Optimized implementation of `act_{{field}}` function for `Const r` functor."
-                            )),
-                        ));
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &struct_act_tuple2_name(&field.name),
-                            ),
-                            struct_act_tuple2(&struct_name, defn, &field.name),
-                            Some(format!(
-                                "Optimized implementation of `act_{{field}}` function for `Tuple2 x` functor."
                             )),
                         ));
                         // Add punch functions.
@@ -3310,7 +3289,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_PUNCH_SYMBOL, &field.name),
                             ),
-                            struct_punch(defn, &field.name, false),
+                            struct_punch(defn, &field.name),
                             None,
                         ));
                         // Add plug-in functions.
@@ -3320,15 +3299,6 @@ impl Program {
                                 &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, &field.name),
                             ),
                             struct_plug_in(defn, &field.name, false),
-                            None,
-                        ));
-                        // Add punch functions (force-unique version)
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, &field.name),
-                            ),
-                            struct_punch(defn, &field.name, true),
                             None,
                         ));
                         // Add plug-in functions (force-unique version)

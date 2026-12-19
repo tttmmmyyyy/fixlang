@@ -25,12 +25,11 @@ use crate::constants::{
     CLOSURE_FUNPTR_IDX, CONST_NAME, DESTRUCTOR_NAME, DESTRUCTOR_OBJECT_DTOR_FIELD_IDX,
     DESTRUCTOR_OBJECT_VALUE_FIELD_IDX, DYNAMIC_OBJECT_NAME, F32_NAME, F64_NAME, FFI_NAME,
     FUNCTOR_NAME, FUNC_ARGS_MAX, FUNC_NAME, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
-    IDENTITY_NAME, IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME,
-    PUNCHED_ARRAY_ARRAY_IDX, PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX,
-    STRING_NAME, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL,
-    STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, STRUCT_PUNCH_SYMBOL,
-    STRUCT_SETTER_SYMBOL, TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME, U32_NAME, U64_NAME,
-    U8_NAME,
+    IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME, PUNCHED_ARRAY_ARRAY_IDX,
+    PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX, STRING_NAME,
+    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL,
+    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME,
+    U32_NAME, U64_NAME, U8_NAME,
 };
 use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
@@ -6387,15 +6386,10 @@ const PUNCHED_STRUCT_FIELD: usize = 1;
 /// `S`, with the slot at `x` a hole whose value has moved out.
 ///
 /// The field is handed over without being reference counted, so the struct it is taken out of has to
-/// be uniquely owned. `force_unique` picks how that is met, as `force_unique_or_assert` describes:
-/// forcing it clones a struct that is shared, and leaving it off takes the caller's guarantee that
-/// the struct is unique. That guarantee is what keeps `S` and `Sx` apart — a shared struct punched
-/// without a clone leaves the two types naming one region of memory.
-pub fn struct_punch(
-    definition: &TypeDefn,
-    field_name: &str,
-    force_unique: bool,
-) -> (Arc<ExprNode>, QualType) {
+/// be uniquely owned, and the function takes the caller's guarantee that it is. That guarantee is
+/// what keeps `S` and `Sx` apart — a shared struct punched without a clone leaves the two types
+/// naming one region of memory.
+pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6413,7 +6407,7 @@ pub fn struct_punch(
                 assumed_state: RcState::Unknown,
                 var_name: FullName::local(VAR_NAME),
                 field_idx: field_idx as usize,
-                force_unique,
+                force_unique: false,
             }),
             dst_ty,
             None,
@@ -6693,14 +6687,23 @@ pub fn struct_plug_in(
 
 // `mod` built-in function for a given struct.
 //
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`. It
-// takes the path of the act function specialized for `Tuple2` functor (see `struct_act_tuple2`):
+// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`:
 // ```
 // |f, x| (
-//     let (_, x) = x._act_{field}_tuple2(|e| ((), f(e)));
-//     x
+//     let (unique, x) = x.unsafe_is_unique;
+//     if unique {
+//         let (e, p) = x.#punch_{field};
+//         #plug_in_{field}(p, f(e))
+//     } else {
+//         x.set_{field}(f(x.@{field}))
+//     }
 // )
 // ```
+// A unique `x` is punched, so `f` receives the field without another reference to it, and `f`,
+// called once, cannot reach `p`, which stays unique for the plug. `x` is shared where `f` captures
+// it. The reference `f` holds is gone once `f` returns, so the shared branch writes after the call,
+// where `x` may have become unique. An unbox struct is always unique, and its function is the
+// unique branch alone.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
@@ -6708,23 +6711,58 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         type_arrow(field.ty.clone(), field.ty.clone()),
         type_arrow(str_ty.clone(), str_ty.clone()),
     );
-    // `|e| ((), f(e))`
-    let paired_with_unit = expr_abs(
-        vec![var_local("e")],
-        expr_make_tuple2(expr_unit(), expr_app(local("f"), vec![local("e")], None)),
-        None,
-    );
-    // `x._act_{field}_tuple2(|e| ((), f(e)))`
-    let act = expr_app(
+    let struct_name = &definition.name;
+    let field_function =
+        |symbol: &str| struct_function(struct_name, format!("{}{}", symbol, field_name));
+
+    // let (e, p) = x.#punch_{field};
+    // #plug_in_{field}(p, f(e))
+    let unique_branch = expr_let(
+        tuple2_pattern("e", "p"),
+        expr_app(field_function(STRUCT_PUNCH_SYMBOL), vec![local("x")], None),
         expr_app(
-            struct_function(&definition.name, struct_act_tuple2_name(field_name)),
-            vec![paired_with_unit],
+            expr_app(
+                field_function(STRUCT_PLUG_IN_SYMBOL),
+                vec![local("p")],
+                None,
+            ),
+            vec![expr_app(local("f"), vec![local("e")], None)],
             None,
         ),
-        vec![local("x")],
         None,
     );
-    let body = expr_let(tuple2_pattern("u", "x"), act, local("x"), None);
+    let body = if definition.as_struct().is_boxed() {
+        // x.set_{field}(f(x.@{field}))
+        let shared_branch = expr_app(
+            expr_app(
+                field_function(STRUCT_SETTER_SYMBOL),
+                vec![expr_app(
+                    local("f"),
+                    vec![expr_app(
+                        field_function(STRUCT_GETTER_SYMBOL),
+                        vec![local("x")],
+                        None,
+                    )],
+                    None,
+                )],
+                None,
+            ),
+            vec![local("x")],
+            None,
+        );
+        expr_let(
+            tuple2_pattern("unique", "x"),
+            expr_app(
+                expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
+                vec![local("x")],
+                None,
+            ),
+            expr_if(local("unique"), unique_branch, shared_branch, None),
+            None,
+        )
+    } else {
+        unique_branch
+    };
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("x")], body, None),
@@ -6939,218 +6977,6 @@ pub fn struct_act(
     (expr, qual_ty)
 }
 
-// Field act function for a given struct, specialized for `Tuple2 U` functor for a given type `U`.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> (U, F)) -> S -> (U, S)`.
-// `mod_{field}` and the act function specialized for `Identity` functor take its path.
-//
-// The implementation:
-// ```
-// |f, x| (
-//     let (unique, x) = x.unsafe_is_unique;
-//     if unique {
-//         let (e, p) = x.#punch_fu_{field}; // never clones: see below.
-//         let (u, e) = f(e);
-//         (u, #plug_in_{field}(p, e)) // `f` cannot reach `p`, so `p` is still unique.
-//     } else {
-//         let (u, e) = f(x.@{field});
-//         (u, x.set_{field}(e))
-//     }
-// )
-// ```
-// The unique branch punches through the checking version, which never clones there; it says so to
-// the optimizer, which then knows the punched struct is unique and drops the check. `x` is shared
-// where `f` captures it. The reference `f` holds is gone once `f` returns, so the shared branch
-// writes after the call, where `x` may have become unique. An unbox struct is always unique, and its
-// function is the unique branch alone.
-pub fn struct_act_tuple2(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
-    let (_, field) = definition.get_field_by_name(field_name).unwrap();
-    let str_ty = definition.applied_type();
-    let field_ty = field.ty.clone();
-
-    // Create type: (F -> (U, F)) -> S -> (U, S)
-    // We need a type variable for U
-    let mut used_tyvar_names = Set::default();
-    str_ty.collect_tyvar_names(&mut used_tyvar_names);
-    field_ty.collect_tyvar_names(&mut used_tyvar_names);
-    let used_tyvar_names: Set<FullName> = used_tyvar_names
-        .into_iter()
-        .map(|name| FullName::local(&name))
-        .collect();
-    let u_name = generate_new_names(&used_tyvar_names, 1)[0].name.clone();
-    let u_ty = type_tyvar(&u_name, &kind_star());
-    let ty = type_arrow(
-        type_arrow(
-            field_ty.clone(),
-            make_tuple_ty(vec![u_ty.clone(), field_ty]),
-        ),
-        type_arrow(str_ty.clone(), make_tuple_ty(vec![u_ty, str_ty])),
-    );
-
-    // let (e, p) = x.#punch_fu_{field};
-    // let (u, e) = f(e);
-    // (u, #plug_in_{field}(p, e))
-    let punch = expr_app(
-        struct_function(
-            struct_name,
-            format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, field_name),
-        ),
-        vec![local("x")],
-        None,
-    );
-    let plug_in = expr_app(
-        expr_app(
-            struct_function(
-                struct_name,
-                format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
-            ),
-            vec![local("p")],
-            None,
-        ),
-        vec![local("e")],
-        None,
-    );
-    let unique_branch = expr_let(
-        tuple2_pattern("e", "p"),
-        punch,
-        expr_let(
-            tuple2_pattern("u", "e"),
-            expr_app(local("f"), vec![local("e")], None),
-            expr_make_tuple2(local("u"), plug_in),
-            None,
-        ),
-        None,
-    );
-
-    let body = if definition.as_struct().is_boxed() {
-        // let (u, e) = f(x.@{field});
-        // (u, x.set_{field}(e))
-        let get = expr_app(
-            struct_function(
-                struct_name,
-                format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-            ),
-            vec![local("x")],
-            None,
-        );
-        let set = expr_app(
-            expr_app(
-                struct_function(
-                    struct_name,
-                    format!("{}{}", STRUCT_SETTER_SYMBOL, field_name),
-                ),
-                vec![local("e")],
-                None,
-            ),
-            vec![local("x")],
-            None,
-        );
-        let shared_branch = expr_let(
-            tuple2_pattern("u", "e"),
-            expr_app(local("f"), vec![get], None),
-            expr_make_tuple2(local("u"), set),
-            None,
-        );
-        expr_let(
-            tuple2_pattern("unique", "x"),
-            expr_app(
-                expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![local("x")],
-                None,
-            ),
-            expr_if(local("unique"), unique_branch, shared_branch, None),
-            None,
-        )
-    } else {
-        unique_branch
-    };
-    let expr = expr_abs(
-        vec![var_local("f")],
-        expr_abs(vec![var_local("x")], body, None),
-        None,
-    );
-    (expr, QualType::from_type(ty))
-}
-
-// Field act function for a given struct, specialized for identity functor.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Identity F) -> S -> Std::Identity S`.
-// It takes the path of the act function specialized for `Tuple2` functor (see `struct_act_tuple2`):
-// ```
-// |f, x| (
-//     let (_, x) = x._act_{field}_tuple2(|e| ((), f(e).@data));
-//     Identity { data : x }
-// )
-// ```
-pub fn struct_act_identity(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
-    let (_, field) = definition.get_field_by_name(field_name).unwrap();
-    let str_ty = definition.applied_type();
-    let field_ty = field.ty.clone();
-
-    // Type: (F -> Identity F) -> S -> Identity S
-    let identity_tycon = tycon(FullName::from_strs(&[STD_NAME], IDENTITY_NAME));
-    let identity_f_ty = type_tyapp(type_tycon(&identity_tycon), field_ty.clone());
-    let identity_s_ty = type_tyapp(type_tycon(&identity_tycon), str_ty.clone());
-    let ty = type_arrow(
-        type_arrow(field_ty, identity_f_ty),
-        type_arrow(str_ty, identity_s_ty),
-    );
-
-    // `|e| ((), f(e).@data)`
-    let data = expr_app(
-        expr_var(
-            FullName::new(
-                &identity_tycon.name.to_namespace(),
-                &format!("{}data", STRUCT_GETTER_SYMBOL),
-            ),
-            None,
-        ),
-        vec![expr_app(local("f"), vec![local("e")], None)],
-        None,
-    );
-    let paired_with_unit = expr_abs(
-        vec![var_local("e")],
-        expr_make_tuple2(expr_unit(), data),
-        None,
-    );
-    // `x._act_{field}_tuple2(|e| ((), f(e).@data))`
-    let act = expr_app(
-        expr_app(
-            struct_function(struct_name, struct_act_tuple2_name(field_name)),
-            vec![paired_with_unit],
-            None,
-        ),
-        vec![local("x")],
-        None,
-    );
-    let body = expr_let(
-        tuple2_pattern("u", "x"),
-        act,
-        expr_make_struct(identity_tycon, vec![("data".to_string(), local("x"))]),
-        None,
-    );
-    let expr = expr_abs(
-        vec![var_local("f")],
-        expr_abs(vec![var_local("x")], body, None),
-        None,
-    );
-    (expr, QualType::from_type(ty))
-}
-
-/// The name of the act function of the field `field_name` specialized for `Tuple2` functor,
-/// `_act_{field}_tuple2`, in the namespace of its struct.
-pub fn struct_act_tuple2_name(field_name: &str) -> String {
-    format!("_{}{}_tuple2", STRUCT_ACT_SYMBOL, field_name)
-}
-
 /// The function `name` the compiler defines in the namespace of the struct `struct_name`.
 fn struct_function(struct_name: &FullName, name: String) -> Arc<ExprNode> {
     expr_var(FullName::new(&struct_name.to_namespace(), &name), None)
@@ -7175,14 +7001,6 @@ fn tuple2_pattern(first: &str, second: &str) -> Arc<PatternNode> {
                 PatternNode::make_var(var_local(second), None),
             ),
         ],
-    )
-}
-
-/// The expression `(first, second)`.
-fn expr_make_tuple2(first: Arc<ExprNode>, second: Arc<ExprNode>) -> Arc<ExprNode> {
-    expr_make_struct(
-        tycon(make_tuple_name_abs(2)),
-        vec![("0".to_string(), first), ("1".to_string(), second)],
     )
 }
 
