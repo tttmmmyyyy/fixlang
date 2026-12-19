@@ -2824,7 +2824,7 @@ pub fn is_generated_tyvar(name: &str) -> bool {
     name.starts_with(GENERATED_NAME_PREFIX)
 }
 
-/// Whether a type variable name is one `Scheme::flattened` made to stand for an associated type
+/// Whether a type variable name is one the compiler made to stand for an associated type
 /// application, which starts with `APPLICATION_TYVAR_PREFIX`.
 pub fn is_application_tyvar(name: &str) -> bool {
     name.starts_with(APPLICATION_TYVAR_PREFIX)

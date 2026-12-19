@@ -876,8 +876,9 @@ fn build_opaque_resolutions(
     let mut resolutions_by_tycon_name: Map<FullName, Vec<OpaqueTyConResolution>> = Map::default();
     for info in opaque_infos {
         let lhs = defn_to_impl.substitute_type(&info.opaque_tycon_applied());
+        let used: Vec<Name> = lhs.free_vars_vec().iter().map(|v| v.name.clone()).collect();
         let mut applications = vec![];
-        let lhs = replace_assoc_ty_applications(&lhs, trait_env, &mut applications);
+        let lhs = replace_assoc_ty_applications(&lhs, trait_env, &used, &mut applications);
         let lhs_vars = lhs.free_vars_vec();
         for application in &applications {
             for var in application.free_vars_vec() {
@@ -902,21 +903,25 @@ fn build_opaque_resolutions(
 }
 
 /// `ty` with each associated type application in it, outermost first, replaced by a new type
-/// variable of the kind of the application. The applications replaced are appended to
-/// `applications`, whose length numbers the next new variable.
+/// variable of the kind of the application, named apart from `used`. The applications replaced are
+/// appended to `applications`.
 fn replace_assoc_ty_applications(
     ty: &Arc<TypeNode>,
     trait_env: &TraitEnv,
+    used: &[Name],
     applications: &mut Vec<Arc<TypeNode>>,
 ) -> Arc<TypeNode> {
     match &ty.ty {
         Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
         Type::TyApp(fun, arg) => type_tyapp(
-            replace_assoc_ty_applications(fun, trait_env, applications),
-            replace_assoc_ty_applications(arg, trait_env, applications),
+            replace_assoc_ty_applications(fun, trait_env, used, applications),
+            replace_assoc_ty_applications(arg, trait_env, used, applications),
         ),
         Type::AssocTy(assoc_type, _) => {
-            let name = format!("{}{}", APPLICATION_TYVAR_PREFIX, applications.len());
+            let name = (applications.len()..)
+                .map(|number| format!("{}{}", APPLICATION_TYVAR_PREFIX, number))
+                .find(|name| !used.contains(name))
+                .unwrap();
             applications.push(ty.clone());
             type_from_tyvar(make_tyvar(
                 &name,

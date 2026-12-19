@@ -214,8 +214,10 @@ pub const GENERATED_NAME_PREFIX: char = '#';
 pub const WRAP_OPAQUE_TYVAR_PREFIX: &str = "#wrap_opaque_tyvar_";
 /// The prefix of the name of a type variable the inference creates, followed by a number (`#a3`).
 pub const INFERENCE_TYVAR_PREFIX: &str = "#a";
-/// The prefix of the name of a type variable `Scheme::flattened` makes to stand for an associated
-/// type application, followed by a number (`#app0`). No name the inference creates starts with it.
+/// The prefix of the name of a type variable the compiler makes to stand for an associated type
+/// application, followed by a number (`#app0`): `Scheme::flattened` makes one for each application
+/// in the constraints of a signature, and the desugaring of opaque types one for each application in
+/// the left side of a resolution. No name the inference creates starts with it.
 pub const APPLICATION_TYVAR_PREFIX: &str = "#app";
 /// The name of the global generated in the namespace of each value whose signature has an opaque
 /// type. It wraps the value's definition so that type inference records the concrete type behind the

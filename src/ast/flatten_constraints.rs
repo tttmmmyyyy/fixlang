@@ -165,7 +165,8 @@ impl Scheme {
     /// involving an opaque type variable, or `None` where no constraint replaces it.
     ///
     /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
-    /// does, the hint has the signature give it a new type variable.
+    /// does, the hint has the signature give it a new type variable, which the type of the value
+    /// has to have too, so that a use site determines it.
     ///
     /// # Examples
     /// For `Item (Item ?it) : ToString` with no equality on `Item ?it`, the hint has the signature
@@ -187,10 +188,12 @@ impl Scheme {
             let var = type_from_tyvar(make_tyvar(&name, &kind_star()));
             let replaced = replace_type(&pred.ty, &application, &var);
             return Some(format!(
-                "Give `{}` a type by an equality constraint, as in `{} = {}`, and write the trait \
-                 constraint in terms of `{}`, as in `{} : {}`.",
+                "Give `{}` a type by an equality constraint, as in `{} = {}` where the type of \
+                 the value also has `{}`, and write the trait constraint in terms of `{}`, as in \
+                 `{} : {}`.",
                 application.to_string(),
                 application.to_string(),
+                name,
                 name,
                 name,
                 replaced.to_string(),
@@ -311,7 +314,8 @@ impl Scheme {
             });
             if let Some(first) = first {
                 return Err(Errors::from_msg_srcs(
-                    "Multiple equality constraints with the same left side are not allowed."
+                    "Multiple equality constraints on one associated type of an opaque type are \
+                     not allowed."
                         .to_string(),
                     &[&first.src, &second.src],
                 ));

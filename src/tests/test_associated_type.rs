@@ -1851,15 +1851,15 @@ pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_is_rejected
             "Item ?out : ToString",
             "Std::Iterator::Item ?out : Std::ToString",
             "Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
-             `Std::Iterator::Item ?out = a`, and write the trait constraint in terms of `a`, as in \
-             `a : Std::ToString`.",
+             `Std::Iterator::Item ?out = a` where the type of the value also has `a`, and write the \
+             trait constraint in terms of `a`, as in `a : Std::ToString`.",
         ),
         (
             "Item (Item ?out) : ToString",
             "Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString",
             "Give `Std::Iterator::Item ?out` a type by an equality constraint, as in \
-             `Std::Iterator::Item ?out = a`, and write the trait constraint in terms of `a`, as in \
-             `Std::Iterator::Item a : Std::ToString`.",
+             `Std::Iterator::Item ?out = a` where the type of the value also has `a`, and write the \
+             trait constraint in terms of `a`, as in `Std::Iterator::Item a : Std::ToString`.",
         ),
         (
             "Item ?out = Item it, Item ?out : ToString",
@@ -2190,7 +2190,8 @@ pub fn test_two_equalities_on_an_associated_type_of_an_opaque_type() {
         test_source_fail(
             &source,
             Configuration::develop_mode(),
-            "Multiple equality constraints with the same left side are not allowed.",
+            "Multiple equality constraints on one associated type of an opaque type are not \
+             allowed.",
         );
     }
 }
