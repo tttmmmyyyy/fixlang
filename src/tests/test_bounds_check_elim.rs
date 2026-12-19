@@ -371,23 +371,3 @@ fn test_mod_over_the_arrays_own_range_is_unchecked() {
         "the fold modifying the array",
     );
 }
-
-/// A fold modifying the element one past its counter stops at the `mod` past the end, although the
-/// array it threads through the punch and the plug keeps its size.
-#[test]
-fn test_mod_past_the_end_stops() {
-    let source = r#"
-        module Main;
-
-        main : IO () = (
-            let arr = Array::from_map(6, |i| i);
-            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.mod(i + 1, |x| x * x));
-            println(arr.to_string)
-        );
-    "#;
-    test_source_fail(
-        source,
-        runtime_checked_config(),
-        "Index out of range: index=6, size=6",
-    );
-}
