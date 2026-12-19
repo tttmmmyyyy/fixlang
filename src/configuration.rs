@@ -57,9 +57,10 @@ const LLVM_O3_RUNS_FOR_SPEED: usize = 3;
 
 /// Passes run after the `default<O3>` rounds at the optimization levels built for speed.
 ///
-/// Over the 106 cases of `benchmark/speedtest` run with `--langarena`, the two take 0.51% off the
-/// instruction counts — `Graph::BFS` 15.1%, `Graph::DFS` 11.7%, `prime_table` 8.8%,
-/// `Compress::HuffDecode` 5.0% — against 1.75% back on `Hash::SHA256` and 1.57% on `sort`.
+/// Over the 124 cases of `benchmark/speedtest` run with `--langarena`, the two take 0.34% off the
+/// instruction counts — `Graph::BFS` 15.8%, `Maze::Generator` 15.4%, `Graph::DFS` 11.7%,
+/// `prime_table` 8.8% — against 20.3% back on `sort_stable` and 4.4% on `cp_z_algorithm`.
+/// `LLVM_OPTIONS_OF_EVERY_BUILD` limits what `speculative-execution` hoists.
 ///
 /// A pass here must leave a tail call followed directly by its `ret`, so that the backend can
 /// compile the call as a jump. `pseudo-probe` inserts a probe between such a call and its `ret`:
