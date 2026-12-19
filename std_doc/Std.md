@@ -503,7 +503,8 @@ Type: `Std::I64 -> (a -> a) -> Std::Array a -> Std::Array a`
 
 Updates an array by applying a function to the element at the specified index.
 
-This function clones the given array if it is shared.
+If the array is shared when the result of the function is written into it, this function clones the array.
+The function may read the array: a reference to the array that the function holds is released when the function returns, so the result is written in place if the array is unique by then.
 
 If you call `arr.mod(i, f)` when both of `arr` and `arr.@(i)` are unique, it is assured that `f` receives the element value which is unique.
 
