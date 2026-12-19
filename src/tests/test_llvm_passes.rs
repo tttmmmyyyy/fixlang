@@ -1,5 +1,6 @@
 use crate::build::build_object_files::get_target_machine;
-use crate::configuration::{Configuration, FixOptimizationLevel};
+use crate::configuration::{llvm_passes_for_speed, Configuration, FixOptimizationLevel};
+use crate::generator::Generator;
 use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
 use inkwell::context::Context;
 use inkwell::passes::PassBuilderOptions;
@@ -266,20 +267,72 @@ fn passes_optimizer_assignment(script: &str, name: &str, end: &str) -> String {
         .to_string()
 }
 
+/// The strings `text` writes between double quotes, in order.
+///
+/// # Examples
+/// `quoted_strings(r#"["a", "b"] * 3"#)` yields `["a", "b"]`.
+fn quoted_strings(text: &str) -> Vec<&str> {
+    text.split('"').skip(1).step_by(2).collect()
+}
+
+/// The pass list `passes_optimizer.py` starts its search from, read out of its `INITIAL_PASSES`
+/// assignment: `+`-separated Python lists of pass names, each list optionally repeated with
+/// `* n`.
+fn initial_passes_of_passes_optimizer() -> Vec<String> {
+    let assignment =
+        passes_optimizer_assignment(&passes_optimizer_script(), "INITIAL_PASSES", "\n]");
+    let mut passes = Vec::new();
+    for term in assignment.split('+') {
+        let (list, repeat_count) = match term.split_once('*') {
+            Some((list, count)) => (
+                list,
+                count.trim().parse::<usize>().unwrap_or_else(|e| {
+                    panic!(
+                        "Failed to read the repeat count of `{}`: {}",
+                        term.trim(),
+                        e
+                    )
+                }),
+            ),
+            None => (term, 1),
+        };
+        let pass_names = quoted_strings(list);
+        for _ in 0..repeat_count {
+            passes.extend(pass_names.iter().map(|name| name.to_string()));
+        }
+    }
+    passes
+}
+
+/// `passes_optimizer.py` searches for a faster pipeline starting from the one the compiler
+/// ships, so its `INITIAL_PASSES` is the pipeline the levels built for speed run. A pass added
+/// to one side alone would start the search from a pipeline no build has, and report its
+/// findings against a baseline the compiler does not run.
+#[test]
+fn test_passes_optimizer_starts_from_the_shipped_pipeline() {
+    assert_eq!(
+        initial_passes_of_passes_optimizer(),
+        llvm_passes_for_speed(),
+        "`INITIAL_PASSES` in `passes_optimizer.py` is out of sync with the pipeline the \
+         optimization levels built for speed run"
+    );
+}
+
 /// Every pass `passes_optimizer.py` draws from is one LLVM runs: an add phase that draws a name
 /// LLVM rejects builds nothing, and the search throws the phase away without saying so.
 #[test]
 fn test_passes_optimizer_draws_only_passes_llvm_knows() {
     let script = passes_optimizer_script();
     let passes = passes_optimizer_assignment(&script, "PASSES", "\n'''");
-    let passes = passes.trim_start_matches("'''").split_whitespace().collect::<Vec<_>>();
+    let passes = passes
+        .trim_start_matches("'''")
+        .split_whitespace()
+        .collect::<Vec<_>>();
     assert!(!passes.is_empty(), "`PASSES` should list some passes");
     let config = Configuration::develop_mode();
     let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
     let context = Context::create();
-    let module = context.create_module("empty");
-    module.set_triple(&target_machine.get_triple());
-    module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+    let module = Generator::create_module("empty", &context, &target_machine);
     let rejected = passes
         .iter()
         .filter_map(|pass| {
@@ -304,7 +357,7 @@ fn test_passes_optimizer_builds_only_existing_cases() {
     let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmark/speedtest/cases");
     for list in ["SEARCH_CASES", "HOLDOUT_CASES"] {
         let assignment = passes_optimizer_assignment(&script, list, "]");
-        let cases = assignment.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+        let cases = quoted_strings(&assignment);
         assert!(!cases.is_empty(), "`{}` should name some cases", list);
         for case in cases {
             assert!(
