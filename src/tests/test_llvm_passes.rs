@@ -323,8 +323,8 @@ fn test_passes_optimizer_starts_from_the_shipped_pipeline() {
 #[test]
 fn test_passes_optimizer_draws_only_passes_llvm_knows() {
     let script = passes_optimizer_script();
-    let passes = passes_optimizer_assignment(&script, "PASSES", "\n'''");
-    let passes = passes
+    let assignment = passes_optimizer_assignment(&script, "PASSES", "\n'''");
+    let passes = assignment
         .trim_start_matches("'''")
         .split_whitespace()
         .collect::<Vec<_>>();
@@ -355,16 +355,16 @@ fn test_passes_optimizer_draws_only_passes_llvm_knows() {
 fn test_passes_optimizer_builds_only_existing_cases() {
     let script = passes_optimizer_script();
     let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmark/speedtest/cases");
-    for list in ["SEARCH_CASES", "HOLDOUT_CASES"] {
-        let assignment = passes_optimizer_assignment(&script, list, "]");
+    for list_name in ["SEARCH_CASES", "HOLDOUT_CASES"] {
+        let assignment = passes_optimizer_assignment(&script, list_name, "]");
         let cases = quoted_strings(&assignment);
-        assert!(!cases.is_empty(), "`{}` should name some cases", list);
+        assert!(!cases.is_empty(), "`{}` should name some cases", list_name);
         for case in cases {
             assert!(
                 cases_dir.join(case).is_dir(),
                 "`{}` in `passes_optimizer.py` names `{}`, which is not a case of \
                  `benchmark/speedtest`",
-                list,
+                list_name,
                 case
             );
         }
