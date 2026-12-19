@@ -1294,15 +1294,22 @@ Input1::sum(4)
             &["--no-project"],
             "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
              :type |it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string)\n\
-             (|it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string))(numbers(5))\n",
+             (|it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string))(range(0, 5))\n",
         );
+        let stderr = stderr_of(&output);
         assert_eq!(
             stdout_of(&output),
             "[?a : Std::ToString, a : Std::Iterator, Std::Iterator::Item a = ?a] a -> Std::Array \
-             Std::String\n\
-             [0, 0]\n",
+             Std::String\n",
             "{}",
-            stderr_of(&output)
+            stderr
+        );
+        assert!(
+            stderr.contains(
+                "`Std::I64` and `Std::Iterator::Item Repl.Input1::numbers::?it` do not match"
+            ),
+            "{}",
+            stderr
         );
     }
 
