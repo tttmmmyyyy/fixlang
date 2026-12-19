@@ -297,3 +297,97 @@ fn test_check_against_a_negative_bound_proves_nothing() {
         "Index out of range: index=-6, size=10",
     );
 }
+
+/// A loop whose tuple state rotates two arrays of different sizes keeps the range check of its
+/// read: the bound it was entered with is the size of the array in the first slot only on the
+/// first call, and the array there on the next call is the shorter one.
+#[test]
+fn test_loop_state_rotating_two_arrays_keeps_its_check() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let a = Array::fill(10, 1);
+            let b = Array::fill(3, 2);
+            let s = loop((0, (a.@size, a), b, 0), |(i, (n, a), b, s)| (
+                if i >= n { break $ s };
+                let s = s + a.@(i);
+                continue $ (i + 1, (n, b), a, s)
+            ));
+            println(s.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=3, size=3",
+    );
+}
+
+/// A fold over the range of one captured array that reads another captured array keeps the range
+/// check of the read: the closure captures both arrays, and only the first one's size bounds the
+/// counter.
+#[test]
+fn test_fold_bounded_by_one_capture_reading_another_keeps_its_check() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let a = Array::fill(10, 1);
+            let b = Array::fill(3, 2);
+            let s = Iterator::range(0, a.@size).fold(0, |i, acc| acc + b.@(i));
+            println(s.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=3, size=3",
+    );
+}
+
+/// A fold threading an array through `mod` at its counter makes no range check: the punch and the
+/// plug `mod` becomes return an array of the size of the one they were given.
+#[test]
+fn test_mod_over_the_arrays_own_range_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(6, |i| i);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.mod(i, |x| x * x));
+            println(arr.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "[0, 1, 4, 9, 16, 25]",
+        "a fold modifying an array over its own range",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::Iterator::fold", "Std::Array Std::I64"),
+        "array_check_range",
+        "the fold modifying the array",
+    );
+}
+
+/// A fold modifying the element one past its counter stops at the `mod` past the end, although the
+/// array it threads through the punch and the plug keeps its size.
+#[test]
+fn test_mod_past_the_end_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(6, |i| i);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| arr.mod(i + 1, |x| x * x));
+            println(arr.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
