@@ -1,8 +1,13 @@
-use crate::configuration::{Configuration, FixOptimizationLevel};
+use crate::build::build_object_files::get_target_machine;
+use crate::configuration::{llvm_passes_for_speed, Configuration, FixOptimizationLevel};
+use crate::generator::Generator;
 use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
+use inkwell::context::Context;
+use inkwell::passes::PassBuilderOptions;
+use inkwell::OptimizationLevel;
 use std::fs;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 use tempfile::TempDir;
 
 /// A program small enough that the whole build is dominated by the pipeline under test, and whose
@@ -212,5 +217,92 @@ fn test_pass_pipeline_per_optimization_level() {
             "unexpected pipeline at -O {}",
             config.fix_opt_level()
         );
+    }
+}
+
+/// The strings `expression` evaluates to in the namespace of `passes_optimizer.py`, as Python itself
+/// reads the script: the test sees the lists the search uses, comments and quoting included.
+fn passes_optimizer_strings(expression: &str) -> Vec<String> {
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("passes_optimizer.py");
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(
+            "import json, runpy, sys\n\
+             namespace = runpy.run_path(sys.argv[1], run_name='passes_optimizer')\n\
+             print(json.dumps(list(eval(sys.argv[2], namespace))))",
+        )
+        .arg(&script_path)
+        .arg(expression)
+        .output()
+        .expect("Failed to run python3");
+    assert!(
+        output.status.success(),
+        "python3 failed to evaluate `{}` in `passes_optimizer.py`:\n{}",
+        expression,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("`{}` should be a list of strings: {}", expression, e))
+}
+
+/// `passes_optimizer.py` searches for a faster pipeline starting from the one the compiler
+/// ships, so its `INITIAL_PASSES` is the pipeline the levels built for speed run. A pass added
+/// to one side alone would start the search from a pipeline no build has, and report its
+/// findings against a baseline the compiler does not run.
+#[test]
+fn test_passes_optimizer_starts_from_the_shipped_pipeline() {
+    assert_eq!(
+        passes_optimizer_strings("INITIAL_PASSES"),
+        llvm_passes_for_speed(),
+        "`INITIAL_PASSES` in `passes_optimizer.py` is out of sync with the pipeline the \
+         optimization levels built for speed run"
+    );
+}
+
+/// Every pass `passes_optimizer.py` draws from is one LLVM runs: an add phase that draws a name
+/// LLVM rejects fails to build, and the search spends the phase on nothing.
+#[test]
+fn test_passes_optimizer_draws_only_passes_llvm_knows() {
+    let passes = passes_optimizer_strings("all_passes()");
+    assert!(!passes.is_empty(), "`PASSES` should list some passes");
+    let config = Configuration::develop_mode();
+    let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+    let context = Context::create();
+    let module = Generator::create_module("empty", &context, &target_machine);
+    let rejected = passes
+        .iter()
+        .filter_map(|pass| {
+            module
+                .run_passes(pass, &target_machine, PassBuilderOptions::create())
+                .err()
+                .map(|e| format!("{}: {}", pass, e))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rejected.is_empty(),
+        "LLVM rejects these passes of `PASSES` in `passes_optimizer.py`:\n{}",
+        rejected.join("\n")
+    );
+}
+
+/// Every case `passes_optimizer.py` builds is a project of `benchmark/speedtest`: the script runs
+/// `fix build -f main.fix` in each case's directory, and a missing one stops the script at the
+/// first build that reaches it.
+#[test]
+fn test_passes_optimizer_builds_only_existing_cases() {
+    let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmark/speedtest/cases");
+    for list_name in ["SEARCH_CASES", "HOLDOUT_CASES"] {
+        let cases = passes_optimizer_strings(list_name);
+        assert!(!cases.is_empty(), "`{}` should name some cases", list_name);
+        for case in cases {
+            assert!(
+                cases_dir.join(&case).join("main.fix").is_file(),
+                "`{}` in `passes_optimizer.py` names `{}`, which is not a case of \
+                 `benchmark/speedtest`",
+                list_name,
+                case
+            );
+        }
     }
 }
