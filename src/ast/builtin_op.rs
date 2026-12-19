@@ -3,7 +3,7 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::generator::{Generator, Object};
 use crate::optimization::lambda_set::BuiltinFlow;
-use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{FieldPath, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -171,6 +171,21 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// no branch is never routed here.
     fn assuming_unique(&self) -> Box<dyn BuiltinOp> {
         unreachable!("assuming_unique called on an op that carries no uniqueness branch")
+    }
+
+    /// The indices this op checks against an array's bounds. Default: the op checks none.
+    ///
+    /// An index outside the bounds stops the program at the op, or, in a build without runtime
+    /// checks, is undefined behavior. Readers may therefore take every declared index to be in range
+    /// past the op.
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        vec![]
+    }
+
+    /// This op with every check `range_checks` declares dropped. Only an op that declares a check is
+    /// asked for this, and every such op overrides it.
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        unreachable!("assuming_in_range called on an op that declares no range check")
     }
 
     /// The provenance of this op's result. Default: conservatively `Unknown` on every boxed leaf.

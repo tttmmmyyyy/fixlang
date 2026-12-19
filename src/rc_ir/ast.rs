@@ -230,6 +230,23 @@ pub struct UniqueCheckOperand {
     pub path: FieldPath,
 }
 
+/// An index a builtin operation checks against an array's bounds: the operation stops the program
+/// where the index falls outside `[0, size)`.
+pub struct RangeCheck {
+    /// The position, among the operation's arguments, of the operand holding the index.
+    pub index: usize,
+    /// The size the index is checked against.
+    pub bound: RangeBound,
+}
+
+/// The size a `RangeCheck` checks its index against.
+pub enum RangeBound {
+    /// The `I64` held by the operand at this position.
+    Size(usize),
+    /// The size of the array held by the operand at this position.
+    SizeOf(usize),
+}
+
 /// A value a builtin operation reference-counts inside its own `generate`, named the way the
 /// operation sees it. Locality inference resolves each against the operation's operands and result,
 /// and annotates the operation only where all of them are local.

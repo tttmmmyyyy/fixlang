@@ -1148,6 +1148,13 @@ impl Configuration {
         self.runs_from(FixOptimizationLevel::Max)
     }
 
+    /// RC-IR bounds-check elimination, which drops the range checks it proves in range. It runs on
+    /// what the simplifier leaves, where a loop's counter and bound are inputs of the function the
+    /// loop became, so it shares the simplifier's threshold.
+    pub fn enable_bounds_check_elimination(&self) -> bool {
+        self.runs_from(FixOptimizationLevel::Max)
+    }
+
     /// Shorten the compiler-added suffixes of global symbol names to serial numbers, so that a
     /// symbol dump shows `Std::func#0` where the name is `Std::func#{...}#{...}`. Runs at
     /// `Experimental`.

@@ -1,0 +1,792 @@
+//! Bounds-check elimination on the RC IR.
+//!
+//! A builtin operation that checks an index against an array's bounds declares the check
+//! (`BuiltinOp::range_checks`). Where this pass proves `0 <= index < size` at the operation, it
+//! drops the check (`BuiltinOp::assuming_in_range`).
+//!
+//! The proof reads three kinds of fact about `I64` values:
+//!
+//! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
+//!   comparison came out the way the arm says.
+//! - **Checks already passed.** Past an operation that checks an index, the index is in range
+//!   (`BuiltinOp::range_checks`).
+//! - **Facts about a function's inputs** that hold at every call of the function.
+//!
+//! The last kind is what reaches a loop. A loop is a function calling itself, with its counter and
+//! its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a function, with the
+//! counter `next`, the bound `end` and `arr` among its inputs. It is entered with `next = 0` and
+//! `end = arr.@size`, and it calls itself with `next + 1` and the same `end` and `arr`, under the
+//! guard `next < end`. So at every call, `next` is non-negative and `end` is the size of `arr`, and
+//! under the guard, `arr.@(next)` reads in range.
+//!
+//! The facts about inputs are found by an optimistic fixpoint. Every candidate fact is first taken
+//! to hold. Each round walks every body under the facts of the round before and drops a fact that
+//! some call does not establish, until a round drops none. The facts that remain hold at every call
+//! that runs, by induction over the calls of an execution: a call runs in a body that was entered
+//! with its own facts holding, and that call establishes the facts of its callee from those.
+//!
+//! Only a function the pass sees every call of has facts about its inputs: one the program reaches
+//! only by calling it by name, which nothing outside the program reaches.
+//!
+//! Sizes are compared through the arrays they belong to. An array has the size of the array it was
+//! made from by an operation that keeps the size (`set`, `swap`, `punch`, `plug`), so a fact about
+//! the size of one holds of every array in such a chain, including the arrays a loop threads through
+//! its calls.
+
+use crate::ast::builtin_op::BuiltinOp;
+use crate::ast::name::FullName;
+use crate::ast::type_env::TypeEnv;
+use crate::ast::types::TypeNode;
+use crate::constants::BOOL_TRUE_TAG;
+use crate::fixstd::builtin::{
+    ArrayCheckRangeOp, ArrayGetSizeOp, ArrayPunchOp, ArraySetOp, ArraySwapOp, IntAddOp, IntEqOp,
+    IntLessThanOp, IntLessThanOrEqOp, IntLitOp, MakeStructOp, PunchedArrayPlugOp,
+};
+use crate::misc::{grow_stack, Map, Set};
+use crate::rc_ir::ast::{
+    collect_mentions, map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck, RcExpr,
+    RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+};
+use std::sync::Arc;
+
+/// Drop every range check of `prog` whose index the pass proves in range.
+pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
+    let inputs: Map<FuncRef, InputLeaves> = called_only_by_name(prog)
+        .into_iter()
+        .map(|fref| {
+            let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
+            (fref, leaves)
+        })
+        .collect();
+    let mut facts: Map<FuncRef, InputFacts> = inputs
+        .iter()
+        .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
+        .collect();
+    let proven = loop {
+        let (observed, proven) = Round::run(prog, type_env, &inputs, &facts);
+        let mut changed = false;
+        for (fref, current) in facts.iter_mut() {
+            // A function no call reaches keeps the facts it has. No execution enters it, so the facts
+            // it starts from are never put to the test, and keeping them keeps the facts of every
+            // function shrinking from round to round, which is what ends the fixpoint.
+            if let Some(observed) = observed.get(fref) {
+                changed |= current.meet(observed);
+            }
+        }
+        if !changed {
+            break proven;
+        }
+    };
+    for func in prog.funcs.values_mut() {
+        func.body = drop_proven_checks(&func.body, &proven);
+    }
+    for g in &mut prog.globals {
+        g.init = drop_proven_checks(&g.init, &proven);
+    }
+}
+
+/// The functions whose every call the pass sees: each takes no capture, is not reached from outside
+/// the program, and is mentioned only as the callee of a call passing all of its parameters.
+fn called_only_by_name(prog: &RcProgram) -> Set<FuncRef> {
+    let mut mentions: Map<FullName, usize> = Map::default();
+    let mut calls: Map<FullName, usize> = Map::default();
+    let bodies = prog
+        .funcs
+        .values()
+        .map(|f| &f.body)
+        .chain(prog.globals.iter().map(|g| &g.init));
+    for body in bodies {
+        collect_mentions(body, &mut |name| *mentions.entry(name.clone()).or_default() += 1);
+        crate::rc_ir::ast::for_each_node(body, &mut |node| {
+            if let RcExpr::Let(_, RcRhs::App(callee, args), _) = node.expr.as_ref() {
+                let fref = FuncRef {
+                    name: callee.name.clone(),
+                };
+                if let Some(func) = prog.funcs.get(&fref) {
+                    if args.len() == func.params.len() {
+                        *calls.entry(callee.name.clone()).or_default() += 1;
+                    }
+                }
+            }
+        });
+    }
+    prog.funcs
+        .iter()
+        .filter(|(fref, func)| {
+            !func.takes_capture()
+                && !prog.roots.contains(&fref.name)
+                && mentions.get(&fref.name) == calls.get(&fref.name)
+        })
+        .map(|(fref, _)| fref.clone())
+        .collect()
+}
+
+/// A leaf of a function's inputs: the position of the input (the parameters, then the capture) and
+/// the path to the leaf through unboxed structs.
+type Leaf = (usize, FieldPath);
+
+/// The leaves of a function's inputs that facts are stated about.
+struct InputLeaves {
+    /// The `I64` leaves.
+    ints: Vec<Leaf>,
+    /// The leaves holding an array.
+    arrays: Vec<Leaf>,
+}
+
+impl InputLeaves {
+    /// The leaves of the parameters of `func`, which takes no capture.
+    fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
+        let mut leaves = InputLeaves {
+            ints: vec![],
+            arrays: vec![],
+        };
+        for (i, param) in func.params.iter().enumerate() {
+            leaves.collect(i, &param.ty, &mut vec![], type_env);
+        }
+        leaves
+    }
+
+    /// Push the leaves of input `input` under `path`, where the value has type `ty`.
+    fn collect(&mut self, input: usize, ty: &Arc<TypeNode>, path: &mut FieldPath, type_env: &TypeEnv) {
+        match ValueKind::of(ty, type_env) {
+            ValueKind::Int => self.ints.push((input, path.clone())),
+            ValueKind::Array => self.arrays.push((input, path.clone())),
+            ValueKind::Struct => {
+                for (i, field_ty) in ty.field_types(type_env).iter().enumerate() {
+                    path.push(i);
+                    self.collect(input, field_ty, path, type_env);
+                    path.pop();
+                }
+            }
+            ValueKind::Other => {}
+        }
+    }
+}
+
+/// How the pass sees a value of a type.
+enum ValueKind {
+    /// An `I64`, which facts are stated about.
+    Int,
+    /// An array or a punched array, whose size facts are stated about.
+    Array,
+    /// An unboxed struct, whose fields the pass follows.
+    Struct,
+    /// Anything else, which the pass does not reason about.
+    Other,
+}
+
+impl ValueKind {
+    fn of(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> ValueKind {
+        if ty.is_arrow() {
+            ValueKind::Other
+        } else if ty.is_i64() {
+            ValueKind::Int
+        } else if ty.is_array() || ty.is_punched_array() {
+            ValueKind::Array
+        } else if ty.toplevel_tycon().is_some()
+            && ty.is_unbox(type_env)
+            && ty.is_struct(type_env)
+        {
+            ValueKind::Struct
+        } else {
+            ValueKind::Other
+        }
+    }
+}
+
+/// The relations an `I64` input leaf may bear to the size of an array input leaf, one bit each.
+type Relations = u8;
+/// The `I64` equals the size.
+const EQ: Relations = 1;
+/// The `I64` is less than the size.
+const LT: Relations = 2;
+/// The `I64` is at most the size.
+const LE: Relations = 4;
+
+/// What holds of a function's inputs at every call of it.
+#[derive(Clone)]
+struct InputFacts {
+    /// The `I64` leaves that are non-negative.
+    nonneg: Set<Leaf>,
+    /// The relations each `I64` leaf bears to the size of each array leaf, keyed by the two leaves.
+    /// A pair absent from the map bears none.
+    size_relations: Map<(Leaf, Leaf), Relations>,
+}
+
+impl InputFacts {
+    /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
+    fn every_candidate(leaves: &InputLeaves) -> InputFacts {
+        InputFacts {
+            nonneg: leaves.ints.iter().cloned().collect(),
+            size_relations: leaves
+                .ints
+                .iter()
+                .flat_map(|int| {
+                    leaves
+                        .arrays
+                        .iter()
+                        .map(move |array| ((int.clone(), array.clone()), EQ | LT | LE))
+                })
+                .collect(),
+        }
+    }
+
+    /// Keep only the facts `other` also states. Returns whether a fact was dropped.
+    fn meet(&mut self, other: &InputFacts) -> bool {
+        let before = (self.nonneg.len(), self.size_relations.clone());
+        self.nonneg.retain(|leaf| other.nonneg.contains(leaf));
+        self.size_relations = self
+            .size_relations
+            .iter()
+            .filter_map(|(pair, relations)| {
+                let kept = relations & other.size_relations.get(pair).copied().unwrap_or(0);
+                (kept != 0).then(|| (pair.clone(), kept))
+            })
+            .collect();
+        before.0 != self.nonneg.len() || before.1 != self.size_relations
+    }
+}
+
+/// Where a value comes from: a leaf of the inputs of the function it is read in, or the local
+/// variable that binds it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Origin {
+    Input(Leaf),
+    Local(FullName),
+}
+
+/// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Term {
+    /// A literal.
+    Const(i64),
+    /// The size of the arrays from this origin, which all have one size (see `Shape::Array`).
+    SizeOf(Origin),
+    /// The value from this origin, known only through the facts stated about it.
+    Value(Origin),
+}
+
+/// What the pass knows of a value, shaped like the value.
+#[derive(Clone)]
+enum Shape {
+    /// An `I64`.
+    Int(Term),
+    /// An array or a punched array, whose size is the size of the arrays from this origin.
+    Array(Origin),
+    /// A `Bool` holding the outcome of comparing two `I64`s.
+    Comparison(Term, Comparison, Term),
+    /// An unboxed struct, with the shape of each field.
+    Struct(Vec<Shape>),
+    /// A value the pass does not reason about.
+    Opaque,
+}
+
+/// A comparison of two `I64`s.
+#[derive(Clone, Copy)]
+enum Comparison {
+    Less,
+    LessEq,
+    Equal,
+}
+
+/// The facts known at a point of a body, about the terms of the values in scope there.
+#[derive(Clone, Default)]
+struct Facts {
+    /// The terms known to be non-negative, beside those that are by their form.
+    nonneg: Set<Term>,
+    /// `(a, b)` for each `a < b` known.
+    less: Vec<(Term, Term)>,
+    /// `(a, b)` for each `a <= b` known.
+    less_eq: Vec<(Term, Term)>,
+}
+
+impl Facts {
+    fn is_nonneg(&self, t: &Term) -> bool {
+        match t {
+            Term::Const(c) => *c >= 0,
+            Term::SizeOf(_) => true,
+            Term::Value(_) => {
+                self.nonneg.contains(t)
+                    || self.less_eq.iter().any(|(a, b)| b == t && matches!(a, Term::Const(c) if *c >= 0))
+                    || self.less.iter().any(|(a, b)| b == t && matches!(a, Term::Const(c) if *c >= -1))
+            }
+        }
+    }
+
+    /// Whether `a < b` follows from the facts, directly or through one term in between.
+    fn is_less(&self, a: &Term, b: &Term) -> bool {
+        if let (Term::Const(x), Term::Const(y)) = (a, b) {
+            return x < y;
+        }
+        self.less.iter().any(|(x, y)| {
+            x == a && (y == b || self.less_eq.iter().any(|(y2, z)| y2 == y && z == b))
+        }) || self
+            .less_eq
+            .iter()
+            .any(|(x, y)| x == a && self.less.iter().any(|(y2, z)| y2 == y && z == b))
+    }
+
+    /// Whether `a <= b` follows from the facts.
+    fn is_less_eq(&self, a: &Term, b: &Term) -> bool {
+        a == b
+            || self.less_eq.iter().any(|(x, y)| x == a && y == b)
+            || self.is_less(a, b)
+            || matches!((a, b), (Term::Const(x), Term::Const(y)) if x <= y)
+    }
+
+    /// Add what holds where comparing `a` with `b` by `comparison` gave `outcome`.
+    fn assume(&mut self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) {
+        match (comparison, outcome) {
+            (Comparison::Less, true) => self.less.push((a.clone(), b.clone())),
+            (Comparison::Less, false) => self.less_eq.push((b.clone(), a.clone())),
+            (Comparison::LessEq, true) => self.less_eq.push((a.clone(), b.clone())),
+            (Comparison::LessEq, false) => self.less.push((b.clone(), a.clone())),
+            (Comparison::Equal, true) => {
+                self.less_eq.push((a.clone(), b.clone()));
+                self.less_eq.push((b.clone(), a.clone()));
+            }
+            (Comparison::Equal, false) => {
+                if self.is_less_eq(a, b) {
+                    self.less.push((a.clone(), b.clone()));
+                }
+                if self.is_less_eq(b, a) {
+                    self.less.push((b.clone(), a.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// One round of the fixpoint: a walk over every body under the input facts of the round before.
+struct Round<'a> {
+    type_env: &'a TypeEnv,
+    /// The input leaves of each function whose every call the pass sees.
+    inputs: &'a Map<FuncRef, InputLeaves>,
+    /// The shape of each variable bound so far. Local names are unique across the program, so one
+    /// map serves every body.
+    shapes: Map<FullName, Shape>,
+    /// The facts established by every call seen so far of each function among `inputs`.
+    observed: Map<FuncRef, InputFacts>,
+    /// The variables bound to an operation whose every range check is proven.
+    proven: Set<FullName>,
+}
+
+impl<'a> Round<'a> {
+    /// Walk every body of `prog`, and return what the calls established about the inputs of each
+    /// function they reach, with the variables bound to an operation whose every range check is
+    /// proven.
+    fn run(
+        prog: &RcProgram,
+        type_env: &'a TypeEnv,
+        inputs: &'a Map<FuncRef, InputLeaves>,
+        facts: &Map<FuncRef, InputFacts>,
+    ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
+        let mut round = Round {
+            type_env,
+            inputs,
+            shapes: Map::default(),
+            observed: Map::default(),
+            proven: Set::default(),
+        };
+        for (fref, func) in &prog.funcs {
+            let entry = round.enter(func, facts.get(fref));
+            round.walk(&func.body, entry);
+        }
+        for g in &prog.globals {
+            round.walk(&g.init, Facts::default());
+        }
+        (round.observed, round.proven)
+    }
+
+    /// Bind the inputs of `func` to their shapes, and return the facts it is entered with.
+    fn enter(&mut self, func: &RcFunc, facts: Option<&InputFacts>) -> Facts {
+        let inputs = func.params.iter().chain(func.capture.iter());
+        for (i, var) in inputs.enumerate() {
+            let shape = self.input_shape(&var.ty, &mut (i, vec![]), facts);
+            self.shapes.insert(var.name.clone(), shape);
+        }
+        let mut entry = Facts::default();
+        let Some(facts) = facts else {
+            return entry;
+        };
+        for leaf in &facts.nonneg {
+            entry.nonneg.insert(Self::input_term(leaf, facts));
+        }
+        for ((int, array), relations) in &facts.size_relations {
+            let int = Self::input_term(int, facts);
+            let size = Term::SizeOf(Origin::Input(array.clone()));
+            if relations & LT != 0 {
+                entry.less.push((int.clone(), size.clone()));
+            }
+            if relations & LE != 0 {
+                entry.less_eq.push((int, size));
+            }
+        }
+        entry
+    }
+
+    /// The shape of the input leaf `leaf`, where the value there has type `ty`.
+    fn input_shape(&self, ty: &Arc<TypeNode>, leaf: &mut Leaf, facts: Option<&InputFacts>) -> Shape {
+        match ValueKind::of(ty, self.type_env) {
+            ValueKind::Int => Shape::Int(match facts {
+                Some(facts) => Self::input_term(leaf, facts),
+                None => Term::Value(Origin::Input(leaf.clone())),
+            }),
+            ValueKind::Array => Shape::Array(Origin::Input(leaf.clone())),
+            ValueKind::Struct => Shape::Struct(
+                ty.field_types(self.type_env)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field_ty)| {
+                        leaf.1.push(i);
+                        let shape = self.input_shape(field_ty, leaf, facts);
+                        leaf.1.pop();
+                        shape
+                    })
+                    .collect(),
+            ),
+            ValueKind::Other => Shape::Opaque,
+        }
+    }
+
+    /// The term of the `I64` input leaf `leaf`: the size of an array input it equals, where the facts
+    /// say it equals one, so that it compares equal to that size wherever the body reads it.
+    fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
+        let equal_size = facts
+            .size_relations
+            .iter()
+            .filter(|((int, _), relations)| int == leaf && *relations & EQ != 0)
+            .map(|((_, array), _)| array)
+            .min();
+        match equal_size {
+            Some(array) => Term::SizeOf(Origin::Input(array.clone())),
+            None => Term::Value(Origin::Input(leaf.clone())),
+        }
+    }
+
+    /// The shape of `var`, read where it is in scope.
+    fn shape_of(&self, var: &RcVar) -> Shape {
+        match self.shapes.get(&var.name) {
+            Some(shape) => shape.clone(),
+            None => self.unknown_shape(var),
+        }
+    }
+
+    /// The shape of `var` where nothing is known of how it was made.
+    fn unknown_shape(&self, var: &RcVar) -> Shape {
+        match ValueKind::of(&var.ty, self.type_env) {
+            ValueKind::Int => Shape::Int(Term::Value(Origin::Local(var.name.clone()))),
+            ValueKind::Array => Shape::Array(Origin::Local(var.name.clone())),
+            ValueKind::Struct | ValueKind::Other => Shape::Opaque,
+        }
+    }
+
+    /// The term of the `I64` variable `var`.
+    fn term_of(&self, var: &RcVar) -> Term {
+        match self.shape_of(var) {
+            Shape::Int(term) => term,
+            _ => Term::Value(Origin::Local(var.name.clone())),
+        }
+    }
+
+    /// The origin whose arrays have the size of the array `var` holds.
+    fn size_origin_of(&self, var: &RcVar) -> Origin {
+        match self.shape_of(var) {
+            Shape::Array(origin) => origin,
+            _ => Origin::Local(var.name.clone()),
+        }
+    }
+
+    /// Walk `node` under `facts`, binding the shape of every variable it binds.
+    fn walk(&mut self, node: &RcExprNode, facts: Facts) {
+        grow_stack(|| self.walk_chain(node, facts))
+    }
+
+    /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
+    fn walk_chain(&mut self, mut node: &RcExprNode, mut facts: Facts) {
+        loop {
+            match node.expr.as_ref() {
+                RcExpr::Let(x, rhs, k) => {
+                    self.bind(x, rhs, &mut facts);
+                    node = k;
+                }
+                RcExpr::DestructureUnboxed(container, fields, k) => {
+                    let shape = self.shape_of(container);
+                    for (i, field) in fields {
+                        let field_shape = match &shape {
+                            Shape::Struct(shapes) => shapes[*i].clone(),
+                            _ => self.unknown_shape(field),
+                        };
+                        self.shapes.insert(field.name.clone(), field_shape);
+                    }
+                    node = k;
+                }
+                RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) | RcExpr::Eval(_, k) => {
+                    node = k;
+                }
+                RcExpr::Ret(_) => return,
+            }
+        }
+    }
+
+    /// Bind `x` to the shape of `rhs`, adding to `facts` what holds once `rhs` is evaluated.
+    fn bind(&mut self, x: &RcVar, rhs: &RcRhs, facts: &mut Facts) {
+        let shape = match rhs {
+            RcRhs::Var(y) => self.shape_of(y),
+            RcRhs::App(callee, args) => {
+                self.observe_call(callee, args, facts);
+                self.unknown_shape(x)
+            }
+            RcRhs::Closure(..) => self.unknown_shape(x),
+            RcRhs::Builtin(op, args) => self.bind_builtin(x, op.as_ref(), args, facts),
+            RcRhs::Match(scrutinee, arms) => {
+                self.walk_arms(scrutinee, arms, facts);
+                self.unknown_shape(x)
+            }
+        };
+        self.shapes.insert(x.name.clone(), shape);
+    }
+
+    /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says.
+    fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &Facts) {
+        let comparison = match self.shape_of(scrutinee) {
+            Shape::Comparison(a, comparison, b) => Some((a, comparison, b)),
+            _ => None,
+        };
+        for (i, arm) in arms.iter().enumerate() {
+            let mut arm_facts = facts.clone();
+            if let Some((a, comparison, b)) = &comparison {
+                if let Some(outcome) = bool_arm_outcome(arms, i) {
+                    arm_facts.assume(a, *comparison, b, outcome);
+                }
+            }
+            if let Some(binder) = &arm.binder {
+                let shape = self.unknown_shape(binder);
+                self.shapes.insert(binder.name.clone(), shape);
+            }
+            self.walk(&arm.body, arm_facts);
+        }
+    }
+
+    /// The shape of the value `op` computes from `args`, adding to `facts` what holds once it is
+    /// computed. Records `x` as proven where every range check of `op` is.
+    fn bind_builtin(
+        &mut self,
+        x: &RcVar,
+        op: &dyn BuiltinOp,
+        args: &[RcVar],
+        facts: &mut Facts,
+    ) -> Shape {
+        let checks = op.range_checks();
+        if !checks.is_empty() {
+            if checks.iter().all(|check| self.is_in_range(check, args, facts)) {
+                self.proven.insert(x.name.clone());
+            }
+            for check in &checks {
+                let index = self.term_of(&args[check.index]);
+                let bound = self.bound_term(check, args);
+                facts.nonneg.insert(index.clone());
+                facts.less.push((index, bound));
+            }
+        }
+
+        let op = op.as_any();
+        if op.is::<ArrayCheckRangeOp>() {
+            return self.shape_of(&args[0]);
+        }
+        if let Some(lit) = op.downcast_ref::<IntLitOp>() {
+            if x.ty.is_i64() {
+                return Shape::Int(Term::Const(lit.value_as_i64()));
+            }
+        }
+        if op.is::<ArrayGetSizeOp>() {
+            return Shape::Int(Term::SizeOf(self.size_origin_of(&args[0])));
+        }
+        if op.is::<ArraySetOp>() || op.is::<ArraySwapOp>() {
+            return Shape::Array(self.size_origin_of(&args[0]));
+        }
+        if op.is::<ArrayPunchOp>() {
+            // The result is the punched array, then the element moved out of it.
+            return Shape::Struct(vec![
+                Shape::Array(self.size_origin_of(&args[0])),
+                Shape::Opaque,
+            ]);
+        }
+        if op.is::<PunchedArrayPlugOp>() {
+            return Shape::Array(self.size_origin_of(&args[1]));
+        }
+        if op.is::<MakeStructOp>() {
+            if let ValueKind::Struct = ValueKind::of(&x.ty, self.type_env) {
+                return Shape::Struct(args.iter().map(|a| self.shape_of(a)).collect());
+            }
+        }
+        let comparison = if op.is::<IntLessThanOp>() {
+            Some(Comparison::Less)
+        } else if op.is::<IntLessThanOrEqOp>() {
+            Some(Comparison::LessEq)
+        } else if op.is::<IntEqOp>() {
+            Some(Comparison::Equal)
+        } else {
+            None
+        };
+        if let Some(comparison) = comparison {
+            if args[0].ty.is_i64() {
+                return Shape::Comparison(self.term_of(&args[0]), comparison, self.term_of(&args[1]));
+            }
+        }
+        if op.is::<IntAddOp>() && x.ty.is_i64() {
+            let (a, b) = (self.term_of(&args[0]), self.term_of(&args[1]));
+            let counter = match (&a, &b) {
+                (t, Term::Const(1)) | (Term::Const(1), t) => Some(t.clone()),
+                _ => None,
+            };
+            let sum = Term::Value(Origin::Local(x.name.clone()));
+            if let Some(counter) = counter {
+                self.add_successor_facts(&counter, &sum, facts);
+            }
+            return Shape::Int(sum);
+        }
+        self.unknown_shape(x)
+    }
+
+    /// Add what holds of `succ = counter + 1`. Where `counter < b`, `succ <= b`; and since `b` is an
+    /// `I64`, `counter + 1` then does not wrap, so `succ` is non-negative where `counter` is.
+    fn add_successor_facts(&self, counter: &Term, succ: &Term, facts: &mut Facts) {
+        let bounds: Vec<Term> = facts
+            .less
+            .iter()
+            .filter(|(a, _)| a == counter)
+            .map(|(_, b)| b.clone())
+            .collect();
+        if bounds.is_empty() {
+            return;
+        }
+        if facts.is_nonneg(counter) {
+            facts.nonneg.insert(succ.clone());
+        }
+        for b in bounds {
+            facts.less_eq.push((succ.clone(), b));
+        }
+    }
+
+    /// The term of the size `check` checks its index against.
+    fn bound_term(&self, check: &RangeCheck, args: &[RcVar]) -> Term {
+        match check.bound {
+            RangeBound::Size(i) => self.term_of(&args[i]),
+            RangeBound::SizeOf(i) => Term::SizeOf(self.size_origin_of(&args[i])),
+        }
+    }
+
+    /// Whether `facts` prove the index of `check` in range.
+    fn is_in_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
+        let index = self.term_of(&args[check.index]);
+        facts.is_nonneg(&index) && facts.is_less(&index, &self.bound_term(check, args))
+    }
+
+    /// Record what a call of `callee` with `args` establishes about the callee's inputs, where the
+    /// callee is a function whose every call the pass sees.
+    fn observe_call(&mut self, callee: &RcVar, args: &[RcVar], facts: &Facts) {
+        let fref = FuncRef {
+            name: callee.name.clone(),
+        };
+        let Some(leaves) = self.inputs.get(&fref) else {
+            return;
+        };
+        let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
+        let int_terms: Vec<Option<Term>> = leaves
+            .ints
+            .iter()
+            .map(|leaf| match shape_at(&arg_shapes, leaf) {
+                Some(Shape::Int(term)) => Some(term.clone()),
+                _ => None,
+            })
+            .collect();
+        let size_origins: Vec<Option<Origin>> = leaves
+            .arrays
+            .iter()
+            .map(|leaf| match shape_at(&arg_shapes, leaf) {
+                Some(Shape::Array(origin)) => Some(origin.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut established = InputFacts {
+            nonneg: Set::default(),
+            size_relations: Map::default(),
+        };
+        for (int, term) in leaves.ints.iter().zip(&int_terms) {
+            let Some(term) = term else { continue };
+            if facts.is_nonneg(term) {
+                established.nonneg.insert(int.clone());
+            }
+            for (array, origin) in leaves.arrays.iter().zip(&size_origins) {
+                let Some(origin) = origin else { continue };
+                let size = Term::SizeOf(origin.clone());
+                let mut relations = 0;
+                if *term == size {
+                    relations |= EQ | LE;
+                }
+                if facts.is_less(term, &size) {
+                    relations |= LT | LE;
+                }
+                if facts.is_less_eq(term, &size) {
+                    relations |= LE;
+                }
+                if relations != 0 {
+                    established
+                        .size_relations
+                        .insert((int.clone(), array.clone()), relations);
+                }
+            }
+        }
+        match self.observed.get_mut(&fref) {
+            Some(observed) => {
+                observed.meet(&established);
+            }
+            None => {
+                self.observed.insert(fref, established);
+            }
+        }
+    }
+}
+
+/// The shape at `leaf` of the inputs whose shapes are `inputs`, where the shapes reach that far.
+fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
+    let mut shape = inputs.get(leaf.0)?;
+    for i in &leaf.1 {
+        match shape {
+            Shape::Struct(fields) => shape = fields.get(*i)?,
+            _ => return None,
+        }
+    }
+    Some(shape)
+}
+
+/// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.
+fn bool_arm_outcome(arms: &[MatchArm], i: usize) -> Option<bool> {
+    match arms[i].tag {
+        Some(tag) => Some(tag == BOOL_TRUE_TAG),
+        // A catch-all arm beside one variant arm takes the other variant.
+        None if arms.len() == 2 => arms[1 - i].tag.map(|tag| tag != BOOL_TRUE_TAG),
+        None => None,
+    }
+}
+
+/// `node` with the range checks of every operation bound to a variable in `proven` dropped.
+fn drop_proven_checks(node: &RcExprNode, proven: &Set<FullName>) -> RcExprNode {
+    grow_stack(|| {
+        let node = map_children(node, |child| drop_proven_checks(child, proven));
+        match node.expr.as_ref() {
+            RcExpr::Let(x, RcRhs::Builtin(op, args), k) if proven.contains(&x.name) => {
+                RcExprNode::new(
+                    RcExpr::Let(
+                        x.clone(),
+                        RcRhs::Builtin(op.assuming_in_range(), args.clone()),
+                        k.clone(),
+                    ),
+                    node.source.clone(),
+                )
+            }
+            _ => node,
+        }
+    })
+}

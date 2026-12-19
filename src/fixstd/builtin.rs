@@ -48,7 +48,7 @@ use crate::object::{
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
 use crate::parse::sourcefile::Span;
-use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{FieldPath, RangeBound, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
@@ -1067,6 +1067,13 @@ fn const_int_u128<'c>(int_ty: IntType<'c>, val: u128) -> IntValue<'c> {
 pub struct IntLitOp {
     /// The bits of the value in two's complement. The bits above the type's width are ignored.
     val: u128,
+}
+
+impl IntLitOp {
+    /// The value as an `I64`: the low 64 bits of `val`, in two's complement.
+    pub fn value_as_i64(&self) -> i64 {
+        self.val as u64 as i64
+    }
 }
 
 #[typetag::serde]
@@ -4647,6 +4654,22 @@ impl BuiltinOp for ArraySetOp {
         Box::new(c)
     }
 
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if !self.bounds_checked {
+            return vec![];
+        }
+        vec![RangeCheck {
+            index: ARRAY_SET_INDEX_ARG,
+            bound: RangeBound::SizeOf(ARRAY_SET_ARRAY_ARG),
+        }]
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds_checked = false;
+        Box::new(c)
+    }
+
     fn result_prov(
         &self,
         result_ty: &Arc<TypeNode>,
@@ -4826,6 +4849,25 @@ impl BuiltinOp for ArraySwapOp {
     fn assuming_unique(&self) -> Box<dyn BuiltinOp> {
         let mut c = self.clone();
         c.force_unique = false;
+        Box::new(c)
+    }
+
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if !self.bounds_checked {
+            return vec![];
+        }
+        [1, 2]
+            .into_iter()
+            .map(|index| RangeCheck {
+                index,
+                bound: RangeBound::SizeOf(0),
+            })
+            .collect()
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds_checked = false;
         Box::new(c)
     }
 
@@ -5262,12 +5304,15 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
 pub struct ArrayCheckRangeOp {
     idx_name: FullName,
     size_name: FullName,
+    /// When true, panic where the index is out of range, unless the build disables runtime checks.
+    /// Cleared where bounds-check elimination proves the index in range.
+    bounds_checked: bool,
 }
 
 #[typetag::serde]
 impl BuiltinOp for ArrayCheckRangeOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
-        if gc.config.runtime_check() {
+        if self.bounds_checked && gc.config.runtime_check() {
             let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
             let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
             ObjectFieldType::panic_if_out_of_range(gc, size, idx);
@@ -5277,7 +5322,12 @@ impl BuiltinOp for ArrayCheckRangeOp {
 
     fn name(&self) -> String {
         format!(
-            "array_check_range({}, {})",
+            "array_check_range{}({}, {})",
+            if self.bounds_checked {
+                ""
+            } else {
+                "_unchecked"
+            },
             self.idx_name.to_string(),
             self.size_name.to_string()
         )
@@ -5285,6 +5335,22 @@ impl BuiltinOp for ArrayCheckRangeOp {
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.idx_name, &mut self.size_name]
+    }
+
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if !self.bounds_checked {
+            return vec![];
+        }
+        vec![RangeCheck {
+            index: 0,
+            bound: RangeBound::Size(1),
+        }]
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds_checked = false;
+        Box::new(c)
     }
 
     fn result_locality(
@@ -5314,6 +5380,7 @@ pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
             Box::new(ArrayCheckRangeOp {
                 idx_name: FullName::local(IDX_NAME),
                 size_name: FullName::local(SIZE_NAME),
+                bounds_checked: true,
             }),
             make_i64_ty(),
             None,
@@ -9475,6 +9542,8 @@ fn get_data_pointer_from_boxed_value<'c, 'm>(
 
 /// The operand position of the array an `Array::set` writes into.
 const ARRAY_SET_ARRAY_ARG: usize = 0;
+/// The operand position of the index an `Array::set` writes at.
+const ARRAY_SET_INDEX_ARG: usize = 1;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.

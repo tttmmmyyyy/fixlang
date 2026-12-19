@@ -29,6 +29,7 @@ use crate::{
     rc_ir::{
         ast::RcProgram,
         borrow::{borrow_ify, cancel, param_ownership_shapes, sink_retains, split_rc_units},
+        bounds_check_elim::eliminate_bounds_checks,
         codegen::keep_initializers_out_of_shared_accessors,
         dead_code_elim,
         lend::lend_reads,
@@ -106,6 +107,10 @@ fn lower_and_insert_rc(
     if config.enable_simplify() {
         simplify(&mut prog, config);
         validate(&prog, "after simplify");
+    }
+    if config.enable_bounds_check_elimination() {
+        eliminate_bounds_checks(&mut prog, type_env);
+        validate(&prog, "after eliminate_bounds_checks");
     }
     insert_rc(&mut prog, type_env);
     prog

@@ -7,6 +7,7 @@
 
 pub mod ast;
 pub mod borrow;
+pub mod bounds_check_elim;
 pub mod codegen;
 pub mod dead_code_elim;
 pub mod leaf_map;
