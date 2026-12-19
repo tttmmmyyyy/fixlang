@@ -15,7 +15,7 @@ use std::process::Command;
 /// `-O none` and at `-O max`, so no update copies the array. `get_args` keeps the values out of reach
 /// of constant folding.
 #[test]
-pub fn test_an_update_whose_function_reads_its_target_writes_in_place() {
+pub fn test_an_array_update_whose_function_reads_its_target_writes_in_place() {
     let source = r#"
 module Main;
 
