@@ -23,7 +23,7 @@ use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
     STRUCT_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
-    STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL,
+    STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL,
     STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES, UNION_AS_SYMBOL,
     UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
@@ -3298,16 +3298,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, &field.name),
                             ),
-                            struct_plug_in(defn, &field.name, false),
-                            None,
-                        ));
-                        // Add plug-in functions (force-unique version)
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, &field.name),
-                            ),
-                            struct_plug_in(defn, &field.name, true),
+                            struct_plug_in(defn, &field.name),
                             None,
                         ));
                     }

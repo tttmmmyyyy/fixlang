@@ -27,7 +27,7 @@ use crate::constants::{
     FUNCTOR_NAME, FUNC_ARGS_MAX, FUNC_NAME, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
     IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME, PUNCHED_ARRAY_ARRAY_IDX,
     PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX, STRING_NAME,
-    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL,
+    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL,
     STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_NAME, TUPLE_UNBOX, U128_NAME, U16_NAME,
     U32_NAME, U64_NAME, U8_NAME,
 };
@@ -6332,9 +6332,9 @@ impl BuiltinOp for StructPunchOp {
     ) -> Provenance {
         // The result is `(field, punched struct)`.
         //
-        // A punched boxed struct is uniquely owned, since the punch takes the caller's guarantee
-        // that the struct is unique, and that is what lets the `plug_in` completing the update drop
-        // its own check. The field is moved out without a retain, so another holder of
+        // A punched boxed struct is uniquely owned either way: the punch clones a shared struct, and
+        // it goes without its check only where the uniqueness analysis proved the struct unique.
+        // That is what lets the `plug_in` completing the update drop its own check. The field is moved out without a retain, so another holder of
         // it may still be live and its leaves stay `Unknown`.
         //
         // Punching an unboxed struct only takes it apart in registers: the field and the remaining
@@ -6359,8 +6359,7 @@ impl BuiltinOp for StructPunchOp {
     ) -> ExtShape {
         // The result is `(field, punched struct)`.
         //
-        // A punched boxed struct is uniquely owned, as the caller guarantees, so the punch rule
-        // decides it.
+        // A punched boxed struct is uniquely owned either way, so the punch rule decides it.
         //
         // Punching an unboxed struct only takes it apart in registers, so every result leaf names
         // the same object the operand's does — the field component the operand's leaf at the punched
@@ -6387,9 +6386,11 @@ const PUNCHED_STRUCT_FIELD: usize = 1;
 /// `S`, with the slot at `x` a hole whose value has moved out.
 ///
 /// The field is handed over without being reference counted, so the struct it is taken out of has to
-/// be uniquely owned, and the function takes the caller's guarantee that it is. That guarantee is
-/// what keeps `S` and `Sx` apart — a shared struct punched without a clone leaves the two types
-/// naming one region of memory.
+/// be uniquely owned: the function clones a shared struct first. That is what keeps `S` and `Sx`
+/// apart — a shared struct punched without a clone leaves the two types naming one region of memory.
+/// The clone is the function's own, so that rewriting an expression — folding two equal ones into
+/// one, or moving a use of the struct next to the punch — never makes it write into a shared struct;
+/// only the uniqueness analysis drops the check, where it proves the struct unique.
 pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
@@ -6408,7 +6409,7 @@ pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, 
                 assumed_state: RcState::Unknown,
                 var_name: FullName::local(VAR_NAME),
                 field_idx: field_idx as usize,
-                force_unique: false,
+                force_unique: true,
             }),
             dst_ty,
             None,
@@ -6647,13 +6648,9 @@ fn replaced_field_locality(
 /// Field plugging-in function for a given struct.
 /// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
 ///
-/// In principle, `plug_in_x : Sx -> F -> S` should clone the punched struct if it is shared,
-/// because the memory region will be modified by plugging-in the field value.
-pub fn struct_plug_in(
-    definition: &TypeDefn,
-    field_name: &str,
-    force_unique: bool,
-) -> (Arc<ExprNode>, QualType) {
+/// Plugging in writes into the punched struct's memory, so the function clones a punched struct that
+/// is shared first, for the reason `struct_punch` gives.
+pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6674,7 +6671,7 @@ pub fn struct_plug_in(
                     punched_struct_name: FullName::local(PUNCHED_STRUCT_NAME),
                     field_name: FullName::local(FIELD_NAME),
                     field_idx: field_idx as usize,
-                    force_unique,
+                    force_unique: true,
                 }),
                 str_ty.clone(),
                 None,
@@ -6700,8 +6697,10 @@ pub fn struct_plug_in(
 ///     }
 /// )
 /// ```
-/// A unique `x` is punched, so `f` receives the field without another reference to it, and `f`,
-/// called once, cannot reach `p`, which stays unique for the plug. `x` is shared where `f` captures
+/// The branch decides where the write is made, and the value is the same on both: the punch, the
+/// plug and `set_{field}` each clone a shared struct themselves. A unique `x` is punched, so `f`
+/// receives the field without another reference to it; the uniqueness analysis proves `x` unique on
+/// that branch and drops the checks of the punch and of the plug. `x` is shared where `f` captures
 /// it. The reference `f` holds is gone once `f` returns, so the shared branch writes after the call,
 /// where `x` may have become unique. An unbox struct is always unique, and its function is the
 /// unique branch alone.
@@ -6824,8 +6823,8 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // |f, s| (
     //     let (unique, s) = s.unsafe_is_unique;
     //     if unique {
-    //         let (x, ps) = s.#punch_{field}; // here, uniqueness is guaranteed.
-    //         f(x).map(ps.#plug_in_fu_{field}) // here use "_fu" version: see the comment below.
+    //         let (x, ps) = s.#punch_{field};
+    //         f(x).map(ps.#plug_in_{field})
     //     } else {
     //         f(s.@{field}).map(|e| s.set_{field}(e))
     //     }
@@ -6833,8 +6832,10 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     // ```
     // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
     //
-    // We should use `#plug_in_fu_{field}` here, not `#plug_in_{field}`:
-    // `map` can call `#plug_in_fu_{field}(ps)` multiple times, so the argument to `#plug_in_fu_{field}` can be shared.
+    // The punch and the plug clone a shared struct themselves. On the unique branch the uniqueness
+    // analysis proves `s` unique and drops the punch's check, and the plug's where `map` calls its
+    // function once; `map` may call it several times, and then each call after the first plugs into
+    // a shared punched struct, which the plug's check clones.
     let expr_unique = expr_let(
         PatternNode::make_local_pair("x", "ps"),
         expr_app(
@@ -6855,7 +6856,7 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
                 vec![expr_app(
                     expr_var_struct_method(
                         struct_name,
-                        &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, field_name),
+                        &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
                     ),
                     vec![expr_var_local("ps")],
                     None,
@@ -9164,10 +9165,9 @@ const COPY_SRC_ARG: usize = 1;
 /// proof is trusted, and what checks the trust, are decided together.
 ///
 /// # Arguments
-/// * `force_unique` — false where the value is already known unique, either because the uniqueness
-///   analysis proved it or because the op is registered for a caller that guarantees it, as `act_x`
-///   registers the punch and the plug it carries its update out with. The value is then returned as
-///   it stands, and compiler development mode checks that against its reference count.
+/// * `force_unique` — false where the uniqueness analysis proved the value unique and dropped the
+///   op's check (`BuiltinOp::assuming_unique`). The value is then returned as it stands, and compiler
+///   development mode checks that against its reference count.
 /// * `replaced` — the one element or field the caller sets, or punches out, which the uniqueness
 ///   trace leaves out of the value's fingerprint (`Generator::build_uniqueness_fingerprint`); a
 ///   dropped check is counted there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
@@ -9191,16 +9191,13 @@ fn force_unique_or_assert<'c, 'm>(
     if force_unique {
         return make_struct_union_unique(gc, val, replaced, state);
     }
-    if !val.is_box(gc.type_env()) {
-        // `act_x` punches and plugs with the check already dropped, so an unboxed struct reaches
-        // here. Such a value carries no reference count, and is unique by being held in registers.
-        assert!(
-            val.ty.is_struct(gc.type_env()) || val.ty.is_union(gc.type_env()),
-            "an unboxed value reaching here is a struct or a union, and `{}` is neither.",
-            val.ty.to_string()
-        );
-        return val;
-    }
+    // An op declares a check only on a boxed value (`unique_check_on_boxed_leaf`), so only a boxed
+    // value has a check to drop.
+    assert!(
+        val.is_box(gc.type_env()),
+        "an op writes into the unboxed `{}` with its check dropped, though it declares no check on it",
+        val.ty.to_string()
+    );
     let obj_ptr = val.value(gc).into_pointer_value();
     gc.build_assert_unique(obj_ptr);
     gc.build_trace_proven_unique(&val, replaced);
