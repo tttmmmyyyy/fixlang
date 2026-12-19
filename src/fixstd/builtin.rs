@@ -6222,10 +6222,10 @@ pub struct StructPunchOp {
     /// register a punch function that does. A write without its own check breaks once an
     /// optimization folds two equal expressions into one or moves a use of the struct next to the
     /// op: the struct is then shared at the write, and nothing clones it.
-    pub(crate) force_unique: bool,
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 impl StructPunchOp {
