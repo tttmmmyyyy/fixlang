@@ -5329,7 +5329,9 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
 /// where it falls outside `[0, size)`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArrayCheckRangeOp {
+    /// The local binding holding the index to check, which the op evaluates to.
     idx_name: FullName,
+    /// The local binding holding the size the index is checked against.
     size_name: FullName,
     /// When true, panic where the index is out of range, unless the build disables runtime checks.
     /// Cleared where bounds-check elimination proves the index in range.
