@@ -90,7 +90,7 @@ main = (
 /// element or field unique, so a write the function makes to it is made in place: `Array::mod`, `imod`
 /// and `act` on an element, and `mod_<field>`, `imod` and `act_<field>` on a field of a boxed struct.
 #[test]
-pub fn test_an_update_of_a_unique_value_hands_its_function_a_unique_element() {
+pub fn test_an_update_of_a_unique_value_hands_its_function_a_unique_element_or_field() {
     let source = r#"
 module Main;
 
