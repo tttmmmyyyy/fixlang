@@ -806,6 +806,13 @@ impl TypeNode {
         }
     }
 
+    /// Whether a trait constraint of a type signature may be on this type: it is a type variable or
+    /// an associated type application, and holds no application unfit for constraints (see
+    /// `find_assoc_ty_unfit_for_constraints`).
+    pub fn fits_trait_constraint(self: &Arc<TypeNode>) -> bool {
+        self.is_tyvar_or_assoc_ty() && self.find_assoc_ty_unfit_for_constraints().is_none()
+    }
+
     /// Whether this type is a type variable standing on its own or an associated type application.
     pub fn is_tyvar_or_assoc_ty(&self) -> bool {
         matches!(&self.ty, Type::TyVar(_) | Type::AssocTy(..))

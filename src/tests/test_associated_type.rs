@@ -2392,3 +2392,29 @@ pub fn test_trait_constraint_on_an_application_unfit_for_constraints_involving_a
          associated type application.",
     );
 }
+
+/// A signature whose equality on an opaque type breaks the rule for its formal parameters, and
+/// which also writes a trait constraint on that associated type with other arguments, is rejected
+/// with a diagnostic.
+#[test]
+pub fn test_trait_constraint_on_an_opaque_associated_type_beside_an_equality_with_a_concrete_parameter(
+) {
+    let source = r##"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        foo : [?c : Rebuildable, Elem ?c = a, Rebuild ?c I64 = Array I64, Rebuild ?c Bool : ToString] Array a -> ?c;
+        foo = |arr| arr;
+
+        main : IO ();
+        main = assert_eq(|_| "", foo([1]).rebuild(|x| x).get_size, 1);
+    "##;
+    test_source_fail(&source, Configuration::develop_mode(), "an opaque type");
+}

@@ -99,7 +99,8 @@ impl Scheme {
     }
 
     /// Reject a constraint whose shape no flattened form can express, an equality that breaks the
-    /// rules for opaque type variables, and a variable the signature leaves undetermined.
+    /// rules for opaque type variables, a trait constraint on an associated type application
+    /// involving an opaque type variable, and a variable the signature leaves undetermined.
     fn validate_written_constraints(&self) -> Result<(), Errors> {
         for pred in &self.predicates {
             if !pred.ty.is_tyvar_or_assoc_ty() {
@@ -164,7 +165,9 @@ impl Scheme {
     }
 
     /// The hint for `pred`, a trait constraint on an associated type application involving an
-    /// opaque type variable: what the signature writes in its place.
+    /// opaque type variable: what the signature writes in its place, or that it drops the
+    /// constraint. `None` where no application in `pred` has an opaque type variable as its first
+    /// argument, as in `Rebuild c ?it : ToString`.
     ///
     /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
     /// does, the hint has the signature give it a new type variable, which the type of the value
@@ -208,9 +211,7 @@ impl Scheme {
             .expect("the extra arguments of an equality on an opaque type are its parameters");
         let value = parameters.substitute_type(&equality.value);
         let replaced = pred.ty.replaced(&application, &value);
-        let fits_a_constraint = replaced.is_tyvar_or_assoc_ty()
-            && replaced.find_assoc_ty_unfit_for_constraints().is_none();
-        Some(if fits_a_constraint {
+        Some(if replaced.fits_trait_constraint() {
             format!(
                 "Write the trait constraint in terms of the type the equality constraint `{}` \
                  gives, as in `{} : {}`.",
