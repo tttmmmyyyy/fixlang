@@ -2371,8 +2371,9 @@ pub fn test_impl_signature_of_an_opaque_member_with_trait_constraints_on_two_ass
     test_source(&source, Configuration::develop_mode());
 }
 
-/// A trait constraint on an associated type application of a type constructor applied to an
-/// opaque type is reported for the first argument that no constraint can hold.
+/// A trait constraint on an associated type application whose first argument is a type constructor
+/// applied to an opaque type, as in `Item (Array ?it) : ToString`, is reported for that first
+/// argument, which is neither a type variable nor an associated type application.
 #[test]
 pub fn test_trait_constraint_on_an_application_unfit_for_constraints_involving_an_opaque_type() {
     let source = r##"
@@ -2393,8 +2394,8 @@ pub fn test_trait_constraint_on_an_application_unfit_for_constraints_involving_a
     );
 }
 
-/// A signature whose equality on an opaque type breaks the rule for its formal parameters, and
-/// which also writes a trait constraint on that associated type with other arguments, is rejected
+/// A signature whose equality on an opaque type has a concrete type as an extra argument, and which
+/// also writes a trait constraint on that associated type with other extra arguments, is rejected
 /// with a diagnostic.
 #[test]
 pub fn test_trait_constraint_on_an_opaque_associated_type_beside_an_equality_with_a_concrete_parameter(

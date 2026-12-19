@@ -174,8 +174,8 @@ impl Scheme {
     }
 
     /// The hint for `pred`, a trait constraint on an associated type application involving an
-    /// opaque type variable: what the signature writes in its place, or that it drops the
-    /// constraint. `None` where no application in `pred` has an opaque type variable as its first
+    /// opaque type variable: a constraint to write in its place, or the advice to remove it. `None`
+    /// where no application in `pred` has an opaque type variable as its first
     /// argument, as in `Rebuild c ?it : ToString`.
     ///
     /// The application `F ?it ...` in `pred` takes the type an equality on it gives. Where none
@@ -214,8 +214,9 @@ impl Scheme {
                 pred.trait_id.to_string(),
             ));
         };
-        // The extra arguments of the equality are its formal parameters, which
-        // `validate_opaque_equalities` checks are distinct type variables.
+        // The extra arguments of the equality are its formal parameters: distinct type variables, as
+        // `validate_opaque_equalities` checks. So the left side of the equality matches
+        // `application`.
         let parameters = Substitution::matching_no_kind_check(&equality.lhs(), &application, &[])
             .expect("the extra arguments of an equality on an opaque type are its parameters");
         let value = parameters.substitute_type(&equality.value);
@@ -719,8 +720,8 @@ impl<'a> Flattening<'a> {
         value2: &Arc<TypeNode>,
         srcs: &[&Option<Span>],
     ) -> Result<(), Errors> {
-        // Render the values before unifying: a failing unification may already have bound some of
-        // their variables.
+        // Take the written forms of the values before unifying: a failing unification may already
+        // have bound some of their variables.
         let written_value1 = self.written(&self.resolve(value1));
         let written_value2 = self.written(&self.resolve(value2));
         let Err(failure) = self.unify(value1, value2) else {

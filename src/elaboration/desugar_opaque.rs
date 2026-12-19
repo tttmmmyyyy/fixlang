@@ -861,8 +861,8 @@ impl OpaqueInfo {
 ///
 /// The lhs is the pattern `resolve_opaque_type_in_type` matches a type against, and that match
 /// compares an associated type application only as written. So each associated type application
-/// `defn_to_impl` writes in the lhs is replaced by a new type variable. Each variable of such an
-/// application also stands in the lhs outside it, so the rest of the lhs determines the application.
+/// `defn_to_impl` puts into the lhs is replaced by a new type variable. Each variable of such an
+/// application also appears in the lhs outside it, so the rest of the lhs determines the application.
 ///
 /// Example (simple): for `repeat`, lhs = `?it a`.
 /// Example (method): for `impl Array a : ToIter`, defn_to_impl maps `c -> Array a`,
