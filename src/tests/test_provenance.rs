@@ -973,6 +973,8 @@ mod integration_tests {
             // An `unsafe_set_bounds_unchecked` on the fresh array folds its check.
             "array_set_unchecked[unique]",
             // The punch and the plug that a boxed-struct field `act` carries the update out with.
+            // Reaching the arm the uniqueness check guards means the struct's reference count was one,
+            // so both drop their checks.
             "struct_punch_0[unique]",
             "struct_plug_in_0[unique]",
             // An `unsafe_is_unique`, whose flag folds to the constant `true`.

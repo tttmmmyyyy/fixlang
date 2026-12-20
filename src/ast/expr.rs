@@ -1702,6 +1702,11 @@ pub fn expr_var(name: FullName, src: Option<Span>) -> Arc<ExprNode> {
     Arc::new(Expr::Var(var_var(name))).into_expr_node(src)
 }
 
+/// The expression reading the local variable `name`, with no source span.
+pub fn expr_var_local(name: &str) -> Arc<ExprNode> {
+    expr_var(FullName::local(name), None)
+}
+
 /// The expression reading `name` at the type `ty`, with no source span.
 pub fn expr_var_typed(name: FullName, ty: Arc<TypeNode>) -> Arc<ExprNode> {
     expr_var(name, None).set_type(ty)

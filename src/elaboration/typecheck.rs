@@ -4290,7 +4290,7 @@ mod tests {
     use super::TypeCheckContext;
     use crate::ast::expr::{
         expr_abs, expr_app, expr_array_lit, expr_eval, expr_ffi_call, expr_if, expr_let,
-        expr_make_struct, expr_match, expr_tyanno, expr_var, var_var, ExprNode,
+        expr_make_struct, expr_match, expr_tyanno, expr_var_local, var_var,
     };
     use crate::ast::kind_scope::KindEnv;
     use crate::ast::name::FullName;
@@ -4332,11 +4332,6 @@ mod tests {
         tc
     }
 
-    /// Unelaborated variable expression, as the parser would produce it.
-    fn local_var(name: &str) -> Arc<ExprNode> {
-        expr_var(FullName::local(name), None)
-    }
-
     /// Unelaborated variable pattern.
     fn var_pat(name: &str) -> Arc<PatternNode> {
         PatternNode::make_var(var_var(FullName::local(name)), None)
@@ -4369,14 +4364,27 @@ mod tests {
             ],
         );
 
-        let match_expr = expr_match(local_var("m"), vec![(struct_pat, local_var("arm"))], None);
-        let if_expr = expr_if(local_var("cond"), local_var("t"), local_var("e"), None);
-        let app_expr = expr_app(local_var("f"), vec![local_var("x"), local_var("y")], None);
+        let match_expr = expr_match(
+            expr_var_local("m"),
+            vec![(struct_pat, expr_var_local("arm"))],
+            None,
+        );
+        let if_expr = expr_if(
+            expr_var_local("cond"),
+            expr_var_local("t"),
+            expr_var_local("e"),
+            None,
+        );
+        let app_expr = expr_app(
+            expr_var_local("f"),
+            vec![expr_var_local("x"), expr_var_local("y")],
+            None,
+        );
         let lam_expr = expr_abs(vec![var_var(FullName::local("p"))], app_expr, None);
         let struct_expr = expr_make_struct(
             tycon.clone(),
             vec![
-                ("a".to_string(), local_var("fa")),
+                ("a".to_string(), expr_var_local("fa")),
                 ("b".to_string(), if_expr),
             ],
         );
@@ -4386,13 +4394,13 @@ mod tests {
             tycon,
             vec![],
             false,
-            vec![local_var("z")],
+            vec![expr_var_local("z")],
             false,
             None,
         );
         let array_expr = expr_array_lit(vec![anno_expr, match_expr, ffi_expr], None);
         let eval_expr = expr_eval(lam_expr, array_expr, None);
-        let root = expr_let(var_pat("v"), local_var("bound"), eval_expr, None);
+        let root = expr_let(var_pat("v"), expr_var_local("bound"), eval_expr, None);
 
         let root_ty = make_bool_ty();
         let typed = tc.set_fallback_types(&root, root_ty.clone());

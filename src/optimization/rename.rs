@@ -537,10 +537,9 @@ fn calculate_renaming_bound_vars_avoiding(
 #[cfg(test)]
 mod tests {
     use super::{expr_var, Arc, ExprNode, ExprVisitor, FullName, Map, PatternNode, Substitutor};
-    use crate::ast::expr::{expr_builtin, expr_let, expr_match, var_var};
-    use crate::ast::types::tycon;
+    use crate::ast::expr::{expr_builtin, expr_let, expr_match};
     use crate::fixstd::builtin::{
-        make_i64_ty, make_ptr_ty, make_tuple_name_abs, make_tuple_ty, MakeStructOp, NullPtrLitOp,
+        make_i64_ty, make_ptr_ty, make_tuple_ty, MakeStructOp, NullPtrLitOp,
     };
 
     /// `name` in the empty namespace, where the bindings local to an expression live.
@@ -582,22 +581,6 @@ mod tests {
     }
 
     /// The pattern `(x, y)`, which binds both of the names `x_to_a_and_y_to_y` substitutes.
-    fn binds_x_and_y() -> Arc<PatternNode> {
-        PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                (
-                    "0".to_string(),
-                    PatternNode::make_var(var_var(local("x")), None),
-                ),
-                (
-                    "1".to_string(),
-                    PatternNode::make_var(var_var(local("y")), None),
-                ),
-            ],
-        )
-    }
-
     /// A substitutor renaming `x` to `a` and leaving `y` where it is. A builtin node reading both
     /// applies the identity mapping second, after it has already renamed a name.
     fn x_to_a_and_y_to_y() -> Substitutor {
@@ -632,7 +615,7 @@ mod tests {
         // `let (x, y) = op(x, y) in z`. The pattern binds every name being substituted, so the
         // substitution stops at the binder and the let is rebuilt from its bound expression alone.
         let expr = expr_let(
-            binds_x_and_y(),
+            PatternNode::make_local_pair("x", "y"),
             builtin_with_free_names(&["x", "y"]),
             expr_var(local("z"), None),
             None,
@@ -652,7 +635,10 @@ mod tests {
         // `let_keeps_the_rename_of_its_bound_expression`.
         let expr = expr_match(
             builtin_with_free_names(&["x", "y"]),
-            vec![(binds_x_and_y(), expr_var(local("z"), None))],
+            vec![(
+                PatternNode::make_local_pair("x", "y"),
+                expr_var(local("z"), None),
+            )],
             None,
         );
         let res = x_to_a_and_y_to_y().traverse(&expr);

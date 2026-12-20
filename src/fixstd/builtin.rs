@@ -1,8 +1,8 @@
 use crate::ast::{
     builtin_op::{clone_path_rc_targets, unique_check_on_boxed_leaf, BuiltinOp, EnvOperand},
     expr::{
-        expr_abs, expr_abs_many, expr_app, expr_builtin, expr_if, expr_let, expr_make_struct,
-        expr_tyanno, expr_var, var_local, AppSourceCodeOrderType, ExprNode,
+        expr_abs, expr_abs_many, expr_app, expr_builtin, expr_let, expr_make_struct, expr_tyanno,
+        expr_var, expr_var_local, var_local, AppSourceCodeOrderType, ExprNode,
     },
     name::{FullName, Name},
     pattern::PatternNode,
@@ -25,11 +25,10 @@ use crate::constants::{
     CLOSURE_FUNPTR_IDX, CONST_NAME, DESTRUCTOR_NAME, DESTRUCTOR_OBJECT_DTOR_FIELD_IDX,
     DESTRUCTOR_OBJECT_VALUE_FIELD_IDX, DYNAMIC_OBJECT_NAME, F32_NAME, F64_NAME, FFI_NAME,
     FUNCTOR_NAME, FUNC_ARGS_MAX, FUNC_NAME, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
-    IDENTITY_NAME, IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME,
-    PUNCHED_ARRAY_ARRAY_IDX, PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX,
-    STRING_NAME, STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL,
-    STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_NAME,
-    TUPLE_UNBOX, U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
+    IOSTATE_NAME, IO_NAME, IS_UNIQUE_VALUE_FIELD, LAZY_NAME, PTR_NAME, PUNCHED_ARRAY_ARRAY_IDX,
+    PUNCHED_ARRAY_HOLE_IDX, PUNCHED_ARRAY_NAME, STD_NAME, STORAGE_BUF_IDX, STRING_NAME,
+    STRUCT_GETTER_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL, TUPLE_NAME, TUPLE_UNBOX,
+    U128_NAME, U16_NAME, U32_NAME, U64_NAME, U8_NAME,
 };
 use crate::fixstd::runtime::{
     RUNTIME_FLOAT_TO_INTEGER_OUT_OF_RANGE, RUNTIME_REALLOC, RUNTIME_SHIFT_AMOUNT_OUT_OF_RANGE,
@@ -3044,7 +3043,7 @@ pub struct ArrayUnsafeGetBoundsUncheckedOp {
     idx_name: FullName,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -3194,11 +3193,12 @@ pub struct ArrayTruncateBoundsUncheckedOp {
     arr_name: FullName,
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the shrink lands in a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3348,11 +3348,12 @@ pub struct ArrayAppendValueCapacityUncheckedOp {
     value_name: FullName,
     count_name: FullName,
     /// When true, clone the array first if it is shared, so the appended slots land in a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// array unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3701,13 +3702,14 @@ pub struct ArraySetCapacityBoundsUncheckedOp {
     arr_name: FullName,
     /// The local binding holding the new capacity, in elements.
     cap_name: FullName,
-    /// When true, branch on uniqueness: `realloc` a unique array in place, or allocate a new one and
-    /// retain-copy a shared array's elements. Set false only where the array is statically known to
-    /// be unique, leaving just the `realloc`.
-    pub(crate) force_unique: bool,
+    /// When true, branch on uniqueness: `realloc` a unique array in place, or allocate a new one
+    /// and retain-copy a shared array's elements. Only `assuming_unique` sets it false, where the
+    /// uniqueness analysis proved the array unique (see `force_unique_or_assert`), leaving just the
+    /// `realloc`.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -3891,11 +3893,12 @@ pub struct ArrayAppendCapacityUncheckedOp {
     dst_name: FullName,
     src_name: FullName,
     /// When true, clone `dst` first if it is shared, so the appended slots land in a uniquely owned
-    /// array. Set false only where `dst` is statically known to be unique. `src` is read either way.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved `dst`
+    /// unique (see `force_unique_or_assert`). `src` is read either way.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4078,12 +4081,12 @@ pub struct ArrayCopyCapacityBoundsUncheckedOp {
     begin_name: FullName,
     end_name: FullName,
     /// When true, clone `dst` first if it is shared, so the copied elements land in a uniquely
-    /// owned array. Set false only where `dst` is statically known to be unique. `src` is borrowed
-    /// either way.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved
+    /// `dst` unique (see `force_unique_or_assert`). `src` is borrowed either way.
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4263,11 +4266,12 @@ pub struct ArrayGrowSizeOp {
     arr_name: FullName,
     len_name: FullName,
     /// When true, clone the array first if it is shared, so the length grows on a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4541,15 +4545,16 @@ pub struct ArraySetOp {
     idx_name: FullName,
     value_name: FullName,
     /// When true, clone the array first if it is shared, so the write lands in a uniquely owned
-    /// array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// When true, panic where `idx` is out of range, unless the build disables runtime checks. It is
     /// fixed where the primitive is registered: `Array::set` sets it and
     /// `Array::unsafe_set_bounds_unchecked` clears it.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4734,16 +4739,17 @@ pub struct ArraySwapOp {
     array_name: FullName,
     i_name: FullName,
     j_name: FullName,
-    /// When true, clone the array first if it is shared, so the swap writes into a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// When true, clone the array first if it is shared, so the swap writes into a uniquely owned
+    /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
+    /// unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
     /// It is fixed where the primitive is registered: `Array::swap` sets it and
     /// `Array::unsafe_swap_bounds_unchecked` clears it.
     bounds_checked: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -4905,15 +4911,16 @@ pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArrayPunchOp {
     /// When true, clone the array first if it is shared, so the element is moved out of a uniquely
-    /// owned array. Set false only where the array is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// array unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The local binding holding the index of the element to move out.
     idx_name: FullName,
     /// The local binding holding the array to punch.
     arr_name: FullName,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -5016,12 +5023,11 @@ impl BuiltinOp for ArrayPunchOp {
         type_env: &TypeEnv,
     ) -> Provenance {
         // The result is `(PunchedArray a, a)`: the array with a hole, and the element moved out of it.
-        // The punched array is uniquely owned either way — force-uniquing clones it when it is shared,
-        // and the version without that check runs only where uniqueness is established already, by the
-        // optimizer having proven it or by the caller of the unsafe primitive having promised it. That
-        // is what lets the `plug` completing the update drop its own check. The element is moved out
-        // without a retain, so another holder of it may still be live: its leaves stay `Unknown`, since
-        // calling them `Fresh` would let a later in-place update overwrite shared data.
+        // The punched array is uniquely owned either way: the op clones a shared array, and it goes
+        // without that check only where the uniqueness analysis proved the array unique. That is
+        // what lets the `plug` completing the update drop its own check. The element is moved out
+        // without a retain, so another holder of it may still be live: its leaves stay `Unknown`,
+        // since calling them `Fresh` would let a later in-place update overwrite shared data.
         Provenance::fresh_under(result_ty, type_env, &[PUNCH_RESULT_ARRAY_FIELD])
     }
 
@@ -5075,13 +5081,9 @@ fn punched_out_locality(
 
 /// Moves the element at `idx` out of an array, leaving that slot as the hole, and returns the
 /// punched array together with the moved-out element, with no bounds check. The caller must ensure
-/// `0 <= idx < size`.
+/// `0 <= idx < size`. A shared array is cloned first.
 /// Type: I64 -> Array a -> (PunchedArray a, a)
-///
-/// # Arguments
-/// * `force_unique` - when true, clone the array first where it is shared; when false, take the
-///   array to be unique already.
-pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
+pub fn array_punch() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
     const ARR_NAME: &str = "array";
     const ELEM_TYPE: &str = "a";
@@ -5096,7 +5098,7 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
         expr_builtin(
             Box::new(ArrayPunchOp {
                 assumed_state: RcState::Unknown,
-                force_unique,
+                force_unique: true,
                 idx_name: FullName::local(IDX_NAME),
                 arr_name: FullName::local(ARR_NAME),
             }),
@@ -5113,16 +5115,16 @@ pub fn array_punch(force_unique: bool) -> (Arc<ExprNode>, QualType) {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PunchedArrayPlugOp {
     /// When true, clone the punched array first if it is shared, skipping the hole, so the write
-    /// lands in a uniquely owned array. Set false only where the array is statically known to be
-    /// unique.
-    pub(crate) force_unique: bool,
+    /// lands in a uniquely owned array. Only `assuming_unique` sets it false, where the uniqueness
+    /// analysis proved the array unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The local binding holding the element to write into the hole.
     elem_name: FullName,
     /// The local binding holding the punched array.
     punched_name: FullName,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -5225,12 +5227,9 @@ impl BuiltinOp for PunchedArrayPlugOp {
 }
 
 /// Writes an element back into a punched array's hole, returning the completed array.
+/// A shared punched array is cloned first, skipping the hole.
 /// Type: a -> PunchedArray a -> Array a
-///
-/// # Arguments
-/// * `force_unique` - when true, clone the punched array first where it is shared, skipping the
-///   hole; when false, take the array to be unique already.
-pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
+pub fn punched_array_plug() -> (Arc<ExprNode>, QualType) {
     const ELEM_NAME: &str = "elem";
     const PUNCHED_NAME: &str = "punched";
     const ELEM_TYPE: &str = "a";
@@ -5244,7 +5243,7 @@ pub fn punched_array_plug(force_unique: bool) -> (Arc<ExprNode>, QualType) {
         expr_builtin(
             Box::new(PunchedArrayPlugOp {
                 assumed_state: RcState::Unknown,
-                force_unique,
+                force_unique: true,
                 elem_name: FullName::local(ELEM_NAME),
                 punched_name: FullName::local(PUNCHED_NAME),
             }),
@@ -5533,7 +5532,7 @@ pub struct StructGetOp {
     field_idx: usize,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -5744,8 +5743,8 @@ pub fn struct_get(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
         );
         expr_let(
             pattern,
-            expr_var(FullName::local(VAR_NAME), None),
-            expr_var(FullName::local(FIELD_NAME), None),
+            expr_var_local(VAR_NAME),
+            expr_var_local(FIELD_NAME),
             None,
         )
     };
@@ -6214,12 +6213,13 @@ pub struct StructPunchOp {
     /// The index of the field moved out, in the struct's layout — the slot the result's punched
     /// struct carries as a hole.
     field_idx: usize,
-    /// Whether a struct that is shared is cloned before the field is moved out. Where false, the
-    /// operand is taken to be uniquely owned already.
-    pub(crate) force_unique: bool,
+    /// When true, clone the struct first if it is shared, so the field is moved out of a uniquely
+    /// owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// struct unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 impl StructPunchOp {
@@ -6288,7 +6288,7 @@ impl BuiltinOp for StructPunchOp {
 
     /// The punched struct is laid out as the struct, and the field moved out is the struct's.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let s = flow.operand(0);
+        let s = flow.operand(PUNCH_STRUCT_ARG);
         let result = flow.result();
         let punched = flow.field(&result, PUNCHED_STRUCT_FIELD);
         flow.same(&punched, &s);
@@ -6305,7 +6305,7 @@ impl BuiltinOp for StructPunchOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(PUNCH_STRUCT_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -6332,10 +6332,11 @@ impl BuiltinOp for StructPunchOp {
     ) -> Provenance {
         // The result is `(field, punched struct)`.
         //
-        // A punched boxed struct is uniquely owned either way, for the reason
-        // `ArrayPunchOp::result_prov` gives, and that is what lets the `plug_in` completing the
-        // update drop its own check. The field is moved out without a retain, so another holder of
-        // it may still be live and its leaves stay `Unknown`.
+        // A punched boxed struct is uniquely owned either way: the punch clones a shared struct, and
+        // it goes without its check only where the uniqueness analysis proved the struct unique.
+        // That is what lets the `plug_in` completing the update drop its own check. The field is
+        // moved out without a retain, so another holder of it may still be live and its leaves stay
+        // `Unknown`.
         //
         // Punching an unboxed struct only takes it apart in registers: the field and the remaining
         // fields carry the argument's, and nothing is retained or released. Declaring those
@@ -6347,7 +6348,7 @@ impl BuiltinOp for StructPunchOp {
             return Provenance::fresh_under(result_ty, type_env, &[PUNCHED_STRUCT_FIELD]);
         }
         Provenance::build_shape(result_ty, type_env, &|path| {
-            sole_origin(LeafOrigin::Arg(0, self.arg_leaf_path(path)))
+            sole_origin(LeafOrigin::Arg(PUNCH_STRUCT_ARG, self.arg_leaf_path(path)))
         })
     }
 
@@ -6366,10 +6367,15 @@ impl BuiltinOp for StructPunchOp {
         // field, the punched-struct component the operand's leaf at the same path.
         let punched_ty = &result_ty.field_types(type_env)[PUNCHED_STRUCT_FIELD];
         if punched_ty.is_box(type_env) {
-            return punched_out_locality(result_ty, type_env, 0, PUNCHED_STRUCT_FIELD);
+            return punched_out_locality(
+                result_ty,
+                type_env,
+                PUNCH_STRUCT_ARG,
+                PUNCHED_STRUCT_FIELD,
+            );
         }
         ExtShape::build_shape(result_ty, type_env, &|path| {
-            LeafCond::input_leaf(0, self.arg_leaf_path(path))
+            LeafCond::input_leaf(PUNCH_STRUCT_ARG, self.arg_leaf_path(path))
         })
     }
 
@@ -6380,21 +6386,20 @@ impl BuiltinOp for StructPunchOp {
 
 /// The index of the punched struct in the result of a struct punch, `(field, punched struct)`.
 const PUNCHED_STRUCT_FIELD: usize = 1;
+/// The operand position of the struct a struct punch moves the field out of.
+const PUNCH_STRUCT_ARG: usize = 0;
 
 /// The `punch_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
 /// type `S -> (F, Sx)` that moves the field out. `Sx` is `S` punched at `x` — the memory layout of
 /// `S`, with the slot at `x` a hole whose value has moved out.
 ///
 /// The field is handed over without being reference counted, so the struct it is taken out of has to
-/// be uniquely owned. `force_unique` picks how that is met, as `force_unique_or_assert` describes:
-/// forcing it clones a struct that is shared, and leaving it off takes the caller's guarantee that
-/// the struct is unique. That guarantee is what keeps `S` and `Sx` apart — a shared struct punched
-/// without a clone leaves the two types naming one region of memory.
-pub fn struct_punch(
-    definition: &TypeDefn,
-    field_name: &str,
-    force_unique: bool,
-) -> (Arc<ExprNode>, QualType) {
+/// be uniquely owned: the function clones a shared struct first. That is what keeps `S` and `Sx`
+/// apart — a shared struct punched without a clone leaves the two types naming one region of memory.
+/// The function makes this check itself, so an optimization that folds two equal expressions into
+/// one, or moves a use of the struct next to the punch, cannot make it write into a shared struct.
+/// Only the uniqueness analysis drops the check, where it proves the struct unique.
+pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6412,7 +6417,7 @@ pub fn struct_punch(
                 assumed_state: RcState::Unknown,
                 var_name: FullName::local(VAR_NAME),
                 field_idx: field_idx as usize,
-                force_unique,
+                force_unique: true,
             }),
             dst_ty,
             None,
@@ -6427,13 +6432,20 @@ pub fn struct_punch(
 /// out of.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StructPlugInOp {
+    /// The local binding holding the punched struct.
     punched_struct_name: FullName,
+    /// The local binding holding the value plugged into the hole.
     pub field_name: FullName,
+    /// The index of the field, in the struct's layout — the slot the punched struct carries as a
+    /// hole.
     field_idx: usize,
-    pub(crate) force_unique: bool,
+    /// When true, clone the punched struct first if it is shared, so the field is plugged into a
+    /// uniquely owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis
+    /// proved the punched struct unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -6559,9 +6571,8 @@ const PLUG_IN_FIELD_ARG: usize = 1;
 /// The provenance of a struct rebuilt with the field at `field_idx` replaced, given the operand
 /// positions of the struct and of the new field value.
 ///
-/// A boxed struct comes back uniquely owned: the op clones it when shared, and the version without
-/// that check runs only where uniqueness is established already, by the optimizer having proven it or
-/// by the caller of the unsafe primitive having promised it. The result's uniqueness therefore does
+/// A boxed struct comes back uniquely owned: the op clones it when shared, and goes without that
+/// check only where the uniqueness analysis proved it unique. The result's uniqueness therefore does
 /// not depend on the input, like an array set, which is what lets a chain of field updates drop every
 /// check after the first.
 ///
@@ -6620,8 +6631,8 @@ fn read_component_locality(
 /// The locality of a struct rebuilt with the field at `field_idx` replaced, given the operand
 /// positions of the struct and of the new field value.
 ///
-/// A boxed struct comes back force-uniqued (or unique by the caller's promise, where the check is
-/// dropped), so its root is local and it holds what the operands held. An unboxed struct is
+/// A boxed struct comes back force-uniqued (or proved unique, where the check is dropped), so its
+/// root is local and it holds what the operands held. An unboxed struct is
 /// repackaged in registers, so the replaced field names the value operand's object and every other
 /// field the struct operand's.
 fn replaced_field_locality(
@@ -6648,16 +6659,12 @@ fn replaced_field_locality(
     })
 }
 
-// Field plugging-in function for a given struct.
-// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
-//
-// In principle, `plug_in_x : Sx -> F -> S` should clone the punched struct if it is shared,
-// because the memory region will be modified by plugging-in the field value.
-pub fn struct_plug_in(
-    definition: &TypeDefn,
-    field_name: &str,
-    force_unique: bool,
-) -> (Arc<ExprNode>, QualType) {
+/// The `plug_in_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
+/// type `Sx -> F -> S` that moves a value into the hole of `Sx`, the struct punched at `x`.
+///
+/// Plugging in writes into the punched struct's memory, so the function clones a shared punched
+/// struct first, for the reason `struct_punch` gives.
+pub fn struct_plug_in(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     // Find the index of `field_name` in the given struct.
     let (field_idx, field) = definition.get_field_by_name(field_name).unwrap();
 
@@ -6678,7 +6685,7 @@ pub fn struct_plug_in(
                     punched_struct_name: FullName::local(PUNCHED_STRUCT_NAME),
                     field_name: FullName::local(FIELD_NAME),
                     field_idx: field_idx as usize,
-                    force_unique,
+                    force_unique: true,
                 }),
                 str_ty.clone(),
                 None,
@@ -6690,7 +6697,22 @@ pub fn struct_plug_in(
     (expr, qual_ty)
 }
 
-// `mod` built-in function for a given struct.
+/// `mod` built-in function for a given struct.
+///
+/// If the struct is `S` and the field is `F`, then the function has the type `(F -> F) -> S -> S`:
+/// ```text
+/// |f, x| (
+///     let (e, p) = x.#punch_{field};
+///     #plug_in_{field}(p, f(e))
+/// )
+/// ```
+/// The punch moves the field out: `f` receives the field, and the struct the punch returns no longer
+/// holds it. On a unique `x`, `f` holds the only reference to the field, so a write `f` makes to it
+/// is made in place. On a shared `x` (for example, when `f` captures `x`), the punch first clones the
+/// struct, which copies one reference per field, and moves the field out of the clone. The field is
+/// then held by `f`'s argument and by `x`. Once `f` drops `x` and nothing else holds `x`, the field
+/// is unique again. The plug writes into the struct the punch returned, which is unique. The
+/// uniqueness analysis drops both checks where it proves `x` unique.
 pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
@@ -6700,86 +6722,45 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     );
     let struct_name = &definition.name;
 
-    // The implementation of `mod` function as AST.
-    //
-    // ```
-    // |f, x| (
-    //     let (x, p) = x.#punch_fu_{field}; // here, force uniqueness.
-    //     #plug_in_{field}(p, f(x)) // uniqueness is guaranteed here.
-    // )
-    // ```
-
-    // `#punch_fu_{field}`
-    let punch_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, field_name),
-        ),
-        None,
-    );
-    // `x.#punch_fu_{field}`
-    let punch_expr = expr_app(punch_func, vec![expr_var(FullName::local("x"), None)], None);
-
-    // `#plug_in_{field}`
-    let plug_in_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
-        ),
-        None,
-    );
-    // `f(x)`
-    let fx = expr_app(
-        expr_var(FullName::local("f"), None),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
-    // `#plug_in_{field}(p, f(x))`
-    let plug_in_expr = expr_app(
+    // let (e, p) = x.#punch_{field};
+    // #plug_in_{field}(p, f(e))
+    let body = expr_let(
+        PatternNode::make_local_pair("e", "p"),
         expr_app(
-            plug_in_func,
-            vec![expr_var(FullName::local("p"), None)],
+            expr_var_struct_method(struct_name, STRUCT_PUNCH_SYMBOL, field_name),
+            vec![expr_var_local("x")],
             None,
         ),
-        vec![fx],
-        None,
-    );
-
-    // let (x, p) = x.#punch_fu_{field};
-    // #plug_in_{field}(p, f(x))
-    let let_expr = expr_let(
-        PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("x"), None)),
-                ("1".to_string(), PatternNode::make_var(var_local("p"), None)),
-            ],
+        expr_app(
+            expr_app(
+                expr_var_struct_method(struct_name, STRUCT_PLUG_IN_SYMBOL, field_name),
+                vec![expr_var_local("p")],
+                None,
+            ),
+            vec![expr_app(
+                expr_var_local("f"),
+                vec![expr_var_local("e")],
+                None,
+            )],
+            None,
         ),
-        punch_expr,
-        plug_in_expr,
         None,
     );
-
-    // The whole expression is `|f, x| let (x, p) = x.#punch_fu_{field}; #plug_in_{field}(f(x), p)`
     let expr = expr_abs(
         vec![var_local("f")],
-        expr_abs(vec![var_local("x")], let_expr, None),
+        expr_abs(vec![var_local("x")], body, None),
         None,
     );
-    let qual_ty = QualType::from_type(ty);
-    (expr, qual_ty)
+    (expr, QualType::from_type(ty))
 }
 
-// Field act function for a given struct.
-// If the struct is `S` and the field is `F`, then the function has the type `[f : Functor] (F -> f F) -> S -> f S`.
-// The implementation uses `#punch_{field}` and `#plug_in_{field}` for the struct.
-pub fn struct_act(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// The `act_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
+/// type `[f : Functor] (F -> f F) -> S -> f S` that runs a functorial action on the field. It is
+/// carried out with the struct's `#punch_x` and `#plug_in_x`.
+pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     // Find the index and the `Field` instance of `field_name` in the given struct.
-    let (_field_idx, field) = definition.get_field_by_name(field_name).unwrap();
+    let (_, field) = definition.get_field_by_name(field_name).unwrap();
 
     // Create type of this function.
     let str_ty = definition.applied_type();
@@ -6815,39 +6796,22 @@ pub fn struct_act(
     // The implementation as Fix source code is:
     // ```
     // |f, s| (
-    //     let (unique, s) = s.unsafe_is_unique;
-    //     if unique {
-    //         let (x, ps) = s.#punch_{field}; // here, uniqueness is guaranteed.
-    //         f(x).map(ps.#plug_in_fu_{field}) // here use "_fu" version: see the comment below.
-    //     } else {
-    //         f(s.@{field}).map(|e| s.set_{field}(e))
-    //     }
+    //     let (x, ps) = s.#punch_{field};
+    //     f(x).map(ps.#plug_in_{field})
     // );
     // ```
-    // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
+    // The parser cannot build it, because `#` is not allowed in a value name.
     //
-    // We should use `#plug_in_fu_{field}` here, not `#plug_in_{field}`:
-    // `map` can call `#plug_in_fu_{field}(ps)` multiple times, so the argument to `#plug_in_fu_{field}` can be shared.
-    let expr_unique = expr_let(
-        PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("x"), None)),
-                (
-                    "1".to_string(),
-                    PatternNode::make_var(var_local("ps"), None),
-                ),
-            ],
-        ),
+    // As in `struct_mod`, the punch moves the field out, and clones a shared struct first; the clone
+    // copies one reference per field. `map` may call its function several times. Each call after the
+    // first plugs into a shared punched struct, and the plug's check clones it. On a unique `s` the
+    // uniqueness analysis drops the punch's check, and also the plug's where `map` calls its
+    // function once.
+    let body = expr_let(
+        PatternNode::make_local_pair("x", "ps"),
         expr_app(
-            expr_var(
-                FullName::new(
-                    &struct_name.to_namespace(),
-                    &format!("{}{}", STRUCT_PUNCH_SYMBOL, field_name),
-                ),
-                None,
-            ),
-            vec![expr_var(FullName::local("s"), None)],
+            expr_var_struct_method(struct_name, STRUCT_PUNCH_SYMBOL, field_name),
+            vec![expr_var_local("s")],
             None,
         )
         .set_app_order(AppSourceCodeOrderType::XDotF),
@@ -6858,116 +6822,24 @@ pub fn struct_act(
                     None,
                 ),
                 vec![expr_app(
-                    expr_var(
-                        FullName::new(
-                            &struct_name.to_namespace(),
-                            &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, field_name),
-                        ),
-                        None,
-                    ),
-                    vec![expr_var(FullName::local("ps"), None)],
+                    expr_var_struct_method(struct_name, STRUCT_PLUG_IN_SYMBOL, field_name),
+                    vec![expr_var_local("ps")],
                     None,
                 )
                 .set_app_order(AppSourceCodeOrderType::XDotF)],
                 None,
             )
             .set_app_order(AppSourceCodeOrderType::FX),
-            vec![expr_app(
-                expr_var(FullName::local("f"), None),
-                vec![expr_var(FullName::local("x"), None)],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::FX)],
+            vec![
+                expr_app(expr_var_local("f"), vec![expr_var_local("x")], None)
+                    .set_app_order(AppSourceCodeOrderType::FX),
+            ],
             None,
         )
         .set_app_order(AppSourceCodeOrderType::XDotF),
         None,
     );
 
-    let expr_shared = expr_app(
-        expr_app(
-            expr_var(
-                FullName::new(&make_functor_name().to_namespace(), "map"),
-                None,
-            ),
-            vec![expr_abs(
-                vec![var_local("e")],
-                expr_app(
-                    expr_app(
-                        expr_var(
-                            FullName::new(
-                                &struct_name.to_namespace(),
-                                &format!("{}{}", STRUCT_SETTER_SYMBOL, field_name),
-                            ),
-                            None,
-                        ),
-                        vec![expr_var(FullName::local("e"), None)],
-                        None,
-                    )
-                    .set_app_order(AppSourceCodeOrderType::FX),
-                    vec![expr_var(FullName::local("s"), None)],
-                    None,
-                )
-                .set_app_order(AppSourceCodeOrderType::XDotF),
-                None,
-            )],
-            None,
-        )
-        .set_app_order(AppSourceCodeOrderType::FX),
-        vec![expr_app(
-            expr_var(FullName::local("f"), None),
-            vec![expr_app(
-                expr_var(
-                    FullName::new(
-                        &struct_name.to_namespace(),
-                        &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-                    ),
-                    None,
-                ),
-                vec![expr_var(FullName::local("s"), None)],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::XDotF)],
-            None,
-        )
-        .set_app_order(AppSourceCodeOrderType::FX)],
-        None,
-    )
-    .set_app_order(AppSourceCodeOrderType::XDotF);
-
-    // An unbox struct is always value-unique, so `unsafe_is_unique` on it is unconditionally `true`
-    // and the shared branch is dead: emit the unique branch directly. This also keeps the generated
-    // code off `unsafe_is_unique`, whose `[a : Boxed]` bound a struct value need not satisfy. A boxed
-    // struct keeps the runtime check that selects the branch.
-    let body = if definition.as_struct().is_boxed() {
-        expr_let(
-            PatternNode::make_struct(
-                tycon(make_tuple_name_abs(2)),
-                vec![
-                    (
-                        "0".to_string(),
-                        PatternNode::make_var(var_local("unique"), None),
-                    ),
-                    ("1".to_string(), PatternNode::make_var(var_local("s"), None)),
-                ],
-            ),
-            expr_app(
-                expr_var(FullName::from_strs(&[STD_NAME], "unsafe_is_unique"), None),
-                vec![expr_var(FullName::local("s"), None)],
-                None,
-            )
-            .set_app_order(AppSourceCodeOrderType::XDotF),
-            expr_if(
-                expr_var(FullName::local("unique"), None),
-                expr_unique,
-                expr_shared,
-                None,
-            ),
-            None,
-        )
-    } else {
-        expr_unique
-    };
     let expr = expr_abs(
         vec![var_local("f")],
         expr_abs(vec![var_local("s")], body, None),
@@ -6976,294 +6848,35 @@ pub fn struct_act(
     (expr, qual_ty)
 }
 
-// Field act function for a given struct, specialized for `Tuple2 X` functor for a given type `U`.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> (U, F)) -> S -> (U, S)`.
-//
-// The implementation is optimized for the `Tuple2 U` functor:
-// ```
-// |f, x| (
-//     let (x, p) = x.#punch_fu_{field}; // here, force uniqueness of x.
-//     let (u, x) = f(x); // unwrap Tuple2
-//     let p = #plug_in_{field}(p, x); // uniqueness of p is guaranteed here, so we do not use "_fu" version.
-//     (u, p)
-// )
-// ```
-pub fn struct_act_tuple2(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
-    let (_, field) = definition.get_field_by_name(field_name).unwrap();
-    let str_ty = definition.applied_type();
-    let field_ty = field.ty.clone();
-
-    // Create type: (F -> (U, F)) -> S -> (U, S)
-    // We need a type variable for U
-    let mut used_tyvar_names = Set::default();
-    str_ty.collect_tyvar_names(&mut used_tyvar_names);
-    field_ty.collect_tyvar_names(&mut used_tyvar_names);
-    let used_tyvar_names: Set<FullName> = used_tyvar_names
-        .into_iter()
-        .map(|name| FullName::local(&name))
-        .collect();
-    let u_name = generate_new_names(&used_tyvar_names, 1)[0].name.clone();
-    let u_ty = type_tyvar(&u_name, &kind_star());
-
-    let tuple2_tycon = tycon(make_tuple_name_abs(2));
-    // (U, F)
-    let tuple2_u_f_ty = type_tyapp(
-        type_tyapp(type_tycon(&tuple2_tycon), u_ty.clone()),
-        field_ty.clone(),
-    );
-    // (U, S)
-    let tuple2_u_s_ty = type_tyapp(
-        type_tyapp(type_tycon(&tuple2_tycon), u_ty.clone()),
-        str_ty.clone(),
-    );
-
-    let ty = type_arrow(
-        type_arrow(field_ty.clone(), tuple2_u_f_ty.clone()),
-        type_arrow(str_ty.clone(), tuple2_u_s_ty.clone()),
-    );
-
-    // The implementation as AST:
-    // |f, x| (
-    //     let (x, p) = x.#punch_fu_{field};
-    //     let (u, x) = f(x);
-    //     let p = #plug_in_{field}(p, x);
-    //     (u, p)
-    // )
-
-    // `#punch_fu_{field}`
-    let punch_func = expr_var(
+/// The expression reading a function the compiler defines in the struct's namespace for one of its
+/// fields. The function's name is `symbol` followed by the field's name.
+///
+/// # Examples
+/// `expr_var_struct_method(S, STRUCT_PUNCH_SYMBOL, "x")` reads `S::#punch_x`.
+fn expr_var_struct_method(struct_name: &FullName, symbol: &str, field_name: &str) -> Arc<ExprNode> {
+    expr_var(
         FullName::new(
             &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, field_name),
+            &format!("{}{}", symbol, field_name),
         ),
         None,
-    );
-    // `x.#punch_fu_{field}`
-    let punch_expr = expr_app(punch_func, vec![expr_var(FullName::local("x"), None)], None);
-
-    // `f(x)`
-    let fx = expr_app(
-        expr_var(FullName::local("f"), None),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
-
-    // `#plug_in_{field}`
-    let plug_in_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
-        ),
-        None,
-    );
-    // `#plug_in_{field}(p, x)`
-    let plug_in_expr = expr_app(
-        expr_app(
-            plug_in_func,
-            vec![expr_var(FullName::local("p"), None)],
-            None,
-        ),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
-
-    // `(u, p)`
-    let wrap_tuple2 = expr_make_struct(
-        tuple2_tycon.clone(),
-        vec![
-            ("0".to_string(), expr_var(FullName::local("u"), None)),
-            ("1".to_string(), plug_in_expr),
-        ],
-    );
-
-    // let (u, x) = f(x);
-    // (u, #plug_in_{field}(p, x))
-    let unwrap_tuple2 = expr_let(
-        PatternNode::make_struct(
-            tuple2_tycon.clone(),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("u"), None)),
-                ("1".to_string(), PatternNode::make_var(var_local("x"), None)),
-            ],
-        ),
-        fx,
-        wrap_tuple2,
-        None,
-    );
-
-    // let (x, p) = x.#punch_fu_{field};
-    // let (u, x) = f(x);
-    // let p = #plug_in_{field}(p, x);
-    // (u, p)
-    let let_expr = expr_let(
-        PatternNode::make_struct(
-            tuple2_tycon,
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("x"), None)),
-                ("1".to_string(), PatternNode::make_var(var_local("p"), None)),
-            ],
-        ),
-        punch_expr,
-        unwrap_tuple2,
-        None,
-    );
-
-    // |f, x| ...
-    let expr = expr_abs(
-        vec![var_local("f")],
-        expr_abs(vec![var_local("x")], let_expr, None),
-        None,
-    );
-    let qual_ty = QualType::from_type(ty);
-    (expr, qual_ty)
+    )
 }
 
-// Field act function for a given struct, specialized for identity functor.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Identity F) -> S -> Std::Identity S`.
-//
-// The implementation is optimized for the identity functor:
-// ```
-// |f, x| (
-//     let (x, p) = x.#punch_fu_{field}; // here, force uniqueness of x.
-//     let Identity { data : x } = f(x); // unwrap Identity
-//     let p = #plug_in_{field}(p, x); // uniqueness of p is guaranteed here, so we do not use "_fu" version.
-//     Identity { data : p }
-// )
-// ```
-pub fn struct_act_identity(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
-    let (_, field) = definition.get_field_by_name(field_name).unwrap();
-    let str_ty = definition.applied_type();
-    let field_ty = field.ty.clone();
-
-    // Type: (F -> Identity F) -> S -> Identity S
-    let identity_tycon = tycon(FullName::from_strs(&[STD_NAME], IDENTITY_NAME));
-    let identity_f_ty = type_tyapp(type_tycon(&identity_tycon), field_ty.clone());
-    let identity_s_ty = type_tyapp(type_tycon(&identity_tycon), str_ty.clone());
-    let ty = type_arrow(
-        type_arrow(field_ty.clone(), identity_f_ty.clone()),
-        type_arrow(str_ty.clone(), identity_s_ty.clone()),
-    );
-
-    // The implementation as AST:
-    // |f, x| (
-    //     let (x, p) = x.#punch_fu_{field};
-    //     let Identity { data : x } = f(x);
-    //     let p = #plug_in_{field}(p, x);
-    //     Identity { data : p }
-    // )
-
-    // `#punch_fu_{field}`
-    let punch_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, field_name),
-        ),
-        None,
-    );
-    // `x.#punch_fu_{field}`
-    let punch_expr = expr_app(punch_func, vec![expr_var(FullName::local("x"), None)], None);
-
-    // `f(x)`
-    let fx = expr_app(
-        expr_var(FullName::local("f"), None),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
-
-    // `#plug_in_{field}`
-    let plug_in_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, field_name),
-        ),
-        None,
-    );
-    // `#plug_in_{field}(p, x)`
-    let plug_in_expr = expr_app(
-        expr_app(
-            plug_in_func,
-            vec![expr_var(FullName::local("p"), None)],
-            None,
-        ),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
-
-    // `Identity { data : p }`
-    let wrap_identity = expr_make_struct(
-        identity_tycon.clone(),
-        vec![("data".to_string(), plug_in_expr)],
-    );
-
-    // let Identity { data : x } = f(x);
-    // Identity { data : #plug_in_{field}(p, x) }
-    let unwrap_identity = expr_let(
-        PatternNode::make_struct(
-            identity_tycon,
-            vec![(
-                "data".to_string(),
-                PatternNode::make_var(var_local("x"), None),
-            )],
-        ),
-        fx,
-        wrap_identity,
-        None,
-    );
-
-    // let (x, p) = x.#punch_fu_{field};
-    // let Identity { data : x } = f(x);
-    // let p = #plug_in_{field}(p, x);
-    // Identity { data : p }
-    let let_expr = expr_let(
-        PatternNode::make_struct(
-            tycon(make_tuple_name_abs(2)),
-            vec![
-                ("0".to_string(), PatternNode::make_var(var_local("x"), None)),
-                ("1".to_string(), PatternNode::make_var(var_local("p"), None)),
-            ],
-        ),
-        punch_expr,
-        unwrap_identity,
-        None,
-    );
-
-    // |f, x| ...
-    let expr = expr_abs(
-        vec![var_local("f")],
-        expr_abs(vec![var_local("x")], let_expr, None),
-        None,
-    );
-    let qual_ty = QualType::from_type(ty);
-    (expr, qual_ty)
-}
-
-// Field act function for a given struct, specialized for constant functor.
-//
-// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Const r F) -> S -> Std::Const r S`.
-//
-// The implementation is optimized for the constant functor:
-// ```
-// |f, s| (
-//     let x = s.@{field}; // get the field value
-//     let Const { data : r } = f(x); // unwrap `Const r F`
-//     Const { data : r } // wrap back into `Const r S`
-// )
-// ```
-pub fn struct_act_const(
-    struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// Field act function for a given struct, specialized for constant functor.
+///
+/// If the struct is `S` and the field is `F`, then the function has the type `(F -> Std::Const r F) -> S -> Std::Const r S`.
+///
+/// The implementation is optimized for the constant functor:
+/// ```text
+/// |f, s| (
+///     let x = s.@{field}; // get the field value
+///     let Const { data : r } = f(x); // unwrap `Const r F`
+///     Const { data : r } // wrap back into `Const r S`
+/// )
+/// ```
+pub fn struct_act_const(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
+    let struct_name = &definition.name;
     let (_, field) = definition.get_field_by_name(field_name).unwrap();
     let str_ty = definition.applied_type();
     let field_ty = field.ty.clone();
@@ -7301,32 +6914,18 @@ pub fn struct_act_const(
     // )
 
     // `@{field}`
-    let getter_func = expr_var(
-        FullName::new(
-            &struct_name.to_namespace(),
-            &format!("{}{}", STRUCT_GETTER_SYMBOL, field_name),
-        ),
-        None,
-    );
+    let getter_func = expr_var_struct_method(struct_name, STRUCT_GETTER_SYMBOL, field_name);
     // `s.@{field}`
-    let getter_expr = expr_app(
-        getter_func,
-        vec![expr_var(FullName::local("s"), None)],
-        None,
-    )
-    .set_app_order(AppSourceCodeOrderType::XDotF);
+    let getter_expr = expr_app(getter_func, vec![expr_var_local("s")], None)
+        .set_app_order(AppSourceCodeOrderType::XDotF);
 
     // `f(x)`
-    let fx = expr_app(
-        expr_var(FullName::local("f"), None),
-        vec![expr_var(FullName::local("x"), None)],
-        None,
-    );
+    let fx = expr_app(expr_var_local("f"), vec![expr_var_local("x")], None);
 
     // `Const { data : r }`
     let wrap_const = expr_make_struct(
         const_tycon.clone(),
-        vec![("data".to_string(), expr_var(FullName::local("r"), None))],
+        vec![("data".to_string(), expr_var_local("r"))],
     );
 
     // let Const { data : r } = f(x);
@@ -7440,11 +7039,12 @@ pub struct StructSetOp {
     pub struct_name: FullName,
     field_idx: u32,
     /// When true, clone the struct first if it is shared, so the write lands in a uniquely owned
-    /// struct. Set false only where the struct is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// struct. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// struct unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -7575,12 +7175,8 @@ impl BuiltinOp for StructSetOp {
 const STRUCT_SET_VALUE_ARG: usize = 0;
 const STRUCT_SET_STRUCT_ARG: usize = 1;
 
-// `set` built-in function for a given struct.
-pub fn struct_set(
-    _struct_name: &FullName,
-    definition: &TypeDefn,
-    field_name: &str,
-) -> (Arc<ExprNode>, QualType) {
+/// `set` built-in function for a given struct.
+pub fn struct_set(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     const VALUE_NAME: &str = "val";
     const STRUCT_NAME: &str = "str";
 
@@ -7816,7 +7412,7 @@ pub struct UnionAsOp {
     variant_known: bool,
     /// The reference-counting state the objects this op reference-counts inside `generate` are
     /// known to be in, which those operations run under; `Unknown` has them read it.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
     /// Whether the result is lent (`BuiltinOp::lending`): read out without a retain, while the
     /// container goes on holding it.
     pub(crate) lend: bool,
@@ -8630,7 +8226,7 @@ pub struct IsUniqueOp {
     pub(crate) assume_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 /// The operand `is_unique` reports on: the value whose reference count it tests and hands back.
@@ -8803,9 +8399,7 @@ impl BuiltinOp for IsUniqueOp {
 //
 // The `Boxed` bound keeps this off unboxed types, whose answer is always the constant `true`. A
 // flipped `Array` is unboxed, so `arr.unsafe_is_unique` is rejected; array uniqueness goes through
-// `Array::_unsafe_is_storage_unique`, which reads the storage refcount. The generated field `act`
-// on an unbox struct emits its unique branch directly instead of this op, so it does not need the
-// bound (see `struct_act`).
+// `Array::_unsafe_is_storage_unique`, which reads the storage refcount.
 pub fn is_unique_function() -> (Arc<ExprNode>, QualType) {
     const TYPE_NAME: &str = "a";
     const VAR_NAME: &str = "x";
@@ -8845,7 +8439,7 @@ pub struct ArrayIsStorageUniqueOp {
     pub(crate) assume_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -9477,10 +9071,17 @@ const COPY_SRC_ARG: usize = 1;
 /// proof is trusted, and what checks the trust, are decided together.
 ///
 /// # Arguments
-/// * `force_unique` — false where the value is already known unique, either because the uniqueness
-///   analysis proved it or because the op is registered for a caller that guarantees it, as `act_x`
-///   registers the punch and the plug it carries its update out with. The value is then returned as
-///   it stands, and compiler development mode checks that against its reference count.
+/// * `force_unique` — false where the uniqueness analysis proved the value unique and dropped the
+///   op's check (`BuiltinOp::assuming_unique`). The value is then returned as it stands, and compiler
+///   development mode checks that against its reference count.
+///
+///   Every op that writes into a value it must own is built with `force_unique` true, and only
+///   `assuming_unique` sets it false. Do not build such an op with it false, even for a caller that
+///   promises the value is unique. A write without its own
+///   check breaks once an optimization folds two equal expressions into one, or moves a use of the
+///   value next to the op: the value is then shared at the write, and nothing clones it. A check
+///   the op carries is cheap where the value is unique, and the uniqueness analysis removes the
+///   ones it can prove.
 /// * `replaced` — the one element or field the caller sets, or punches out, which the uniqueness
 ///   trace leaves out of the value's fingerprint (`Generator::build_uniqueness_fingerprint`); a
 ///   dropped check is counted there as unique. `ReplacedPart::Hole` says the element of the array `val` at that index is
@@ -9504,16 +9105,13 @@ fn force_unique_or_assert<'c, 'm>(
     if force_unique {
         return make_struct_union_unique(gc, val, replaced, state);
     }
-    if !val.is_box(gc.type_env()) {
-        // `act_x` punches and plugs with the check already dropped, so an unboxed struct reaches
-        // here. Such a value carries no reference count, and is unique by being held in registers.
-        assert!(
-            val.ty.is_struct(gc.type_env()) || val.ty.is_union(gc.type_env()),
-            "an unboxed value reaching here is a struct or a union, and `{}` is neither.",
-            val.ty.to_string()
-        );
-        return val;
-    }
+    // An op declares a check only on a boxed value (`unique_check_on_boxed_leaf`), so only a boxed
+    // value has a check to drop.
+    assert!(
+        val.is_box(gc.type_env()),
+        "an op writes into the unboxed `{}` with its check dropped, though it declares no check on it",
+        val.ty.to_string()
+    );
     let obj_ptr = val.value(gc).into_pointer_value();
     gc.build_assert_unique(obj_ptr);
     gc.build_trace_proven_unique(&val, replaced);
@@ -9777,11 +9375,12 @@ pub struct MutatePtrOp {
     /// The `IOState` the function is applied to.
     ios_name: FullName,
     /// When true, clone the value first if it is shared, so the function writes into a uniquely
-    /// owned one. Set false only where the value is statically known to be unique.
-    pub(crate) force_unique: bool,
+    /// owned one. Only `assuming_unique` sets it false, where the uniqueness analysis proved the
+    /// value unique (see `force_unique_or_assert`).
+    force_unique: bool,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
-    pub(crate) assumed_state: RcState,
+    assumed_state: RcState,
 }
 
 #[typetag::serde]
@@ -9881,8 +9480,8 @@ impl BuiltinOp for MutatePtrOp {
         arg_tys: &[Arc<TypeNode>],
         type_env: &TypeEnv,
     ) -> ExtShape {
-        // The value comes back force-uniqued (or unique by the caller's promise, where the check is
-        // dropped), so its root is local. What it reaches is another matter: the function may write a
+        // The value comes back force-uniqued (or proved unique, where the check is dropped), so its
+        // root is local. What it reaches is another matter: the function may write a
         // reference to any object through the pointer it was given, so a payload that can hold one
         // loses the deep fact. A payload of scalars reaches nothing at all, which is the bottom. The
         // function's result comes out of an indirect call.

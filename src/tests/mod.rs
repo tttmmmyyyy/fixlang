@@ -136,6 +136,7 @@ mod test_union_rc_shapes;
 mod test_union_variant_count;
 mod test_uniqueness_trace;
 mod test_unrelated_module_cache;
+mod test_update_reading_its_target;
 mod test_util;
 mod test_valgrind_suppression;
 mod test_value_splitting;
