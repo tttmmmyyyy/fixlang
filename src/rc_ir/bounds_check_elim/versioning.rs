@@ -37,6 +37,10 @@
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
 //! back end no longer inlines a callee because it is called only once.
+//!
+//! Nor is a loop split whose every relation to test is an `I64` being non-negative. Its checks are
+//! bounded above already, against the bound the loop is guarded by, and the back end folds such a
+//! check and the guard into one unsigned comparison.
 
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
@@ -134,7 +138,8 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 
 /// The relations among the inputs of `func` to test on its entry, with the variables of `func`
 /// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
-/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now.
+/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, or
+/// where every relation to test is an `I64` being non-negative.
 ///
 /// The fast version is entered with the facts `func` is entered with now, the conditions, and what
 /// its calls of itself establish; the fixpoint keeps the part of those that every such call
@@ -180,7 +185,11 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    (!conditions.is_empty()).then_some((conditions, gained))
+    // A check whose index the facts bound above already, against the bound the loop is guarded
+    // by, and miss only below, is one the back end folds into that guard: the guard and the check
+    // become one unsigned comparison. Dropping it saves nothing, and the test costs every entry.
+    let below_only = conditions.iter().all(|c| matches!(c, Condition::NonNeg(_)));
+    (!below_only).then_some((conditions, gained))
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every
