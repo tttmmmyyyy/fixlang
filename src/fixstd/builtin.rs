@@ -5553,9 +5553,7 @@ pub fn array_get_size() -> (Arc<ExprNode>, QualType) {
     let expr = expr_abs(
         vec![var_local(ARR_NAME)],
         expr_builtin(
-            Box::new(ArrayGetSizeOp {
-                arr_name: FullName::local(ARR_NAME),
-            }),
+            Box::new(ArrayGetSizeOp::new(FullName::local(ARR_NAME))),
             make_i64_ty(),
             None,
         ),
@@ -10810,10 +10808,10 @@ pub fn less_than_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl {
         &LESS_THAN_TRAIT_LT_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 
@@ -10987,10 +10985,10 @@ pub fn less_than_or_equal_to_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl 
         &LESS_THAN_OR_EQUAL_TO_TRAIT_OP_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOrEqOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOrEqOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 

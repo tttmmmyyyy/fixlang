@@ -1148,9 +1148,10 @@ impl Configuration {
         self.runs_from(FixOptimizationLevel::Max)
     }
 
-    /// RC-IR bounds-check elimination, which drops the range checks it proves in range. It runs on
-    /// what the simplifier leaves, where a loop's counter and bound are inputs of the function the
-    /// loop became, so it shares the simplifier's threshold.
+    /// RC-IR bounds-check elimination, which drops the range checks it proves in range, splitting a
+    /// loop into a version entered where a test on entry lets it prove them and a version that runs
+    /// as before. It runs on what the simplifier leaves, where a loop's counter and bound are inputs
+    /// of the function the loop became, so it shares the simplifier's threshold.
     pub fn enable_bounds_check_elimination(&self) -> bool {
         self.runs_from(FixOptimizationLevel::Max)
     }
