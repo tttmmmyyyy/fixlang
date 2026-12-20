@@ -20,7 +20,7 @@
 
 use crate::misc::{Map, Set};
 use crate::rc_ir::ast::{FuncRef, RcExprNode, RcFunc, RcProgram, RcVar};
-use crate::rc_ir::rename::{copy_suffix, fresh_rename_function};
+use crate::rc_ir::rename::{copy_suffix, fresh_copy_of_function};
 use std::collections::VecDeque;
 use std::hash::Hash;
 
@@ -186,35 +186,7 @@ impl<K: CloneKey> CloneRegistry<K> {
                     func.name.name.to_string()
                 )
             });
-        let (params, capture, body, rename) =
-            fresh_rename_function(&func.params, &func.capture, &body, &self.suffix(key));
-        RcFunc {
-            name: name.clone(),
-            fn_ty: func.fn_ty.clone(),
-            params,
-            capture,
-            ret_ty: func.ret_ty.clone(),
-            body,
-            source: func.source.clone(),
-            // Carry the ownership annotation, remapping its parameter keys through the same renaming.
-            borrowed_units: func
-                .borrowed_units
-                .iter()
-                .map(|(n, unit)| {
-                    // Every `borrowed_units` key is a parameter or capture name, and
-                    // `fresh_rename_function` renames all of those, so the lookup always hits.
-                    let renamed = rename.get(n).cloned().unwrap_or_else(|| {
-                        unreachable!(
-                            "borrowed_units key {:?} is not a renamed parameter/capture",
-                            n
-                        )
-                    });
-                    (renamed, unit.clone())
-                })
-                .collect(),
-            inline_into_callers: func.inline_into_callers,
-            rarely_called: func.rarely_called,
-        }
+        fresh_copy_of_function(func, name.clone(), &body, &self.suffix(key)).0
     }
 }
 

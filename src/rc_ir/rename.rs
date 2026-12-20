@@ -7,7 +7,7 @@
 
 use crate::ast::name::FullName;
 use crate::misc::{grow_stack, Map};
-use crate::rc_ir::ast::{MatchArm, RcExpr, RcExprNode, RcRhs, RcVar};
+use crate::rc_ir::ast::{FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcRhs, RcVar};
 
 /// The suffix a copy's names take: `#`, the tag of the pass that makes the copy, and
 /// `distinguisher`, which tells the copy apart from the pass's other copies of the same code.
@@ -67,6 +67,43 @@ pub(crate) fn fresh_rename_function(
     let new_cap = cap.as_ref().map(|c| rename_var(c, &renaming));
     let new_body = rename_expr(body, &renaming);
     (new_params, new_cap, new_body, renaming)
+}
+
+/// A copy of `func` named `name` whose body is `body`, written in the names of `func`, with every
+/// variable it binds renamed by `fresh_rename_function` with `suffix` and its ownership annotation
+/// remapped through the same renaming. Returns the copy together with the renaming.
+pub(crate) fn fresh_copy_of_function(
+    func: &RcFunc,
+    name: FuncRef,
+    body: &RcExprNode,
+    suffix: &str,
+) -> (RcFunc, Map<FullName, FullName>) {
+    let (params, capture, body, renaming) =
+        fresh_rename_function(&func.params, &func.capture, body, suffix);
+    let borrowed_units = func
+        .borrowed_units
+        .iter()
+        .map(|(n, unit)| {
+            // Every `borrowed_units` key is a parameter or capture name, and
+            // `fresh_rename_function` renames all of those, so the lookup always hits.
+            let renamed = renaming.get(n).cloned().unwrap_or_else(|| {
+                unreachable!(
+                    "borrowed_units key {:?} is not a renamed parameter/capture",
+                    n
+                )
+            });
+            (renamed, unit.clone())
+        })
+        .collect();
+    let copy = RcFunc {
+        name,
+        params,
+        capture,
+        body,
+        borrowed_units,
+        ..func.clone()
+    };
+    (copy, renaming)
 }
 
 /// Assign `name` the fresh name `name` followed by `suffix`.
