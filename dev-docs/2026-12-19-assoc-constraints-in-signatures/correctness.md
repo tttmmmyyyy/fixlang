@@ -115,5 +115,5 @@ REPL の畳み込みは、`with_opaque_applications_named` の逆である。畳
 
 - #1185: `impl` の等式制約の右辺にだけ現れる型変数を、不透明型が隠す型が含むと、resolution の左辺の照合はその型変数を決めず、`Program::instantiate_symbol` が panic する。変更前の main でも同じである。
 - #1184: `Scheme::fixed_vars` は、不透明型の型変数への等式の右辺の型変数も、値を使う側で決まるものとして数える。そういう型変数を型に持たないシグネチャは、定義の時点では通り、どこで使っても推論できない。変更前の main でも同じである。
-- 型の照合 (`Substitution::matching_internal`) は、不透明型の TyCon の適用を関数と引数に分ける。`impl [f : Functor] Holder (f I64) : Rewrap` を `Holder (Std::Array::to_iter::?it Std::I64)` に照合すると、`f` に引数の足りない `Std::Array::to_iter::?it` を与え、報告は「`Std::Array::to_iter::?it : Std::Functor` cannot be deduced.」になる。単一化は同じ型を `IndivisibleOpaque` として拒む。変更前の main でも同じである。
+- #1197: 型の照合 (`Substitution::matching_internal`) は、不透明型の TyCon の適用を関数と引数に分ける。`impl [f : Functor] Holder (f I64) : Rewrap` を `Holder (Std::Array::to_iter::?it Std::I64)` に照合すると、`f` に引数の足りない `Std::Array::to_iter::?it` を与え、報告は「`Std::Array::to_iter::?it : Std::Functor` cannot be deduced.」になる。単一化は同じ型を `IndivisibleOpaque` として拒む。変更前の main でも同じである。
 - 不透明型の型変数への等式の値は、平坦化も検査もしない。`Item ?it = Item (Array c)` のように第 1 引数が型構築子の適用である値は、シグネチャの検査では止まらず、定義の本体の検査で、導けない制約として止まる。変更前の main でも同じである。
