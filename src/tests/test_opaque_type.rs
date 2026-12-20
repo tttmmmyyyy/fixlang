@@ -3310,7 +3310,7 @@ pub fn test_opaque_impl_equality_determines_variables_inside_a_type() {
 /// `Item d`, which the implementation's signature writes where the declaration writes `e`, and the
 /// concrete type has one for `Item i`. The call gives them different types, `String` and `I64`.
 #[test]
-pub fn test_opaque_impl_application_variables_of_the_pattern_and_the_concrete_type_differ() {
+pub fn test_opaque_impl_application_variables_of_the_lhs_and_the_rhs_differ() {
     let source = r#"
         module Main;
 
