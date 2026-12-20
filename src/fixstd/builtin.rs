@@ -6432,8 +6432,12 @@ pub fn struct_punch(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, 
 /// out of.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StructPlugInOp {
+    /// The local binding holding the punched struct.
     punched_struct_name: FullName,
+    /// The local binding holding the value plugged into the hole.
     pub field_name: FullName,
+    /// The index of the field, in the struct's layout — the slot the punched struct carries as a
+    /// hole.
     field_idx: usize,
     /// When true, clone the punched struct first if it is shared, so the field is plugged into a
     /// uniquely owned struct. Only `assuming_unique` sets it false, where the uniqueness analysis
@@ -6655,8 +6659,8 @@ fn replaced_field_locality(
     })
 }
 
-/// Field plugging-in function for a given struct.
-/// If the struct is `S` and the field is `F`, then the function has the type `Sx -> F -> S` where `Sx` is the punched struct type.
+/// The `plug_in_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
+/// type `Sx -> F -> S` that moves a value into the hole of `Sx`, the struct punched at `x`.
 ///
 /// Plugging in writes into the punched struct's memory, so the function clones a shared punched
 /// struct first, for the reason `struct_punch` gives.
@@ -6750,9 +6754,9 @@ pub fn struct_mod(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     (expr, QualType::from_type(ty))
 }
 
-/// Field act function for a given struct.
-/// If the struct is `S` and the field is `F`, then the function has the type `[f : Functor] (F -> f F) -> S -> f S`.
-/// The implementation uses `#punch_{field}` and `#plug_in_{field}` for the struct.
+/// The `act_x` function of a struct: for a struct `S` with a field `x` of type `F`, a function of
+/// type `[f : Functor] (F -> f F) -> S -> f S` that runs a functorial action on the field. It is
+/// carried out with the struct's `#punch_x` and `#plug_in_x`.
 pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, QualType) {
     let struct_name = &definition.name;
     // Find the index and the `Field` instance of `field_name` in the given struct.
@@ -6796,7 +6800,7 @@ pub fn struct_act(definition: &TypeDefn, field_name: &str) -> (Arc<ExprNode>, Qu
     //     f(x).map(ps.#plug_in_{field})
     // );
     // ```
-    // (Here, we cannot use the parser because we are using "#" is not allowed as value name)
+    // The parser cannot build it, because `#` is not allowed in a value name.
     //
     // As in `struct_mod`, the punch moves the field out, and clones a shared struct first; the clone
     // copies one reference per field. `map` may call its function several times. Each call after the
