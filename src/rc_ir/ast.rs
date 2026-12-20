@@ -165,6 +165,32 @@ pub struct RcFunc {
 }
 
 impl RcFunc {
+    /// The function of the given name, type, parameters, capture, result type, body and source,
+    /// with every annotation at its default: it borrows none of its units, and is asked neither to
+    /// be inlined into its callers nor to be kept out of the way as rarely called.
+    pub fn new(
+        name: FuncRef,
+        fn_ty: Arc<TypeNode>,
+        params: Vec<RcVar>,
+        capture: Option<RcVar>,
+        ret_ty: Arc<TypeNode>,
+        body: RcExprNode,
+        source: Option<Span>,
+    ) -> Self {
+        RcFunc {
+            name,
+            fn_ty,
+            params,
+            capture,
+            ret_ty,
+            body,
+            source,
+            borrowed_units: Set::default(),
+            inline_into_callers: false,
+            rarely_called: false,
+        }
+    }
+
     /// Whether this function takes the capture of a closure: it is the body of a closure, reached
     /// by an indirect call through the closure value, and takes the pointer to the captured values
     /// after its argument. A function that takes none is called by its name.

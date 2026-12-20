@@ -574,7 +574,7 @@ mod tests {
         TypeNode,
     };
     use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty, StructGetOp};
-    use crate::misc::{Map, Set};
+    use crate::misc::Map;
     use crate::rc_ir::ast::{
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
@@ -629,18 +629,15 @@ mod tests {
         let name = FuncRef {
             name: FullName::local("f"),
         };
-        let func = RcFunc {
-            name: name.clone(),
-            fn_ty: type_arrow(holder_ty(), ret_ty.clone()),
-            params: vec![var_of("c", holder_ty())],
-            capture: None,
+        let func = RcFunc::new(
+            name.clone(),
+            type_arrow(holder_ty(), ret_ty.clone()),
+            vec![var_of("c", holder_ty())],
+            None,
             ret_ty,
             body,
-            source: None,
-            borrowed_units: Set::default(),
-            inline_into_callers: false,
-            rarely_called: false,
-        };
+            None,
+        );
         let prog = RcProgram {
             funcs: [(name.clone(), func)].into_iter().collect(),
             globals: vec![],

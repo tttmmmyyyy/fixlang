@@ -943,20 +943,18 @@ mod tests {
         capture: Option<RcVar>,
         body: RcExprNode,
     ) -> RcFunc {
-        RcFunc {
-            name: FuncRef {
+        let ret_ty = fn_ty.get_lambda_dst();
+        RcFunc::new(
+            FuncRef {
                 name: FullName::local(name),
             },
-            ret_ty: fn_ty.get_lambda_dst(),
             fn_ty,
             params,
             capture,
+            ret_ty,
             body,
-            source: None,
-            borrowed_units: Set::default(),
-            inline_into_callers: false,
-            rarely_called: false,
-        }
+            None,
+        )
     }
 
     /// Validate a program made of `funcs`, the first of which is its reachability root.

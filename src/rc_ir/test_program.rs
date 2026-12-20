@@ -7,7 +7,6 @@
 use crate::ast::name::FullName;
 use crate::ast::types::type_func;
 use crate::fixstd::builtin::make_i64_ty;
-use crate::misc::Set;
 use crate::rc_ir::ast::{
     FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
 };
@@ -44,18 +43,15 @@ fn body_mentioning(mentions: &[FullName]) -> RcExprNode {
 
 /// A function of one `I64` parameter whose body mentions each of `mentions`.
 pub fn func(name: FullName, mentions: &[FullName]) -> RcFunc {
-    RcFunc {
-        name: FuncRef { name },
-        fn_ty: type_func(vec![make_i64_ty()], make_i64_ty()),
-        params: vec![var(FullName::local("v0"))],
-        capture: None,
-        ret_ty: make_i64_ty(),
-        body: body_mentioning(mentions),
-        source: None,
-        borrowed_units: Set::default(),
-        inline_into_callers: false,
-        rarely_called: false,
-    }
+    RcFunc::new(
+        FuncRef { name },
+        type_func(vec![make_i64_ty()], make_i64_ty()),
+        vec![var(FullName::local("v0"))],
+        None,
+        make_i64_ty(),
+        body_mentioning(mentions),
+        None,
+    )
 }
 
 /// A global value whose initializer mentions each of `mentions`.
