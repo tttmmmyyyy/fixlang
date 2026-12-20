@@ -1390,20 +1390,20 @@ fn concrete_type(
     // A variable `build_opaque_resolutions` made for an associated type application of the lhs
     // serves the match alone. The rhs and the equalities write the variables the flattened scheme
     // makes for its applications, whose names may coincide with these.
-    let made_vars: Vec<Arc<TyVar>> = resolution
+    let lhs_application_vars: Vec<Arc<TyVar>> = resolution
         .lhs
         .free_vars_vec()
         .into_iter()
         .filter(|tv| is_application_tyvar(&tv.name))
         .collect();
-    let shared_match = lhs_match.without(&made_vars);
+    let rhs_match = lhs_match.without(&lhs_application_vars);
     let open_vars: Vec<Arc<TyVar>> = rhs
         .free_vars_vec()
         .into_iter()
-        .filter(|tv| shared_match.replacement_of(&tv.name).is_none())
+        .filter(|tv| rhs_match.replacement_of(&tv.name).is_none())
         .collect();
     if open_vars.is_empty() {
-        return shared_match.substitute_type(rhs);
+        return rhs_match.substitute_type(rhs);
     }
 
     // An equality may write a variable that neither the lhs nor the rhs writes, and the equalities
@@ -1412,7 +1412,7 @@ fn concrete_type(
     for eq in &resolution.equalities {
         eq.free_vars_to_vec(&mut vars);
     }
-    let mut sub = shared_match;
+    let mut sub = rhs_match;
     for tv in &vars {
         if sub.replacement_of(&tv.name).is_none() {
             let fresh = type_from_tyvar(tc.new_tyvar_by(tv));
