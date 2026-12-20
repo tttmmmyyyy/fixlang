@@ -370,10 +370,8 @@ mod tests {
         let mut ctx = LspCompletionCtx::setup("completion-dot-sort", &["main.fix"]);
 
         // Cursor right after the dot in `    42.` on line 13 (0-indexed),
-        // column 7 (= byte right after `.`). The dot-completion full
-        // re-elaborate can take longer than the five seconds `complete` waits
-        // on a cold cache, so the wait here is given longer.
-        let items = ctx.complete_with_timeout("main.fix", 13, 7, Duration::from_secs(60));
+        // column 7 (= byte right after `.`).
+        let items = ctx.complete("main.fix", 13, 7);
 
         assert_myfunc2_outranks_myfunc1(&items);
 
@@ -393,8 +391,7 @@ mod tests {
             .open_document(&path)
             .expect("Failed to open main.fix through the link");
 
-        let items =
-            ctx.complete_with_timeout(path.to_str().unwrap(), 13, 7, Duration::from_secs(60));
+        let items = ctx.complete(path.to_str().unwrap(), 13, 7);
 
         assert_myfunc2_outranks_myfunc1(&items);
 
@@ -431,7 +428,7 @@ mod tests {
             .nth(line as usize)
             .map(|l| l.find('.').unwrap() as u32 + 1)
             .expect("find `.` column");
-        let items = ctx.complete_with_timeout("main.fix", line, col, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", line, col);
 
         // myfunc2 should out-rank myfunc1 even when the snapshot Program was built from a
         // parse-erroring source.
@@ -597,7 +594,7 @@ mod tests {
         //  10: );
         //
         // Column 15 = byte just after `.` on `    let y = 42.`.
-        let items = ctx.complete_with_timeout("main.fix", 8, 15, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 8, 15);
 
         assert_myfunc2_outranks_myfunc1(&items);
 
@@ -627,7 +624,7 @@ mod tests {
         //   9: );
         //
         // Column 16 = byte just after `.` in `(42.`.
-        let items = ctx.complete_with_timeout("main.fix", 7, 16, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 7, 16);
 
         assert_myfunc2_outranks_myfunc1(&items);
 
@@ -1132,10 +1129,8 @@ mod tests {
         //  11:     pure()
         //  12: );
         //
-        // Column 7 = byte just after `.` on `    42.`. The dot-context
-        // elaborate can take longer than the five seconds `complete` waits on
-        // a cold cache, so the wait here is given longer.
-        let items = ctx.complete_with_timeout("main.fix", 10, 7, Duration::from_secs(60));
+        // Column 7 = byte just after `.` on `    42.`.
+        let items = ctx.complete("main.fix", 10, 7);
 
         let sort_live = find_sort_text(&items, "Main::live_func")
             .expect("Main::live_func should be a completion candidate");
@@ -1254,7 +1249,7 @@ mod tests {
         //   4: main : IO () = (
         //   5:     pure()
         //   6: );
-        let items = ctx.complete_with_timeout("main.fix", 2, 18, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 2, 18);
 
         // The receiver is a `String`, so the dot-context ranker must have
         // run: at least one `Std::String::*` candidate must land in
@@ -1314,7 +1309,7 @@ mod tests {
             .unwrap()
             .chars()
             .count() as u32;
-        let items = ctx.complete_with_timeout("main.fix", line, col, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", line, col);
 
         let sort_push_back = find_sort_text(&items, "Std::Array::push_back")
             .expect("`Std::Array::push_back` is expected among the candidates");
@@ -1419,7 +1414,7 @@ mod tests {
             LspCompletionCtx::setup("underscore_names_ranking", &["local.fix", "main.fix"]);
 
         // main.fix line 7 (0-indexed) is `    let n = 42.bump;`; the cursor stands after `.`.
-        let items = ctx.complete_with_timeout("main.fix", 7, 15, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 7, 15);
         let private_sort = find_sort_text(&items, "Lib::_bump")
             .expect("Lib::_bump should be a completion candidate");
         assert!(
@@ -1502,7 +1497,7 @@ mod tests {
         fs::write(&path, &live).unwrap();
         ctx.client.change_document(Path::new("main.fix")).unwrap();
         let line = live.lines().position(|l| l.ends_with("42.")).unwrap() as u32;
-        let items = ctx.complete_with_timeout("main.fix", line, 15, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", line, 15);
 
         let own = find_sort_text(&items, "Main::_local").expect("Main::_local should be offered");
         assert!(
@@ -1551,7 +1546,7 @@ mod tests {
     /// Ask for completion in `main.fix` at `line` and `col`, and assert that it is answered with
     /// an empty list marked incomplete.
     fn assert_completion_is_empty_and_incomplete(ctx: &mut LspCompletionCtx, line: u32, col: u32) {
-        let response = ctx.request_completion("main.fix", line, col, Duration::from_secs(60));
+        let response = ctx.request_completion("main.fix", line, col);
         assert_eq!(
             response.get("result"),
             Some(&json!({"isIncomplete": true, "items": []})),
@@ -1575,7 +1570,7 @@ mod tests {
         fs::write(ctx.project_dir.join("main.fix"), &original).unwrap();
         ctx.client.change_document(Path::new("main.fix")).unwrap();
         ctx.client.save_and_wait_for_a_pass(Path::new("main.fix"));
-        let items = ctx.complete_with_timeout("main.fix", 3, 0, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 3, 0);
         assert!(
             items
                 .iter()

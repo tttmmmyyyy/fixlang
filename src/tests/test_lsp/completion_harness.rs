@@ -13,6 +13,11 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// How long a completion request is given to be answered. A completion after a dot elaborates the
+/// live buffer to learn the receiver's type, which takes about half a second on an idle machine and
+/// past five seconds while the rest of the suite runs beside it.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Look up the `sortText` of the completion item whose `label` is `label`.
 pub fn find_sort_text(items: &[Value], label: &str) -> Option<String> {
     items
@@ -76,35 +81,16 @@ impl LspCompletionCtx {
         self.client.file_uri(Path::new(file))
     }
 
-    /// Send textDocument/completion and return the result items,
-    /// waiting up to 5 seconds for the response.
+    /// Send `textDocument/completion` and return the result items, waiting up to
+    /// `COMPLETION_TIMEOUT` for the response.
     pub fn complete(&mut self, file: &str, line: u32, col: u32) -> Vec<Value> {
-        self.complete_with_timeout(file, line, col, Duration::from_secs(5))
+        completion_items(&self.request_completion(file, line, col))
     }
 
-    /// Send `textDocument/completion` and return the result items, waiting up
-    /// to `timeout` for the response. A request the server answers only after
-    /// re-elaborating the project takes longer than `complete` waits on a cold
-    /// cache, and `timeout` is what such a request is given.
-    pub fn complete_with_timeout(
-        &mut self,
-        file: &str,
-        line: u32,
-        col: u32,
-        timeout: Duration,
-    ) -> Vec<Value> {
-        completion_items(&self.request_completion(file, line, col, timeout))
-    }
-
-    /// Send `textDocument/completion` and return the response, waiting up to `timeout` for it.
-    /// A wait that runs out fails the test with the lines the server logged about completion.
-    pub fn request_completion(
-        &mut self,
-        file: &str,
-        line: u32,
-        col: u32,
-        timeout: Duration,
-    ) -> Value {
+    /// Send `textDocument/completion` and return the response, waiting up to `COMPLETION_TIMEOUT`
+    /// for it. A wait that runs out fails the test with the lines the server logged about
+    /// completion.
+    pub fn request_completion(&mut self, file: &str, line: u32, col: u32) -> Value {
         let uri = self.file_uri(file);
         let id = self
             .client
@@ -117,11 +103,11 @@ impl LspCompletionCtx {
             )
             .expect("Failed to send completion request");
         self.client
-            .wait_for_response(id, timeout)
+            .wait_for_response(id, COMPLETION_TIMEOUT)
             .unwrap_or_else(|| {
                 panic!(
                     "completion did not respond within {:?}.\n[completion] log lines:\n{}",
-                    timeout,
+                    COMPLETION_TIMEOUT,
                     self.completion_log_lines()
                 )
             })
