@@ -31,7 +31,6 @@ use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
-use crate::elaboration::report_tyvar_names::ReportTyVarNames;
 use crate::elaboration::typecheck::{
     cannot_infer_type_error, Substitution, TypeCheckContext, UnifOrOtherErr,
 };
@@ -2084,7 +2083,7 @@ impl Program {
         let ret_ty = ret.type_.as_ref().unwrap();
         if !ret_ty.is_ground() {
             let tvs = ret_ty.free_vars_vec();
-            let names = ReportTyVarNames::new(&tvs);
+            let names = tc.report_names(&tvs);
             return Err(Errors::from_err(cannot_infer_type_error(
                 "expression",
                 &ret.source,

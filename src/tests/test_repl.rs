@@ -1175,6 +1175,134 @@ Input1::sum(4)
         );
     }
 
+    /// Verifies that `:type` and the type a definition declares write the trait constraints on an
+    /// associated type of an opaque type as the signature of the value it comes from writes them,
+    /// on the associated type, and that a use site asking more of it is reported with the
+    /// associated type.
+    #[test]
+    fn test_repl_writes_a_trait_constraint_on_an_associated_type_of_an_opaque_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "nested : [?it : Iterator, Item ?it : Iterator, Item (Item ?it) : ToString] I64 -> ?it = |n| range(0, n).map(|k| range(0, k));\n\
+             :type nested(3)\n\
+             ys = nested(3);\n\
+             ys.map(|it| it.map(to_string).join(\"+\")).join(\",\")\n\
+             ys.map(|it| it.map(|x| x + 1).to_array).to_array\n",
+        );
+        let stderr = stderr_of(&output);
+        assert_eq!(
+            stdout_of(&output),
+            "[?a : Std::Iterator, Std::Iterator::Item (Std::Iterator::Item ?a) : Std::ToString, \
+             Std::Iterator::Item ?a : Std::Iterator] ?a\n\
+             ,0,0+1\n",
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains(
+                "ys : [?a : Std::Iterator, Std::Iterator::Item (Std::Iterator::Item ?a) : \
+                 Std::ToString, Std::Iterator::Item ?a : Std::Iterator] ?a"
+            ),
+            "{}",
+            stderr
+        );
+        assert!(
+            stderr.contains(
+                "`Std::Iterator::Item (Std::Iterator::Item Repl.Input3::ys::?a) : Std::Add` cannot \
+                 be deduced."
+            ),
+            "{}",
+            stderr
+        );
+    }
+
+    /// Verifies that an associated type of an opaque type reaching the type of a definition along
+    /// two paths stays one type: the definition declares it as one opaque type variable, given by
+    /// both equalities, and the two values of it compare.
+    #[test]
+    fn test_repl_keeps_an_associated_type_of_an_opaque_type_reached_twice_as_one_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             rep : [?it : Iterator, Item ?it = a] a -> ?it = |x| range(0, 2).map(|_| x);\n\
+             rep2 : [?it : Iterator, Item ?it = a] a -> ?it = |x| range(0, 3).map(|_| x);\n\
+             zs = (rep(numbers(3).advance.as_some.@1), rep2(numbers(3).advance.as_some.@1));\n\
+             [zs.@0.advance.as_some.@1, zs.@1.advance.as_some.@1].map(to_string)\n",
+        );
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains(
+                "zs : [?a : Std::Iterator, ?b : Std::Iterator, ?c : Std::ToString, \
+                 Std::Iterator::Item ?a = ?c, Std::Iterator::Item ?b = ?c] (?a, ?b)"
+            ),
+            "{}",
+            stderr
+        );
+        assert_eq!(stdout_of(&output), "[0, 0]\n", "{}", stderr);
+    }
+
+    /// Verifies that a definition whose type holds an associated type of an opaque type beside the
+    /// opaque type keeps the two related: the element the iterator yields and the element held
+    /// beside it are one type.
+    #[test]
+    fn test_repl_relates_an_associated_type_of_an_opaque_type_held_beside_it() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             w = (numbers(3), numbers(3).advance.as_some.@1);\n\
+             [w.@0.advance.as_some.@1, w.@1].map(to_string)\n",
+        );
+        assert_eq!(stdout_of(&output), "[0, 0]\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that a definition whose type holds a type built from an associated type of an
+    /// opaque type keeps the trait constraint on that associated type inside the built type: the
+    /// elements of the array the iterator yields are shown.
+    #[test]
+    fn test_repl_keeps_a_trait_constraint_on_an_associated_type_of_an_opaque_type_inside_a_type() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             arr : [?it : Iterator, Item ?it = Array a] a -> ?it = |x| range(0, 2).map(|_| [x]);\n\
+             v = arr(numbers(3).advance.as_some.@1);\n\
+             v.advance.as_some.@1.map(to_string)\n",
+        );
+        assert_eq!(stdout_of(&output), "[0]\n", "{}", stderr_of(&output));
+    }
+
+    /// Verifies that the type `:type` writes for a function asking that the elements of its
+    /// argument be the hidden elements of another value keeps that request as an equality.
+    #[test]
+    fn test_repl_keeps_an_equality_with_an_associated_type_of_an_opaque_type_on_a_type_variable() {
+        let env = setup_test_env();
+        let output = run_repl(
+            env.path(),
+            env.path(),
+            &["--no-project"],
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it = |n| range(0, n);\n\
+             :type |it| [it.advance.as_some.@1, numbers(3).advance.as_some.@1].map(to_string)\n",
+        );
+        assert_eq!(
+            stdout_of(&output),
+            "[?a : Std::ToString, a : Std::Iterator, Std::Iterator::Item a = ?a] a -> Std::Array \
+             Std::String\n",
+            "{}",
+            stderr_of(&output)
+        );
+    }
+
     /// Verifies that, in the type inferred for a definition, each distinct application of the
     /// opaque type of a generic function to type arguments is declared as an opaque type variable
     /// whose constraints use the definition's own type variables, and that a definition built from
@@ -1412,10 +1540,10 @@ Input1::sum(4)
     }
 
     /// Verifies that a definition written without its type, whose inferred type nests associated
-    /// types or equates one associated type with another, declares that type with a type variable
-    /// for each associated type, as a type signature writes it.
+    /// types or equates one associated type with another, declares that type with the associated
+    /// types in its constraints.
     #[test]
-    fn test_repl_declares_nested_associated_types_by_type_variables() {
+    fn test_repl_declares_nested_and_equated_associated_types() {
         let env = setup_test_env();
         let output = run_repl(
             env.path(),
@@ -1428,10 +1556,11 @@ Input1::sum(4)
         );
         let stderr = stderr_of(&output);
         for declared in [
-            "e : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = b, \
-             Std::Iterator::Item b = Std::I64] a -> Std::Option Std::I64",
-            "q : [a : Std::Iterator, b : Std::Iterator, Std::Iterator::Item a = c, \
-             Std::Iterator::Item b = c] a -> b -> Std::Array c",
+            "e : [Std::Iterator::Item a : Std::Iterator, a : Std::Iterator, \
+             Std::Iterator::Item (Std::Iterator::Item a) = Std::I64] a -> Std::Option Std::I64",
+            "q : [a : Std::Iterator, b : Std::Iterator, \
+             Std::Iterator::Item b = Std::Iterator::Item a] a -> b -> \
+             Std::Array (Std::Iterator::Item a)",
         ] {
             assert!(stderr.contains(declared), "{}", stderr);
         }
@@ -1532,8 +1661,8 @@ Input1::sum(4)
             env.path(),
             env.path(),
             &["--no-project"],
-            "f = |x, out| let e = x.advance.as_some.@1; let j : Format::Joined _ = e; \
-             (j, out.write_text(e));\n",
+            "f = |x| let e = x.advance.as_some.@1; let j : Iterator::IntersperseIterator _ _ = e; \
+             (j, e.advance);\n",
         );
         let stderr = stderr_of(&output);
         assert!(
@@ -1571,7 +1700,7 @@ Input1::sum(4)
     }
 
     /// Verifies that a trait constraint on an associated type in the type inferred for a
-    /// definition is declared on a type variable the associated type is equal to.
+    /// definition is declared on that associated type.
     #[test]
     fn test_repl_declares_a_constraint_on_an_associated_type() {
         let env = setup_test_env();
@@ -1583,7 +1712,7 @@ Input1::sum(4)
         );
         assert_eq!(
             stdout_of(&output),
-            "s : [a : Std::Iterator, b : Std::ToString, Std::Iterator::Item a = b] a -> \
+            "s : [Std::Iterator::Item a : Std::ToString, a : Std::Iterator] a -> \
              Std::Option Std::String\n4\n",
             "{}",
             stderr_of(&output)

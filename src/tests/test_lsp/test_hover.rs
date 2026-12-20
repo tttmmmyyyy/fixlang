@@ -343,6 +343,24 @@ mod tests {
         ctx.shutdown();
     }
 
+    /// Hover on a local variable whose type is an associated type of an opaque type that a trait
+    /// constraint is on shows that associated type as the signature writes it.
+    #[test]
+    fn test_hover_writes_an_associated_type_of_an_opaque_type() {
+        let mut ctx = LspTestCtx::setup("hover_opaque_associated_type", &["main.fix"]);
+
+        // line 6: `    let first = numbers(3).advance.as_some.@1;` (binder)
+        let hover = ctx.hover("main.fix", 6, 8);
+        let text = hover_text(&hover).expect("hover on `first` should return content");
+        assert!(
+            text.contains("first : Std::Iterator::Item Main::numbers::?it"),
+            "hover on `first` should write its type as the associated type. Got: {:?}",
+            text
+        );
+
+        ctx.shutdown();
+    }
+
     /// Hovering a `_` type wildcard in an annotation shows the type it was
     /// inferred to: a concrete type, a generic type variable, the type
     /// constructor a higher-kinded wildcard resolved to, or a function's

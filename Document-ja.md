@@ -1707,7 +1707,7 @@ trait iter : Iterator {
 したがって、次のような型を持ちます：
 
 ```
-is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = a, Item iter2 = a, a : Eq] iter1 -> iter2 -> Bool;
+is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = Item iter2, Item iter1 : Eq] iter1 -> iter2 -> Bool;
 ```
 
 関連型は高いアリティを持つことができます。

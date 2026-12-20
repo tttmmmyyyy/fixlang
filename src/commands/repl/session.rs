@@ -458,7 +458,7 @@ impl Session {
         let (program, scheme) = self.infer_entry(&assembled, Some(&defn.name))?;
         let scheme = program.scheme_to_declare(&scheme);
         let ty = declared_type(&scheme);
-        scheme
+        Scheme::generalize(ty.clone())
             .validate_constraints(&program.trait_env)
             .map_err(|e| {
                 Errors::from_msg(format!(

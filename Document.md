@@ -1630,11 +1630,11 @@ Here, we define a type level function `Item`.
 
 In a type signature of a function, you can write constraints on associated types.
 For example, consider writing the type of a function that compares two iterators.
-This function should take two iterators whose `Item`s are the same and implements the `Eq` trait.
+This function should take two iterators whose `Item`s are the same and implement the `Eq` trait.
 Therefore, it has the following type:
 
 ```
-is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = a, Item iter2 = a, a : Eq] iter1 -> iter2 -> Bool;
+is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = Item iter2, Item iter1 : Eq] iter1 -> iter2 -> Bool;
 ```
 
 Associated type can have higher arity. 

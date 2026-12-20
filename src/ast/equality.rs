@@ -4,6 +4,7 @@ use crate::ast::program::EndNode;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::{type_assocty, AssocType, TyVar, Type, TypeNode};
 use crate::elaboration::name_resolution::NameResolutionContext;
+use crate::elaboration::typecheck::Substitution;
 use crate::error::Errors;
 use crate::misc::Set;
 use crate::parse::sourcefile::{SourcePos, Span};
@@ -20,7 +21,8 @@ pub struct Equality {
 }
 
 impl Equality {
-    // Find the minimum expression node which includes the specified source code position.
+    /// The innermost node of this equality whose source covers `pos`: a node in an argument or in
+    /// the value, or the name of the associated type. `None` where `pos` is outside the equality.
     pub fn find_node_at(&self, pos: &SourcePos) -> Option<EndNode> {
         if self.src.is_none() {
             return None;
@@ -55,10 +57,8 @@ impl Equality {
         self.value.free_vars_to_vec(buf);
     }
 
-    // Collect type variables that are "fixed" by this equality constraint.
-    // Per the `Fixv` rule `Fixv ((η = τ) ⇒ ρ) = Fixv τ ∪ Fixv ρ`, only the
-    // right-hand side contributes; the arguments of the associated type
-    // application on the left-hand side do not.
+    /// Adds to `out` the type variables this equality "fixes" in the sense of `Fixv`: by the rule
+    /// `Fixv ((η = τ) ⇒ ρ) = Fixv τ ∪ Fixv ρ`, those of the right-hand side alone.
     pub fn fixed_vars_to_set(&self, out: &mut Set<Name>) {
         self.value.fixed_vars_to_set(out);
     }
@@ -69,7 +69,39 @@ impl Equality {
         self.args[0].is_opaque_tyvar()
     }
 
-    // Check if this equality is on a specific type variable.
+    /// The type this equality gives `application`, an application of its associated type, where
+    /// the left side of this equality matches `application`.
+    ///
+    /// # Examples
+    /// `Rebuild ?c b = Array b` gives `Rebuild ?c I64` the type `Array I64`, and gives
+    /// `Rebuild ?d I64` none.
+    pub fn value_given_to(&self, application: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        let parameters = Substitution::matching_no_kind_check(&self.lhs(), application, &[])?;
+        Some(parameters.substitute_type(&self.value))
+    }
+
+    /// The type this equality on an opaque type variable gives `application`, an application of its
+    /// associated type to its first argument.
+    pub fn value_given_to_on_opaque_tyvar(&self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
+        assert!(
+            self.on_opaque_tyvar(),
+            "the equality `{}` is not on an opaque type variable",
+            self.to_string()
+        );
+        // The extra arguments of an equality on an opaque type variable are its formal parameters:
+        // distinct type variables, as `Scheme::validate_opaque_equalities` checks. So the left side
+        // matches `application`.
+        self.value_given_to(application)
+            .expect("the extra arguments of an equality on an opaque type are its parameters")
+    }
+
+    /// Whether this equality gives a type to an application of `assoc_type` whose first argument is
+    /// `first_arg`, whatever its other arguments are.
+    pub fn is_on(&self, assoc_type: &AssocType, first_arg: &Arc<TypeNode>) -> bool {
+        &self.assoc_type == assoc_type && &self.args[0] == first_arg
+    }
+
+    /// Whether the first argument of the associated type is the type variable `tyvar_name`.
     pub fn on_tyvar(&self, tyvar_name: &str) -> bool {
         if let Type::TyVar(tv) = &self.args[0].ty {
             tv.name == tyvar_name
@@ -78,7 +110,7 @@ impl Equality {
         }
     }
 
-    // Convert all global FullNames to absolute paths.
+    /// This equality with every global name in it written as an absolute path.
     pub fn global_to_absolute(&self) -> Equality {
         Equality {
             assoc_type: self.assoc_type.global_to_absolute(),
@@ -163,7 +195,7 @@ impl Equality {
         format!("{} = {}", self.lhs().to_string(), self.value.to_string())
     }
 
-    // Get the type of the left-hand side of the equality.
+    /// The left-hand side, the associated type application this equality gives a type.
     pub fn lhs(&self) -> Arc<TypeNode> {
         type_assocty(self.assoc_type.clone(), self.args.clone())
     }
