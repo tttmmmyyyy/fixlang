@@ -17,8 +17,8 @@
 //! - the fast version, a copy of `f` calling itself, entered only where the test held;
 //! - the slow version, a copy of `f` calling itself, entered where it did not.
 //!
-//! The test is a branch rather than a check: whichever way it goes, the version called computes
-//! what `f` computed, so the program does what it did. Which checks of the fast version are dropped
+//! The test is a branch: whichever way it goes, the version called computes what `f` computed, so
+//! the program does what it did. Which checks of the fast version are dropped
 //! is decided by the fixpoint run again over the versioned program, which sees the fast version
 //! entered only under the test and from itself.
 //!
@@ -33,8 +33,8 @@
 //!
 //! Only a loop that calls nothing but itself is split. A loop that calls another function spends
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
-//! the test made on every entry; and a copy of its body is a second call of each callee, which
-//! takes from the back end the reason it inlined a callee called once.
+//! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
+//! back end no longer inlines a callee because it is called only once.
 
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
@@ -270,8 +270,9 @@ fn with_conditions(facts: &InputFacts, conditions: &[Condition]) -> InputFacts {
     facts
 }
 
-/// Whether the entry of `func` can test `condition`: the array a relation names is an array,
-/// whose size `array_size` reads, rather than a punched array.
+/// Whether the entry of `func` can test `condition`. A relation to a size can be tested where its
+/// array leaf is an `Array`, whose size `ArrayGetSizeOp` reads, and cannot where it is a punched
+/// array.
 fn is_testable(condition: &Condition, func: &RcFunc, type_env: &TypeEnv) -> bool {
     match condition {
         Condition::NonNeg(_) => true,
