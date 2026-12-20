@@ -48,7 +48,8 @@ pub(crate) fn copy_suffix(tag: &str, distinguisher: &str) -> String {
 pub(crate) mod copy_tag {
     /// The tag of the arms the case-of-case move of `simplify` copies into an inner match.
     pub(crate) const CASE_OF_CASE: &str = "case";
-    /// The tag of the versions `borrow` makes of a function, one for each ownership of its parameters.
+    /// The tag of the versions `borrow` makes of a function, one for each ownership of its
+    /// parameters.
     pub(crate) const BORROW: &str = "borrow";
     /// The tag of the clones `unique_check_elim` makes of a function, one for each uniqueness of
     /// its inputs.
