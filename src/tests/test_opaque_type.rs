@@ -3233,3 +3233,104 @@ pub fn test_opaque_signature_renaming_opaque_types_and_constraining_less_is_repo
         "Type signature in implementation does not match trait definition.",
     );
 }
+
+// ============================================================
+// Type variables an implementation's equality constraints alone determine
+// ============================================================
+
+/// The concrete type of a trait member's opaque type may write type variables that only the
+/// equality constraints of the implementation determine, as `j` and `k` in
+/// `Item i = j, Item j = k`. The member is called at two types, which give `j` and `k` different
+/// types.
+#[test]
+pub fn test_opaque_impl_equality_chain_determines_variables() {
+    let source = r#"
+        module Main;
+
+        trait c : Mk {
+            items : [?it : Iterator, Item ?it = String] c -> ?it;
+        }
+
+        type By i = box struct { v : i };
+
+        impl [i : Iterator, Item i = j, j : Iterator, Item j = k, k : ToString] By i : Mk {
+            items = |b| b.@v.flatten.map(to_string);
+        }
+
+        main : IO ();
+        main = (
+            let nums = Iterator::range(0, 3).map(|n| Iterator::range(0, n));
+            assert_eq(|_|"I64", items(By { v : nums }).join(","), "0,0,1");;
+            let strs = [["a", "b"], ["c"]].to_iter.map(to_iter);
+            assert_eq(|_|"String", items(By { v : strs }).join(","), "a,b,c");;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An equality constraint of an implementation determines type variables written inside a type
+/// on its right side, as `k` and `v` in `Item i = (k, v)` and `j` in `Item i = Array j`, which
+/// no associated type application of `i` names.
+#[test]
+pub fn test_opaque_impl_equality_determines_variables_inside_a_type() {
+    let source = r#"
+        module Main;
+
+        trait c : Mk {
+            items : [?it : Iterator, Item ?it = String] c -> ?it;
+        }
+
+        type Pairs i = box struct { v : i };
+
+        impl [i : Iterator, Item i = (k, v), k : ToString, v : ToString] Pairs i : Mk {
+            items = |b| b.@v.map(|(x, y)| x.to_string + "=" + y.to_string);
+        }
+
+        type Arrays i = box struct { v : i };
+
+        impl [i : Iterator, Item i = Array j, j : ToString] Arrays i : Mk {
+            items = |b| b.@v.map(|a| a.to_iter.map(to_string).join("+"));
+        }
+
+        main : IO ();
+        main = (
+            let pairs = Pairs { v : [(1, "a"), (2, "b")].to_iter };
+            assert_eq(|_|"pairs", items(pairs).join(","), "1=a,2=b");;
+            let arrays = Arrays { v : [[1, 2], [3]].to_iter };
+            assert_eq(|_|"arrays", items(arrays).join(","), "1+2,3");;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The variables the concrete type of an opaque type writes for associated type applications stand
+/// apart from those its resolution's pattern writes. Here the pattern writes one for `Item d`,
+/// which the implementation's signature gives the declaration's `e`, and the concrete type one for
+/// `Item i`: the call gives the two different types, `String` and `I64`.
+#[test]
+pub fn test_opaque_impl_application_variables_of_the_pattern_and_the_concrete_type_differ() {
+    let source = r#"
+        module Main;
+
+        trait c : Mk {
+            f : [d : Iterator, Item d = e, ?it : Iterator, Item ?it = String] c -> d -> e -> ?it;
+        }
+
+        type By i = box struct { v : i };
+
+        impl [i : Iterator, Item i : ToString] By i : Mk {
+            f : [d : Iterator, ?it : Iterator, Item ?it = String] By i -> d -> Item d -> ?it;
+            f = |b, _, _| b.@v.map(to_string);
+        }
+
+        main : IO ();
+        main = (
+            let strs = f(By { v : Iterator::range(0, 3) }, ["a"].to_iter, "x");
+            assert_eq(|_|"", strs.join(","), "0,1,2");;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}

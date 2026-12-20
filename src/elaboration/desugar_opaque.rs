@@ -65,6 +65,7 @@ use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
     apply_tycon_args, apply_type_args, collect_free_vars, fresh_application_tyvar_name,
+    is_application_tyvar,
     is_opaque_application_tyvar, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
     type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
     Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
@@ -1063,6 +1064,7 @@ fn build_opaque_resolutions(
             .push(OpaqueTyConResolution {
                 lhs,
                 rhs: None,
+                equalities: vec![],
                 src: src.clone(),
             });
     }
@@ -1279,9 +1281,12 @@ fn build_undefined_expr() -> Arc<ExprNode> {
 ///
 /// Example: `?it (Array I64)` with resolution `?it (Array a) -> ArrayIterator a`
 /// is resolved to `ArrayIterator I64`.
+///
+/// `tc` decides the type variables of the rhs that the lhs leaves open (see `concrete_type`).
 pub fn resolve_opaque_type_in_type(
     ty: &Arc<TypeNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
+    tc: &mut TypeCheckContext,
 ) -> Arc<TypeNode> {
     let mut ty = ty.clone();
 
@@ -1313,7 +1318,7 @@ pub fn resolve_opaque_type_in_type(
         );
         let prefix_args: Vec<_> = all_args[..arity]
             .iter()
-            .map(|arg| resolve_opaque_type_in_type(arg, opaque_resolutions))
+            .map(|arg| resolve_opaque_type_in_type(arg, opaque_resolutions, tc))
             .collect();
         let rest_args = &all_args[arity..];
 
@@ -1329,12 +1334,7 @@ pub fn resolve_opaque_type_in_type(
             );
 
             if let Some(sub) = matching {
-                // Apply the matching to rhs, then apply rest args.
-                let rhs = resolution
-                    .rhs
-                    .as_ref()
-                    .expect("opaque type resolution rhs should be filled in by type-checking");
-                ty = apply_type_args(sub.substitute_type(rhs), rest_args);
+                ty = apply_type_args(concrete_type(resolution, &sub, tc), rest_args);
                 matched = true;
                 break;
             }
@@ -1352,8 +1352,8 @@ pub fn resolve_opaque_type_in_type(
     match &ty.ty {
         Type::TyVar(_) | Type::TyCon(_) => ty,
         Type::TyApp(fun, arg) => {
-            let new_fun = resolve_opaque_type_in_type(fun, opaque_resolutions);
-            let new_arg = resolve_opaque_type_in_type(arg, opaque_resolutions);
+            let new_fun = resolve_opaque_type_in_type(fun, opaque_resolutions, tc);
+            let new_arg = resolve_opaque_type_in_type(arg, opaque_resolutions, tc);
             if Arc::ptr_eq(&new_fun, fun) && Arc::ptr_eq(&new_arg, arg) {
                 ty
             } else {
@@ -1363,11 +1363,86 @@ pub fn resolve_opaque_type_in_type(
         Type::AssocTy(_assoc_ty, args) => {
             let new_args: Vec<Arc<TypeNode>> = args
                 .iter()
-                .map(|a| resolve_opaque_type_in_type(a, opaque_resolutions))
+                .map(|a| resolve_opaque_type_in_type(a, opaque_resolutions, tc))
                 .collect();
             ty.set_assocty_args(new_args)
         }
     }
+}
+
+/// The concrete type `resolution` gives an opaque type application, where `lhs_match` is the match
+/// of the application against the resolution's lhs.
+///
+/// The type variables of the rhs that `lhs_match` leaves open get the types the resolution's
+/// equalities give them. For the resolution of
+/// `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose lhs is `?it (By i)` and whose
+/// rhs is `MapIterator i j String`, the match `i -> RangeIterator` gives
+/// `MapIterator RangeIterator I64 String`, because `Item RangeIterator` is `I64`.
+fn concrete_type(
+    resolution: &OpaqueTyConResolution,
+    lhs_match: &Substitution,
+    tc: &mut TypeCheckContext,
+) -> Arc<TypeNode> {
+    let rhs = resolution
+        .rhs
+        .as_ref()
+        .expect("opaque type resolution rhs should be filled in by type-checking");
+    // A variable `build_opaque_resolutions` made for an associated type application of the lhs
+    // serves the match alone. The rhs and the equalities write the variables the flattened scheme
+    // makes for its applications, whose names may coincide with these.
+    let made_vars: Vec<Arc<TyVar>> = resolution
+        .lhs
+        .free_vars_vec()
+        .into_iter()
+        .filter(|tv| is_application_tyvar(&tv.name))
+        .collect();
+    let shared_match = lhs_match.without(&made_vars);
+    let open_vars: Vec<Arc<TyVar>> = rhs
+        .free_vars_vec()
+        .into_iter()
+        .filter(|tv| shared_match.replacement_of(&tv.name).is_none())
+        .collect();
+    if open_vars.is_empty() {
+        return shared_match.substitute_type(rhs);
+    }
+
+    // An equality may write a variable that neither the lhs nor the rhs writes, and the equalities
+    // decide it along with the rest.
+    let mut vars = open_vars;
+    for eq in &resolution.equalities {
+        eq.free_vars_to_vec(&mut vars);
+    }
+    let mut sub = shared_match;
+    for tv in &vars {
+        if sub.replacement_of(&tv.name).is_none() {
+            let fresh = type_from_tyvar(tc.new_tyvar_by(tv));
+            assert!(sub.merge(&Substitution::single(&tv.name, fresh)));
+        }
+    }
+    for eq in &resolution.equalities {
+        let mut eq = eq.clone();
+        sub.substitute_equality(&mut eq);
+        if tc.unify(&eq.lhs(), &eq.value).is_err() {
+            panic!(
+                "the equality `{}` fails where the lhs `{}` of its resolution matches",
+                eq.to_string(),
+                resolution.lhs.to_string()
+            );
+        }
+    }
+    let ty = tc.substitute_type(&sub.substitute_type(rhs));
+    let matched = lhs_match.substitute_type(&resolution.lhs);
+    for tv in ty.free_vars_vec() {
+        assert!(
+            matched.free_vars_vec().iter().any(|v| v.name == tv.name),
+            "the type variable `{}` of the rhs `{}` is determined by neither the lhs `{}` nor the \
+             equalities of its resolution",
+            tv.name,
+            rhs.to_string(),
+            resolution.lhs.to_string()
+        );
+    }
+    ty
 }
 
 /// Remove the #wrap_opaque application from the top level of an expression.
@@ -1390,23 +1465,24 @@ pub fn remove_opaque_wrapper_func(expr: Arc<ExprNode>) -> Arc<ExprNode> {
 fn resolve_opaque_tycon_in_pattern(
     pat: &Arc<PatternNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
+    tc: &mut TypeCheckContext,
 ) -> Arc<PatternNode> {
     let mut info = pat.info.clone();
     if let Some(ty) = &info.type_ {
-        info.type_ = Some(resolve_opaque_type_in_type(ty, opaque_resolutions));
+        info.type_ = Some(resolve_opaque_type_in_type(ty, opaque_resolutions, tc));
     }
     match &pat.pattern {
         Pattern::Var(_, _) => Arc::new(PatternNode {
             pattern: pat.pattern.clone(),
             info,
         }),
-        Pattern::Struct(tc, field_to_pat, has_rest) => {
+        Pattern::Struct(tycon, field_to_pat, has_rest) => {
             let mut new_field_to_pat = field_to_pat.clone();
             for (_, _, subpat) in new_field_to_pat.iter_mut() {
-                *subpat = resolve_opaque_tycon_in_pattern(subpat, opaque_resolutions);
+                *subpat = resolve_opaque_tycon_in_pattern(subpat, opaque_resolutions, tc);
             }
             Arc::new(PatternNode {
-                pattern: Pattern::Struct(tc.clone(), new_field_to_pat, *has_rest),
+                pattern: Pattern::Struct(tycon.clone(), new_field_to_pat, *has_rest),
                 info,
             })
         }
@@ -1414,7 +1490,7 @@ fn resolve_opaque_tycon_in_pattern(
             pattern: Pattern::Union(
                 variant.clone(),
                 variant_src.clone(),
-                resolve_opaque_tycon_in_pattern(subpat, opaque_resolutions),
+                resolve_opaque_tycon_in_pattern(subpat, opaque_resolutions, tc),
             ),
             info,
         }),
@@ -1426,48 +1502,49 @@ fn resolve_opaque_tycon_in_pattern(
 pub fn resolve_opaque_tycon_in_expr(
     expr: &Arc<ExprNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
+    tc: &mut TypeCheckContext,
 ) -> Arc<ExprNode> {
     // Map over all sub-expressions and their types.
     let type_ = expr.type_.as_ref().unwrap();
-    let type_ = resolve_opaque_type_in_type(type_, opaque_resolutions);
+    let type_ = resolve_opaque_type_in_type(type_, opaque_resolutions, tc);
     let expr = expr.set_type(type_.clone());
     match expr.expr.as_ref() {
         Expr::App(func, args) => {
-            let new_func = resolve_opaque_tycon_in_expr(func, opaque_resolutions);
+            let new_func = resolve_opaque_tycon_in_expr(func, opaque_resolutions, tc);
             let new_args: Vec<_> = args
                 .iter()
-                .map(|a| resolve_opaque_tycon_in_expr(a, opaque_resolutions))
+                .map(|a| resolve_opaque_tycon_in_expr(a, opaque_resolutions, tc))
                 .collect();
             expr.set_app_func(new_func).set_app_args(new_args)
         }
         Expr::Lam(_vars, body) => {
-            let new_body = resolve_opaque_tycon_in_expr(body, opaque_resolutions);
+            let new_body = resolve_opaque_tycon_in_expr(body, opaque_resolutions, tc);
             expr.set_lam_body(new_body)
         }
         Expr::Let(pat, val, body) => {
-            let new_pat = resolve_opaque_tycon_in_pattern(pat, opaque_resolutions);
-            let new_val = resolve_opaque_tycon_in_expr(val, opaque_resolutions);
-            let new_body = resolve_opaque_tycon_in_expr(body, opaque_resolutions);
+            let new_pat = resolve_opaque_tycon_in_pattern(pat, opaque_resolutions, tc);
+            let new_val = resolve_opaque_tycon_in_expr(val, opaque_resolutions, tc);
+            let new_body = resolve_opaque_tycon_in_expr(body, opaque_resolutions, tc);
             expr.set_let_pat(new_pat)
                 .set_let_bound(new_val)
                 .set_let_value(new_body)
         }
         Expr::If(cond, then_e, else_e) => {
-            let new_cond = resolve_opaque_tycon_in_expr(cond, opaque_resolutions);
-            let new_then = resolve_opaque_tycon_in_expr(then_e, opaque_resolutions);
-            let new_else = resolve_opaque_tycon_in_expr(else_e, opaque_resolutions);
+            let new_cond = resolve_opaque_tycon_in_expr(cond, opaque_resolutions, tc);
+            let new_then = resolve_opaque_tycon_in_expr(then_e, opaque_resolutions, tc);
+            let new_else = resolve_opaque_tycon_in_expr(else_e, opaque_resolutions, tc);
             expr.set_if_cond(new_cond)
                 .set_if_then(new_then)
                 .set_if_else(new_else)
         }
         Expr::Match(scrut, branches) => {
-            let new_scrut = resolve_opaque_tycon_in_expr(scrut, opaque_resolutions);
+            let new_scrut = resolve_opaque_tycon_in_expr(scrut, opaque_resolutions, tc);
             let new_branches: Vec<_> = branches
                 .iter()
                 .map(|(pat, body)| {
                     (
-                        resolve_opaque_tycon_in_pattern(pat, opaque_resolutions),
-                        resolve_opaque_tycon_in_expr(body, opaque_resolutions),
+                        resolve_opaque_tycon_in_pattern(pat, opaque_resolutions, tc),
+                        resolve_opaque_tycon_in_expr(body, opaque_resolutions, tc),
                     )
                 })
                 .collect();
@@ -1478,26 +1555,26 @@ pub fn resolve_opaque_tycon_in_expr(
         Expr::ArrayLit(elems) => {
             let new_elems: Vec<_> = elems
                 .iter()
-                .map(|e| resolve_opaque_tycon_in_expr(e, opaque_resolutions))
+                .map(|e| resolve_opaque_tycon_in_expr(e, opaque_resolutions, tc))
                 .collect();
             expr.set_array_lit_elems(new_elems)
         }
         Expr::Eval(side, main) => {
-            let new_side = resolve_opaque_tycon_in_expr(side, opaque_resolutions);
-            let new_main = resolve_opaque_tycon_in_expr(main, opaque_resolutions);
+            let new_side = resolve_opaque_tycon_in_expr(side, opaque_resolutions, tc);
+            let new_main = resolve_opaque_tycon_in_expr(main, opaque_resolutions, tc);
             expr.set_eval_side(new_side).set_eval_main(new_main)
         }
         Expr::MakeStruct(_tc, fields) => {
             let mut new_fields = fields.clone();
             for (_, _, e) in new_fields.iter_mut() {
-                *e = resolve_opaque_tycon_in_expr(e, opaque_resolutions);
+                *e = resolve_opaque_tycon_in_expr(e, opaque_resolutions, tc);
             }
             expr.set_make_struct_fields(new_fields)
         }
         Expr::FFICall(_name, _ret_ty, _param_tys, _va_args, args, _is_ios) => {
             let new_args: Vec<_> = args
                 .iter()
-                .map(|a| resolve_opaque_tycon_in_expr(a, opaque_resolutions))
+                .map(|a| resolve_opaque_tycon_in_expr(a, opaque_resolutions, tc))
                 .collect();
             expr.set_ffi_call_args(new_args)
         }

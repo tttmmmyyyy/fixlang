@@ -3066,6 +3066,11 @@ pub struct OpaqueTyConResolution {
     /// The concrete type. E.g., `MapIterator (RangeIterator I64) a`.
     /// None until type-checking resolves it.
     pub rhs: Option<Arc<TypeNode>>,
+    /// The equalities the definition was type-checked under, filled in with `rhs`. They give the
+    /// type variables of `rhs` that `lhs` does not determine. For
+    /// `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose `lhs` is `?it (By i)`, the
+    /// equality `Item i = j` gives the `j` of the `rhs` `MapIterator i j String`.
+    pub equalities: Vec<Equality>,
     /// The source of the definition whose type-checking fills in `rhs`: the declaration of a
     /// simple value, and the member's name in the implementation for a trait member.
     pub src: Option<Span>,
