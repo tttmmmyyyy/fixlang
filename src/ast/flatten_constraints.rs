@@ -585,7 +585,7 @@ enum UnificationFailure {
 /// The variables made for applications are bound as the equalities make them equal to other types,
 /// and the bindings are applied when an application is looked up and when the form is finished.
 struct Flattening<'a> {
-    /// The scheme as written.
+    /// The scheme as `Scheme::with_opaque_applications_named` gives it.
     scheme: &'a Scheme,
     /// The traits the scheme's constraints name.
     trait_env: &'a TraitEnv,
