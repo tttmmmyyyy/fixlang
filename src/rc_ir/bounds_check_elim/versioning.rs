@@ -281,6 +281,18 @@ fn leaf_type(func: &RcFunc, leaf: &Leaf, type_env: &TypeEnv) -> Arc<TypeNode> {
 /// Split `func` into the function that tests `conditions` on entry, which keeps the name of
 /// `func`, and the fast and the slow version it calls.
 fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> (RcFunc, RcFunc, RcFunc) {
+    // The test reads the parameters alone and passes them on alone, and the copies carry the
+    // annotations of `func` under their old names.
+    assert!(
+        !func.takes_capture(),
+        "the loop `{}` versioned takes a capture",
+        func.name.name.to_string()
+    );
+    assert!(
+        func.borrowed_units.is_empty(),
+        "the loop `{}` versioned borrows a parameter",
+        func.name.name.to_string()
+    );
     let fast = copy_calling_itself(func, "F");
     let slow = RcFunc {
         rarely_called: true,
