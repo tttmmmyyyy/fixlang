@@ -3334,3 +3334,30 @@ pub fn test_opaque_impl_application_variables_of_the_lhs_and_the_rhs_differ() {
     "#;
     test_source(&source, Configuration::develop_mode());
 }
+
+/// The implementation's equality constraints may be written so that a variable one equality
+/// determines appears in an equality written before it.
+#[test]
+pub fn test_opaque_impl_equality_chain_written_dependents_first() {
+    let source = r#"
+        module Main;
+
+        trait c : Mk {
+            items : [?it : Iterator, Item ?it = String] c -> ?it;
+        }
+
+        type By i = box struct { v : i };
+
+        impl [k : ToString, Item j = k, j : Iterator, Item i = j, i : Iterator] By i : Mk {
+            items = |b| b.@v.flatten.map(to_string);
+        }
+
+        main : IO ();
+        main = (
+            let nums = Iterator::range(0, 3).map(|n| Iterator::range(0, n));
+            assert_eq(|_|"", items(By { v : nums }).join(","), "0,0,1");;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
