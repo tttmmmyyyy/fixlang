@@ -1702,7 +1702,6 @@ trait iter : Iterator {
 `Item`はイテレータ型（つまり、`Iterator`トレイトを実装する型）を受け取り、それによって生成される要素の型を返します。
 
 関数の型シグネチャでは、関連型に対する制約を書くことができます。
-`Item iter : Eq` のような関連型へのトレイト制約と、`Item iter = I64` や `Item iter1 = Item iter2` のように関連型に型を与える等式の制約です。
 例えば、2つのイテレータを比較する関数の型を記述することを考えます。
 この関数は、`Item`が同じであり、`Eq`トレイトを実装する2つのイテレータを受け取る必要があります。
 したがって、次のような型を持ちます：
@@ -1710,17 +1709,6 @@ trait iter : Iterator {
 ```
 is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = Item iter2, Item iter1 : Eq] iter1 -> iter2 -> Bool;
 ```
-
-関連型を関連型に適用した型にも、同じように制約を書けます。
-次の関数は、要素が`ToString`を実装するイテレータを要素とするイテレータを受け取ります：
-
-```
-show_first_inner : [c : Iterator, Item c : Iterator, Item (Item c) : ToString] c -> String;
-```
-
-これらの制約では、関連型の最初の引数は型変数か関連型でなければなりません。
-また、その引数が関連型のトレイトを実装することも、制約に書かなければなりません。上の例では、`iter1 : Iterator`が`Item iter1`のためのその制約です。
-同じ制約を、`impl`の後ろの`[]`の中にも書けます。
 
 関連型は高いアリティを持つことができます。
 以下は、関連型を使用してアリティ2の型レベル関数を定義する例です。
@@ -1882,22 +1870,6 @@ repeat = |x, n| Iterator::range(0, n).map(|_| x);
 
 この例では、`repeat`関数が返すイテレータの具体的な型（`MapIterator (CountUpIterator I64) I64 a`のような複雑な型）を書く代わりに、`?it`という不透明型を使用しています。
 型制約`[?it : Iterator, Item ?it = a]`は、`?it`が`Iterator`トレイトを実装し、その要素の型が`a`であることを宣言しています。
-
-不透明型に書ける制約は、不透明型そのものへのトレイト制約（`?it : Iterator`など）、その関連型に型を与える等式制約（`Item ?it = a`など）、その関連型へのトレイト制約（`Item ?it : ToString`など）です。
-等式制約が型を与える関連型は、その型そのものです。要素の型がトレイトを実装することは、その型へのトレイト制約で宣言します。
-
-```
-repeat_shown : [?it : Iterator, Item ?it = a, a : ToString] a -> I64 -> ?it;
-```
-
-等式制約が型を与えない関連型は、不透明型と同じく呼び出し側から隠されます。その関連型へのトレイト制約は、呼び出し側がその関連型をどう扱えるかを宣言します。
-
-```
-numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
-numbers = |n| Iterator::range(0, n);
-```
-
-`numbers`の呼び出し側は、要素を`ToString`のメソッドを通じて扱います。
 
 呼び出し側は、`?it`の値をトレイトのメソッドを通じて操作します。
 
