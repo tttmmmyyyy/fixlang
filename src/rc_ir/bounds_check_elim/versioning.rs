@@ -36,10 +36,22 @@
 //! the test made on every entry; and a copy of its body is a second call of each callee, which
 //! takes from the back end the reason it inlined a callee called once.
 
-use super::*;
-use crate::constants::BOOL_FALSE_TAG;
-use crate::fixstd::builtin::{make_bool_ty, make_i64_ty};
+use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
+use crate::ast::builtin_op::BuiltinOp;
+use crate::ast::name::FullName;
+use crate::ast::type_env::TypeEnv;
+use crate::ast::types::TypeNode;
+use crate::constants::{BOOL_FALSE_TAG, BOOL_TRUE_TAG};
+use crate::fixstd::builtin::{
+    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
+};
+use crate::misc::{grow_stack, Map, Set};
+use crate::rc_ir::ast::{
+    for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcVar,
+};
 use crate::rc_ir::rename::{copy_suffix, fresh_rename_function};
+use std::sync::Arc;
 
 /// The tag of the names the versions of a loop take (`copy_suffix`).
 const VERSION_TAG: &str = "ver";
