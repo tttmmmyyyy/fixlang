@@ -1835,8 +1835,7 @@ pub fn test_trait_constraint_on_a_type_constructor_application_is_rejected() {
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "A trait constraint has to be on a type variable or on an associated type, as in \
-         `a : ToString` or `Item c : ToString`.",
+        "A trait constraint has to be on a type variable or on an associated type.",
     );
 }
 
@@ -2150,35 +2149,27 @@ pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_given_anoth
             "Item ?out = Item it, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
              because the equality constraint `Std::Iterator::Item ?out = Std::Iterator::Item it` \
-             gives `Std::Iterator::Item ?out` a type other than an opaque type.\nHINT: Write the \
-             trait constraint in terms of the type the equality constraint \
-             `Std::Iterator::Item ?out = Std::Iterator::Item it` gives, as in \
-             `Std::Iterator::Item it : Std::ToString`.",
+             already gives `Std::Iterator::Item ?out` its type.\nHINT: Write \
+             `Std::Iterator::Item it : Std::ToString` instead.",
         ),
         (
             "Item ?out = a, Item it = a, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
-             because the equality constraint `Std::Iterator::Item ?out = a` gives \
-             `Std::Iterator::Item ?out` a type other than an opaque type.\nHINT: Write the trait \
-             constraint in terms of the type the equality constraint \
-             `Std::Iterator::Item ?out = a` gives, as in `a : Std::ToString`.",
+             because the equality constraint `Std::Iterator::Item ?out = a` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Write `a : Std::ToString` instead.",
         ),
         (
             "Item ?out = I64, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
-             because the equality constraint `Std::Iterator::Item ?out = Std::I64` gives \
-             `Std::Iterator::Item ?out` a type other than an opaque type.\nHINT: Remove the trait \
-             constraint. The equality constraint `Std::Iterator::Item ?out = Std::I64` shows the \
-             use site the type, and with it the traits the type implements.",
+             because the equality constraint `Std::Iterator::Item ?out = Std::I64` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
         ),
         (
             "Item ?out = Array I64, Item (Item ?out) : ToString",
             "The trait constraint `Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString` \
              is not allowed, because the equality constraint \
-             `Std::Iterator::Item ?out = Std::Array Std::I64` gives `Std::Iterator::Item ?out` a \
-             type other than an opaque type.\nHINT: Remove the trait constraint. The equality \
-             constraint `Std::Iterator::Item ?out = Std::Array Std::I64` shows the use site the \
-             type, and with it the traits the type implements.",
+             `Std::Iterator::Item ?out = Std::Array Std::I64` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
         ),
     ];
     for (constraints, message) in cases {
@@ -2671,8 +2662,7 @@ pub fn test_hint_for_a_constraint_on_a_higher_arity_associated_type_of_an_opaque
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "HINT: Write the trait constraint in terms of the type the equality constraint \
-         `Main::Rebuildable::Rebuild ?c b = b` gives, as in `a : Std::ToString`.",
+        "HINT: Write `a : Std::ToString` instead.",
     );
 }
 

@@ -164,8 +164,7 @@ impl Scheme {
         for pred in &self.predicates {
             if !pred.ty.is_tyvar_or_assoc_ty() {
                 return Err(Errors::from_msg_srcs(
-                    "A trait constraint has to be on a type variable or on an associated type, \
-                     as in `a : ToString` or `Item c : ToString`."
+                    "A trait constraint has to be on a type variable or on an associated type."
                         .to_string(),
                     &[&pred.src],
                 ));
@@ -253,7 +252,7 @@ impl Scheme {
                         Some(equality) => {
                             let msg = format!(
                                 "The trait constraint `{}` is not allowed, because the equality \
-                                 constraint `{}` gives `{}` a type other than an opaque type.\n\
+                                 constraint `{}` already gives `{}` its type.\n\
                                  HINT: {}",
                                 pred.to_string(),
                                 equality.to_string(),
@@ -458,18 +457,12 @@ fn constraint_on_given_type_hint(
     let replaced = opaque_written_forms.substitute_type(&pred.ty.replaced(application, &value));
     if replaced.fits_trait_constraint() {
         format!(
-            "Write the trait constraint in terms of the type the equality constraint `{}` gives, \
-             as in `{} : {}`.",
-            equality.to_string(),
+            "Write `{} : {}` instead.",
             replaced.to_string(),
-            pred.trait_id.to_string(),
+            pred.trait_id.to_string()
         )
     } else {
-        format!(
-            "Remove the trait constraint. The equality constraint `{}` shows the use site the type, \
-             and with it the traits the type implements.",
-            equality.to_string(),
-        )
+        "Remove the trait constraint.".to_string()
     }
 }
 
