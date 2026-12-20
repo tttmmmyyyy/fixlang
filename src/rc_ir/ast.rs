@@ -38,6 +38,19 @@ pub struct RcVar {
     pub skip_null_check: bool,
 }
 
+impl RcVar {
+    /// The variable `name` of type `ty`, which no source spells out and which has no debug name.
+    pub fn without_source(name: FullName, ty: Arc<TypeNode>) -> Self {
+        RcVar {
+            name,
+            ty,
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        }
+    }
+}
+
 /// A reference to a top-level RC IR function: a lifted lambda body, a global function, or an
 /// uncurried function.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]

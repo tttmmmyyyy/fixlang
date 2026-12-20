@@ -460,13 +460,7 @@ impl<'a> EntryTest<'a> {
 
     /// `let r = callee(inputs); ret r`.
     fn call(&mut self, callee: &FuncRef) -> RcExprNode {
-        let callee_var = RcVar {
-            name: callee.name.clone(),
-            ty: self.func.fn_ty.clone(),
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        };
+        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         let result = self.mint("versioned", self.func.ret_ty.clone());
         RcExprNode::without_source(RcExpr::Let(
             result.clone(),
@@ -566,12 +560,6 @@ impl<'a> EntryTest<'a> {
             VERSION_TAG,
             &format!("D{}{}", self.minted, hint),
         ));
-        RcVar {
-            name,
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
+        RcVar::without_source(name, ty)
     }
 }

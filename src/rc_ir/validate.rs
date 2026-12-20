@@ -921,13 +921,7 @@ mod tests {
 
     /// A local variable of the given type, carrying no source location or debug name.
     fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar {
-            name: FullName::local(name),
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
+        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// A program with no functions and no globals, for a check that names none of its own.

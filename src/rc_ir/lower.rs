@@ -489,13 +489,7 @@ impl<'a> Lowerer<'a> {
                             name.to_string()
                         )
                     });
-                    RcVar {
-                        name: name.clone(),
-                        ty,
-                        source: None,
-                        debug_name: None,
-                        skip_null_check: false,
-                    }
+                    RcVar::without_source(name.clone(), ty)
                 }
             })
             .collect();

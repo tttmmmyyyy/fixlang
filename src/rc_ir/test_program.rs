@@ -19,13 +19,7 @@ pub fn global_name(name: &str) -> FullName {
 
 /// A variable of type `I64` under `name`, carrying no source location or debug name.
 pub fn var(name: FullName) -> RcVar {
-    RcVar {
-        name,
-        ty: make_i64_ty(),
-        source: None,
-        debug_name: None,
-        skip_null_check: false,
-    }
+    RcVar::without_source(name, make_i64_ty())
 }
 
 /// A body that mentions each of `mentions` — as the reference of a closure value — and returns the

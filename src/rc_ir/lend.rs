@@ -611,13 +611,7 @@ mod tests {
 
     /// A local variable of the given type.
     fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar {
-            name: FullName::local(name),
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
+        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// `let x = <getter of field 0>(c); k`, where `c` is a `Test::Holder` and `x` its array.
