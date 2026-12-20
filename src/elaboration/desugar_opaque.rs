@@ -1431,10 +1431,10 @@ fn concrete_type(
         }
     }
     let ty = tc.substitute_type(&sub.substitute_type(rhs));
-    let matched = lhs_match.substitute_type(&resolution.lhs);
+    let matched_vars = lhs_match.substitute_type(&resolution.lhs).free_vars();
     for tv in ty.free_vars_vec() {
         assert!(
-            matched.free_vars_vec().iter().any(|v| v.name == tv.name),
+            matched_vars.contains_key(&tv.name),
             "the type variable `{}` of the rhs `{}` is determined by neither the lhs `{}` nor the \
              equalities of its resolution",
             tv.name,
