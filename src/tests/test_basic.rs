@@ -9021,8 +9021,8 @@ pub fn test_iterator_product() {
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the Pythagorean triples with
 /// `a <= b < 50` and `c < 5000`, and prints the time it takes. Between two triples `filter_map`
-/// skips up to hundreds of thousands of elements by tail calls, so the test also checks that those
-/// calls run in constant stack at every optimization level.
+/// skips hundreds of thousands of elements on average by tail calls, so the test also checks that
+/// those calls run in constant stack at every optimization level.
 ///
 /// The depth makes this a stack test, so Valgrind is switched off to keep it fast;
 /// `test_iterator_filtermap_fast` runs the same pipeline under Valgrind.
