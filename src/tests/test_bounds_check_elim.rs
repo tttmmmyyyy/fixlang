@@ -200,8 +200,9 @@ fn test_guard_holds_only_inside_its_arm() {
     );
 }
 
-/// A function called once with the array's size as its bound and once with a bound past it keeps
-/// the range check of its read: a fact about its inputs must hold at every call, in either order.
+/// A function called once with the array's size as its bound and once with a bound past it stops at
+/// the read one past the end, in either order: what holds of its inputs at one call proves nothing
+/// at the other.
 #[test]
 fn test_input_facts_hold_at_every_call() {
     let sum_from = r#"
@@ -298,11 +299,11 @@ fn test_check_against_a_negative_bound_proves_nothing() {
     );
 }
 
-/// A loop whose tuple state rotates two arrays of different sizes keeps the range check of its
-/// read: the bound it was entered with is the size of the array in the first slot only on the
-/// first call, and the array there on the next call is the shorter one.
+/// A loop whose tuple state rotates two arrays of different sizes stops at the read past the end of
+/// the shorter one: the bound it was entered with is the size of the array in the first slot only on
+/// the first call, and the array there on the next call is the shorter one.
 #[test]
-fn test_loop_state_rotating_two_arrays_keeps_its_check() {
+fn test_loop_state_rotating_two_arrays_stops() {
     let source = r#"
         module Main;
 
@@ -324,11 +325,10 @@ fn test_loop_state_rotating_two_arrays_keeps_its_check() {
     );
 }
 
-/// A fold over the range of one captured array that reads another captured array keeps the range
-/// check of the read: the closure captures both arrays, and only the first one's size bounds the
-/// counter.
+/// A fold over the range of one captured array that reads another, shorter captured array stops at
+/// the first read past the shorter one's end: only the first one's size bounds the counter.
 #[test]
-fn test_fold_bounded_by_one_capture_reading_another_keeps_its_check() {
+fn test_fold_bounded_by_one_capture_reading_another_stops() {
     let source = r#"
         module Main;
 
