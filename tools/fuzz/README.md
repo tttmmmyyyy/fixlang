@@ -160,7 +160,7 @@ The coverage of the test suite is collected by running the test binary that
 `RUSTFLAGS="-C instrument-coverage" cargo test --release --no-run` builds, with
 `CARGO_TARGET_DIR` naming the same directory and `LLVM_PROFILE_FILE` naming where the profiles go,
 then merging them with `llvm-profdata merge` and exporting them with `llvm-cov export -format=lcov`,
-giving both the test binary and `fix` as objects. The tools are those under `$LLVM_SYS_221_PREFIX`.
+giving both the test binary and `fix` as objects. The tools are those under `$LLVM_SYS_231_PREFIX`.
 
 The listed lines that matter are those of a shape a program can have: the dumps of intermediate
 representations, the threaded build and the exported functions are out of the generator's reach.

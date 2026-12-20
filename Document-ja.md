@@ -132,7 +132,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/tttmmmyyy
 
 #### ソースからビルド
 
-FixコンパイラはRustで書かれており、LLVM 22.1.xが必要です。`fix`コマンドは`~/.cargo/bin`にインストールされます。
+FixコンパイラはRustで書かれており、LLVM 23.1.xが必要です。`fix`コマンドは`~/.cargo/bin`にインストールされます。
 
 ##### Linux (Ubuntu)
 
@@ -141,11 +141,11 @@ FixコンパイラはRustで書かれており、LLVM 22.1.xが必要です。`f
 **インストール**:
 
 ```sh
-LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz"
+LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz"
 mkdir -p llvm
 wget -q "$LLVM_URL" -O llvm.tar.xz
 tar -xf llvm.tar.xz -C llvm --strip-components=1
-export LLVM_SYS_221_PREFIX="$PWD/llvm"
+export LLVM_SYS_231_PREFIX="$PWD/llvm"
 git clone https://github.com/tttmmmyyyy/fixlang.git && cd fixlang
 cargo install --locked --path .
 ```
@@ -160,8 +160,8 @@ cargo install --locked --path .
 **インストール**:
 
 ```sh
-brew install llvm@22 openssl
-export LLVM_SYS_221_PREFIX=$(brew --prefix llvm@22)
+brew install llvm openssl
+export LLVM_SYS_231_PREFIX=$(brew --prefix llvm)
 export OPENSSL_DIR=$(brew --prefix openssl)
 git clone https://github.com/tttmmmyyyy/fixlang.git && cd fixlang
 cargo install --locked --path .

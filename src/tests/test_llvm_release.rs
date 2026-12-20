@@ -1,16 +1,17 @@
 //! The LLVM release the compiler links, and the places that tell someone how to obtain it.
 //!
 //! The project file pins the release through inkwell's feature. The other places that name it —
-//! the environment variable the build reads, the two workflows that install it, and the
-//! installation instructions of both manuals — are each followed by someone who then builds the
-//! compiler. A release named in one of them and not in the project file sends that person after an
-//! LLVM this compiler cannot link.
+//! the environment variable the build reads, the workflows that install it, the fuzzing tools that
+//! take LLVM's own tools from it, and the installation instructions of both manuals — are each
+//! followed by someone who then builds or runs the compiler. A release named in one of them and not
+//! in the project file sends that person after an LLVM this compiler cannot link.
 
 #[cfg(test)]
 mod tests {
     use regex::Regex;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     /// An LLVM release as the places naming it write one: a major version, and the minor version
     /// where the place spells one out.
@@ -77,27 +78,57 @@ mod tests {
         )
     }
 
+    /// The files whose mention of an LLVM release records the past rather than directing anyone:
+    /// the changelog and the development documents, which name the release a change was made
+    /// against, and this file, whose examples name releases to illustrate the shapes.
+    fn records_the_past(relative_path: &str) -> bool {
+        relative_path == "CHANGELOG.md"
+            || relative_path.starts_with("dev-docs/")
+            || relative_path == "src/tests/test_llvm_release.rs"
+    }
+
+    /// The files git tracks, as paths relative to the root of the repository.
+    fn tracked_files() -> Vec<String> {
+        let output = Command::new("git")
+            .arg("ls-files")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("Failed to run `git ls-files`");
+        assert!(
+            output.status.success(),
+            "`git ls-files` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("git prints the paths of this repository in UTF-8")
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Every place that tells someone which LLVM to obtain names the release the project file pins.
     /// A place left behind at the previous release hands whoever follows it an LLVM the compiler
     /// cannot link, and the build fails where they have no reason to look.
+    ///
+    /// The places are every tracked file naming a release, outside the records of the past, so a
+    /// workflow or a tool added later is checked without being listed here.
     #[test]
     fn test_every_place_naming_llvm_names_the_release_the_project_file_pins() {
         let (major, minor) = pinned_release();
-        for relative_path in [
-            "Cargo.toml",
-            "src/build/build.rs",
-            ".github/workflows/test.yml",
-            ".github/workflows/release.yml",
-            "Document.md",
-            "Document-ja.md",
-        ] {
-            let named_releases = releases_named_in(&text_of(relative_path));
-            // A shape that stops matching would leave a file silently unchecked.
-            assert!(
-                !named_releases.is_empty(),
-                "{} names no LLVM release, so nothing here reads it",
-                relative_path
-            );
+        let mut places = vec![];
+        for relative_path in tracked_files() {
+            if records_the_past(&relative_path) {
+                continue;
+            }
+            // A file that is not text names no release.
+            let Ok(text) = fs::read_to_string(repository_path(&relative_path)) else {
+                continue;
+            };
+            let named_releases = releases_named_in(&text);
+            if named_releases.is_empty() {
+                continue;
+            }
+            places.push(relative_path.clone());
             for release in named_releases {
                 assert_eq!(
                     release.0, major,
@@ -117,6 +148,21 @@ mod tests {
                     );
                 }
             }
+        }
+        // A shape that stops matching would leave these places silently unchecked.
+        for expected in [
+            "Cargo.toml",
+            "src/build/build.rs",
+            ".github/workflows/test.yml",
+            ".github/workflows/release.yml",
+            "Document.md",
+            "Document-ja.md",
+        ] {
+            assert!(
+                places.iter().any(|place| place == expected),
+                "{} names no LLVM release, so nothing here reads it",
+                expected
+            );
         }
     }
 }

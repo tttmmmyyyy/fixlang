@@ -306,3 +306,60 @@ fn test_passes_optimizer_builds_only_existing_cases() {
         }
     }
 }
+
+/// A function whose unreachable block holds an `insertvalue` taking itself as the aggregate it
+/// writes into, which the verifier accepts there and `jump-threading` produces. The `extractvalue`
+/// reads a position the `insertvalue` leaves unwritten, so a simplification walking the chain of
+/// aggregates to find the value at that position walks the same instruction again.
+const SELF_REFERENCING_INSERTVALUE: &str = r#"
+define i64 @f(i1 %c) {
+entry:
+  br i1 %c, label %exit, label %ret
+
+dead:
+  %agg = insertvalue [2 x i64] %agg, i64 0, 0
+  %v = extractvalue [2 x i64] %agg, 1
+  br label %exit
+
+exit:
+  %phi = phi i64 [ %v, %dead ], [ 0, %entry ]
+  ret i64 %phi
+
+ret:
+  ret i64 0
+}
+"#;
+
+/// The LLVM the compiler links finishes `correlated-propagation` on
+/// `SELF_REFERENCING_INSERTVALUE`. LLVM 22 loops forever there (llvm/llvm-project#187381), which
+/// left `-O basic` builds hanging (#1201). The pass runs on a thread of its own so that a hang
+/// fails the test rather than stalling the suite.
+#[test]
+fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Default, &config);
+        let context = Context::create();
+        let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+            SELF_REFERENCING_INSERTVALUE.as_bytes(),
+            "self_referencing_insertvalue",
+        );
+        let module = context
+            .create_module_from_ir(buffer)
+            .expect("the test's IR should parse");
+        let result = module
+            .run_passes(
+                "correlated-propagation",
+                &target_machine,
+                PassBuilderOptions::create(),
+            )
+            .map_err(|e| e.to_string());
+        // The receiver is gone only when the test has already failed on the deadline.
+        let _ = sender.send(result);
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("`correlated-propagation` should finish on a self-referencing `insertvalue`");
+    result.expect("LLVM should run the pass");
+}

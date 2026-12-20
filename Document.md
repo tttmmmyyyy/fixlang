@@ -131,7 +131,7 @@ Alternatively, you can download a binary directly from [Releases](https://github
 
 #### Build from source
 
-Fix compiler is written in Rust and requires LLVM 22.1.x. The `fix` command will be installed to `~/.cargo/bin`.
+Fix compiler is written in Rust and requires LLVM 23.1.x. The `fix` command will be installed to `~/.cargo/bin`.
 
 ##### Linux (Ubuntu)
 
@@ -140,11 +140,11 @@ Fix compiler is written in Rust and requires LLVM 22.1.x. The `fix` command will
 **Install**:
 
 ```sh
-LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz"
+LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz"
 mkdir -p llvm
 wget -q "$LLVM_URL" -O llvm.tar.xz
 tar -xf llvm.tar.xz -C llvm --strip-components=1
-export LLVM_SYS_221_PREFIX="$PWD/llvm"
+export LLVM_SYS_231_PREFIX="$PWD/llvm"
 git clone https://github.com/tttmmmyyyy/fixlang.git && cd fixlang
 cargo install --locked --path .
 ```
@@ -159,8 +159,8 @@ cargo install --locked --path .
 **Install**:
 
 ```sh
-brew install llvm@22 openssl
-export LLVM_SYS_221_PREFIX=$(brew --prefix llvm@22)
+brew install llvm openssl
+export LLVM_SYS_231_PREFIX=$(brew --prefix llvm)
 export OPENSSL_DIR=$(brew --prefix openssl)
 git clone https://github.com/tttmmmyyyy/fixlang.git && cd fixlang
 cargo install --locked --path .

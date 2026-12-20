@@ -6,11 +6,12 @@ license = "MIT"
 
 [dependencies]
 once_cell = "1.13.0"
-# The LLVM release the compiler links. Five other places name it -- the prefix `clang_path` in
-# `src/build/build.rs` reads (`LLVM_SYS_221_PREFIX`, whose name carries this same version), the two
-# workflows that install it, and the installation instructions of both manuals --
-# and `test_every_place_naming_llvm_names_the_release_the_project_file_pins` holds them together.
-inkwell = { version = "0.10.0", features = ["llvm22-1"] }
+# The LLVM release the compiler links. Other files name it too -- among them the prefix
+# `clang_path` in `src/build/build.rs` reads (`LLVM_SYS_231_PREFIX`, whose name carries this same
+# version), the workflows that install it, and the installation instructions of both manuals -- and
+# `test_every_place_naming_llvm_names_the_release_the_project_file_pins` holds every tracked file
+# naming a release to this one.
+inkwell = { version = "0.11.0", features = ["llvm23-1"] }
 either = "1.7.0"
 pest = "2.3.0"
 pest_derive = "2.2"
