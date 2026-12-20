@@ -32,6 +32,11 @@
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`: `set`, `swap`, `punch`,
 //! `plug`), so a fact about the size of one holds of every array in such a chain, including the
 //! arrays a loop threads through its calls.
+//!
+//! A loop whose checks would be proven if its inputs bore relations nothing outside it states is
+//! split into a version entered where a test of those relations holds and a version that runs as
+//! before (`versioning`). The fixpoint, run again over the split program, proves the checks of the
+//! first.
 
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -51,11 +56,23 @@ use std::sync::Arc;
 
 mod versioning;
 
-/// Drop every range check of `prog` whose index the pass proves in range.
+/// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
+/// whose checks a test on entry would let it prove (`versioning`).
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let mut analysis = Analysis::of(prog, type_env);
-    if versioning::version_loops(prog, type_env, &analysis) {
+    let expected = versioning::version_loops(prog, type_env, &analysis);
+    if !expected.is_empty() {
         analysis = Analysis::of(prog, type_env);
+        // A loop is versioned on what a walk of its body alone predicts the fixpoint will prove of
+        // its fast version. A prediction the fixpoint does not bear out leaves a copy of the loop
+        // that buys nothing.
+        let unproven = expected.difference(&analysis.proven).next();
+        assert!(
+            unproven.is_none(),
+            "the fixpoint over the versioned program does not prove the checks of `{}`, which \
+             versioning predicted it would",
+            unproven.map_or(String::new(), |name| name.to_string())
+        );
     }
     for func in prog.funcs.values_mut() {
         func.body = drop_proven_checks(&func.body, &analysis.proven);
@@ -557,7 +574,7 @@ impl<'a> Round<'a> {
     /// Walk the body of `func` alone, entered with `facts`, and return what its calls established
     /// about the inputs of each function among `input_leaves`, with the variables of the body bound
     /// to an operation whose every range check is proven.
-    fn run_one(
+    fn run_func(
         func: &RcFunc,
         type_env: &'a TypeEnv,
         input_leaves: &'a Map<FuncRef, InputLeaves>,

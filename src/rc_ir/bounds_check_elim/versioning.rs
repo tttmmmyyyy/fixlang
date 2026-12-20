@@ -25,11 +25,13 @@
 //! # Which loops, and which relations
 //!
 //! A relation is tested where a range check demands it of an index: an `I64` input non-negative,
-//! or below or at most the size of an array input. Where it fails, the loop is bound to fail a
-//! check unless it stops early, so the test holds on the runs that matter and the slow version is
-//! the rare one. The back end is told so (`RcFunc::rarely_called`), and keeps the slow version out
-//! of its callers. The function that tests is a handful of comparisons, and is inlined into every
-//! caller, so the test sits in front of the loop it guards.
+//! or below or at most the size of an array input. Where it fails, an iteration that reaches the
+//! check fails it. So where every iteration reaches the check, the slow version runs only on a run
+//! bound to stop at a check, and it is the rare one. The back end is told so
+//! (`RcFunc::rarely_called`), and keeps the slow version out of its callers. A check reached only
+//! in an arm the data decides can leave the test failing on a run that completes, and that run
+//! takes the slow version all the same. The function that tests is a handful of comparisons, and
+//! is inlined into every caller, so the test sits in front of the loop it guards.
 //!
 //! Only a loop that calls nothing but itself is split. A loop that calls another function spends
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
@@ -50,7 +52,7 @@ use crate::rc_ir::ast::{
     for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcVar,
 };
-use crate::rc_ir::rename::{copy_suffix, fresh_rename_function};
+use crate::rc_ir::rename::{copy_suffix, fresh_copy_of_function};
 use std::sync::Arc;
 
 /// The tag of the names the versions of a loop take (`copy_suffix`).
@@ -68,8 +70,14 @@ enum Condition {
 }
 
 /// Version every loop of `prog` that has a relation among its inputs worth testing on entry, and
-/// return whether it versioned any. `analysis` is the fixpoint over `prog` as it stands.
-pub(super) fn version_loops(prog: &mut RcProgram, type_env: &TypeEnv, analysis: &Analysis) -> bool {
+/// return the variables of the fast versions bound to an operation whose every range check the
+/// fixpoint over the versioned program is to prove, which is empty where no loop was versioned.
+/// `analysis` is the fixpoint over `prog` as it stands.
+pub(super) fn version_loops(
+    prog: &mut RcProgram,
+    type_env: &TypeEnv,
+    analysis: &Analysis,
+) -> Set<FullName> {
     let mut loops: Vec<&FuncRef> = analysis
         .input_leaves
         .keys()
@@ -78,12 +86,20 @@ pub(super) fn version_loops(prog: &mut RcProgram, type_env: &TypeEnv, analysis: 
     // The versions a loop gets depend on no other loop's, so the order only fixes the order the
     // versions are added in, which keeps the output of the compiler the same from run to run.
     loops.sort_by_key(|fref| fref.name.to_string());
-    let mut versioned = false;
+    let mut expected = Set::default();
     for fref in loops {
         let func = &prog.funcs[fref];
         let leaves = &analysis.input_leaves[fref];
-        if let Some(conditions) = conditions_worth_testing(func, leaves, analysis, type_env) {
-            let (dispatch, fast, slow) = split(func, &conditions, type_env);
+        if let Some((conditions, gained)) =
+            conditions_worth_testing(func, leaves, analysis, type_env)
+        {
+            let Split {
+                dispatch,
+                fast,
+                slow,
+                fast_renaming,
+            } = split(func, &conditions, type_env);
+            expected.extend(gained.iter().map(|name| fast_renaming[name].clone()));
             for version in [&fast, &slow] {
                 assert!(
                     !prog.funcs.contains_key(&version.name),
@@ -95,10 +111,9 @@ pub(super) fn version_loops(prog: &mut RcProgram, type_env: &TypeEnv, analysis: 
             prog.funcs.insert(fast.name.clone(), fast);
             prog.funcs.insert(slow.name.clone(), slow);
             prog.funcs.insert(fref.clone(), dispatch);
-            versioned = true;
         }
     }
-    versioned
+    expected
 }
 
 /// Whether `func` calls itself, and calls no other function.
@@ -117,8 +132,9 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
     calls_itself && !calls_another
 }
 
-/// The relations among the inputs of `func` to test on its entry, or `None` where no test would
-/// let the fixpoint prove a check of `func` it does not prove now.
+/// The relations among the inputs of `func` to test on its entry, with the variables of `func`
+/// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
+/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now.
 ///
 /// The fast version is entered with the facts `func` is entered with now, the conditions, and what
 /// its calls of itself establish; the fixpoint keeps the part of those that every such call
@@ -131,9 +147,10 @@ fn conditions_worth_testing(
     leaves: &InputLeaves,
     analysis: &Analysis,
     type_env: &TypeEnv,
-) -> Option<Vec<Condition>> {
+) -> Option<(Vec<Condition>, Set<FullName>)> {
     let known = &analysis.facts[&func.name];
-    let kept = kept_across_calls_of_itself(func, leaves, candidates(leaves, known), type_env);
+    let start = facts_a_test_may_add(leaves, known);
+    let kept = kept_across_calls_of_itself(func, leaves, start, type_env);
     let gained: Set<FullName> = proven_in(func, leaves, &kept, type_env)
         .difference(&analysis.proven)
         .cloned()
@@ -163,7 +180,7 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    (!conditions.is_empty()).then_some(conditions)
+    (!conditions.is_empty()).then_some((conditions, gained))
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every
@@ -177,7 +194,7 @@ fn conditions_worth_testing(
 /// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
-fn candidates(leaves: &InputLeaves, known: &InputFacts) -> InputFacts {
+fn facts_a_test_may_add(leaves: &InputLeaves, known: &InputFacts) -> InputFacts {
     let mut facts = InputFacts::every_candidate(leaves);
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
@@ -194,10 +211,10 @@ fn kept_across_calls_of_itself(
     start: InputFacts,
     type_env: &TypeEnv,
 ) -> InputFacts {
-    let itself = only(func, leaves);
+    let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let (observed, _) = Round::run_one(func, type_env, &itself, &facts);
+        let (observed, _) = Round::run_func(func, type_env, &itself, &facts);
         if !facts.meet(&observed[&func.name]) {
             return facts;
         }
@@ -212,12 +229,12 @@ fn proven_in(
     facts: &InputFacts,
     type_env: &TypeEnv,
 ) -> Set<FullName> {
-    Round::run_one(func, type_env, &only(func, leaves), facts).1
+    Round::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
 /// other.
-fn only(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, InputLeaves> {
+fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, InputLeaves> {
     [(func.name.clone(), leaves.clone())].into_iter().collect()
 }
 
@@ -296,50 +313,54 @@ fn leaf_type(func: &RcFunc, leaf: &Leaf, type_env: &TypeEnv) -> Arc<TypeNode> {
     ty
 }
 
-/// Split `func` into the function that tests `conditions` on entry, which keeps the name of
-/// `func`, and the fast and the slow version it calls.
-fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> (RcFunc, RcFunc, RcFunc) {
-    // The test reads the parameters alone and passes them on alone, and the copies carry the
-    // annotations of `func` under their old names.
+/// A loop split by `split`.
+struct Split {
+    /// The function that tests the conditions on entry, which keeps the name of the loop.
+    dispatch: RcFunc,
+    /// The version entered where every condition holds.
+    fast: RcFunc,
+    /// The version entered where a condition fails.
+    slow: RcFunc,
+    /// The name each variable of the loop takes in the fast version.
+    fast_renaming: Map<FullName, FullName>,
+}
+
+/// Split `func` into the function that tests `conditions` on entry and the fast and the slow
+/// version it calls.
+fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
+    // The test reads the parameters alone and passes them on alone.
     assert!(
         !func.takes_capture(),
         "the loop `{}` versioned takes a capture",
         func.name.name.to_string()
     );
-    assert!(
-        func.borrowed_units.is_empty(),
-        "the loop `{}` versioned borrows a parameter",
-        func.name.name.to_string()
-    );
-    let fast = copy_calling_itself(func, "F");
+    let (fast, fast_renaming) = copy_calling_itself(func, "F");
+    let (slow, _) = copy_calling_itself(func, "S");
     let slow = RcFunc {
         rarely_called: true,
-        ..copy_calling_itself(func, "S")
+        ..slow
     };
     let dispatch = RcFunc {
         body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name),
         inline_into_callers: true,
         ..func.clone()
     };
-    (dispatch, fast, slow)
+    Split {
+        dispatch,
+        fast,
+        slow,
+        fast_renaming,
+    }
 }
 
 /// A copy of `func` whose name and local names take the suffix `distinguisher` spells, and whose
-/// calls of `func` call the copy.
-fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> RcFunc {
+/// calls of `func` call the copy, with the name each variable of `func` takes in the copy.
+fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> (RcFunc, Map<FullName, FullName>) {
     let suffix = copy_suffix(VERSION_TAG, distinguisher);
-    let (params, capture, body, _) =
-        fresh_rename_function(&func.params, &func.capture, &func.body, &suffix);
     let mut name = func.name.clone();
     name.name.name.push_str(&suffix);
-    let body = redirect_calls(&body, &func.name.name, &name.name);
-    RcFunc {
-        name,
-        params,
-        capture,
-        body,
-        ..func.clone()
-    }
+    let body = redirect_calls(&func.body, &func.name.name, &name.name);
+    fresh_copy_of_function(func, name, &body, &suffix)
 }
 
 /// `node` with every call of the function named `from` calling the function named `to`.
