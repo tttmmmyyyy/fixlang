@@ -1433,7 +1433,8 @@ mod tests {
     #[should_panic(expected = "is used as a value")]
     fn rejects_a_borrowing_function_named_as_a_value() {
         // `g` returns `f` itself rather than calling it.
-        let body = RcExprNode::without_source(RcExpr::Ret(var_of("f", type_func(vec![], make_i64_ty()))));
+        let body =
+            RcExprNode::without_source(RcExpr::Ret(var_of("f", type_func(vec![], make_i64_ty()))));
         let mut target = func(
             "f",
             type_func(vec![], make_i64_ty()),
