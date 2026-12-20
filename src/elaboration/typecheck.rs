@@ -1171,7 +1171,7 @@ impl TypeCheckContext {
     }
 
     /// The substitution that sends each of `tyvars` to a fresh type variable of the same kind.
-    fn instantiate_tyvars(&mut self, tyvars: &[Arc<TyVar>]) -> Substitution {
+    pub fn instantiate_tyvars(&mut self, tyvars: &[Arc<TyVar>]) -> Substitution {
         let mut sub = Substitution::default();
         for tv in tyvars {
             let new_tv = type_from_tyvar(self.new_tyvar_by(tv));

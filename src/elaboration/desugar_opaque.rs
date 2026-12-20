@@ -65,9 +65,9 @@ use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
     apply_tycon_args, apply_type_args, collect_free_vars, fresh_application_tyvar_name,
-    is_application_tyvar, is_opaque_application_tyvar, is_opaque_tyvar, kind_arrow, make_tyvar,
-    tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
-    OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
+    is_opaque_application_tyvar, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
+    type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
+    Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
 use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
@@ -1334,7 +1334,7 @@ pub fn resolve_opaque_type_in_type(
             );
 
             if let Some(sub) = matching {
-                ty = apply_type_args(concrete_type(resolution, &sub, tc), rest_args);
+                ty = apply_type_args(resolution.instantiate_rhs(&sub, tc), rest_args);
                 matched = true;
                 break;
             }
@@ -1368,81 +1368,6 @@ pub fn resolve_opaque_type_in_type(
             ty.set_assocty_args(new_args)
         }
     }
-}
-
-/// The concrete type `resolution` gives an opaque type application, where `lhs_match` is the match
-/// of the application against the resolution's lhs.
-///
-/// The type variables of the rhs that `lhs_match` leaves open get the types the resolution's
-/// equalities give them. For the resolution of
-/// `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose lhs is `?it (By i)` and whose
-/// rhs is `MapIterator i j String`, the match `i -> RangeIterator` gives
-/// `MapIterator RangeIterator I64 String`, because `Item RangeIterator` is `I64`.
-fn concrete_type(
-    resolution: &OpaqueTyConResolution,
-    lhs_match: &Substitution,
-    tc: &mut TypeCheckContext,
-) -> Arc<TypeNode> {
-    let rhs = resolution
-        .rhs
-        .as_ref()
-        .expect("opaque type resolution rhs should be filled in by type-checking");
-    // The variables `build_opaque_resolutions` made for associated type applications in the lhs
-    // are used only for matching. The rhs and the equalities use the variables the flattened
-    // scheme made for its own applications, and the two sets of names may overlap.
-    let lhs_application_vars: Vec<Arc<TyVar>> = resolution
-        .lhs
-        .free_vars_vec()
-        .into_iter()
-        .filter(|tv| is_application_tyvar(&tv.name))
-        .collect();
-    let rhs_match = lhs_match.without(&lhs_application_vars);
-    let open_vars: Vec<Arc<TyVar>> = rhs
-        .free_vars_vec()
-        .into_iter()
-        .filter(|tv| rhs_match.replacement_of(&tv.name).is_none())
-        .collect();
-    if open_vars.is_empty() {
-        return rhs_match.substitute_type(rhs);
-    }
-
-    // An equality may contain a variable that appears in neither the lhs nor the rhs. Unifying
-    // the equalities determines it along with the rest.
-    let mut vars = open_vars;
-    for eq in &resolution.equalities {
-        eq.free_vars_to_vec(&mut vars);
-    }
-    let mut sub = rhs_match;
-    for tv in &vars {
-        if sub.replacement_of(&tv.name).is_none() {
-            let fresh = type_from_tyvar(tc.new_tyvar_by(tv));
-            assert!(sub.merge(&Substitution::single(&tv.name, fresh)));
-        }
-    }
-    for eq in &resolution.equalities {
-        let mut eq = eq.clone();
-        sub.substitute_equality(&mut eq);
-        if tc.unify(&eq.lhs(), &eq.value).is_err() {
-            panic!(
-                "the equality `{}` fails where the lhs `{}` of its resolution matches",
-                eq.to_string(),
-                resolution.lhs.to_string()
-            );
-        }
-    }
-    let ty = tc.substitute_type(&sub.substitute_type(rhs));
-    let matched_vars = lhs_match.substitute_type(&resolution.lhs).free_vars();
-    for tv in ty.free_vars_vec() {
-        assert!(
-            matched_vars.contains_key(&tv.name),
-            "the type variable `{}` of the rhs `{}` is determined by neither the lhs `{}` nor the \
-             equalities of its resolution",
-            tv.name,
-            rhs.to_string(),
-            resolution.lhs.to_string()
-        );
-    }
-    ty
 }
 
 /// Remove the #wrap_opaque application from the top level of an expression.
