@@ -1,0 +1,523 @@
+//! Loop versioning: a loop whose range checks would be proven if its inputs bore some relations it
+//! keeps from one iteration to the next is split into a version entered where a test of those
+//! relations holds and a version that runs as before.
+//!
+//! The case it serves is a bound the types say nothing about:
+//!
+//! ```text
+//! range(0, n).fold(0.0, |k, sum| sum + row.@(k))
+//! ```
+//!
+//! The loop is a function calling itself, with `k`, `n` and `row` among its inputs. Under the guard
+//! `k < n`, `row.@(k)` is in range where `n <= row.@size`, and every iteration passes `n` and `row`
+//! on unchanged, so the relation holds at every call once it holds at the first. Nothing outside the
+//! loop says it does, so the fixpoint cannot prove the check. Versioning splits the loop `f` into
+//!
+//! - `f`, which tests `n <= row.@size` and calls one of the two versions below;
+//! - the fast version, a copy of `f` calling itself, entered only where the test held;
+//! - the slow version, a copy of `f` calling itself, entered where it did not.
+//!
+//! The test is a branch rather than a check: whichever way it goes, the version called computes
+//! what `f` computed, so the program does what it did. Which checks of the fast version are dropped
+//! is decided by the fixpoint run again over the versioned program, which sees the fast version
+//! entered only under the test and from itself.
+//!
+//! # Which loops, and which relations
+//!
+//! A relation is tested where a range check demands it of an index: an `I64` input non-negative,
+//! or below or at most the size of an array input. Where it fails, the loop is bound to fail a
+//! check unless it stops early, so the test holds on the runs that matter and the slow version is
+//! the rare one. The back end is told so (`RcFunc::rarely_called`), and keeps the slow version out
+//! of its callers. The function that tests is a handful of comparisons, and is inlined into every
+//! caller, so the test sits in front of the loop it guards.
+//!
+//! Only a loop that calls nothing but itself is split. A loop that calls another function spends
+//! its iterations mostly in the callee, so the checks the fast version drops weigh little against
+//! the test made on every entry; and a copy of its body is a second call of each callee, which
+//! takes from the back end the reason it inlined a callee called once.
+
+use super::*;
+use crate::constants::BOOL_FALSE_TAG;
+use crate::fixstd::builtin::{make_bool_ty, make_i64_ty};
+use crate::rc_ir::rename::{copy_suffix, fresh_rename_function};
+
+/// The tag of the names the versions of a loop take (`copy_suffix`).
+const VERSION_TAG: &str = "ver";
+
+/// A relation among the inputs of a loop that its entry tests.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Condition {
+    /// The `I64` leaf is non-negative.
+    NonNeg(Leaf),
+    /// The `I64` leaf is below the size of the array leaf.
+    Below(Leaf, Leaf),
+    /// The `I64` leaf is at most the size of the array leaf.
+    AtMost(Leaf, Leaf),
+}
+
+/// Version every loop of `prog` that has a relation among its inputs worth testing on entry, and
+/// return whether it versioned any. `analysis` is the fixpoint over `prog` as it stands.
+pub(super) fn version_loops(prog: &mut RcProgram, type_env: &TypeEnv, analysis: &Analysis) -> bool {
+    let mut loops: Vec<&FuncRef> = analysis
+        .input_leaves
+        .keys()
+        .filter(|fref| calls_itself_alone(&prog.funcs[fref]))
+        .collect();
+    // The versions a loop gets depend on no other loop's, so the order only fixes the order the
+    // versions are added in, which keeps the output of the compiler the same from run to run.
+    loops.sort_by_key(|fref| fref.name.to_string());
+    let mut versioned = false;
+    for fref in loops {
+        let func = &prog.funcs[fref];
+        let leaves = &analysis.input_leaves[fref];
+        if let Some(conditions) = conditions_worth_testing(func, leaves, analysis, type_env) {
+            let (dispatch, fast, slow) = split(func, &conditions, type_env);
+            for version in [&fast, &slow] {
+                assert!(
+                    !prog.funcs.contains_key(&version.name),
+                    "a version of `{}` is named `{}`, which another function already has",
+                    fref.name.to_string(),
+                    version.name.name.to_string()
+                );
+            }
+            prog.funcs.insert(fast.name.clone(), fast);
+            prog.funcs.insert(slow.name.clone(), slow);
+            prog.funcs.insert(fref.clone(), dispatch);
+            versioned = true;
+        }
+    }
+    versioned
+}
+
+/// Whether `func` calls itself, and calls no other function.
+fn calls_itself_alone(func: &RcFunc) -> bool {
+    let mut calls_itself = false;
+    let mut calls_another = false;
+    for_each_node(&func.body, &mut |node| {
+        if let RcExpr::Let(_, RcRhs::App(callee, _), _) = node.expr.as_ref() {
+            if callee.name == func.name.name {
+                calls_itself = true;
+            } else {
+                calls_another = true;
+            }
+        }
+    });
+    calls_itself && !calls_another
+}
+
+/// The relations among the inputs of `func` to test on its entry, or `None` where no test would
+/// let the fixpoint prove a check of `func` it does not prove now.
+///
+/// The fast version is entered with the facts `func` is entered with now, the conditions, and what
+/// its calls of itself establish; the fixpoint keeps the part of those that every such call
+/// re-establishes. The conditions start as every relation `func` keeps across its calls of itself
+/// that is not already known on entry, and each is then dropped where the checks the rest prove
+/// are the same. A condition earlier in the order is tried first, so of a relation `Below` and the
+/// weaker `AtMost` that both prove the checks, `AtMost` is the one kept.
+fn conditions_worth_testing(
+    func: &RcFunc,
+    leaves: &InputLeaves,
+    analysis: &Analysis,
+    type_env: &TypeEnv,
+) -> Option<Vec<Condition>> {
+    let known = &analysis.facts[&func.name];
+    let kept = kept_across_calls_of_itself(func, leaves, candidates(leaves, known), type_env);
+    let gained: Set<FullName> = proven_in(func, leaves, &kept, type_env)
+        .difference(&analysis.proven)
+        .cloned()
+        .collect();
+    if gained.is_empty() {
+        return None;
+    }
+    let proves_gained = |conditions: &[Condition]| {
+        let entry = with_conditions(known, conditions);
+        let facts = kept_across_calls_of_itself(func, leaves, entry, type_env);
+        gained.is_subset(&proven_in(func, leaves, &facts, type_env))
+    };
+    let mut conditions: Vec<Condition> = conditions_of(&kept)
+        .into_iter()
+        .filter(|c| !known.states(c) && is_testable(c, func, type_env))
+        .collect();
+    if !proves_gained(&conditions) {
+        return None;
+    }
+    let mut i = 0;
+    while i < conditions.len() {
+        let mut fewer = conditions.clone();
+        fewer.remove(i);
+        if proves_gained(&fewer) {
+            conditions = fewer;
+        } else {
+            i += 1;
+        }
+    }
+    (!conditions.is_empty()).then_some(conditions)
+}
+
+/// The facts a test on entry may add to `known`, the facts the function is entered with now: every
+/// fact a range check demands of an index, which leaves out an equality `known` does not state.
+///
+/// An `I64` equal to a size is demanded by no check. It serves a proof only by making the `I64`
+/// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
+/// test fails, the slow version runs and the test is pure cost.
+///
+/// Where `known` says an `I64` equals a size, the `I64` below that size is left out as well. It is
+/// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
+/// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
+/// test of it never holds.
+fn candidates(leaves: &InputLeaves, known: &InputFacts) -> InputFacts {
+    let mut facts = InputFacts::every_candidate(leaves);
+    for (pair, relations) in facts.size_relations.iter_mut() {
+        let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
+        *relations = if known_eq { EQ | LE } else { LT | LE };
+    }
+    facts
+}
+
+/// The facts among `start` that every call `func` makes of itself establishes, where `func` is
+/// entered with them: the largest such part of `start`.
+fn kept_across_calls_of_itself(
+    func: &RcFunc,
+    leaves: &InputLeaves,
+    start: InputFacts,
+    type_env: &TypeEnv,
+) -> InputFacts {
+    let itself = only(func, leaves);
+    let mut facts = start;
+    loop {
+        let (observed, _) = Round::run_one(func, type_env, &itself, &facts);
+        if !facts.meet(&observed[&func.name]) {
+            return facts;
+        }
+    }
+}
+
+/// The variables of the body of `func` bound to an operation whose every range check is proven,
+/// where `func` is entered with `facts`.
+fn proven_in(
+    func: &RcFunc,
+    leaves: &InputLeaves,
+    facts: &InputFacts,
+    type_env: &TypeEnv,
+) -> Set<FullName> {
+    Round::run_one(func, type_env, &only(func, leaves), facts).1
+}
+
+/// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
+/// other.
+fn only(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, InputLeaves> {
+    [(func.name.clone(), leaves.clone())].into_iter().collect()
+}
+
+/// The facts of `facts` a test can state, as conditions, in order.
+fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
+    let mut conditions: Vec<Condition> = facts.nonneg.iter().cloned().map(Condition::NonNeg).collect();
+    for ((int, array), relations) in &facts.size_relations {
+        if relations & LT != 0 {
+            conditions.push(Condition::Below(int.clone(), array.clone()));
+        }
+        if relations & LE != 0 {
+            conditions.push(Condition::AtMost(int.clone(), array.clone()));
+        }
+    }
+    conditions.sort();
+    conditions
+}
+
+impl InputFacts {
+    /// Whether these facts state `condition`.
+    fn states(&self, condition: &Condition) -> bool {
+        let relation = |int: &Leaf, array: &Leaf, bit: Relations| {
+            self.size_relations
+                .get(&(int.clone(), array.clone()))
+                .is_some_and(|relations| relations & bit != 0)
+        };
+        match condition {
+            Condition::NonNeg(int) => self.nonneg.contains(int),
+            Condition::Below(int, array) => relation(int, array, LT),
+            Condition::AtMost(int, array) => relation(int, array, LE),
+        }
+    }
+}
+
+/// `facts` with `conditions` added.
+fn with_conditions(facts: &InputFacts, conditions: &[Condition]) -> InputFacts {
+    let mut facts = facts.clone();
+    for condition in conditions {
+        let (pair, relations) = match condition {
+            Condition::NonNeg(int) => {
+                facts.nonneg.insert(int.clone());
+                continue;
+            }
+            // Below a size is also at most it, which `Facts` reads from the relation `LE` alone.
+            Condition::Below(int, array) => ((int.clone(), array.clone()), LT | LE),
+            Condition::AtMost(int, array) => ((int.clone(), array.clone()), LE),
+        };
+        *facts.size_relations.entry(pair).or_default() |= relations;
+    }
+    facts
+}
+
+/// Whether the entry of `func` can test `condition`: the array a relation names is an array,
+/// whose size `array_size` reads, rather than a punched array.
+fn is_testable(condition: &Condition, func: &RcFunc, type_env: &TypeEnv) -> bool {
+    match condition {
+        Condition::NonNeg(_) => true,
+        Condition::Below(_, array) | Condition::AtMost(_, array) => {
+            leaf_type(func, array, type_env).is_array()
+        }
+    }
+}
+
+/// The type of the value at `leaf` of the inputs of `func`.
+fn leaf_type(func: &RcFunc, leaf: &Leaf, type_env: &TypeEnv) -> Arc<TypeNode> {
+    let mut ty = func.params[leaf.0].ty.clone();
+    for i in &leaf.1 {
+        ty = ty.field_types(type_env)[*i].clone();
+    }
+    ty
+}
+
+/// Split `func` into the function that tests `conditions` on entry, which keeps the name of
+/// `func`, and the fast and the slow version it calls.
+fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> (RcFunc, RcFunc, RcFunc) {
+    let fast = copy_calling_itself(func, "F");
+    let slow = RcFunc {
+        rarely_called: true,
+        ..copy_calling_itself(func, "S")
+    };
+    let dispatch = RcFunc {
+        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name),
+        inline_into_callers: true,
+        ..func.clone()
+    };
+    (dispatch, fast, slow)
+}
+
+/// A copy of `func` whose name and local names take the suffix `distinguisher` spells, and whose
+/// calls of `func` call the copy.
+fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> RcFunc {
+    let suffix = copy_suffix(VERSION_TAG, distinguisher);
+    let (params, capture, body, _) =
+        fresh_rename_function(&func.params, &func.capture, &func.body, &suffix);
+    let mut name = func.name.clone();
+    name.name.name.push_str(&suffix);
+    let body = redirect_calls(&body, &func.name.name, &name.name);
+    RcFunc {
+        name,
+        params,
+        capture,
+        body,
+        ..func.clone()
+    }
+}
+
+/// `node` with every call of the function named `from` calling the function named `to`.
+fn redirect_calls(node: &RcExprNode, from: &FullName, to: &FullName) -> RcExprNode {
+    grow_stack(|| {
+        let node = map_children(node, |child| redirect_calls(child, from, to));
+        match node.expr.as_ref() {
+            RcExpr::Let(x, RcRhs::App(callee, args), k) if callee.name == *from => {
+                let callee = RcVar {
+                    name: to.clone(),
+                    ..callee.clone()
+                };
+                RcExprNode::new(
+                    RcExpr::Let(x.clone(), RcRhs::App(callee, args.clone()), k.clone()),
+                    node.source.clone(),
+                )
+            }
+            _ => node,
+        }
+    })
+}
+
+/// The body of the function that tests the conditions on the entry of a loop, as it is built.
+struct EntryTest<'a> {
+    /// The loop.
+    func: &'a RcFunc,
+    /// The types the fields of an input are read from.
+    type_env: &'a TypeEnv,
+    /// The bindings before the test, in order.
+    prelude: Vec<Binding>,
+    /// The variable holding the value at each leaf of the inputs the test has read.
+    leaf_vars: Map<Leaf, RcVar>,
+    /// The variable holding the size of the array at each leaf the test has read the size of.
+    size_vars: Map<Leaf, RcVar>,
+    /// How many variables the test has minted, which tells their names apart.
+    minted: usize,
+}
+
+/// A binding before the test.
+enum Binding {
+    /// `let x = rhs`.
+    Let(RcVar, RcRhs),
+    /// `destructure container { fields }`.
+    Destructure(RcVar, Vec<(usize, RcVar)>),
+}
+
+impl<'a> EntryTest<'a> {
+    /// The body for `func` with nothing bound yet.
+    fn new(func: &'a RcFunc, type_env: &'a TypeEnv) -> EntryTest<'a> {
+        EntryTest {
+            func,
+            type_env,
+            prelude: vec![],
+            leaf_vars: Map::default(),
+            size_vars: Map::default(),
+            minted: 0,
+        }
+    }
+
+    /// The body: it computes each condition, and calls `fast` where every one holds and `slow`
+    /// where one does not, with the inputs of the loop.
+    fn build(mut self, conditions: &[Condition], fast: &FuncRef, slow: &FuncRef) -> RcExprNode {
+        let tests: Vec<RcVar> = conditions.iter().map(|c| self.test(c)).collect();
+        let mut body = self.call(fast);
+        for test in tests.iter().rev() {
+            let slow_call = self.call(slow);
+            let result = self.mint("versioned", self.func.ret_ty.clone());
+            let payload_tys = test.ty.field_types(self.type_env);
+            let arms = vec![
+                MatchArm {
+                    tag: Some(BOOL_TRUE_TAG),
+                    binder: Some(self.mint("unit", payload_tys[BOOL_TRUE_TAG].clone())),
+                    body,
+                },
+                MatchArm {
+                    tag: Some(BOOL_FALSE_TAG),
+                    binder: Some(self.mint("unit", payload_tys[BOOL_FALSE_TAG].clone())),
+                    body: slow_call,
+                },
+            ];
+            body = node(RcExpr::Let(
+                result.clone(),
+                RcRhs::Match(test.clone(), arms),
+                node(RcExpr::Ret(result)),
+            ));
+        }
+        for binding in self.prelude.into_iter().rev() {
+            body = match binding {
+                Binding::Let(x, rhs) => node(RcExpr::Let(x, rhs, body)),
+                Binding::Destructure(container, fields) => {
+                    node(RcExpr::DestructureUnboxed(container, fields, body))
+                }
+            };
+        }
+        body
+    }
+
+    /// `let r = callee(inputs); ret r`.
+    fn call(&mut self, callee: &FuncRef) -> RcExprNode {
+        let callee_var = RcVar {
+            name: callee.name.clone(),
+            ty: self.func.fn_ty.clone(),
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        };
+        let result = self.mint("versioned", self.func.ret_ty.clone());
+        node(RcExpr::Let(
+            result.clone(),
+            RcRhs::App(callee_var, self.func.params.clone()),
+            node(RcExpr::Ret(result)),
+        ))
+    }
+
+    /// A `Bool` variable holding whether `condition` holds, bound in the prelude.
+    fn test(&mut self, condition: &Condition) -> RcVar {
+        let (lhs, rhs, op): (RcVar, RcVar, Box<dyn BuiltinOp>) = match condition {
+            Condition::NonNeg(int) => {
+                let zero = self.mint("zero", make_i64_ty());
+                self.prelude.push(Binding::Let(
+                    zero.clone(),
+                    RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
+                ));
+                let int = self.leaf_var(int);
+                let op = IntLessThanOrEqOp::new(zero.name.clone(), int.name.clone());
+                (zero, int, Box::new(op))
+            }
+            Condition::Below(int, array) => {
+                let (int, size) = (self.leaf_var(int), self.size_var(array));
+                let op = IntLessThanOp::new(int.name.clone(), size.name.clone());
+                (int, size, Box::new(op))
+            }
+            Condition::AtMost(int, array) => {
+                let (int, size) = (self.leaf_var(int), self.size_var(array));
+                let op = IntLessThanOrEqOp::new(int.name.clone(), size.name.clone());
+                (int, size, Box::new(op))
+            }
+        };
+        let test = self.mint("holds", make_bool_ty());
+        self.prelude
+            .push(Binding::Let(test.clone(), RcRhs::Builtin(op, vec![lhs, rhs])));
+        test
+    }
+
+    /// The variable holding the size of the array at `leaf` of the inputs, read in the prelude
+    /// where it is not read yet.
+    fn size_var(&mut self, leaf: &Leaf) -> RcVar {
+        if let Some(var) = self.size_vars.get(leaf) {
+            return var.clone();
+        }
+        let array = self.leaf_var(leaf);
+        let size = self.mint("size", make_i64_ty());
+        self.prelude.push(Binding::Let(
+            size.clone(),
+            RcRhs::Builtin(Box::new(ArrayGetSizeOp::new(array.name.clone())), vec![array]),
+        ));
+        self.size_vars.insert(leaf.clone(), size.clone());
+        size
+    }
+
+    /// The variable holding the value at `leaf` of the inputs, taking apart the unboxed structs on
+    /// the way to it in the prelude where they are not taken apart yet.
+    fn leaf_var(&mut self, leaf: &Leaf) -> RcVar {
+        if let Some(var) = self.leaf_vars.get(leaf) {
+            return var.clone();
+        }
+        let var = match leaf.1.split_last() {
+            None => self.func.params[leaf.0].clone(),
+            Some((&i, above)) => {
+                let container = self.leaf_var(&(leaf.0, above.to_vec()));
+                let fields: Vec<(usize, RcVar)> = container
+                    .ty
+                    .field_types(self.type_env)
+                    .iter()
+                    .enumerate()
+                    .map(|(j, ty)| (j, self.mint("field", ty.clone())))
+                    .collect();
+                for (j, field) in &fields {
+                    let mut path = above.to_vec();
+                    path.push(*j);
+                    self.leaf_vars.insert((leaf.0, path), field.clone());
+                }
+                self.prelude
+                    .push(Binding::Destructure(container, fields.clone()));
+                fields[i].1.clone()
+            }
+        };
+        self.leaf_vars.insert(leaf.clone(), var.clone());
+        var
+    }
+
+    /// A fresh variable of type `ty`, named after the first parameter of the loop, whose name no
+    /// other function's variables take.
+    fn mint(&mut self, hint: &str, ty: Arc<TypeNode>) -> RcVar {
+        self.minted += 1;
+        let mut name = self.func.params[0].name.clone();
+        name.name.push_str(&copy_suffix(VERSION_TAG, &format!("D{}{}", self.minted, hint)));
+        RcVar {
+            name,
+            ty,
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        }
+    }
+}
+
+/// A node with no source.
+fn node(expr: RcExpr) -> RcExprNode {
+    RcExprNode::new(expr, None)
+}

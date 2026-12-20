@@ -371,3 +371,108 @@ fn test_mod_over_the_arrays_own_range_is_unchecked() {
         "the fold modifying the array",
     );
 }
+
+/// The bodies of the versions of the loop `loop_fn` that return `result_ty`, where `version` is
+/// `"#verF"` for the fast versions and `"#verS"` for the slow ones.
+fn version_bodies(dump: &str, loop_fn: &str, version: &str, result_ty: &str) -> Vec<String> {
+    rc_ir_function_bodies_naming_all(
+        dump,
+        &[
+            &format!("fn {}", loop_fn),
+            version,
+            &format!(") -> {}:", result_ty),
+        ],
+    )
+}
+
+/// A fold over `range(0, n)` reading a row of an array of arrays, where `n` is not the row's size,
+/// reads the row with no range check in its fast version: the loop tests `n <= row.@size` once on
+/// entry. Its slow version, entered where the test fails, keeps the check.
+#[test]
+fn test_fold_over_a_bound_unrelated_to_the_row_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let rows = Array::from_map(4, |r| Array::from_map(5, |c| r * 10 + c));
+            let n = rows.@(0).@size;
+            let total = Iterator::range(0, rows.@size).fold(0, |r, acc|
+                let row = rows.@(r);
+                acc + Iterator::range(0, n).fold(0, |k, s| s + row.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "340",
+        "a fold reading a row over a bound unrelated to the row",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading the row",
+    );
+    let slow = version_bodies(&dump, "Std::Iterator::fold", "#verS", "Std::I64");
+    assert!(
+        slow.iter().any(|body| body.contains("= array_check_range(")),
+        "the slow version of the fold reading the row checks no index:\n{}",
+        slow.join("\n")
+    );
+}
+
+/// Of the rows a fold reads over a bound tested on entry, the one shorter than the bound is read by
+/// the slow version, which stops at the first index past its end.
+#[test]
+fn test_row_shorter_than_the_tested_bound_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let rows = Array::from_map(4, |r| Array::fill(if r == 2 { 3 } else { 5 }, r));
+            let n = rows.@(0).@size;
+            let total = Iterator::range(0, rows.@size).fold(0, |r, acc|
+                let row = rows.@(r);
+                acc + Iterator::range(0, n).fold(0, |k, s| s + row.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=3, size=3",
+    );
+}
+
+/// The test on the entry of a loop reads the size of an array the loop writes in place without
+/// sharing it: the fast version of a fold writing an array over a bound the loop tests writes with
+/// neither a range check nor a uniqueness check, the array it writes being the only reference.
+#[test]
+fn test_tested_loop_writes_its_array_in_place() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 7;
+            let arr = Array::fill(8, 0);
+            let arr = Iterator::range(0, n).fold(arr, |i, arr| arr.set(i, i * i));
+            println(arr.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "[0, 1, 4, 9, 16, 25, 36, 49]",
+        "a fold writing an array over a bound the loop tests",
+    );
+    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::Array Std::I64");
+    assert_check_dropped(&fast, "array_set", "the fast version of the fold writing the array");
+    assert!(
+        fast.iter().any(|body| body.contains("= array_set_unchecked[unique](")),
+        "the fast version of the fold writing the array checks whether the array is shared:\n{}",
+        fast.join("\n")
+    );
+}

@@ -63,6 +63,7 @@ pub fn func(name: FullName, mentions: &[FullName]) -> RcFunc {
         source: None,
         borrowed_units: Set::default(),
         inline_into_callers: false,
+        rarely_called: false,
     }
 }
 

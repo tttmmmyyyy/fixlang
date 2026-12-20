@@ -650,6 +650,7 @@ mod tests {
             source: None,
             borrowed_units: Set::default(),
             inline_into_callers: false,
+            rarely_called: false,
         };
         let prog = RcProgram {
             funcs: [(name.clone(), func)].into_iter().collect(),

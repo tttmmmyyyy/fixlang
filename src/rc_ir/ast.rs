@@ -145,6 +145,11 @@ pub struct RcFunc {
     /// Whether the back end is asked to inline every call of this function. Code generation writes
     /// it out as the `alwaysinline` attribute; a version cloned from a function carries it.
     pub inline_into_callers: bool,
+    /// Whether this function is expected to run rarely, so that the back end keeps it out of the way
+    /// of the code that runs often: it neither inlines it on that account nor counts it against the
+    /// size of its callers. Code generation writes it out as the `cold` attribute; a version cloned
+    /// from a function carries it.
+    pub rarely_called: bool,
 }
 
 impl RcFunc {

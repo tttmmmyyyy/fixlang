@@ -213,6 +213,7 @@ impl<K: CloneKey> CloneRegistry<K> {
                 })
                 .collect(),
             inline_into_callers: func.inline_into_callers,
+            rarely_called: func.rarely_called,
         }
     }
 }

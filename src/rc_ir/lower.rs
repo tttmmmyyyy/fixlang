@@ -400,6 +400,7 @@ impl<'a> Lowerer<'a> {
             source: lam.source.clone(),
             borrowed_units: Set::default(),
             inline_into_callers,
+            rarely_called: false,
         }
     }
 

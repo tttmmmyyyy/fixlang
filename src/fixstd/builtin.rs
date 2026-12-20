@@ -1072,6 +1072,13 @@ pub struct IntLitOp {
 }
 
 impl IntLitOp {
+    /// The literal `value` of `I64`.
+    pub fn of_i64(value: i64) -> IntLitOp {
+        IntLitOp {
+            val: value as u64 as u128,
+        }
+    }
+
     /// The value as an `I64`: the low 64 bits of `val`, in two's complement.
     pub fn value_as_i64(&self) -> i64 {
         self.val as u64 as i64
@@ -5487,6 +5494,15 @@ pub fn array_check_size() -> (Arc<ExprNode>, QualType) {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArrayGetSizeOp {
     arr_name: FullName,
+}
+
+impl ArrayGetSizeOp {
+    /// The size of the array bound to `arr_name`.
+    pub fn new(arr_name: FullName) -> ArrayGetSizeOp {
+        ArrayGetSizeOp {
+            arr_name,
+        }
+    }
 }
 
 #[typetag::serde]
@@ -10720,6 +10736,16 @@ pub struct IntLessThanOp {
     rhs_name: FullName,
 }
 
+impl IntLessThanOp {
+    /// Whether the integer bound to `lhs_name` is less than the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOp {
+        IntLessThanOp {
+            lhs_name,
+            rhs_name,
+        }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLessThanOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -10886,6 +10912,16 @@ pub fn less_than_or_equal_to_trait_id() -> TraitId {
 pub struct IntLessThanOrEqOp {
     lhs_name: FullName,
     rhs_name: FullName,
+}
+
+impl IntLessThanOrEqOp {
+    /// Whether the integer bound to `lhs_name` is at most the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOrEqOp {
+        IntLessThanOrEqOp {
+            lhs_name,
+            rhs_name,
+        }
+    }
 }
 
 #[typetag::serde]

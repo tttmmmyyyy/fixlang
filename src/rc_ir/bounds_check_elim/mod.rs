@@ -49,39 +49,66 @@ use crate::rc_ir::ast::{
 };
 use std::sync::Arc;
 
+mod versioning;
+
 /// Drop every range check of `prog` whose index the pass proves in range.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
-    let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
-        .into_iter()
-        .map(|fref| {
-            let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
-            (fref, leaves)
-        })
-        .collect();
-    let mut facts: Map<FuncRef, InputFacts> = input_leaves
-        .iter()
-        .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
-        .collect();
-    let proven = loop {
-        let (observed, proven) = Round::run(prog, type_env, &input_leaves, &facts);
-        let mut changed = false;
-        for (fref, current) in facts.iter_mut() {
-            // A function no call reaches keeps the facts it has. No execution enters it, so the facts
-            // it starts from are never put to the test, and keeping them keeps the facts of every
-            // function shrinking from round to round, which is what ends the fixpoint.
-            if let Some(observed) = observed.get(fref) {
-                changed |= current.meet(observed);
-            }
-        }
-        if !changed {
-            break proven;
-        }
-    };
+    let mut analysis = Analysis::of(prog, type_env);
+    if versioning::version_loops(prog, type_env, &analysis) {
+        analysis = Analysis::of(prog, type_env);
+    }
     for func in prog.funcs.values_mut() {
-        func.body = drop_proven_checks(&func.body, &proven);
+        func.body = drop_proven_checks(&func.body, &analysis.proven);
     }
     for g in &mut prog.globals {
-        g.init = drop_proven_checks(&g.init, &proven);
+        g.init = drop_proven_checks(&g.init, &analysis.proven);
+    }
+}
+
+/// What the fixpoint finds of a program.
+struct Analysis {
+    /// The input leaves of each function whose every call the pass sees.
+    input_leaves: Map<FuncRef, InputLeaves>,
+    /// What holds of the inputs of each of those functions at every call of it.
+    facts: Map<FuncRef, InputFacts>,
+    /// The variables bound to an operation whose every range check is proven.
+    proven: Set<FullName>,
+}
+
+impl Analysis {
+    /// Run the fixpoint over `prog`.
+    fn of(prog: &RcProgram, type_env: &TypeEnv) -> Analysis {
+        let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
+            .into_iter()
+            .map(|fref| {
+                let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
+                (fref, leaves)
+            })
+            .collect();
+        let mut facts: Map<FuncRef, InputFacts> = input_leaves
+            .iter()
+            .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
+            .collect();
+        let proven = loop {
+            let (observed, proven) = Round::run(prog, type_env, &input_leaves, &facts);
+            let mut changed = false;
+            for (fref, current) in facts.iter_mut() {
+                // A function no call reaches keeps the facts it has. No execution enters it, so the
+                // facts it starts from are never put to the test, and keeping them keeps the facts
+                // of every function shrinking from round to round, which is what ends the fixpoint.
+                if let Some(observed) = observed.get(fref) {
+                    changed |= current.meet(observed);
+                }
+            }
+            if !changed {
+                break proven;
+            }
+        };
+        Analysis {
+            input_leaves,
+            facts,
+            proven,
+        }
     }
 }
 
@@ -135,6 +162,7 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
 type Leaf = (usize, FieldPath);
 
 /// The leaves of a function's inputs that facts are stated about.
+#[derive(Clone)]
 struct InputLeaves {
     /// The `I64` leaves.
     ints: Vec<Leaf>,
@@ -515,13 +543,7 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &Map<FuncRef, InputFacts>,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut round = Round {
-            type_env,
-            input_leaves,
-            shapes: Map::default(),
-            observed: Map::default(),
-            proven: Set::default(),
-        };
+        let mut round = Round::new(type_env, input_leaves);
         for (fref, func) in &prog.funcs {
             let mut entry = round.enter(func, facts.get(fref));
             round.walk(&func.body, &mut entry);
@@ -530,6 +552,32 @@ impl<'a> Round<'a> {
             round.walk(&g.init, &mut Facts::default());
         }
         (round.observed, round.proven)
+    }
+
+    /// Walk the body of `func` alone, entered with `facts`, and return what its calls established
+    /// about the inputs of each function among `input_leaves`, with the variables of the body bound
+    /// to an operation whose every range check is proven.
+    fn run_one(
+        func: &RcFunc,
+        type_env: &'a TypeEnv,
+        input_leaves: &'a Map<FuncRef, InputLeaves>,
+        facts: &InputFacts,
+    ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
+        let mut round = Round::new(type_env, input_leaves);
+        let mut entry = round.enter(func, Some(facts));
+        round.walk(&func.body, &mut entry);
+        (round.observed, round.proven)
+    }
+
+    /// A round that has walked nothing yet.
+    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> Round<'a> {
+        Round {
+            type_env,
+            input_leaves,
+            shapes: Map::default(),
+            observed: Map::default(),
+            proven: Set::default(),
+        }
     }
 
     /// Bind the inputs of `func` to their shapes, and return the facts it is entered with.
