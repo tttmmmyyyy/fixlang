@@ -719,9 +719,13 @@ impl Default for DeprecationMode {
 
 /// How hard the compiler works to make the program fast, trading compile time for run time. The
 /// variants are ordered, so a pass can turn itself on from a given level up.
+///
+/// Every level compiles a call of a Fix function in tail position as a jump, so a tail-recursive
+/// loop runs in constant stack whichever level builds it. A level decides how fast the program
+/// runs, never whether it overflows the stack.
 #[derive(PartialEq, Eq, Clone, Copy, PartialOrd, Ord)]
 pub enum FixOptimizationLevel {
-    /// For debugging: even tail call optimization is skipped.
+    /// For debugging: no optimization pass runs, and code generation works at LLVM's lowest level.
     None,
     /// Runs LLVM's optimization pipeline once, and some of the compiler's own optimizations.
     Basic,

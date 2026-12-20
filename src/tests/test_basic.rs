@@ -9020,15 +9020,14 @@ pub fn test_iterator_product() {
 }
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the Pythagorean triples with
-/// `a <= b < 50` and `c < 5000`, and prints the time it takes. It runs at optimization levels
-/// above `None`.
+/// `a <= b < 50` and `c < 5000`, and prints the time it takes. Between two triples `filter_map`
+/// skips up to hundreds of thousands of elements by tail calls, so the test also checks that those
+/// calls run in constant stack at every optimization level.
+///
+/// The depth makes this a stack test, so Valgrind is switched off to keep it fast;
+/// `test_iterator_filtermap_fast` runs the same pipeline under Valgrind.
 #[test]
 pub fn test_iterator_filtermap() {
-    if env_vars::get_max_opt_level() <= FixOptimizationLevel::None {
-        // At optimization level `None`, this input overflows the stack.
-        // `test_iterator_filtermap_fast` runs the same pipeline on a smaller input.
-        return;
-    }
     let source = r##"
     module Main;
     
@@ -9053,12 +9052,14 @@ pub fn test_iterator_filtermap() {
         pure()
     );
     "##;
-    test_source(&source, Configuration::develop_mode());
+    let mut config = Configuration::develop_mode();
+    config.set_valgrind(ValgrindTool::None);
+    test_source(&source, config);
 }
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the one Pythagorean triple
-/// with `a <= b < 5` and `c < 50`, `(3, 4, 5)`. The input is small enough to run at every
-/// optimization level.
+/// with `a <= b < 5` and `c < 50`, `(3, 4, 5)`. The input is small enough to run under
+/// Valgrind.
 #[test]
 pub fn test_iterator_filtermap_fast() {
     let source = r##"
