@@ -372,14 +372,14 @@ fn test_mod_over_the_arrays_own_range_is_unchecked() {
     );
 }
 
-/// The bodies of the versions of the loop `loop_fn` that return `result_ty`, where `version` is
-/// `"#verF"` for the fast versions and `"#verS"` for the slow ones.
-fn version_bodies(dump: &str, loop_fn: &str, version: &str, result_ty: &str) -> Vec<String> {
+/// The bodies of the versions of the loop `loop_fn` that return `result_ty`, where `version_suffix`
+/// is `"#verF"` for the fast versions and `"#verS"` for the slow ones.
+fn version_bodies(dump: &str, loop_fn: &str, version_suffix: &str, result_ty: &str) -> Vec<String> {
     rc_ir_function_bodies_naming_all(
         dump,
         &[
             &format!("fn {}", loop_fn),
-            version,
+            version_suffix,
             &format!(") -> {}:", result_ty),
         ],
     )

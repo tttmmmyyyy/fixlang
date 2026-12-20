@@ -227,15 +227,15 @@ fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
 impl InputFacts {
     /// Whether these facts state `condition`.
     fn states(&self, condition: &Condition) -> bool {
-        let relation = |int: &Leaf, array: &Leaf, bit: Relations| {
+        let has_relation = |int: &Leaf, array: &Leaf, bit: Relations| {
             self.size_relations
                 .get(&(int.clone(), array.clone()))
                 .is_some_and(|relations| relations & bit != 0)
         };
         match condition {
             Condition::NonNeg(int) => self.nonneg.contains(int),
-            Condition::Below(int, array) => relation(int, array, LT),
-            Condition::AtMost(int, array) => relation(int, array, LE),
+            Condition::Below(int, array) => has_relation(int, array, LT),
+            Condition::AtMost(int, array) => has_relation(int, array, LE),
         }
     }
 }
