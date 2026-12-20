@@ -65,10 +65,9 @@ use crate::ast::qual_pred::{QualPred, QualPredScheme};
 use crate::ast::traits::TraitEnv;
 use crate::ast::types::{
     apply_tycon_args, apply_type_args, collect_free_vars, fresh_application_tyvar_name,
-    is_application_tyvar,
-    is_opaque_application_tyvar, is_opaque_tyvar, kind_arrow, make_tyvar, tycon, type_arrow,
-    type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind, OpaqueTyConResolution,
-    Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
+    is_application_tyvar, is_opaque_application_tyvar, is_opaque_tyvar, kind_arrow, make_tyvar,
+    tycon, type_arrow, type_assocty, type_from_tyvar, type_tyapp, type_tycon, AssocType, Kind,
+    OpaqueTyConResolution, Scheme, TyCon, TyConInfo, TyConVariant, TyVar, Type, TypeNode,
 };
 use crate::configuration::Configuration;
 use crate::constants::{WRAP_OPAQUE_FUNC_NAME, WRAP_OPAQUE_TYVAR_PREFIX};
