@@ -476,3 +476,65 @@ fn test_tested_loop_writes_its_array_in_place() {
         fast.join("\n")
     );
 }
+
+/// A fold over `range(s, n)` reading a row, where neither `s` nor `n` is known to fit the row, reads
+/// the row with no range check in its fast version: the loop tests both that `s` is non-negative
+/// and that `n` is at most the row's size on entry.
+#[test]
+fn test_fold_from_a_start_of_unknown_sign_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let s = args.@size - 1;
+            let rows = Array::from_map(4, |r| Array::from_map(5, |c| r * 10 + c));
+            let n = rows.@(0).@size;
+            let total = Iterator::range(0, rows.@size).fold(0, |r, acc|
+                let row = rows.@(r);
+                acc + Iterator::range(s, n).fold(0, |k, t| t + row.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "340",
+        "a fold reading a row from a start of unknown sign",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading the row",
+    );
+}
+
+/// A fold reading a row at an index it never changes, where the index is not known to fit the row,
+/// reads the row with no range check in its fast version: the loop tests on entry that the index is
+/// non-negative and below the row's size.
+#[test]
+fn test_fold_reading_at_a_fixed_index_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let j = args.@size + 1;
+            let row = Array::from_map(5, |c| c * 10);
+            let total = Iterator::range(0, 3).fold(0, |i, acc| acc + i + row.@(j));
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "63",
+        "a fold reading a row at a fixed index",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading the row",
+    );
+}
