@@ -540,3 +540,31 @@ fn test_fold_reading_at_a_fixed_index_reads_unchecked_once_tested() {
         "the fast version of the fold reading the row",
     );
 }
+
+/// A loop that stops where `!(i < arr.@size)` holds reads `arr.@(i)` with no range check: the
+/// negation of a comparison is a guard as the comparison is, with the arms the other way round.
+#[test]
+fn test_loop_guarded_by_a_negated_comparison_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |i| i * 2);
+            let s = loop((0, 0), |(i, s)|
+                if !(i < arr.@size) { break $ s } else { continue $ (i + 1, s + arr.@(i)) }
+            );
+            println(s.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "20",
+        "a loop guarded by a negated comparison",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop reading the array",
+    );
+}

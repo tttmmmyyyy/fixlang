@@ -44,8 +44,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::BOOL_TRUE_TAG;
 use crate::fixstd::builtin::{
-    ArrayCheckRangeOp, ArrayGetSizeOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp,
-    IntLitOp, MakeStructOp,
+    ArrayCheckRangeOp, ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp,
+    IntLessThanOrEqOp, IntLitOp, MakeStructOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -322,8 +322,9 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding the outcome of comparing two `I64`s.
-    Comparison(Term, Comparison, Term),
+    /// A `Bool` holding the outcome of comparing two `I64`s, or its negation where the flag is
+    /// false: the `Bool` is true exactly where the comparison comes out as the flag says.
+    Comparison(Term, Comparison, Term, bool),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
     /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
@@ -714,14 +715,14 @@ impl<'a> Round<'a> {
     /// leaving `facts` as it found them.
     fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
         let guard = match self.shape_of(scrutinee) {
-            Shape::Comparison(a, comparison, b) => Some((a, comparison, b)),
+            Shape::Comparison(a, comparison, b, true_when) => Some((a, comparison, b, true_when)),
             _ => None,
         };
         for (i, arm) in arms.iter().enumerate() {
             let mark = facts.mark();
-            if let Some((a, comparison, b)) = &guard {
+            if let Some((a, comparison, b, true_when)) = &guard {
                 if let Some(outcome) = bool_arm_outcome(arms, i) {
-                    facts.assume(a, *comparison, b, outcome);
+                    facts.assume(a, *comparison, b, outcome == *true_when);
                 }
             }
             if let Some(binder) = &arm.binder {
@@ -801,7 +802,13 @@ impl<'a> Round<'a> {
                     self.term_of(&args[0]),
                     comparison,
                     self.term_of(&args[1]),
+                    true,
                 );
+            }
+        }
+        if op.is::<BoolNegOp>() {
+            if let Shape::Comparison(a, comparison, b, true_when) = self.shape_of(&args[0]) {
+                return Shape::Comparison(a, comparison, b, !true_when);
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {

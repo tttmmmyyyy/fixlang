@@ -26,6 +26,7 @@
 - Q2. 複製のローカル名は新しく、振り分ける関数が作る変数の名前も一意である。複製の名前は `fresh_rename_function` が `#verF` / `#verS` の suffix で付け、振り分ける関数の変数は、ループの最初の引数の名前に `#verD<番号>` を付けて作る。develop mode の `validate` が、`eliminate_bounds_checks` の後で名前の一意性を検査する。関数の名前の衝突は `version_loops` の assert が検査する。
 - Q3. 条件の判定に使う操作は、どれも止まらず、作用を持たない。整数のリテラル、`int_lt`、`int_leq`、`array_size`、unboxed struct の `DestructureUnboxed` である。このパスは参照カウントを入れる前に走るので、引数を余分に読むことは、参照カウントを入れるときに勘定される。
 - Q4. 分けるループは capture を取らない。分けるのは `input_leaves` の関数だけで、それは `funcs_seen_at_every_call` が capture を取らないものに限っている。`split` の assert が検査する。
+- Q5. `bool_neg` は Bool を反転する。境界チェックの除去は、比較の結果を反転した Bool も guard として読む。腕の tag が言う値の反対が、比較の結果である。これは前の文書の P7 を広げたもので、P7 と同じく op の意味で守られている。
 
 ## 論証
 
