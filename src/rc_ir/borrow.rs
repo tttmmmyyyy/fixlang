@@ -59,6 +59,7 @@ use crate::rc_ir::ownership::{
     read_container, rhs_consumes, truncate_to_unit, unit_step, units_under, AliasStep, References,
     UnitStep, VarTable,
 };
+use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
@@ -316,7 +317,7 @@ pub(crate) fn borrow_ify(prog: &RcProgram, type_env: &TypeEnv, develop_mode: boo
         bodies: &bodies,
         owned_leaves: &owned_leaves,
         borrowers,
-        registry: CloneRegistry::new("borrow"),
+        registry: CloneRegistry::new(copy_tag::BORROW),
         levelled: Map::default(),
     };
     // Keep every function's all-`Own` version: indirect calls reach it, and this pass reads no root

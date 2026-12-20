@@ -43,6 +43,22 @@ pub(crate) fn copy_suffix(tag: &str, distinguisher: &str) -> String {
     format!("#{}{}", tag, distinguisher)
 }
 
+/// The tags the passes that copy code pass to `copy_suffix`, one for each pass. Two passes take
+/// different tags, so that the names their copies take differ.
+pub(crate) mod copy_tag {
+    /// The tag of the arms the case-of-case move of `simplify` copies into an inner match.
+    pub(crate) const CASE_OF_CASE: &str = "case";
+    /// The tag of the versions `borrow` makes of a function, one for each ownership of its parameters.
+    pub(crate) const BORROW: &str = "borrow";
+    /// The tag of the clones `unique_check_elim` makes of a function, one for each uniqueness of
+    /// its inputs.
+    pub(crate) const UNIQUE_CHECK: &str = "u";
+    /// The tag of the clones `locality` makes of a function, one for each locality of its inputs.
+    pub(crate) const LOCALITY: &str = "l";
+    /// The tag of the fast and the slow version `bounds_check_elim::versioning` makes of a loop.
+    pub(crate) const LOOP_VERSION: &str = "ver";
+}
+
 /// Clone a function's parameters, capture, and body, giving every bound variable (parameters,
 /// capture, `let` bindings, destructure fields, match-arm payloads) its name followed by `suffix`,
 /// and rewriting every occurrence. Returns the renamed pieces together with the binder renaming, which

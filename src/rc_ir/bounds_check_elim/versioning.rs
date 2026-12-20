@@ -52,11 +52,8 @@ use crate::rc_ir::ast::{
     for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcVar,
 };
-use crate::rc_ir::rename::{copy_suffix, fresh_copy_of_function};
+use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
 use std::sync::Arc;
-
-/// The tag of the names the versions of a loop take (`copy_suffix`).
-const VERSION_TAG: &str = "ver";
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -356,7 +353,7 @@ fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
 /// A copy of `func` whose name and local names take the suffix `distinguisher` spells, and whose
 /// calls of `func` call the copy, with the name each variable of `func` takes in the copy.
 fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> (RcFunc, Map<FullName, FullName>) {
-    let suffix = copy_suffix(VERSION_TAG, distinguisher);
+    let suffix = copy_suffix(copy_tag::LOOP_VERSION, distinguisher);
     let mut name = func.name.clone();
     name.name.name.push_str(&suffix);
     let body = redirect_calls(&func.body, &func.name.name, &name.name);
@@ -557,7 +554,7 @@ impl<'a> EntryTest<'a> {
         self.minted += 1;
         let mut name = self.func.params[0].name.clone();
         name.name.push_str(&copy_suffix(
-            VERSION_TAG,
+            copy_tag::LOOP_VERSION,
             &format!("D{}{}", self.minted, hint),
         ));
         RcVar::without_source(name, ty)

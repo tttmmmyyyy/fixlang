@@ -42,11 +42,8 @@ use crate::rc_ir::ast::{
     continuation_of, count_value_uses, for_each_node, map_children, map_continuation, MatchArm,
     RcExpr, RcExprNode, RcProgram, RcRhs, RcVar,
 };
-use crate::rc_ir::rename::{clone_fresh, copy_suffix, substitute_expr};
+use crate::rc_ir::rename::{clone_fresh, copy_suffix, copy_tag, substitute_expr};
 use std::sync::Arc;
-
-/// The tag on the fresh names the case-of-case move mints, keeping them distinct from other passes'.
-const PASS_TAG: &str = "case";
 
 /// Simplify every function body and global initializer of `prog` to a fixpoint.
 pub fn simplify(prog: &mut RcProgram, config: &Configuration) {
@@ -405,7 +402,7 @@ fn case_of_case(node: &RcExprNode, counter: &mut u64) -> Option<RcExprNode> {
             *counter += 1;
             let moved = outer.with_body(clone_fresh(
                 &outer.body,
-                &copy_suffix(PASS_TAG, &counter.to_string()),
+                &copy_suffix(copy_tag::CASE_OF_CASE, &counter.to_string()),
             ));
             with_payload_bound(&moved, s, operand)
         });
