@@ -1282,7 +1282,8 @@ fn build_undefined_expr() -> Arc<ExprNode> {
 /// Example: `?it (Array I64)` with resolution `?it (Array a) -> ArrayIterator a`
 /// is resolved to `ArrayIterator I64`.
 ///
-/// `tc` decides the type variables of the rhs that the lhs leaves open (see `concrete_type`).
+/// Type variables of the rhs that the lhs leaves open get their types by unifying the
+/// resolution's equalities in `tc`.
 pub fn resolve_opaque_type_in_type(
     ty: &Arc<TypeNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
@@ -1387,9 +1388,9 @@ fn concrete_type(
         .rhs
         .as_ref()
         .expect("opaque type resolution rhs should be filled in by type-checking");
-    // A variable `build_opaque_resolutions` made for an associated type application of the lhs
-    // serves the match alone. The rhs and the equalities write the variables the flattened scheme
-    // makes for its applications, whose names may coincide with these.
+    // The variables `build_opaque_resolutions` made for associated type applications in the lhs
+    // are used only for matching. The rhs and the equalities use the variables the flattened
+    // scheme made for its own applications, and the two sets of names may overlap.
     let lhs_application_vars: Vec<Arc<TyVar>> = resolution
         .lhs
         .free_vars_vec()
@@ -1406,8 +1407,8 @@ fn concrete_type(
         return rhs_match.substitute_type(rhs);
     }
 
-    // An equality may write a variable that neither the lhs nor the rhs writes, and the equalities
-    // decide it along with the rest.
+    // An equality may contain a variable that appears in neither the lhs nor the rhs. Unifying
+    // the equalities determines it along with the rest.
     let mut vars = open_vars;
     for eq in &resolution.equalities {
         eq.free_vars_to_vec(&mut vars);
