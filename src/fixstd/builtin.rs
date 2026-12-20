@@ -5499,9 +5499,7 @@ pub struct ArrayGetSizeOp {
 impl ArrayGetSizeOp {
     /// The size of the array bound to `arr_name`.
     pub fn new(arr_name: FullName) -> ArrayGetSizeOp {
-        ArrayGetSizeOp {
-            arr_name,
-        }
+        ArrayGetSizeOp { arr_name }
     }
 }
 
@@ -10739,10 +10737,7 @@ pub struct IntLessThanOp {
 impl IntLessThanOp {
     /// Whether the integer bound to `lhs_name` is less than the one bound to `rhs_name`.
     pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOp {
-        IntLessThanOp {
-            lhs_name,
-            rhs_name,
-        }
+        IntLessThanOp { lhs_name, rhs_name }
     }
 }
 
@@ -10917,10 +10912,7 @@ pub struct IntLessThanOrEqOp {
 impl IntLessThanOrEqOp {
     /// Whether the integer bound to `lhs_name` is at most the one bound to `rhs_name`.
     pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOrEqOp {
-        IntLessThanOrEqOp {
-            lhs_name,
-            rhs_name,
-        }
+        IntLessThanOrEqOp { lhs_name, rhs_name }
     }
 }
 

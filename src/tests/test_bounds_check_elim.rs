@@ -416,7 +416,8 @@ fn test_fold_over_a_bound_unrelated_to_the_row_reads_unchecked_once_tested() {
     );
     let slow = version_bodies(&dump, "Std::Iterator::fold", "#verS", "Std::I64");
     assert!(
-        slow.iter().any(|body| body.contains("= array_check_range(")),
+        slow.iter()
+            .any(|body| body.contains("= array_check_range(")),
         "the slow version of the fold reading the row checks no index:\n{}",
         slow.join("\n")
     );
@@ -469,9 +470,14 @@ fn test_tested_loop_writes_its_array_in_place() {
         "a fold writing an array over a bound the loop tests",
     );
     let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::Array Std::I64");
-    assert_check_dropped(&fast, "array_set", "the fast version of the fold writing the array");
+    assert_check_dropped(
+        &fast,
+        "array_set",
+        "the fast version of the fold writing the array",
+    );
     assert!(
-        fast.iter().any(|body| body.contains("= array_set_unchecked[unique](")),
+        fast.iter()
+            .any(|body| body.contains("= array_set_unchecked[unique](")),
         "the fast version of the fold writing the array checks whether the array is shared:\n{}",
         fast.join("\n")
     );
@@ -526,12 +532,8 @@ fn test_fold_reading_at_a_fixed_index_reads_unchecked_once_tested() {
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "63",
-        "a fold reading a row at a fixed index",
-    );
+    let dump =
+        build_run_and_read_rc_ir(source, "max", "63", "a fold reading a row at a fixed index");
     assert_check_dropped(
         &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
         "array_check_range",

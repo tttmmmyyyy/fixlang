@@ -223,7 +223,12 @@ fn only(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, InputLeaves> {
 
 /// The facts of `facts` a test can state, as conditions, in order.
 fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
-    let mut conditions: Vec<Condition> = facts.nonneg.iter().cloned().map(Condition::NonNeg).collect();
+    let mut conditions: Vec<Condition> = facts
+        .nonneg
+        .iter()
+        .cloned()
+        .map(Condition::NonNeg)
+        .collect();
     for ((int, array), relations) in &facts.size_relations {
         if relations & LT != 0 {
             conditions.push(Condition::Below(int.clone(), array.clone()));
@@ -474,8 +479,10 @@ impl<'a> EntryTest<'a> {
             }
         };
         let test = self.mint("holds", make_bool_ty());
-        self.prelude
-            .push(Binding::Let(test.clone(), RcRhs::Builtin(op, vec![lhs, rhs])));
+        self.prelude.push(Binding::Let(
+            test.clone(),
+            RcRhs::Builtin(op, vec![lhs, rhs]),
+        ));
         test
     }
 
@@ -489,7 +496,10 @@ impl<'a> EntryTest<'a> {
         let size = self.mint("size", make_i64_ty());
         self.prelude.push(Binding::Let(
             size.clone(),
-            RcRhs::Builtin(Box::new(ArrayGetSizeOp::new(array.name.clone())), vec![array]),
+            RcRhs::Builtin(
+                Box::new(ArrayGetSizeOp::new(array.name.clone())),
+                vec![array],
+            ),
         ));
         self.size_vars.insert(leaf.clone(), size.clone());
         size
@@ -531,7 +541,10 @@ impl<'a> EntryTest<'a> {
     fn mint(&mut self, hint: &str, ty: Arc<TypeNode>) -> RcVar {
         self.minted += 1;
         let mut name = self.func.params[0].name.clone();
-        name.name.push_str(&copy_suffix(VERSION_TAG, &format!("D{}{}", self.minted, hint)));
+        name.name.push_str(&copy_suffix(
+            VERSION_TAG,
+            &format!("D{}{}", self.minted, hint),
+        ));
         RcVar {
             name,
             ty,
