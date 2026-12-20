@@ -441,17 +441,17 @@ impl<'a> EntryTest<'a> {
                     body: slow_call,
                 },
             ];
-            body = node(RcExpr::Let(
+            body = RcExprNode::without_source(RcExpr::Let(
                 result.clone(),
                 RcRhs::Match(test.clone(), arms),
-                node(RcExpr::Ret(result)),
+                RcExprNode::without_source(RcExpr::Ret(result)),
             ));
         }
         for binding in self.prelude.into_iter().rev() {
             body = match binding {
-                Binding::Let(x, rhs) => node(RcExpr::Let(x, rhs, body)),
+                Binding::Let(x, rhs) => RcExprNode::without_source(RcExpr::Let(x, rhs, body)),
                 Binding::Destructure(container, fields) => {
-                    node(RcExpr::DestructureUnboxed(container, fields, body))
+                    RcExprNode::without_source(RcExpr::DestructureUnboxed(container, fields, body))
                 }
             };
         }
@@ -468,10 +468,10 @@ impl<'a> EntryTest<'a> {
             skip_null_check: false,
         };
         let result = self.mint("versioned", self.func.ret_ty.clone());
-        node(RcExpr::Let(
+        RcExprNode::without_source(RcExpr::Let(
             result.clone(),
             RcRhs::App(callee_var, self.func.params.clone()),
-            node(RcExpr::Ret(result)),
+            RcExprNode::without_source(RcExpr::Ret(result)),
         ))
     }
 
@@ -574,9 +574,4 @@ impl<'a> EntryTest<'a> {
             skip_null_check: false,
         }
     }
-}
-
-/// A node with no source.
-fn node(expr: RcExpr) -> RcExprNode {
-    RcExprNode::new(expr, None)
 }

@@ -32,21 +32,18 @@ pub fn var(name: FullName) -> RcVar {
 /// last value it bound. A body mentioning nothing returns its own parameter.
 fn body_mentioning(mentions: &[FullName]) -> RcExprNode {
     let last = FullName::local(&format!("v{}", mentions.len()));
-    let mut body = RcExprNode::new(RcExpr::Ret(var(last)), None);
+    let mut body = RcExprNode::without_source(RcExpr::Ret(var(last)));
     for (i, mentioned) in mentions.iter().enumerate().rev() {
-        body = RcExprNode::new(
-            RcExpr::Let(
-                var(FullName::local(&format!("v{}", i + 1))),
-                RcRhs::Closure(
-                    FuncRef {
-                        name: mentioned.clone(),
-                    },
-                    vec![],
-                ),
-                body,
+        body = RcExprNode::without_source(RcExpr::Let(
+            var(FullName::local(&format!("v{}", i + 1))),
+            RcRhs::Closure(
+                FuncRef {
+                    name: mentioned.clone(),
+                },
+                vec![],
             ),
-            None,
-        );
+            body,
+        ));
     }
     body
 }

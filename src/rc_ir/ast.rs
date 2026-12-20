@@ -186,6 +186,11 @@ impl RcExprNode {
             source,
         }
     }
+
+    /// A node standing for `expr`, which no source spells out.
+    pub fn without_source(expr: RcExpr) -> Self {
+        RcExprNode::new(expr, None)
+    }
 }
 
 /// The statement-nested form: `Let`, `Retain`, and `Release` each carry a continuation, and `Ret`
