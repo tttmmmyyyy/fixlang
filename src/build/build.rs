@@ -139,7 +139,7 @@ fn build_runtime_object(config: &Configuration) -> Result<PathBuf, Errors> {
         .arg(compiled_name)
         .arg("-c")
         .arg(RUNTIME_SOURCE_PATH);
-    for m in &config.runtime_c_macro {
+    for m in config.runtime_c_macros() {
         com.arg(format!("-D{}", m));
     }
     if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
@@ -200,7 +200,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     }
     let mut libs_opts = vec![];
     let mut has_warned_on_mac = false;
-    for (lib_name, link_type) in &config.linked_libraries {
+    for (lib_name, link_type) in &config.libraries_to_link() {
         if OS != "macos" {
             match link_type {
                 LinkType::Static => libs_opts.push("-Wl,-Bstatic".to_string()),

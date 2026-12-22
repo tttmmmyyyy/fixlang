@@ -82,6 +82,7 @@ use mimalloc::MiMalloc;
 use misc::{disable_colored_no_tty, spawn_compiler_thread, warn_msg};
 use project_fs::check_dot_fixlang_is_not_symlink;
 use std::{fs, path::PathBuf, process};
+use target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
 
 /// The allocator the compiler process itself runs on. A program the compiler builds allocates
 /// through the Fix runtime instead.
@@ -224,6 +225,14 @@ fn run_cli() {
              The instrumented program runs several times slower and uses much more memory.",
         ))
         .help("Sanitizer to instrument the built program with.");
+    let target = Arg::new("target")
+        .long("target")
+        .takes_value(true)
+        .possible_value(
+            PossibleValue::new(WASM32_EMSCRIPTEN_TRIPLE)
+                .help("WebAssembly linked by Emscripten, which runs in a web browser and in Node."),
+        )
+        .help("Target triple to build the program for. Leave it unset to build for this machine.");
     let output_file = Arg::new("output-file")
         .long("output")
         .short('o')
@@ -348,6 +357,7 @@ fn run_cli() {
         .arg(object_file.clone())
         .arg(output_file.clone())
         .arg(output_type.clone())
+        .arg(target.clone())
         .arg(static_link_library.clone())
         .arg(dynamic_link_library.clone())
         .arg(library_paths.clone())
@@ -381,6 +391,7 @@ fn run_cli() {
         app.arg(source_file.clone())
             .arg(object_file.clone())
             .arg(output_file.clone())
+            .arg(target.clone())
             .arg(static_link_library.clone())
             .arg(dynamic_link_library.clone())
             .arg(library_paths.clone())
@@ -764,6 +775,11 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             config.threaded = true;
         }
 
+        // Set `target`.
+        if let Some(target) = args.value_of("target") {
+            config.set_target(BuildTarget::from_triple(target)?);
+        }
+
         // Set `sanitizer`.
         if let Some(sanitizer) = args.value_of("sanitize") {
             panic_if_err(config.set_sanitizer(panic_if_err(Sanitizer::from_str(sanitizer))));
@@ -927,6 +943,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));
+        panic_if_err(config.fit_settings_to_target());
 
         panic_if_err(config.run_preliminary_commands());
         config

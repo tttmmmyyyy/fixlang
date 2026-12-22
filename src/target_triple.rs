@@ -7,13 +7,72 @@
 //! It keeps each part's spelling, so the names below are the spellings LLVM's `Triple` parses into
 //! one architecture or one operating system.
 
+use crate::error::Errors;
 use inkwell::targets::{TargetMachine, TargetTriple};
+use std::fmt;
 
-/// The target triple the compiler builds for: the default triple of the LLVM it links, which names
-/// the machine the compiler runs on. The code the compiler generates and the C numeric types the
-/// program is checked against both follow this triple.
-pub fn build_target_triple() -> TargetTriple {
-    TargetMachine::get_default_triple()
+/// The triple of WebAssembly linked by Emscripten, which runs in a web browser and in Node.
+pub const WASM32_EMSCRIPTEN_TRIPLE: &str = "wasm32-unknown-emscripten";
+
+/// A target the compiler can build a program for. The code the compiler generates and the C
+/// numeric types the program is checked against both follow its triple.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BuildTarget {
+    /// The machine the compiler runs on, named by the default triple of the LLVM it links.
+    #[default]
+    Host,
+    /// WebAssembly linked by Emscripten (`WASM32_EMSCRIPTEN_TRIPLE`).
+    Wasm32Emscripten,
+}
+
+impl BuildTarget {
+    /// The target a triple written by the user names. A triple names a target only as it is
+    /// spelled in `WASM32_EMSCRIPTEN_TRIPLE`; the host is the target a build has when it names none.
+    pub fn from_triple(triple: &str) -> Result<BuildTarget, Errors> {
+        if triple == WASM32_EMSCRIPTEN_TRIPLE {
+            Ok(BuildTarget::Wasm32Emscripten)
+        } else {
+            Err(Errors::from_msg(format!(
+                "The target `{}` is not supported.\n\
+                 HINT: The supported target is `{}`. Leave the target unset to build for this \
+                 machine.",
+                triple, WASM32_EMSCRIPTEN_TRIPLE
+            )))
+        }
+    }
+
+    /// The CPU model the code for this target is generated for, or `None` for the host, whose
+    /// model is read from the machine (`HostCpu`).
+    pub fn cpu_name(&self) -> Option<&'static str> {
+        match self {
+            BuildTarget::Host => None,
+            BuildTarget::Wasm32Emscripten => Some("generic"),
+        }
+    }
+
+    /// The features, in the form LLVM reads, the code for this target is generated with, or `None`
+    /// for the host, whose features are read from the machine (`HostCpu`).
+    pub fn cpu_features(&self) -> Option<&'static str> {
+        match self {
+            BuildTarget::Host => None,
+            BuildTarget::Wasm32Emscripten => Some(""),
+        }
+    }
+
+    /// The triple of this target.
+    pub fn triple(&self) -> TargetTriple {
+        match self {
+            BuildTarget::Host => TargetMachine::get_default_triple(),
+            BuildTarget::Wasm32Emscripten => TargetTriple::create(WASM32_EMSCRIPTEN_TRIPLE),
+        }
+    }
+}
+
+impl fmt::Display for BuildTarget {
+    /// The triple of the target.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.triple().as_str().to_string_lossy())
+    }
 }
 
 /// The architectures whose ABI the compiler knows.

@@ -20,6 +20,7 @@ use crate::{
     project_fs::{
         resolve_guarding_project_links, write_file_guarding_project_links, DOT_FIXLANG_LINK_HINT,
     },
+    target_triple::BuildTarget,
 };
 use regex::Regex;
 use reqwest::Url;
@@ -96,6 +97,9 @@ pub struct ProjectFileBuild {
     #[serde(default)]
     preliminary_commands: Vec<Vec<String>>,
 
+    /// The target triple to build the program for, from the set `BuildTarget::from_triple`
+    /// accepts. Unset builds it for the machine the compiler runs on.
+    target: Option<String>,
     /// Whether to build the program with thread-safe reference counting, which lets a value cross
     /// threads. Unset builds it with single-threaded reference counting.
     threaded: Option<bool>,
@@ -907,6 +911,11 @@ impl ProjectFile {
         // From here on, only the settings in the project file of the root project are reflected.
         if is_dependent_proj {
             return Ok(());
+        }
+
+        // Set the target.
+        if let Some(target) = &self.build.target {
+            config.set_target(BuildTarget::from_triple(target)?);
         }
 
         // Set threaded-mode.

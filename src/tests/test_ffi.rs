@@ -13,7 +13,7 @@ use crate::{
     },
     generator::{enum_attribute_kind_id, Generator},
     misc::function_name,
-    target_triple::build_target_triple,
+    target_triple::BuildTarget,
     tests::test_util::{
         assert_source_prints, compile_c_object, emitted_llvm_ir, fix_command,
         run_source_assert_failed, standalone_generator, test_source, test_source_fail,
@@ -212,7 +212,7 @@ pub fn test_narrow_integer_extension_attribute_follows_the_host_abi() {
     // `-O none` compiles the program as several modules, and the wrappers are spread over them.
     let ir = emitted_llvm_ir(&work_dir, EmittedIr::BeforeOptimization);
 
-    let host_triple = build_target_triple();
+    let host_triple = BuildTarget::Host.triple();
     let (signext, zeroext) =
         if c_abi_extends_narrow_integers(&host_triple.as_str().to_string_lossy()) {
             (" signext", " zeroext")
