@@ -86,9 +86,9 @@ impl ProjectCommand {
 
     /// The process this command starts, in its project directory.
     fn command(&self) -> Command {
-        let mut com = Command::new(&self.command.0[0]);
-        com.args(&self.command.0[1..]).current_dir(&self.work_dir);
-        com
+        let mut process = Command::new(&self.command.0[0]);
+        process.args(&self.command.0[1..]).current_dir(&self.work_dir);
+        process
     }
 
     /// The error that this command could not be run, for the failure `e` of starting it.
