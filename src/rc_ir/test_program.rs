@@ -7,7 +7,6 @@
 use crate::ast::name::FullName;
 use crate::ast::types::type_func;
 use crate::fixstd::builtin::make_i64_ty;
-use crate::misc::Set;
 use crate::rc_ir::ast::{
     FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
 };
@@ -19,52 +18,40 @@ pub fn global_name(name: &str) -> FullName {
 
 /// A variable of type `I64` under `name`, carrying no source location or debug name.
 pub fn var(name: FullName) -> RcVar {
-    RcVar {
-        name,
-        ty: make_i64_ty(),
-        source: None,
-        debug_name: None,
-        skip_null_check: false,
-    }
+    RcVar::without_source(name, make_i64_ty())
 }
 
 /// A body that mentions each of `mentions` — as the reference of a closure value — and returns the
 /// last value it bound. A body mentioning nothing returns its own parameter.
 fn body_mentioning(mentions: &[FullName]) -> RcExprNode {
     let last = FullName::local(&format!("v{}", mentions.len()));
-    let mut body = RcExprNode::new(RcExpr::Ret(var(last)), None);
+    let mut body = RcExprNode::without_source(RcExpr::Ret(var(last)));
     for (i, mentioned) in mentions.iter().enumerate().rev() {
-        body = RcExprNode::new(
-            RcExpr::Let(
-                var(FullName::local(&format!("v{}", i + 1))),
-                RcRhs::Closure(
-                    FuncRef {
-                        name: mentioned.clone(),
-                    },
-                    vec![],
-                ),
-                body,
+        body = RcExprNode::without_source(RcExpr::Let(
+            var(FullName::local(&format!("v{}", i + 1))),
+            RcRhs::Closure(
+                FuncRef {
+                    name: mentioned.clone(),
+                },
+                vec![],
             ),
-            None,
-        );
+            body,
+        ));
     }
     body
 }
 
 /// A function of one `I64` parameter whose body mentions each of `mentions`.
 pub fn func(name: FullName, mentions: &[FullName]) -> RcFunc {
-    RcFunc {
-        name: FuncRef { name },
-        fn_ty: type_func(vec![make_i64_ty()], make_i64_ty()),
-        params: vec![var(FullName::local("v0"))],
-        capture: None,
-        ret_ty: make_i64_ty(),
-        body: body_mentioning(mentions),
-        source: None,
-        borrowed_units: Set::default(),
-        inline_into_callers: false,
-        rarely_called: false,
-    }
+    RcFunc::new(
+        FuncRef { name },
+        type_func(vec![make_i64_ty()], make_i64_ty()),
+        vec![var(FullName::local("v0"))],
+        None,
+        make_i64_ty(),
+        body_mentioning(mentions),
+        None,
+    )
 }
 
 /// A global value whose initializer mentions each of `mentions`.

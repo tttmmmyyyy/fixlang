@@ -57,11 +57,8 @@ use crate::rc_ir::ast::{
     for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcVar,
 };
-use crate::rc_ir::rename::{copy_suffix, fresh_copy_of_function};
+use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
 use std::sync::Arc;
-
-/// The tag of the names the versions of a loop take (`copy_suffix`).
-const VERSION_TAG: &str = "ver";
 
 /// How many conditions a loop may have to choose its test from.
 ///
@@ -380,7 +377,7 @@ fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
 /// A copy of `func` whose name and local names take the suffix `distinguisher` spells, and whose
 /// calls of `func` call the copy, with the name each variable of `func` takes in the copy.
 fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> (RcFunc, Map<FullName, FullName>) {
-    let suffix = copy_suffix(VERSION_TAG, distinguisher);
+    let suffix = copy_suffix(copy_tag::LOOP_VERSION, distinguisher);
     let mut name = func.name.clone();
     name.name.name.push_str(&suffix);
     let body = redirect_calls(&func.body, &func.name.name, &name.name);
@@ -465,17 +462,17 @@ impl<'a> EntryTest<'a> {
                     body: slow_call,
                 },
             ];
-            body = node(RcExpr::Let(
+            body = RcExprNode::without_source(RcExpr::Let(
                 result.clone(),
                 RcRhs::Match(test.clone(), arms),
-                node(RcExpr::Ret(result)),
+                RcExprNode::without_source(RcExpr::Ret(result)),
             ));
         }
         for binding in self.prelude.into_iter().rev() {
             body = match binding {
-                Binding::Let(x, rhs) => node(RcExpr::Let(x, rhs, body)),
+                Binding::Let(x, rhs) => RcExprNode::without_source(RcExpr::Let(x, rhs, body)),
                 Binding::Destructure(container, fields) => {
-                    node(RcExpr::DestructureUnboxed(container, fields, body))
+                    RcExprNode::without_source(RcExpr::DestructureUnboxed(container, fields, body))
                 }
             };
         }
@@ -484,18 +481,12 @@ impl<'a> EntryTest<'a> {
 
     /// `let r = callee(inputs); ret r`.
     fn call(&mut self, callee: &FuncRef) -> RcExprNode {
-        let callee_var = RcVar {
-            name: callee.name.clone(),
-            ty: self.func.fn_ty.clone(),
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        };
+        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         let result = self.mint("versioned", self.func.ret_ty.clone());
-        node(RcExpr::Let(
+        RcExprNode::without_source(RcExpr::Let(
             result.clone(),
             RcRhs::App(callee_var, self.func.params.clone()),
-            node(RcExpr::Ret(result)),
+            RcExprNode::without_source(RcExpr::Ret(result)),
         ))
     }
 
@@ -587,20 +578,9 @@ impl<'a> EntryTest<'a> {
         self.minted += 1;
         let mut name = self.func.params[0].name.clone();
         name.name.push_str(&copy_suffix(
-            VERSION_TAG,
+            copy_tag::LOOP_VERSION,
             &format!("D{}{}", self.minted, hint),
         ));
-        RcVar {
-            name,
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
+        RcVar::without_source(name, ty)
     }
-}
-
-/// A node with no source.
-fn node(expr: RcExpr) -> RcExprNode {
-    RcExprNode::new(expr, None)
 }

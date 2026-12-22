@@ -38,6 +38,19 @@ pub struct RcVar {
     pub skip_null_check: bool,
 }
 
+impl RcVar {
+    /// The variable `name` of type `ty`, which no source spells out and which has no debug name.
+    pub fn without_source(name: FullName, ty: Arc<TypeNode>) -> Self {
+        RcVar {
+            name,
+            ty,
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        }
+    }
+}
+
 /// A reference to a top-level RC IR function: a lifted lambda body, a global function, or an
 /// uncurried function.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
@@ -152,6 +165,32 @@ pub struct RcFunc {
 }
 
 impl RcFunc {
+    /// The function of the given name, type, parameters, capture, result type, body and source,
+    /// with every annotation at its default: it borrows none of its units, and is asked neither to
+    /// be inlined into its callers nor to be kept out of the way as rarely called.
+    pub fn new(
+        name: FuncRef,
+        fn_ty: Arc<TypeNode>,
+        params: Vec<RcVar>,
+        capture: Option<RcVar>,
+        ret_ty: Arc<TypeNode>,
+        body: RcExprNode,
+        source: Option<Span>,
+    ) -> Self {
+        RcFunc {
+            name,
+            fn_ty,
+            params,
+            capture,
+            ret_ty,
+            body,
+            source,
+            borrowed_units: Set::default(),
+            inline_into_callers: false,
+            rarely_called: false,
+        }
+    }
+
     /// Whether this function takes the capture of a closure: it is the body of a closure, reached
     /// by an indirect call through the closure value, and takes the pointer to the captured values
     /// after its argument. A function that takes none is called by its name.
@@ -185,6 +224,11 @@ impl RcExprNode {
             expr: Arc::new(expr),
             source,
         }
+    }
+
+    /// A node standing for `expr`, which no source spells out.
+    pub fn without_source(expr: RcExpr) -> Self {
+        RcExprNode::new(expr, None)
     }
 }
 

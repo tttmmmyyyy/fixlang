@@ -53,6 +53,7 @@ use crate::rc_ir::ast::{
     collect_mentions, for_each_node, map_children, FieldPath, FuncRef, MatchArm, RangeBound,
     RangeCheck, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
+use std::mem;
 use std::sync::Arc;
 
 mod versioning;
@@ -858,7 +859,7 @@ impl<'a> Round<'a> {
             Shape::Struct(fields) => fields,
             _ => vec![Shape::Opaque; field_tys.len()],
         };
-        let field = std::mem::replace(&mut fields[i], Shape::Opaque);
+        let field = mem::replace(&mut fields[i], Shape::Opaque);
         fields[i] = self.place_at(field, &field_tys[i], below, placed);
         Shape::Struct(fields)
     }

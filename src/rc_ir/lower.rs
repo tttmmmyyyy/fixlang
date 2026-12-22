@@ -391,16 +391,16 @@ impl<'a> Lowerer<'a> {
         self.scope = saved_scope;
 
         RcFunc {
-            name: func_ref,
-            fn_ty: lam_ty.clone(),
-            params: param_vars,
-            capture,
-            ret_ty: lam_ty.get_lambda_dst(),
-            body: body_expr,
-            source: lam.source.clone(),
-            borrowed_units: Set::default(),
             inline_into_callers,
-            rarely_called: false,
+            ..RcFunc::new(
+                func_ref,
+                lam_ty.clone(),
+                param_vars,
+                capture,
+                lam_ty.get_lambda_dst(),
+                body_expr,
+                lam.source.clone(),
+            )
         }
     }
 
@@ -489,13 +489,7 @@ impl<'a> Lowerer<'a> {
                             name.to_string()
                         )
                     });
-                    RcVar {
-                        name: name.clone(),
-                        ty,
-                        source: None,
-                        debug_name: None,
-                        skip_null_check: false,
-                    }
+                    RcVar::without_source(name.clone(), ty)
                 }
             })
             .collect();
