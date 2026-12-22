@@ -199,10 +199,10 @@ fn conditions_worth_testing(
     // A check whose index the facts bound above already, against the bound the loop is guarded
     // by, and miss only below, is one the back end folds into that guard: the guard and the check
     // become one unsigned comparison. Dropping it saves nothing, and the test costs every entry.
-    let tests_above = conditions
+    let tests_an_upper_bound = conditions
         .iter()
         .any(|c| !matches!(c, Condition::NonNeg(_)));
-    tests_above.then_some((conditions, gained))
+    tests_an_upper_bound.then_some((conditions, gained))
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every
