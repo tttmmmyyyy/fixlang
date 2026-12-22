@@ -249,3 +249,118 @@ fn test_settings_the_target_lacks() {
     assert_success(&output, "fix run --backtrace");
     assert!(String::from_utf8_lossy(&output.stderr).contains("`backtrace`"));
 }
+
+/// The JavaScript `fix build` writes by default runs the program with a file system kept in memory,
+/// which holds none of the files of the machine.
+#[test]
+fn test_the_default_output_keeps_the_files_of_the_machine_away() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let text = *read_file_string("input.txt").try(|_| pure("<none>"));
+    println("file: " + text)
+);
+"#,
+    );
+    fs::write(dir.path().join("input.txt"), "on disk").unwrap();
+    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_eq!(node_stdout(dir.path(), "a.out.js"), "file: <none>\n");
+}
+
+/// A program built as the default kind and run by Node gets the environment variables of the Node
+/// process.
+#[test]
+fn test_the_default_output_hands_the_program_the_environment_of_node() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let value = *"FIX_WASM_TEST_VAR".borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
+    if value == nullptr { println("unset") };
+    println(String::unsafe_from_c_str_ptr(value))
+);
+"#,
+    );
+    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    let output = Command::new("node")
+        .arg("a.out.js")
+        .env("FIX_WASM_TEST_VAR", "from node")
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run node");
+    assert_success(&output, "node a.out.js");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from node\n");
+}
+
+/// A target or a kind of WebAssembly output the project file names that the compiler does not know
+/// is an error naming it.
+#[test]
+fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
+    for (build_fields, unknown) in [
+        ("target = \"wasm64-unknown-emscripten\"\n", "wasm64-unknown-emscripten"),
+        (
+            "target = \"wasm32-unknown-emscripten\"\nwasm_output = \"wasi\"\n",
+            "wasi",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("fixproj.toml"),
+            format!(
+                "[general]\nname = \"wasmtest\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n{}",
+                build_fields
+            ),
+        )
+        .unwrap();
+        fs::write(dir.path().join("main.fix"), HELLO).unwrap();
+        let output = fix_command()
+            .arg("build")
+            .current_dir(dir.path())
+            .output()
+            .expect("Failed to run fix build");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(&format!("`{}`", unknown)),
+            "the build fails naming `{}`:\n{}",
+            unknown,
+            stderr
+        );
+    }
+}
+
+/// A build for WebAssembly stops with an error naming the release of the `emcc` on the `PATH` when
+/// that release is older than the one the compiler is tested with.
+#[test]
+fn test_an_emcc_older_than_the_tested_release_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project_with_main(HELLO);
+    let bin = TempDir::new().unwrap();
+    let emcc = bin.path().join("emcc");
+    fs::write(
+        &emcc,
+        "#!/bin/sh\necho 'emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 3.1.0 (0000000)'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&emcc, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = fix_command()
+        .args(["build", "--target", TARGET, "-f", "main.fix"])
+        .env("PATH", path)
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run fix build");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("3.1.0"),
+        "the build fails naming the release found:\n{}",
+        stderr
+    );
+}

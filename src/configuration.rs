@@ -1823,8 +1823,10 @@ mod tests {
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
+    use crate::preliminary_command::PreliminaryCommand;
     use crate::target_triple::BuildTarget;
     use crate::test_build::TestBuild;
+    use std::path::PathBuf;
 
     /// The hash `hash` gives a build configuration to which `edit` has been applied.
     ///
@@ -2216,6 +2218,33 @@ mod tests {
             config.libraries_to_link().is_empty(),
             "the library the backtrace is printed with goes with the backtrace"
         );
+    }
+
+    /// Linking object files, running preliminary commands and building a dynamic library are each
+    /// an error on a target that cannot carry them out, and the error names each such setting.
+    #[test]
+    fn test_objects_preliminary_commands_and_a_dynamic_library_are_errors_on_the_target() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config.object_files.push(PathBuf::from("lib.o"));
+        config.preliminary_commands.push(PreliminaryCommand {
+            work_dir: PathBuf::from("/"),
+            command: vec!["true".to_string()],
+        });
+        config.output_file_type = OutputFileType::DynamicLibrary;
+
+        let message = config
+            .fit_settings_to_target()
+            .expect_err("these settings cannot be carried out on wasm")
+            .to_string();
+        for setting in ["`objects`", "`preliminary_commands`", "`output_type`"] {
+            assert!(
+                message.contains(setting),
+                "the error names {}: {}",
+                setting,
+                message
+            );
+        }
     }
 
     /// The host keeps every setting, so a build for this machine is unchanged.
