@@ -235,12 +235,12 @@ impl WasmOutput {
     /// # Examples
     /// For `out/prog.html`, `Html` writes `out/prog.html`, `out/prog.js` and `out/prog.wasm`; for
     /// `prog`, `Js` writes `prog` and `prog.wasm`.
-    pub fn files(&self, main: &Path) -> Vec<PathBuf> {
-        let mut files = vec![main.to_path_buf()];
+    pub fn files(&self, out_path: &Path) -> Vec<PathBuf> {
+        let mut files = vec![out_path.to_path_buf()];
         if *self == WasmOutput::Html {
-            files.push(main.with_extension("js"));
+            files.push(out_path.with_extension("js"));
         }
-        files.push(main.with_extension("wasm"));
+        files.push(out_path.with_extension("wasm"));
         files
     }
 }
@@ -1091,10 +1091,10 @@ impl Configuration {
 
     /// The files a build writes, given the path of the one `get_output_file_path` names: that file
     /// alone for the host, and with it the files `WasmOutput::files` adds for WebAssembly.
-    pub fn output_files(&self, main: &Path) -> Vec<PathBuf> {
+    pub fn output_files(&self, out_path: &Path) -> Vec<PathBuf> {
         match self.target {
-            BuildTarget::Host => vec![main.to_path_buf()],
-            BuildTarget::Wasm32Emscripten => self.wasm_output().files(main),
+            BuildTarget::Host => vec![out_path.to_path_buf()],
+            BuildTarget::Wasm32Emscripten => self.wasm_output().files(out_path),
         }
     }
 
