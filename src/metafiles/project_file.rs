@@ -591,10 +591,7 @@ impl ProjectFile {
         let work_dir = self.absolute_project_dir()?;
         Ok(commands
             .iter()
-            .map(|command| ProjectCommand {
-                work_dir: work_dir.clone(),
-                command: command.clone(),
-            })
+            .map(|command| ProjectCommand::new(work_dir.clone(), command.clone()))
             .collect())
     }
 

@@ -39,12 +39,17 @@ impl CommandLine {
 #[derive(Clone)]
 pub struct ProjectCommand {
     /// Absolute path of the directory of the project that lists the command, where it runs.
-    pub work_dir: PathBuf,
+    work_dir: PathBuf,
     /// The program to run and its arguments.
-    pub command: CommandLine,
+    command: CommandLine,
 }
 
 impl ProjectCommand {
+    /// The command `command`, to run in `work_dir`, the absolute path of its project directory.
+    pub fn new(work_dir: PathBuf, command: CommandLine) -> Self {
+        ProjectCommand { work_dir, command }
+    }
+
     /// Runs this command to completion. Fails when the process does not start or exits with a
     /// nonzero status.
     pub fn run(&self) -> Result<(), Errors> {
