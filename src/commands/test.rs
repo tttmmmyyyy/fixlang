@@ -352,7 +352,10 @@ pub fn run_tests(
     let mut build_dispatching = |tests: Vec<(usize, BuiltTest, bool)>| -> Result<(), Errors> {
         let build =
             TestBuild::dispatching(tests.iter().map(|(_, test, _)| test.clone()).collect())?;
-        executables.push(TemporaryExecutable::build(config.with_test_build(build))?);
+        executables.push(TemporaryExecutable::build(
+            config.with_test_build(build),
+            None,
+        )?);
         for (dispatch_index, (index, _, to_run)) in tests.into_iter().enumerate() {
             if to_run {
                 runs.push(Run {
@@ -391,6 +394,7 @@ pub fn run_tests(
                 };
                 match TemporaryExecutable::build(
                     config.with_test_build(TestBuild::of_example(source, false)),
+                    None,
                 ) {
                     Err(errors) => report(index, TestOutcome::Failed(errors.to_string())),
                     Ok(_) if !to_run => report(index, TestOutcome::Passed(String::new())),
@@ -597,11 +601,15 @@ fn test_keeping_executable(
         BuiltTest::Value(value) => TestBuild::of_value(value.clone()),
         BuiltTest::Example(source) => TestBuild::of_example(source.clone(), true),
     };
-    let executable = match TemporaryExecutable::build(config.with_test_build(build)) {
+    let executable = match TemporaryExecutable::build(config.with_test_build(build), Some(out_path))
+    {
         Ok(executable) => executable,
         Err(errors) if matches!(built, BuiltTest::Value(_)) => return Err(errors),
         Err(errors) => {
-            TemporaryExecutable::build(config.with_test_build(TestBuild::dispatching(vec![])?))?;
+            TemporaryExecutable::build(
+                config.with_test_build(TestBuild::dispatching(vec![])?),
+                None,
+            )?;
             report(0, TestOutcome::Failed(errors.to_string()));
             return Ok(());
         }

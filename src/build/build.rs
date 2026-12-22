@@ -1,22 +1,31 @@
 use crate::build::build_object_files::build_object_files;
-use crate::configuration::{Configuration, LinkType, OutputFileType, Sanitizer};
+use crate::configuration::{Configuration, LinkType, OutputFileType, Sanitizer, WasmOutput};
 use crate::constants::INTERMEDIATE_PATH;
 use crate::elaboration::elaborate_via_config;
 use crate::error::Errors;
 use crate::misc::info_msg;
-use crate::project_fs::remove_inside_dot_fixlang;
+use crate::project_fs::{remove_inside_dot_fixlang, replace_file};
+use crate::target_triple::BuildTarget;
 use rand::{thread_rng, Rng};
+use semver::Version;
 use std::env::consts::OS;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// The C compiler a build drives, prepared with the flags the configuration calls for.
 ///
-/// A sanitized build goes through clang. The instrumentation the code generator inserts calls into
-/// the sanitizer runtime, which ships with clang, and clang is what knows where to find it and how
-/// to link it. Every other build goes through gcc.
+/// A build for WebAssembly goes through emcc, which compiles against Emscripten's C library and
+/// links the program with the JavaScript that runs it. A sanitized build goes through clang. The
+/// instrumentation the code generator inserts calls into the sanitizer runtime, which ships with
+/// clang, and clang is what knows where to find it and how to link it. Every other build goes
+/// through gcc.
 fn c_compiler_command(config: &Configuration) -> Result<Command, Errors> {
+    if config.target() == BuildTarget::Wasm32Emscripten {
+        check_emcc_version()?;
+        return Ok(Command::new(EMCC));
+    }
     match config.sanitizer {
         Sanitizer::None => Ok(Command::new("gcc")),
         Sanitizer::Thread => {
@@ -25,6 +34,53 @@ fn c_compiler_command(config: &Configuration) -> Result<Command, Errors> {
             Ok(com)
         }
     }
+}
+
+/// The command of Emscripten's C compiler, which a build for WebAssembly finds on the `PATH`.
+const EMCC: &str = "emcc";
+
+/// The oldest Emscripten release the compiler is tested with. The object files the compiler writes
+/// come from its own LLVM, and Emscripten's linker reads them, so a release older than the one
+/// tested may lack what those files use.
+const MIN_EMCC_VERSION: Version = Version::new(7, 0, 5);
+
+/// Checks that `emcc` runs and is at least `MIN_EMCC_VERSION`, once per run of the compiler.
+fn check_emcc_version() -> Result<(), Errors> {
+    static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            let install_hint = format!(
+                "HINT: Install Emscripten {} or later with emsdk, and run `emsdk_env.sh` so that \
+                 `{}` is on the `PATH`.",
+                MIN_EMCC_VERSION, EMCC
+            );
+            let output = Command::new(EMCC)
+                .arg("--version")
+                .output()
+                .map_err(|e| format!("Failed to run `{}`: {}.\n{}", EMCC, e, install_hint))?;
+            let text = String::from_utf8_lossy(&output.stdout);
+            let version = text
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .find_map(|word| Version::parse(word).ok())
+                .ok_or_else(|| {
+                    format!(
+                        "Failed to read the version of `{}` from `{} --version`, which printed: {}",
+                        EMCC, EMCC, text
+                    )
+                })?;
+            if version < MIN_EMCC_VERSION {
+                return Err(format!(
+                    "`{}` is Emscripten {}, older than {}, which a build for WebAssembly needs.\n{}",
+                    EMCC, version, MIN_EMCC_VERSION, install_hint
+                ));
+            }
+            Ok(())
+        })
+        .clone()
+        .map_err(Errors::from_msg)
 }
 
 /// The clang a sanitized build is compiled and linked by.
@@ -223,15 +279,22 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
 
     let mut com = c_compiler_command(&config)?;
     com.arg("-Wno-unused-command-line-argument");
-    if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
-        com.arg("-shared");
-    } else {
-        com.arg("-no-pie");
-    }
-    if OS == "macos" {
-        com.arg("-Wl,-dead_strip");
-    } else {
-        com.arg("-Wl,--gc-sections");
+    match config.target() {
+        BuildTarget::Host => {
+            if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
+                com.arg("-shared");
+            } else {
+                com.arg("-no-pie");
+            }
+            if OS == "macos" {
+                com.arg("-Wl,-dead_strip");
+            } else {
+                com.arg("-Wl,--gc-sections");
+            }
+        }
+        BuildTarget::Wasm32Emscripten => {
+            com.args(wasm_link_flags(config)?);
+        }
     }
     com.arg("-o").arg(file_operand(&out_path));
 
@@ -245,6 +308,59 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     run_c_compiler(&mut com, "link the output file")?;
 
     Ok(())
+}
+
+/// The JavaScript run before a program built for WebAssembly starts, which hands the program run
+/// by Node the environment variables of the Node process, as a native program has those of its
+/// process. In a web browser, the program keeps the values Emscripten gives it.
+const WASM_PRE_JS: &str = "\
+Module['preRun'] = (Module['preRun'] || []).concat(function () {
+  if (ENVIRONMENT_IS_NODE) {
+    Object.assign(ENV, process.env);
+  }
+});
+";
+
+/// The path `WASM_PRE_JS` is written to for emcc to read.
+const WASM_PRE_JS_PATH: &str = "wasm_pre.js";
+
+/// The flags emcc links a program for WebAssembly with, beside the object files and the output
+/// path. Writes `WASM_PRE_JS` under `INTERMEDIATE_PATH` for them to name.
+fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
+    let pre_js_path = PathBuf::from(INTERMEDIATE_PATH).join(WASM_PRE_JS_PATH);
+    fs::create_dir_all(INTERMEDIATE_PATH)
+        .and_then(|()| replace_file(&pre_js_path, |tmp_path| fs::write(tmp_path, WASM_PRE_JS)))
+        .map_err(|e| {
+            Errors::from_msg(format!(
+                "Failed to write \"{}\": {}",
+                pre_js_path.display(),
+                e
+            ))
+        })?;
+    let wasm_output = config.wasm_output();
+    let mut flags = vec![
+        // What is written beside the `.wasm` file, named by its format rather than by the extension
+        // of the output path, so that `-o` names the file as it is given.
+        format!(
+            "--oformat={}",
+            match wasm_output {
+                WasmOutput::Node | WasmOutput::Js => "js",
+                WasmOutput::Html => "html",
+            }
+        ),
+        format!("--pre-js={}", pre_js_path.display()),
+        // The memory grows as the program allocates, as a native process's does. Without this, the
+        // program has the 16 MiB it starts with.
+        "-sALLOW_MEMORY_GROWTH=1".to_string(),
+        // The program ends when `main` returns, flushing standard output and handing Node the exit
+        // status, as a native program does.
+        "-sEXIT_RUNTIME=1".to_string(),
+    ];
+    if wasm_output == WasmOutput::Node {
+        // The program reads and writes the files of the machine through Node.
+        flags.push("-sNODERAWFS=1".to_string());
+    }
+    Ok(flags)
 }
 
 #[cfg(test)]

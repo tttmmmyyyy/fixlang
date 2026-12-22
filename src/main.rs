@@ -67,7 +67,7 @@ use commands::{
 };
 use configuration::{
     BuildConfigType, Configuration, DeprecationMode, FixOptimizationLevel, LinkType,
-    OutputFileType, Sanitizer, SubCommand,
+    OutputFileType, Sanitizer, SubCommand, WasmOutput,
 };
 use constants::{
     DEFAULT_COMPILATION_UNIT_SIZE_STR, DEFAULT_REGISTRY, DOT_FIXLANG, OPTIMIZATION_LEVEL_BASIC,
@@ -233,6 +233,26 @@ fn run_cli() {
                 .help("WebAssembly linked by Emscripten, which runs in a web browser and in Node."),
         )
         .help("Target triple to build the program for. Leave it unset to build for this machine.");
+    let wasm_output = Arg::new("wasm-output")
+        .long("wasm-output")
+        .takes_value(true)
+        .possible_value(PossibleValue::new("node").help(
+            "Write the JavaScript that runs the program in Node, with the files of the machine. \
+             It runs in Node alone.",
+        ))
+        .possible_value(PossibleValue::new("js").help(
+            "Write the JavaScript that runs the program in Node or in a web page that loads it, \
+             with a file system kept in memory. The default.",
+        ))
+        .possible_value(PossibleValue::new("html").help(
+            "Write the JavaScript of `js`, and an HTML page that runs it when a web browser opens \
+             the page.",
+        ))
+        .help(
+            "What `fix build` writes beside the `.wasm` file for a WebAssembly target. `-o` names \
+             the file of this kind, and the others are named after it without its extension. \
+             `fix run` and `fix test` run the program in Node, as `node` builds it.",
+        );
     let output_file = Arg::new("output-file")
         .long("output")
         .short('o')
@@ -358,6 +378,7 @@ fn run_cli() {
         .arg(output_file.clone())
         .arg(output_type.clone())
         .arg(target.clone())
+        .arg(wasm_output.clone())
         .arg(static_link_library.clone())
         .arg(dynamic_link_library.clone())
         .arg(library_paths.clone())
@@ -392,6 +413,7 @@ fn run_cli() {
             .arg(object_file.clone())
             .arg(output_file.clone())
             .arg(target.clone())
+            .arg(wasm_output.clone())
             .arg(static_link_library.clone())
             .arg(dynamic_link_library.clone())
             .arg(library_paths.clone())
@@ -778,6 +800,11 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         // Set `target`.
         if let Some(target) = args.value_of("target") {
             config.set_target(BuildTarget::from_triple(target)?);
+        }
+
+        // Set `wasm_output`.
+        if let Some(wasm_output) = args.value_of("wasm-output") {
+            config.wasm_output = Some(WasmOutput::from_str(wasm_output)?);
         }
 
         // Set `sanitizer`.

@@ -1,7 +1,7 @@
 use crate::{
     configuration::{
         BuildConfigType, Configuration, FixOptimizationLevel, LinkType, ListedSourceFile,
-        OutputFileType, ProjectSources, Sanitizer, ValgrindTool,
+        OutputFileType, ProjectSources, Sanitizer, ValgrindTool, WasmOutput,
     },
     constants::{
         PROJECT_FILE_PATH, SAMPLE_MAIN_FILE_PATH, SAMPLE_TEST_FILE_PATH, TRY_FIX_DEPS_UPDATE,
@@ -100,6 +100,9 @@ pub struct ProjectFileBuild {
     /// The target triple to build the program for, from the set `BuildTarget::from_triple`
     /// accepts. Unset builds it for the machine the compiler runs on.
     target: Option<String>,
+    /// Name of what a build for a WebAssembly target writes beside the `.wasm` file, from the set
+    /// `WasmOutput::from_str` accepts. Unset writes the JavaScript alone.
+    wasm_output: Option<String>,
     /// Whether to build the program with thread-safe reference counting, which lets a value cross
     /// threads. Unset builds it with single-threaded reference counting.
     threaded: Option<bool>,
@@ -913,9 +916,12 @@ impl ProjectFile {
             return Ok(());
         }
 
-        // Set the target.
+        // Set the target, and what a build for WebAssembly writes.
         if let Some(target) = &self.build.target {
             config.set_target(BuildTarget::from_triple(target)?);
+        }
+        if let Some(wasm_output) = &self.build.wasm_output {
+            config.wasm_output = Some(WasmOutput::from_str(wasm_output)?);
         }
 
         // Set threaded-mode.

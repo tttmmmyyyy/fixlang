@@ -612,7 +612,7 @@ impl Session {
     /// was started in, with an empty standard input and the terminal's outputs.
     fn build_and_run(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         let config = self.config_of(assembled, SubCommand::Run);
-        let status = TemporaryExecutable::build(config)?
+        let status = TemporaryExecutable::build(config, None)?
             .command()?
             .current_dir(&self.run_dir)
             .stdin(Stdio::null())

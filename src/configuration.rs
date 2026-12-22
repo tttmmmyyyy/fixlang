@@ -20,7 +20,7 @@ use crate::misc::{
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::preliminary_command::PreliminaryCommand;
-use crate::target_triple::BuildTarget;
+use crate::target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
 use inkwell::OptimizationLevel;
@@ -178,6 +178,70 @@ impl OutputFileType {
                 }
             }
         }
+    }
+}
+
+/// What a build for a WebAssembly target writes beside the `.wasm` file the code is in.
+///
+/// Each kind gives the program the file system of the place it runs in. Node has the files of the
+/// machine, while a web browser has none: there, the program sees a file system Emscripten keeps in
+/// memory, empty at the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WasmOutput {
+    /// The JavaScript that runs the program in Node, with the files of the machine. It runs in Node
+    /// alone. `fix run` and `fix test` build this kind.
+    Node,
+    /// The JavaScript that loads the `.wasm` file and runs the program, in Node or in a web page
+    /// that loads it, with a file system kept in memory.
+    Js,
+    /// The JavaScript, and an HTML page that runs it when a web browser opens the page.
+    Html,
+}
+
+impl WasmOutput {
+    /// Reads the kind a `wasm_output` setting or a `--wasm-output` option names.
+    pub fn from_str(name: &str) -> Result<Self, Errors> {
+        match name {
+            "node" => Ok(WasmOutput::Node),
+            "js" => Ok(WasmOutput::Js),
+            "html" => Ok(WasmOutput::Html),
+            _ => Err(Errors::from_msg(format!(
+                "Unknown kind of WebAssembly output: `{}`. It is one of `node`, `js` and `html`.",
+                name
+            ))),
+        }
+    }
+
+    /// The name this kind is written under in a project file and on the command line.
+    pub fn to_str(&self) -> &'static str {
+        match self {
+            WasmOutput::Node => "node",
+            WasmOutput::Js => "js",
+            WasmOutput::Html => "html",
+        }
+    }
+
+    /// What a build of this kind calls the file it writes when the settings name no path for it.
+    pub fn default_file_name(&self) -> &'static str {
+        match self {
+            WasmOutput::Node | WasmOutput::Js => "a.out.js",
+            WasmOutput::Html => "a.out.html",
+        }
+    }
+
+    /// The files a build of this kind writes, given the path of the one the settings name. The
+    /// others are named after that file without its extension, as emcc names them.
+    ///
+    /// # Examples
+    /// For `out/prog.html`, `Html` writes `out/prog.html`, `out/prog.js` and `out/prog.wasm`; for
+    /// `prog`, `Js` writes `prog` and `prog.wasm`.
+    pub fn files(&self, main: &Path) -> Vec<PathBuf> {
+        let mut files = vec![main.to_path_buf()];
+        if *self == WasmOutput::Html {
+            files.push(main.with_extension("js"));
+        }
+        files.push(main.with_extension("wasm"));
+        files
     }
 }
 
@@ -580,6 +644,9 @@ pub struct Configuration {
     /// The target the program is built for. `set_target` sets it, together with the C numeric
     /// types that follow from it.
     target: BuildTarget,
+    /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
+    /// `WasmOutput::Js`. A build for the host takes none (`fit_settings_to_target`).
+    pub wasm_output: Option<WasmOutput>,
     /// The C numeric types of the target, which the `Std::FFI` type aliases such as `CChar` are
     /// defined from.
     pub c_numeric_types: CNumericTypes,
@@ -792,6 +859,7 @@ impl Configuration {
             sanitizer: Sanitizer::None,
             library_search_paths: vec![],
             target: BuildTarget::Host,
+            wasm_output: None,
             c_numeric_types: CNumericTypes::of_target(&BuildTarget::Host.to_string()),
             host_cpu: HostCpu::of_this_machine(),
             disable_cpu_features_regex: vec![],
@@ -1001,8 +1069,26 @@ impl Configuration {
     /// the kind of file being produced.
     pub fn get_output_file_path(&self) -> PathBuf {
         match &self.out_file_path {
-            None => PathBuf::from(self.output_file_type.default_file_name()),
+            None => PathBuf::from(match self.target {
+                BuildTarget::Host => self.output_file_type.default_file_name(),
+                BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
+            }),
             Some(out_file_path) => out_file_path.clone(),
+        }
+    }
+
+    /// What a build for a WebAssembly target writes: the kind the settings name, or
+    /// `WasmOutput::Js`.
+    pub fn wasm_output(&self) -> WasmOutput {
+        self.wasm_output.unwrap_or(WasmOutput::Js)
+    }
+
+    /// The files a build writes, given the path of the one `get_output_file_path` names: that file
+    /// alone for the host, and with it the files `WasmOutput::files` adds for WebAssembly.
+    pub fn output_files(&self, main: &Path) -> Vec<PathBuf> {
+        match self.target {
+            BuildTarget::Host => vec![main.to_path_buf()],
+            BuildTarget::Wasm32Emscripten => self.wasm_output().files(main),
         }
     }
 
@@ -1285,6 +1371,7 @@ impl Configuration {
             library_search_paths: _,
             ld_flags: _,
             out_file_path: _,
+            wasm_output: _,
 
             // What the build writes beside the object files, and what it reports as it goes. A dump
             // is written as the code is generated, so a build asked for one is keyed as any other
@@ -1557,6 +1644,14 @@ impl Configuration {
     /// target as it stands.
     pub fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
         if self.target == BuildTarget::Host {
+            if let Some(wasm_output) = self.wasm_output {
+                return Err(Errors::from_msg(format!(
+                    "The kind of WebAssembly output `{}` is given to a build for this machine.\n\
+                     HINT: Set the target to `{}` to build for WebAssembly.",
+                    wasm_output.to_str(),
+                    WASM32_EMSCRIPTEN_TRIPLE
+                )));
+            }
             return Ok(());
         }
         let mut unsupported = vec![];
@@ -1643,7 +1738,16 @@ impl Configuration {
             com.arg(ARCH).arg("-R").arg(exec_path);
             return Ok(com);
         }
-        Ok(Command::new(exec_path))
+        match self.target {
+            BuildTarget::Host => Ok(Command::new(exec_path)),
+            BuildTarget::Wasm32Emscripten => {
+                // The JavaScript emcc writes runs the program in Node, which loads the `.wasm` file
+                // from beside it.
+                let mut com = Command::new("node");
+                com.arg(exec_path);
+                Ok(com)
+            }
+        }
     }
 
     /// Runs the preliminary commands the project files list, in the order they were registered.

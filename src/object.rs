@@ -1137,11 +1137,12 @@ impl ObjectType {
         }
     }
 
-    /// The size of this object in bytes: a constant, except for an object that ends in an element
-    /// buffer, whose size takes a capacity the program computes at run time.
+    /// The size of this object in bytes, as an `i64`: a constant, except for an object that ends in
+    /// an element buffer, whose size takes a capacity the program computes at run time.
     ///
     /// The capacity is taken as one whose byte count fits in the address space;
-    /// `build_capacity_check` is what establishes that.
+    /// `build_capacity_check` is what establishes that. The count is computed in 64 bits whatever
+    /// the width of a pointer, and `build_size_t` converts it where the C allocator takes it.
     ///
     /// # Arguments
     /// * `array_capacity` - the number of elements the trailing element buffer is to hold, for an
@@ -1156,23 +1157,20 @@ impl ObjectType {
             // The size is the header -- the fields laid out ahead of the element buffer -- plus the
             // bytes the elements take.
             let layout = self.element_buffer_layout(gc);
-            let ptr_int_ty = gc.context.ptr_sized_int_type(&gc.target_data, None);
-            let cap = gc
-                .builder()
-                .build_int_cast(array_capacity, ptr_int_ty, "cap_as_ptr_int_ty")
-                .unwrap();
+            let i64_ty = gc.context.i64_type();
+            assert_eq!(array_capacity.get_type(), i64_ty, "a capacity is an `i64`");
             let elems_size = gc
                 .builder()
                 .build_int_mul(
-                    ptr_int_ty.const_int(layout.elem_stride, false),
-                    cap,
+                    i64_ty.const_int(layout.elem_stride, false),
+                    array_capacity,
                     "elems_size",
                 )
                 .unwrap();
             return gc
                 .builder()
                 .build_int_add(
-                    ptr_int_ty.const_int(layout.header_size, false),
+                    i64_ty.const_int(layout.header_size, false),
                     elems_size,
                     "size_with_elems",
                 )
