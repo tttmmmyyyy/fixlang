@@ -116,7 +116,7 @@ files = ["test.fix"]
 
 ## Commands `fix clean` runs in the project directory, in order, after it empties ".fixlang".
 ## This is useful to remove the files the preliminary_commands write outside ".fixlang".
-## A command that fails makes `fix clean` fail. `fix clean` runs no command of the dependencies.
+## A command that fails makes `fix clean` fail. `fix clean` runs only the commands of the project in the current directory.
 # [clean]
 # cleanup_commands = [["make", "clean"]]
 

@@ -74,7 +74,7 @@ impl ProjectCommand {
     pub fn run_reading_ld_flags(&self) -> Result<Vec<String>, Errors> {
         self.run()?;
 
-        // Get stdout as String.
+        // Run the command a second time to read its standard output.
         let output = self.process().output().map_err(|e| self.run_failure(e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -92,7 +92,7 @@ impl ProjectCommand {
         process
     }
 
-    /// The error that this command could not be run, for the failure `e` of starting it.
+    /// The error reporting that this command failed to start, with the cause `e`.
     fn run_failure(&self, e: io::Error) -> Errors {
         Errors::from_msg(format!(
             "Failed to run command \"{}\": {:?}",
