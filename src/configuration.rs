@@ -1249,8 +1249,9 @@ impl Configuration {
         self.runs_from(FixOptimizationLevel::Max)
     }
 
-    /// Build the program so that it prints a backtrace when it aborts: define the runtime's
-    /// `BACKTRACE` macro, and on Linux link the backtrace library it then calls into.
+    /// Build the program so that it prints a backtrace when it aborts. The runtime is then compiled
+    /// with the `BACKTRACE` macro (`runtime_c_macros`), and on Linux the program is linked against
+    /// the backtrace library the runtime calls into (`libraries_to_link`).
     pub fn set_backtrace(&mut self) {
         self.backtrace = true;
     }
@@ -1645,9 +1646,9 @@ impl Configuration {
     ///
     /// A target other than the host runs the program somewhere the host's facilities are missing.
     /// A setting that decides what the program does there is an error, since a program built
-    /// without it would do something else than was asked. A setting that only helps to examine the
-    /// program is dropped with a warning, so that a project written for the host builds for the
-    /// target as it stands.
+    /// without it would do something other than what was asked. A setting that only helps to
+    /// examine the program is dropped with a warning, so that a project written for the host builds
+    /// for the target as it stands.
     pub fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
         if self.target == BuildTarget::Host {
             if let Some(wasm_output) = self.wasm_output {

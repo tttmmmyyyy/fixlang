@@ -62,9 +62,11 @@ impl TemporaryExecutable {
     /// Builds the program `config` describes as an executable in a new directory under `RUN_PATH`,
     /// so that builds running at the same time write different files.
     ///
-    /// The executable takes the file name of `kept_at`, the path `keep_at` will move it to, where
-    /// one is given. A program built for WebAssembly is several files, the JavaScript naming the
-    /// `.wasm` file it loads, and the names they are built under are the ones they keep.
+    /// # Arguments
+    /// * `kept_at` — the path `keep_at` will move the executable to, if it is to be kept. The
+    ///   executable is built under its file name. A program built for WebAssembly is several files,
+    ///   and its JavaScript names the `.wasm` file it loads, so the files are built under the names
+    ///   they keep.
     ///
     /// A program built for WebAssembly is run by Node, so it is built as `WasmOutput::Node`
     /// whatever kind the settings name for `fix build`.
@@ -93,8 +95,8 @@ impl TemporaryExecutable {
         };
         let path = dir.join(name);
         config.out_file_path = Some(path.clone());
-        // The value is made before the build, so that a build failing after it made the directory
-        // removes it.
+        // The value is made before the build, so that dropping it removes the directory when the
+        // build fails.
         let executable = TemporaryExecutable { config, dir, path };
         executable.config.validate_run_settings()?;
         build(&executable.config)?;
@@ -114,7 +116,7 @@ impl TemporaryExecutable {
     }
 
     /// Moves the files of the executable to `out_path`, where they stay. `out_path` has the file
-    /// name `build` was given as the path the executable is kept at.
+    /// name of the `kept_at` given to `build`.
     pub fn keep_at(self, out_path: &Path) {
         assert_eq!(
             self.path.file_name(),

@@ -340,8 +340,8 @@ fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
         })?;
     let wasm_output = config.wasm_output();
     let mut flags = vec![
-        // What is written beside the `.wasm` file, named by its format rather than by the extension
-        // of the output path, so that `-o` names the file as it is given.
+        // What is written beside the `.wasm` file, named by its format, so that `-o` names the file
+        // as it is given whatever its extension.
         format!(
             "--oformat={}",
             match wasm_output {

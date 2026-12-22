@@ -85,8 +85,9 @@ impl CIntegerExtension {
 /// The rule is clang's. x86-64 extends, and clang puts the attributes on its declarations, except on
 /// Windows, whose x64 ABI leaves the bits to the reader. AArch64 extends on Apple's operating
 /// systems, and AAPCS64 on every other one leaves the bits to the reader, where clang puts none.
-/// WebAssembly extends to the 32 bits of its integer values. A declaration that promises the extension where the ABI does not make it reads the whole unit: a C
-/// function returning `(int8_t)3000`, which is -72, hands Fix 3000.
+/// WebAssembly extends to the 32 bits of its integer values. A declaration that promises the
+/// extension where the ABI does not make it reads the whole unit: a C function returning
+/// `(int8_t)3000`, which is -72, hands Fix 3000.
 ///
 /// Any other architecture gets no attribute. Fix then narrows every value it reads, which is correct
 /// under either kind of ABI, but hands C an argument or a result with the bits above it unfilled,

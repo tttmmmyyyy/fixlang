@@ -26,8 +26,8 @@ pub enum BuildTarget {
 }
 
 impl BuildTarget {
-    /// The target a triple written by the user names. A triple names a target only as it is
-    /// spelled in `WASM32_EMSCRIPTEN_TRIPLE`; the host is the target a build has when it names none.
+    /// The target a triple written by the user names. It accepts `WASM32_EMSCRIPTEN_TRIPLE` alone,
+    /// spelled exactly; a build that names no triple has the host as its target.
     pub fn from_triple(triple: &str) -> Result<BuildTarget, Errors> {
         if triple == WASM32_EMSCRIPTEN_TRIPLE {
             Ok(BuildTarget::Wasm32Emscripten)
