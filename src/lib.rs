@@ -22,7 +22,7 @@ pub mod misc;
 pub mod object;
 pub mod optimization;
 pub mod parse;
-pub mod preliminary_command;
+pub mod project_command;
 pub mod printer;
 pub mod project_fs;
 pub mod rc_ir;

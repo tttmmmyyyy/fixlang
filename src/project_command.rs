@@ -1,47 +1,75 @@
-//! The commands a project file's `preliminary_commands` run before compilation.
+//! The commands a project file lists to run in its project directory: the `preliminary_commands`,
+//! run before compilation, and the `cleanup_commands`, run by `fix clean`.
 
 use crate::{
     constants::PRELIMINARY_BUILD_LD_FLAGS, error::Errors, misc::split_string_by_unquoted_spaces,
 };
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// A command a project file asks to run before compilation, one argv of its
-/// `preliminary_commands`.
+/// A command as a project file writes it: the program to run, followed by its arguments.
+///
+/// Reading one from a project file rejects an empty array, so a value always names a program.
 #[derive(Clone)]
-pub struct PreliminaryCommand {
-    /// Absolute path of the directory of the project that lists the command, where it runs.
-    pub work_dir: PathBuf,
-    /// argv of the command, never empty: the first element is the executable.
-    pub command: Vec<String>,
+pub struct CommandLine(Vec<String>);
+
+impl<'de> Deserialize<'de> for CommandLine {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let argv = Vec::<String>::deserialize(deserializer)?;
+        if argv.is_empty() {
+            return Err(D::Error::custom(
+                "a command is empty.\nHINT: Write the program to run followed by its arguments, as in `[\"make\", \"lib.o\"]`.",
+            ));
+        }
+        Ok(CommandLine(argv))
+    }
 }
 
-impl PreliminaryCommand {
+impl CommandLine {
+    /// The command as it is shown in a message: its program and arguments joined by spaces.
+    fn to_shown(&self) -> String {
+        self.0.join(" ")
+    }
+}
+
+/// A command a project file lists, one argv of its `preliminary_commands` or `cleanup_commands`.
+#[derive(Clone)]
+pub struct ProjectCommand {
+    /// Absolute path of the directory of the project that lists the command, where it runs.
+    pub work_dir: PathBuf,
+    /// The program to run and its arguments.
+    pub command: CommandLine,
+}
+
+impl ProjectCommand {
+    /// Runs this command to completion. Fails when the process does not start or exits with a
+    /// nonzero status.
+    pub fn run(&self) -> Result<(), Errors> {
+        let status = self.command().status().map_err(|e| self.failed_to_run(e))?;
+        if !status.success() {
+            return Err(Errors::from_msg(format!(
+                "Command \"{}\" failed with exit code {}.",
+                self.command.to_shown(),
+                status.code().unwrap_or(-1)
+            )));
+        }
+        Ok(())
+    }
+
     /// Runs this command to completion, and returns the linker flags its standard output gives on
     /// `fix.ld_flags=...` lines. Fails when the process does not start or exits with a nonzero
     /// status.
     ///
     /// # Examples
     /// A command printing `fix.ld_flags=-L/opt/lib -lfoo` returns `["-L/opt/lib", "-lfoo"]`.
-    pub fn run(&self) -> Result<Vec<String>, Errors> {
-        let shown = self.command.join(" ");
-        let failed_to_run = |e: io::Error| {
-            Errors::from_msg(format!("Failed to run command \"{}\": {:?}", shown, e))
-        };
-        let mut com = Command::new(&self.command[0]);
-        com.args(&self.command[1..]).current_dir(&self.work_dir);
-        let status = com.status().map_err(failed_to_run)?;
-        if !status.success() {
-            return Err(Errors::from_msg(format!(
-                "Command \"{}\" failed with exit code {}.",
-                shown,
-                status.code().unwrap_or(-1)
-            )));
-        }
+    pub fn run_reading_ld_flags(&self) -> Result<Vec<String>, Errors> {
+        self.run()?;
 
         // Get stdout as String.
-        let output = com.output().map_err(failed_to_run)?;
+        let output = self.command().output().map_err(|e| self.failed_to_run(e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(stdout
@@ -49,5 +77,21 @@ impl PreliminaryCommand {
             .filter_map(|line| line.strip_prefix(PRELIMINARY_BUILD_LD_FLAGS))
             .flat_map(|flags| split_string_by_unquoted_spaces(flags.trim()))
             .collect())
+    }
+
+    /// The process this command starts, in its project directory.
+    fn command(&self) -> Command {
+        let mut com = Command::new(&self.command.0[0]);
+        com.args(&self.command.0[1..]).current_dir(&self.work_dir);
+        com
+    }
+
+    /// The error that this command could not be run, for the failure `e` of starting it.
+    fn failed_to_run(&self, e: io::Error) -> Errors {
+        Errors::from_msg(format!(
+            "Failed to run command \"{}\": {:?}",
+            self.command.to_shown(),
+            e
+        ))
     }
 }

@@ -41,7 +41,7 @@ mod misc;
 mod object;
 mod optimization;
 mod parse;
-mod preliminary_command;
+mod project_command;
 mod printer;
 mod project_fs;
 mod rc_ir;
@@ -506,7 +506,8 @@ fn run_cli() {
         .subcommand(deps_list);
 
     // "fix clean" subcommand
-    let clean_subc = App::new("clean").about("Removes intermediate files or cache files.");
+    let clean_subc = App::new("clean")
+        .about("Removes intermediate files or cache files, and runs the cleanup_commands of the project file.");
 
     // "fix language-server" subcommand
     let lsp_subc = App::new("language-server").about("Launch language server for Fix.");
@@ -1029,7 +1030,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             launch_language_server();
         }
         Some(("clean", _args)) => {
-            clean::clean_command();
+            panic_if_err(clean::clean_command());
         }
         Some(("docs", args)) => {
             // Create the configuration.
