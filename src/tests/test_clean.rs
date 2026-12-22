@@ -116,3 +116,56 @@ fn clean_rejects_an_empty_cleanup_command() {
         "`fix clean` should reject the empty command.",
     );
 }
+
+/// Verifies that a cleanup command whose program cannot be started makes `fix clean` fail and
+/// names the command.
+#[test]
+fn clean_fails_with_a_cleanup_command_that_cannot_start() {
+    let dir = TempDir::new().unwrap();
+    write_project(
+        dir.path(),
+        "[clean]\ncleanup_commands = [[\"fixtest-no-such-program\"], [\"touch\", \"after\"]]\n",
+    );
+    assert_failed_with(
+        &run_fix(dir.path(), &["clean"]),
+        "fixtest-no-such-program",
+        "`fix clean` should report the command it could not run.",
+    );
+    assert!(
+        !dir.path().join("after").exists(),
+        "`fix clean` ran a command after the one it could not run"
+    );
+}
+
+/// Verifies that `fix clean` runs no `cleanup_commands` of a dependency given by path.
+#[test]
+fn clean_runs_no_cleanup_command_of_a_dependency() {
+    let dir = TempDir::new().unwrap();
+    let dep = dir.path().join("dep");
+    fs::create_dir(&dep).unwrap();
+    fs::write(
+        dep.join("fixproj.toml"),
+        "[general]\nname = \"dep\"\nversion = \"0.1.0\"\nfix_version = \"*\"\n\n\
+         [build]\nfiles = [\"lib.fix\"]\n\n\
+         [clean]\ncleanup_commands = [[\"touch\", \"dep-ran\"]]\n",
+    )
+    .unwrap();
+    fs::write(
+        dep.join("lib.fix"),
+        "module Dep;\n\ngreet : IO ();\ngreet = println(\"hi\");\n",
+    )
+    .unwrap();
+    let proj = dir.path().join("proj");
+    fs::create_dir(&proj).unwrap();
+    write_project(
+        &proj,
+        "[clean]\ncleanup_commands = [[\"touch\", \"root-ran\"]]\n\n\
+         [[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    );
+    assert_succeeded(&run_fix(&proj, &["clean"]), "`fix clean` should succeed.");
+    assert!(proj.join("root-ran").exists());
+    assert!(
+        !dep.join("dep-ran").exists(),
+        "`fix clean` ran a cleanup command of the dependency"
+    );
+}

@@ -429,3 +429,31 @@ fn an_empty_preliminary_command_is_an_error() {
         );
     }
 }
+
+/// Verifies that the linker flags a preliminary command prints on a `fix.ld_flags=` line reach the
+/// linker: the command builds a static library and names it there, and the program calls into it.
+#[test]
+fn the_ld_flags_a_command_prints_reach_the_linker() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("lib.c"),
+        "int fixtest_ld_flags_value(void) { return 42; }\n",
+    )
+    .unwrap();
+    let build_commands = format!(
+        "[[\"sh\", \"-c\", \"cc -c lib.c -o lib.o && ar rcs libfixtestldflags.a lib.o && echo 'fix.ld_flags=-L{} -lfixtestldflags'\"]]",
+        dir.path().display()
+    );
+    write_project(dir.path(), "proj", &build_commands, "[]", "");
+    fs::write(
+        dir.path().join("main.fix"),
+        "module Main;\n\nmain : IO ();\nmain = println(FFI_CALL[I32 fixtest_ld_flags_value()].to_string);\n",
+    )
+    .unwrap();
+    let output = run_fix(dir.path(), &["run"]);
+    assert_succeeded(&output, "`fix run` should succeed.");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).lines().last(),
+        Some("42")
+    );
+}
