@@ -568,3 +568,36 @@ fn test_loop_guarded_by_a_negated_comparison_reads_unchecked() {
         "the loop reading the array",
     );
 }
+
+/// A loop whose state holds two arrays in a tuple, read at the counter over a bound the loop tests
+/// against the size of each, reads both with no range check in its fast version: the test on entry
+/// takes the state apart to read the sizes, and passes the state on whole.
+#[test]
+fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let a = Array::from_map(5, |k| k * 3 + 1);
+            let b = Array::from_map(6, |k| k * 7 + 2);
+            let r = loop((0, (a, b), 0), |(i, (x, y), acc)|
+                if i >= n { break $ acc + x.@size + y.@size }
+                else { continue $ (i + 1, (x, y), acc + x.@(i) + y.@(i)) }
+            );
+            println(r.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "83",
+        "a loop testing the arrays in its state",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::loop", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop reading the arrays in its state",
+    );
+}
