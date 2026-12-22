@@ -6,7 +6,8 @@
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_util::fix_command;
-use std::fs;
+use std::env;
+use std::fs::{self, Permissions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -344,11 +345,11 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
         "#!/bin/sh\necho 'emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 3.1.0 (0000000)'\n",
     )
     .unwrap();
-    fs::set_permissions(&emcc, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&emcc, Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",
         bin.path().display(),
-        std::env::var("PATH").unwrap()
+        env::var("PATH").unwrap()
     );
     let output = fix_command()
         .args(["build", "--target", WASM32_EMSCRIPTEN_TRIPLE, "-f", "main.fix"])
