@@ -309,7 +309,10 @@ main = (
 #[test]
 fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
     for (build_fields, unknown) in [
-        ("target = \"wasm64-unknown-emscripten\"\n", "wasm64-unknown-emscripten"),
+        (
+            "target = \"wasm64-unknown-emscripten\"\n",
+            "wasm64-unknown-emscripten",
+        ),
         (
             "target = \"wasm32-unknown-emscripten\"\nwasm_output = \"wasi\"\n",
             "wasi",
@@ -346,13 +349,15 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
     )
     .unwrap();
     fs::set_permissions(&emcc, Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        env::var("PATH").unwrap()
-    );
+    let path = format!("{}:{}", bin.path().display(), env::var("PATH").unwrap());
     let output = fix_command()
-        .args(["build", "--target", WASM32_EMSCRIPTEN_TRIPLE, "-f", "main.fix"])
+        .args([
+            "build",
+            "--target",
+            WASM32_EMSCRIPTEN_TRIPLE,
+            "-f",
+            "main.fix",
+        ])
         .env("PATH", path)
         .current_dir(dir.path())
         .output()
