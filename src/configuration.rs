@@ -113,9 +113,25 @@ pub(crate) fn llvm_passes_for_speed() -> Vec<String> {
 /// on `Etc::LogParser` and `Sort::Merge`, and 0.1% on `get_sub`.
 /// `test_speculative_execution_hoists_only_what_costs_nothing` checks that the option still has
 /// this effect.
-const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
+///
+/// `-scev-cheap-expansion-budget=3` keeps `indvars` from rewriting the exit test `i <u n` of a
+/// loop whose start LLVM cannot bound into `i != umax(start, n)`. Such a loop is the one an
+/// iterator runs to skip elements, and the element it reads is bounds-checked against the same
+/// `n`: while the exit test stays `i <u n`, the check repeats it and is folded away, and once the
+/// test is rewritten, the check runs on every element. `indvars` rewrites the test when expanding
+/// `umax(start, n) - start` costs at most the budget, and LLVM 23 prices that expansion one lower
+/// than LLVM 22 did, which brings it within the default budget of 4. Against the default, over the
+/// 124 cases of `benchmark/speedtest` run with `--langarena`, the option takes 1.70% off the
+/// instruction counts — `iter_flatten` 37.1%, `iter_filter` 29.0%, `dyn_iter_branch` 22.2%,
+/// `nbody` 13.4%, `Sort::Merge` 10.3%, 20 cases in all — against 14.4% back on `Etc::GameOfLife`,
+/// 4.2% on `sort_stable` and less on 7 more. Over 49 yukicoder solutions it takes 0.13% off, with
+/// none going up. A budget of 2 goes too far, doubling the instruction count of `prime_table`.
+/// `test_indvars_keeps_an_exit_test_whose_count_needs_an_umax` checks that the option still has
+/// this effect.
+const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 3] = [
     "-no-phi-elim-live-out-early-exit",
     "-spec-exec-max-speculation-cost=0",
+    "-scev-cheap-expansion-budget=3",
 ];
 
 /// How a linked library is bound to the program.

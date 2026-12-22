@@ -483,6 +483,53 @@ mod tests {
         );
     }
 
+    /// A loop counting `i` up from an unknown start while `i <u 1000000`, with a second exit in its
+    /// body, the shape of a loop that skips elements until one passes a test. LLVM can count its
+    /// iterations only as `umax(start, 1000000) - start`.
+    const COUNTED_LOOP_WITH_A_SECOND_EXIT: &str = r#"
+        define void @skip(i64 %start, i1 %c) {
+        entry:
+          br label %head
+
+        head:
+          %i = phi i64 [ %start, %entry ], [ %i.next, %body ]
+          %in.range = icmp ult i64 %i, 1000000
+          br i1 %in.range, label %body, label %exit
+
+        body:
+          %i.next = add i64 %i, 1
+          br i1 %c, label %exit, label %head
+
+        exit:
+          ret void
+        }
+    "#;
+
+    /// `indvars` keeps the exit test `i <u 1000000` of `COUNTED_LOOP_WITH_A_SECOND_EXIT`, where
+    /// rewriting it against the expanded iteration count would bring in an `umax`. This is what the
+    /// expansion budget in `LLVM_OPTIONS_OF_EVERY_BUILD` asks of LLVM, so the test fails where LLVM
+    /// renames or drops the option, which LLVM otherwise does silently.
+    #[test]
+    fn test_indvars_keeps_an_exit_test_whose_count_needs_an_umax() {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+        let context = Context::create();
+        let module = module_for_target(&context, &target_machine, COUNTED_LOOP_WITH_A_SECOND_EXIT);
+        module
+            .run_passes(
+                "loop(indvars)",
+                &target_machine,
+                PassBuilderOptions::create(),
+            )
+            .expect("LLVM should run the pass");
+        let ir = module.print_to_string().to_string();
+        assert!(
+            !ir.contains("llvm.umax"),
+            "the exit test should stay `i <u 1000000`:\n{}",
+            ir
+        );
+    }
+
     /// Two loops that push onto a buffer and grow it on the rare iteration that finds it full. The
     /// growing arm of `push_all` works out the new capacity with a `shl` and an `add`, each costing
     /// the target something; that of `push_all_doubling` has the grown buffer work out the capacity
