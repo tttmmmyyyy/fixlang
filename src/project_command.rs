@@ -88,7 +88,9 @@ impl ProjectCommand {
     /// The process this command starts, in its project directory.
     fn process(&self) -> Command {
         let mut process = Command::new(&self.command.0[0]);
-        process.args(&self.command.0[1..]).current_dir(&self.work_dir);
+        process
+            .args(&self.command.0[1..])
+            .current_dir(&self.work_dir);
         process
     }
 
@@ -96,8 +98,7 @@ impl ProjectCommand {
     fn run_failure(&self, e: io::Error) -> Errors {
         Errors::from_msg(format!(
             "Failed to run command \"{}\": {:?}",
-            self.command,
-            e
+            self.command, e
         ))
     }
 }
