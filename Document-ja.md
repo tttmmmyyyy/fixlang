@@ -2713,7 +2713,9 @@ source ./emsdk_env.sh
 
 Nodeで実行したプログラムは、どの種類でビルドしたものでも、Nodeプロセスの環境変数を受け取ります。
 
-WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルやライブラリのリンク（`objects`、`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが持っていないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を持っており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+
+WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。
 
 `Std::FFI`のCの型の幅は、ターゲットに従います。WebAssembly向けのプログラムでは、`CLong`、`CUnsignedLong`、`CSizeT`は32ビットです。
 

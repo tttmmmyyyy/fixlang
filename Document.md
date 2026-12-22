@@ -2606,7 +2606,9 @@ source ./emsdk_env.sh
 
 A program run in Node gets the environment variables of the Node process, whichever kind it was built as.
 
-A program built for WebAssembly cannot use these settings, and a build that names one of them fails: `threaded`, linking object files or libraries (`objects`, `static_links`, `dynamic_links`), `preliminary_commands`, and a dynamic library as the output (`output_type`). A build drops `backtrace`, `sanitize` and `memcheck` with a warning, so that a project written for a native build also builds for WebAssembly.
+A program built for WebAssembly cannot use these settings, and a build that names one of them fails: `threaded`, linking object files (`objects`), linking a library that Emscripten does not provide (`static_links`, `dynamic_links`), `preliminary_commands`, and a dynamic library as the output (`output_type`). Emscripten provides the libraries `c`, `dl`, `m`, `pthread` and `rt`, and a build links them as a native build does. A build drops `backtrace`, `sanitize` and `memcheck` with a warning, so that a project written for a native build also builds for WebAssembly.
+
+The memory of a program built for WebAssembly grows as the program allocates, up to 2 GiB. A program that allocates more than its memory can hold stops with an error.
 
 The C types of `Std::FFI` follow the target: `CLong`, `CUnsignedLong` and `CSizeT` are 32 bits wide in a program built for WebAssembly.
 
