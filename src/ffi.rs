@@ -214,11 +214,12 @@ impl fmt::Display for CNumericTypes {
 /// C leaves the sign to the ABI. Among the targets with 64-bit pointers, these make it unsigned:
 /// AArch64 of either byte order and 64-bit big-endian PowerPC, except on Apple's operating systems
 /// and, for AArch64, on Windows; and on every operating system, 64-bit little-endian PowerPC,
-/// RISC-V 64 of either byte order and SystemZ. Every other one makes it signed.
+/// RISC-V 64 of either byte order and SystemZ. Every other one makes it signed. The one target with
+/// 32-bit pointers the compiler builds for, WebAssembly, makes it signed.
 ///
 /// # Examples
-/// `x86_64-unknown-linux-gnu` and `arm64-apple-darwin23.0.0` have a signed `char`;
-/// `aarch64-unknown-linux-gnu` and `powerpc64le-unknown-linux-gnu` an unsigned one.
+/// `x86_64-unknown-linux-gnu`, `arm64-apple-darwin23.0.0` and `wasm32-unknown-emscripten` have a
+/// signed `char`; `aarch64-unknown-linux-gnu` and `powerpc64le-unknown-linux-gnu` an unsigned one.
 fn c_plain_char_is_signed(triple: &str) -> bool {
     let architecture_name = architecture_name_of_target(triple);
     if architecture_of_target(triple) == Architecture::AArch64 || architecture_name == "aarch64_be"

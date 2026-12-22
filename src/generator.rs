@@ -1129,7 +1129,12 @@ impl<'c, 'm> Generator<'c, 'm> {
     pub fn ptr_size(&mut self) -> u64 {
         let ptr_ty = self.context.ptr_type(AddressSpace::from(0));
         let ptr_bits = self.target_data.get_bit_size(&ptr_ty);
-        let triple = self.config.target().to_string();
+        let triple = self
+            .module
+            .get_triple()
+            .as_str()
+            .to_string_lossy()
+            .to_string();
         assert_eq!(
             ptr_bits as usize,
             pointer_bits_of_target(&triple),

@@ -71,6 +71,9 @@ pub struct ReturnRegisters {
     integer: usize,
     /// Registers holding the floating-point scalars of a return value.
     float: usize,
+    /// Registers holding the scalars of a return value of either class together, which bounds the
+    /// two classes on a target that returns values in registers it does not divide into classes.
+    total: usize,
 }
 
 /// What `tailcc` returns in registers on x86-64: three integers or pointers, and five floating-point
@@ -80,6 +83,7 @@ pub struct ReturnRegisters {
 const X86_64_TAILCC: ReturnRegisters = ReturnRegisters {
     integer: 3,
     float: 5,
+    total: 8,
 };
 
 /// What the C convention returns in registers on AArch64: integers and pointers in X0-X7, and
@@ -87,15 +91,15 @@ const X86_64_TAILCC: ReturnRegisters = ReturnRegisters {
 const AARCH64_CCC: ReturnRegisters = ReturnRegisters {
     integer: 8,
     float: 8,
+    total: 16,
 };
 
-/// What the C convention returns as values on WebAssembly: one value, since returning several needs
-/// the multivalue ABI, which the C convention does not use. The table counts the classes apart, so
-/// the entry admits one integer and no floating-point value, which sends a lone floating-point value
-/// through the out-pointer.
+/// What the C convention returns as values on WebAssembly: one value of either class, since
+/// returning several needs the multivalue ABI, which the C convention does not use.
 const WASM32_CCC: ReturnRegisters = ReturnRegisters {
     integer: 1,
-    float: 0,
+    float: 1,
+    total: 1,
 };
 
 /// The budget a module is built against: that of the target it names, under the convention
@@ -103,15 +107,16 @@ const WASM32_CCC: ReturnRegisters = ReturnRegisters {
 /// module's triple, which `create_module` copies from the target machine, so it follows the target
 /// rather than the host.
 ///
-/// An architecture outside the table gets the smallest entry, so an unlisted target returns through
-/// the out-pointer wherever a listed one might have used registers. The cost of that is optimization
-/// headroom, while the cost of guessing a budget too large is O(n) stack with nothing to signal it.
+/// An architecture outside the table gets the smallest entry, `WASM32_CCC`, whose one value every
+/// target returns in a register, so an unlisted target returns through the out-pointer wherever a
+/// listed one might have used registers. The cost of that is optimization headroom, while the cost
+/// of guessing a budget too large is O(n) stack with nothing to signal it.
 pub fn return_registers_of_target(triple: &str) -> ReturnRegisters {
     match architecture_of_target(triple) {
         Architecture::X86_64 => X86_64_TAILCC,
         Architecture::AArch64 => AARCH64_CCC,
         Architecture::Wasm32 => WASM32_CCC,
-        Architecture::Other => X86_64_TAILCC,
+        Architecture::Other => WASM32_CCC,
     }
 }
 
@@ -190,5 +195,29 @@ pub fn returns_through_out_pointer(part_tys: &[BasicTypeEnum], budget: ReturnReg
         .iter()
         .map(|ty| demand_of(*ty))
         .fold(RegisterDemand::default(), RegisterDemand::plus);
-    demand.unmodeled > 0 || demand.integer > budget.integer || demand.float > budget.float
+    demand.unmodeled > 0
+        || demand.integer > budget.integer
+        || demand.float > budget.float
+        || demand.integer + demand.float > budget.total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{return_registers_of_target, returns_through_out_pointer};
+    use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
+    use inkwell::context::Context;
+
+    /// On WebAssembly a function returns one value of either class as its result, and two values
+    /// through the out-pointer.
+    #[test]
+    fn test_wasm_returns_one_value_of_either_class() {
+        let context = Context::create();
+        let budget = return_registers_of_target(WASM32_EMSCRIPTEN_TRIPLE);
+        let int = context.i64_type().into();
+        let float = context.f64_type().into();
+        assert!(!returns_through_out_pointer(&[int], budget));
+        assert!(!returns_through_out_pointer(&[float], budget));
+        assert!(returns_through_out_pointer(&[int, float], budget));
+        assert!(returns_through_out_pointer(&[float, float], budget));
+    }
 }
