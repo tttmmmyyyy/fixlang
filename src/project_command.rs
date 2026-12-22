@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,10 +29,10 @@ impl<'de> Deserialize<'de> for CommandLine {
     }
 }
 
-impl CommandLine {
-    /// The command as it is shown in a message: its program and arguments joined by spaces.
-    fn to_shown(&self) -> String {
-        self.0.join(" ")
+/// The command as it is shown in a message: its program and arguments joined by spaces.
+impl fmt::Display for CommandLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.join(" "))
     }
 }
 
@@ -53,11 +54,11 @@ impl ProjectCommand {
     /// Runs this command to completion. Fails when the process does not start or exits with a
     /// nonzero status.
     pub fn run(&self) -> Result<(), Errors> {
-        let status = self.command().status().map_err(|e| self.failed_to_run(e))?;
+        let status = self.process().status().map_err(|e| self.run_failure(e))?;
         if !status.success() {
             return Err(Errors::from_msg(format!(
                 "Command \"{}\" failed with exit code {}.",
-                self.command.to_shown(),
+                self.command,
                 status.code().unwrap_or(-1)
             )));
         }
@@ -74,7 +75,7 @@ impl ProjectCommand {
         self.run()?;
 
         // Get stdout as String.
-        let output = self.command().output().map_err(|e| self.failed_to_run(e))?;
+        let output = self.process().output().map_err(|e| self.run_failure(e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         Ok(stdout
@@ -85,17 +86,17 @@ impl ProjectCommand {
     }
 
     /// The process this command starts, in its project directory.
-    fn command(&self) -> Command {
+    fn process(&self) -> Command {
         let mut process = Command::new(&self.command.0[0]);
         process.args(&self.command.0[1..]).current_dir(&self.work_dir);
         process
     }
 
     /// The error that this command could not be run, for the failure `e` of starting it.
-    fn failed_to_run(&self, e: io::Error) -> Errors {
+    fn run_failure(&self, e: io::Error) -> Errors {
         Errors::from_msg(format!(
             "Failed to run command \"{}\": {:?}",
-            self.command.to_shown(),
+            self.command,
             e
         ))
     }
