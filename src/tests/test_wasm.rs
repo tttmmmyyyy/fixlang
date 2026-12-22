@@ -4,14 +4,13 @@
 // These tests need `emcc` and `node` on the `PATH`. The `wasm` job of the CI installs them; the
 // `test` job skips this module.
 
+use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_util::fix_command;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
-
-const TARGET: &str = "wasm32-unknown-emscripten";
 
 /// A temporary directory holding `main.fix` with `source`, for a test to build in.
 fn project_with_main(source: &str) -> TempDir {
@@ -20,12 +19,27 @@ fn project_with_main(source: &str) -> TempDir {
     dir
 }
 
+/// A temporary directory holding a project whose `main.fix` is `HELLO`, with a project file whose
+/// `[build]` table lists `main.fix` and goes on with `build_fields`.
+fn project_with_build_fields(build_fields: &str) -> TempDir {
+    let dir = project_with_main(HELLO);
+    fs::write(
+        dir.path().join("fixproj.toml"),
+        format!(
+            "[general]\nname = \"wasmtest\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n{}",
+            build_fields
+        ),
+    )
+    .expect("Failed to write fixproj.toml");
+    dir
+}
+
 /// Runs `fix <args>` in `dir` with `main.fix` as the source, for the WebAssembly target, feeding
 /// `stdin` to the program. `args` begins with the subcommand.
 fn fix_for_wasm(dir: &Path, args: &[&str], stdin: &str) -> Output {
     let mut child = fix_command()
         .arg(args[0])
-        .args(["--target", TARGET, "-f", "main.fix"])
+        .args(["--target", WASM32_EMSCRIPTEN_TRIPLE, "-f", "main.fix"])
         .args(&args[1..])
         .current_dir(dir)
         .stdin(Stdio::piped())
@@ -161,16 +175,10 @@ fn test_fix_test_runs_the_tests_in_node() {
         ("assert_eq(|_|\"\", 42, 6 * 7)", true),
         ("assert_eq(|_|\"\", 1, 2)", false),
     ] {
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("fixproj.toml"),
-            format!(
-                "[general]\nname = \"wasmtest\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\ntarget = \"{}\"\n\n[build.test]\nfiles = [\"test.fix\"]\n",
-                TARGET
-            ),
-        )
-        .unwrap();
-        fs::write(dir.path().join("main.fix"), HELLO).unwrap();
+        let dir = project_with_build_fields(&format!(
+            "target = \"{}\"\n\n[build.test]\nfiles = [\"test.fix\"]\n",
+            WASM32_EMSCRIPTEN_TRIPLE
+        ));
         fs::write(
             dir.path().join("test.fix"),
             format!("module Test;\n\ntest : IO ();\ntest = {};\n", assertion),
@@ -306,16 +314,7 @@ fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
             "wasi",
         ),
     ] {
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            dir.path().join("fixproj.toml"),
-            format!(
-                "[general]\nname = \"wasmtest\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\n{}",
-                build_fields
-            ),
-        )
-        .unwrap();
-        fs::write(dir.path().join("main.fix"), HELLO).unwrap();
+        let dir = project_with_build_fields(build_fields);
         let output = fix_command()
             .arg("build")
             .current_dir(dir.path())
@@ -352,7 +351,7 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
         std::env::var("PATH").unwrap()
     );
     let output = fix_command()
-        .args(["build", "--target", TARGET, "-f", "main.fix"])
+        .args(["build", "--target", WASM32_EMSCRIPTEN_TRIPLE, "-f", "main.fix"])
         .env("PATH", path)
         .current_dir(dir.path())
         .output()

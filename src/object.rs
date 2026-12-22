@@ -1893,6 +1893,11 @@ fn build_malloc<'c, 'm>(
 /// count is within the target's address space, since `build_capacity_check` bounds the capacity it
 /// comes from by that space, so the low bits are the whole count.
 pub fn build_size_t<'c, 'm>(gc: &mut Generator<'c, 'm>, bytes: IntValue<'c>) -> IntValue<'c> {
+    assert_eq!(
+        bytes.get_type(),
+        gc.context.i64_type(),
+        "a byte count is an `i64`"
+    );
     let size_t_ty = gc.size_t_type();
     gc.builder()
         .build_int_cast_sign_flag(bytes, size_t_ty, false, "size_t")

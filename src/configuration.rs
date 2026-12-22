@@ -1065,15 +1065,21 @@ impl Configuration {
         }
     }
 
-    /// Where the build writes what it produces: the path the settings name, or the default name of
-    /// the kind of file being produced.
+    /// Where the build writes what it produces: the path the settings name, or
+    /// `default_output_file_name`.
     pub fn get_output_file_path(&self) -> PathBuf {
         match &self.out_file_path {
-            None => PathBuf::from(match self.target {
-                BuildTarget::Host => self.output_file_type.default_file_name(),
-                BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
-            }),
+            None => PathBuf::from(self.default_output_file_name()),
             Some(out_file_path) => out_file_path.clone(),
+        }
+    }
+
+    /// The name of the file the build writes when the settings name no path for it: the default
+    /// name of the kind of file being produced.
+    pub fn default_output_file_name(&self) -> &'static str {
+        match self.target {
+            BuildTarget::Host => self.output_file_type.default_file_name(),
+            BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
         }
     }
 

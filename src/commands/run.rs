@@ -87,10 +87,9 @@ impl TemporaryExecutable {
         if config.target() == BuildTarget::Wasm32Emscripten {
             config.wasm_output = Some(WasmOutput::Node);
         }
-        config.out_file_path = None;
         let name = match kept_at.and_then(|path| path.file_name()) {
             Some(name) => PathBuf::from(name),
-            None => config.get_output_file_path(),
+            None => PathBuf::from(config.default_output_file_name()),
         };
         let path = dir.join(name);
         config.out_file_path = Some(path.clone());

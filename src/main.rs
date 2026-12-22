@@ -236,15 +236,15 @@ fn run_cli() {
     let wasm_output = Arg::new("wasm-output")
         .long("wasm-output")
         .takes_value(true)
-        .possible_value(PossibleValue::new("node").help(
+        .possible_value(PossibleValue::new(WasmOutput::Node.to_str()).help(
             "Write the JavaScript that runs the program in Node, with the files of the machine. \
              It runs in Node alone.",
         ))
-        .possible_value(PossibleValue::new("js").help(
+        .possible_value(PossibleValue::new(WasmOutput::Js.to_str()).help(
             "Write the JavaScript that runs the program in Node or in a web page that loads it, \
              with a file system kept in memory. The default.",
         ))
-        .possible_value(PossibleValue::new("html").help(
+        .possible_value(PossibleValue::new(WasmOutput::Html.to_str()).help(
             "Write the JavaScript of `js`, and an HTML page that runs it when a web browser opens \
              the page.",
         ))
