@@ -1,5 +1,7 @@
 use crate::build::build_object_files::build_object_files;
-use crate::configuration::{Configuration, LinkType, OutputFileType, Sanitizer, WasmOutput};
+use crate::configuration::{
+    Configuration, FixOptimizationLevel, LinkType, OutputFileType, Sanitizer, WasmOutput,
+};
 use crate::constants::INTERMEDIATE_PATH;
 use crate::elaboration::elaborate_via_config;
 use crate::error::Errors;
@@ -257,7 +259,9 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     let mut libs_opts = vec![];
     let mut has_warned_on_mac = false;
     for (lib_name, link_type) in &config.libraries_to_link() {
-        if OS != "macos" {
+        if config.target() == BuildTarget::Wasm32Emscripten {
+            // A library Emscripten provides is a static archive whatever the link type names.
+        } else if OS != "macos" {
             match link_type {
                 LinkType::Static => libs_opts.push("-Wl,-Bstatic".to_string()),
                 LinkType::Dynamic => libs_opts.push("-Wl,-Bdynamic".to_string()),
@@ -293,7 +297,8 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
             }
         }
         BuildTarget::Wasm32Emscripten => {
-            com.args(wasm_link_flags(config)?);
+            let pre_js_path = write_wasm_pre_js()?;
+            com.args(wasm_link_flags(config, &pre_js_path));
         }
     }
     com.arg("-o").arg(file_operand(&out_path));
@@ -325,9 +330,8 @@ Module['preRun'] = (Module['preRun'] || []).concat(function () {
 /// The path `WASM_PRE_JS` is written to for emcc to read.
 const WASM_PRE_JS_PATH: &str = "wasm_pre.js";
 
-/// The flags emcc links a program for WebAssembly with, beside the object files and the output
-/// path. Writes `WASM_PRE_JS` under `INTERMEDIATE_PATH` for them to name.
-fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
+/// Writes `WASM_PRE_JS` under `INTERMEDIATE_PATH` for emcc to read, and returns the path written.
+fn write_wasm_pre_js() -> Result<PathBuf, Errors> {
     let pre_js_path = PathBuf::from(INTERMEDIATE_PATH).join(WASM_PRE_JS_PATH);
     fs::create_dir_all(INTERMEDIATE_PATH)
         .and_then(|()| replace_file(&pre_js_path, |tmp_path| fs::write(tmp_path, WASM_PRE_JS)))
@@ -338,8 +342,23 @@ fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
                 e
             ))
         })?;
+    Ok(pre_js_path)
+}
+
+/// The flags emcc links a program for WebAssembly with, beside the object files and the output
+/// path. `pre_js_path` is where `write_wasm_pre_js` wrote `WASM_PRE_JS`.
+fn wasm_link_flags(config: &Configuration, pre_js_path: &Path) -> Vec<String> {
     let wasm_output = config.wasm_output();
     let mut flags = vec![
+        // The optimization of the JavaScript and of the `.wasm` file the link writes. Below
+        // `-O1`, the JavaScript also checks how the program uses the runtime, which helps to debug
+        // it.
+        match config.fix_opt_level() {
+            FixOptimizationLevel::None => "-O0",
+            FixOptimizationLevel::Basic => "-O1",
+            FixOptimizationLevel::Max | FixOptimizationLevel::Experimental => "-O2",
+        }
+        .to_string(),
         // What is written beside the `.wasm` file, named by its format, so that `-o` names the file
         // as it is given whatever its extension.
         format!(
@@ -353,6 +372,9 @@ fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
         // The memory grows as the program allocates, as a native process's does. Without this, the
         // program has the 16 MiB it starts with.
         "-sALLOW_MEMORY_GROWTH=1".to_string(),
+        // An allocation the memory cannot supply aborts the program. Address 0 is memory a program
+        // for WebAssembly can write, so the null `malloc` answers otherwise would not fault.
+        "-sABORTING_MALLOC=1".to_string(),
         // The program ends when `main` returns, flushing standard output and handing Node the exit
         // status, as a native program does.
         "-sEXIT_RUNTIME=1".to_string(),
@@ -361,7 +383,7 @@ fn wasm_link_flags(config: &Configuration) -> Result<Vec<String>, Errors> {
         // The program reads and writes the files of the machine through Node.
         flags.push("-sNODERAWFS=1".to_string());
     }
-    Ok(flags)
+    flags
 }
 
 #[cfg(test)]

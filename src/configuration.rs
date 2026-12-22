@@ -27,7 +27,7 @@ use inkwell::OptimizationLevel;
 use std::fmt;
 use std::iter;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::{
     env::{
         self,
@@ -118,8 +118,38 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
     "-spec-exec-max-speculation-cost=0",
 ];
 
+/// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
+/// `emcc` accepts as `-l` options.
+const EMSCRIPTEN_LIBRARIES: [&str; 5] = ["c", "dl", "m", "pthread", "rt"];
+
+/// The command that runs a program built for WebAssembly: Node, found on the `PATH`.
+const NODE: &str = "node";
+
+/// Checks that `NODE` runs, once per run of the compiler, so that a missing Node is reported by
+/// name rather than as a program that failed to start.
+fn check_node() -> Result<(), Errors> {
+    static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            Command::new(NODE)
+                .arg("--version")
+                .output()
+                .map(|_| ())
+                .map_err(|e| {
+                    format!(
+                        "Failed to run `{}`: {}.\n\
+                         HINT: A program built for WebAssembly runs in Node. Install Node so that \
+                         `{}` is on the `PATH`.",
+                        NODE, e, NODE
+                    )
+                })
+        })
+        .clone()
+        .map_err(Errors::from_msg)
+}
+
 /// How a linked library is bound to the program.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LinkType {
     /// The library is copied into the output at link time.
     Static,
@@ -1683,19 +1713,28 @@ impl Configuration {
         }
         let mut unsupported = vec![];
         if self.threaded {
-            unsupported.push("`threaded`");
+            unsupported.push("`threaded`".to_string());
         }
         if !self.object_files.is_empty() {
-            unsupported.push("object files to link (`objects`)");
+            unsupported.push("object files to link (`objects`)".to_string());
         }
-        if !self.linked_libraries.is_empty() {
-            unsupported.push("libraries to link (`static_links`, `dynamic_links`)");
+        let missing_libraries: Vec<String> = self
+            .linked_libraries
+            .iter()
+            .filter(|(name, _)| !EMSCRIPTEN_LIBRARIES.contains(&name.as_str()))
+            .map(|(name, _)| format!("`{}`", name))
+            .collect();
+        if !missing_libraries.is_empty() {
+            unsupported.push(format!(
+                "libraries Emscripten does not provide (`static_links`, `dynamic_links`): {}",
+                missing_libraries.join(", ")
+            ));
         }
         if !self.preliminary_commands.is_empty() {
-            unsupported.push("`preliminary_commands`");
+            unsupported.push("`preliminary_commands`".to_string());
         }
         if self.output_file_type == OutputFileType::DynamicLibrary {
-            unsupported.push("a dynamic library as the output file (`output_type`)");
+            unsupported.push("a dynamic library as the output file (`output_type`)".to_string());
         }
         if !unsupported.is_empty() {
             return Err(Errors::from_msg(format!(
@@ -1770,7 +1809,8 @@ impl Configuration {
             BuildTarget::Wasm32Emscripten => {
                 // The JavaScript emcc writes runs the program in Node, which loads the `.wasm` file
                 // from beside it.
-                let mut com = Command::new("node");
+                check_node()?;
+                let mut com = Command::new(NODE);
                 com.arg(exec_path);
                 Ok(com)
             }
@@ -2204,7 +2244,7 @@ mod tests {
     }
 
     /// A setting that decides what the program does is an error on a target that cannot carry it
-    /// out, and the error names each such setting.
+    /// out, and the error names each such setting, and each library the target does not provide.
     #[test]
     fn test_a_setting_the_target_cannot_carry_out_is_an_error() {
         let mut config = Configuration::develop_mode();
@@ -2213,15 +2253,37 @@ mod tests {
         config
             .linked_libraries
             .push(("m".to_string(), LinkType::Dynamic));
+        config
+            .linked_libraries
+            .push(("gmp".to_string(), LinkType::Static));
 
         let message = config
             .fit_settings_to_target()
-            .expect_err("a threaded build linking a library cannot target wasm")
+            .expect_err("a threaded build linking gmp cannot target wasm")
             .to_string();
         assert!(
-            message.contains("`threaded`") && message.contains("libraries to link"),
-            "the error names each setting the target cannot carry out: {}",
+            message.contains("`threaded`") && message.contains("`gmp`") && !message.contains("`m`"),
+            "the error names each setting the target cannot carry out, and gmp alone of the \
+             libraries: {}",
             message
+        );
+    }
+
+    /// A library Emscripten provides is linked on WebAssembly as it is on the host.
+    #[test]
+    fn test_a_library_emscripten_provides_is_linked_on_wasm() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config
+            .linked_libraries
+            .push(("m".to_string(), LinkType::Dynamic));
+
+        config
+            .fit_settings_to_target()
+            .expect("Emscripten provides libm");
+        assert_eq!(
+            config.libraries_to_link(),
+            vec![("m".to_string(), LinkType::Dynamic)]
         );
     }
 

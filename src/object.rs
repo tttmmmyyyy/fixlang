@@ -1867,7 +1867,8 @@ pub fn build_array_value<'c, 'm>(
 /// block before it hands the object on: the first access to a block that was never allocated is
 /// within the header, at a fixed low address, and no capacity or index the program computed reaches
 /// it. Deferring that initialization would put a value the program chose into the faulting address
-/// and turn this into a wild write.
+/// and turn this into a wild write. On WebAssembly, where address 0 is memory the program can
+/// write, the link makes `malloc` abort the program instead of answering null (`wasm_link_flags`).
 fn build_malloc<'c, 'm>(
     gc: &mut Generator<'c, 'm>,
     sizeof: IntValue<'c>,
@@ -2001,17 +2002,19 @@ pub fn build_array_storage_is_aligned<'c, 'm>(
 }
 
 /// Emit the check `capacity_check` asks for: the program aborts unless an `#ArrayStorage` holding
-/// `cap` elements of `elem_ty` fits in the address space.
+/// `cap` elements of `elem_ty` is an object C lets `malloc` supply, one of at most `PTRDIFF_MAX`
+/// bytes of the target.
 ///
 /// Left unchecked, a capacity whose byte count wraps around asks `malloc` for a small block, gets
 /// one, and leaves an object claiming a capacity its block has no room for; the first write past the
 /// block corrupts the heap. The elements must therefore leave room for the header in front of them
 /// and for the padding that puts the element buffer on `ARRAY_BUF_ALIGNMENT`.
 ///
-/// The bound is the widest capacity whose byte count cannot wrap, and a constant, so the whole check
-/// is one unsigned comparison. A byte count within the bound that the system cannot supply is a
-/// separate matter: `malloc` answers null and the program faults on the store that initializes the
-/// object.
+/// The bound is the widest capacity whose byte count is within `PTRDIFF_MAX`, and a constant, so the
+/// whole check is one unsigned comparison. Such a byte count cannot wrap. A `malloc` answers null
+/// for a larger one without trying to supply it, and on WebAssembly it does so even where the link
+/// has it abort on a failure (`wasm_link_flags`). A byte count within the bound that the system
+/// cannot supply is a separate matter, which `build_malloc` describes.
 ///
 /// Every allocation given a capacity nothing has checked runs this, which is what makes it an
 /// invariant that an array's capacity field is within the bound. `capacity_check` says whether this
@@ -2034,11 +2037,11 @@ pub fn build_capacity_check<'c, 'm>(
     if layout.elem_stride == 0 {
         return;
     }
-    // The bound below is the widest byte count of the target's address space, which is no wider
-    // than the capacity, so the capacity holds every value up to it.
+    // The bound below is the `PTRDIFF_MAX` of the target, which is no wider than the capacity, so
+    // the capacity holds every value up to it.
     assert_eq!(cap.get_type().get_bit_width(), 64);
     let ptr_bits = gc.ptr_size() * 8;
-    let max_bytes = u64::MAX >> (64 - ptr_bits);
+    let max_bytes = u64::MAX >> (65 - ptr_bits);
     let max_cap = (max_bytes - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
     let is_capacity_overflow = gc
         .builder()

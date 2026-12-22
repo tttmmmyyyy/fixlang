@@ -220,16 +220,17 @@ main = (
     assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
 }
 
-/// An array whose bytes do not fit in the 32-bit address space is stopped by the capacity check,
-/// rather than allocated with a byte count that wrapped around.
+/// An array of more bytes than `PTRDIFF_MAX` of a 32-bit target is stopped by the capacity check,
+/// which names its capacity. Its 2.4 GB are within what 32-bit addresses reach, so the byte count
+/// does not wrap, and `malloc` would answer null for them.
 #[test]
-fn test_a_capacity_beyond_the_address_space_stops_the_program() {
+fn test_a_capacity_beyond_the_largest_object_stops_the_program() {
     let dir = project_with_main(
         r#"module Main;
 
 main : IO ();
 main = (
-    let n = *pure(1000000000);
+    let n = *pure(300000000);
     let array = Array::fill(n, 0_I64);
     println(array.@(n - 1).to_string)
 );
@@ -239,10 +240,53 @@ main = (
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("1000000000"),
+        stderr.contains("300000000"),
         "the report names the capacity that does not fit:\n{}",
         stderr
     );
+}
+
+/// An allocation the memory cannot supply stops the program before it uses what it asked for. Each
+/// of the two arrays takes 1.2 GB, which fits in the 2 GiB a program for WebAssembly may grow its
+/// memory to, and the two together do not.
+#[test]
+fn test_an_allocation_the_memory_cannot_supply_stops_the_program() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let n = *pure(150000000);
+    let first = Array::empty(n).push_back(1_I64);
+    let second = Array::empty(n).push_back(2_I64);
+    println("allocated: " + (first.@(0) + second.@(0)).to_string)
+);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && !stdout.contains("allocated"),
+        "the program stops before it uses the array:\n{}{}",
+        stdout,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A library Emscripten provides, named in the project file, is linked into the program.
+#[test]
+fn test_a_library_emscripten_provides_is_linked() {
+    let dir = project_with_build_fields(&format!(
+        "target = \"{}\"\ndynamic_links = [\"m\"]\n",
+        WASM32_EMSCRIPTEN_TRIPLE
+    ));
+    let output = fix_command()
+        .arg("run")
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to run fix run");
+    assert_success(&output, "fix run linking libm");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
 }
 
 /// A setting a WebAssembly program cannot carry out is an error, and one for examining the program
