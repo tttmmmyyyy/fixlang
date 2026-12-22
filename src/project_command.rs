@@ -5,6 +5,7 @@ use crate::{
     constants::PRELIMINARY_BUILD_LD_FLAGS, error::Errors, misc::split_string_by_unquoted_spaces,
 };
 use serde::de::Error as _;
+use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::io;
@@ -13,19 +14,34 @@ use std::process::Command;
 
 /// A command as a project file writes it: the program to run, followed by its arguments.
 ///
-/// Reading one from a project file rejects an empty array, so a value always names a program.
+/// Reading one from a project file rejects an empty array, so a value holds at least the program.
 #[derive(Clone)]
 pub struct CommandLine(Vec<String>);
 
 impl<'de> Deserialize<'de> for CommandLine {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let argv = Vec::<String>::deserialize(deserializer)?;
-        if argv.is_empty() {
-            return Err(D::Error::custom(
-                "a command is empty.\nHINT: Write the program to run followed by its arguments, as in `[\"make\", \"lib.o\"]`.",
-            ));
+        // The array is read through a visitor so that the error for an empty one is raised while
+        // that array is read, which is what makes the error point at it.
+        struct CommandLineVisitor;
+        impl<'de> Visitor<'de> for CommandLineVisitor {
+            type Value = CommandLine;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "an array of the program to run and its arguments")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CommandLine, A::Error> {
+                let mut argv = vec![];
+                while let Some(arg) = seq.next_element::<String>()? {
+                    argv.push(arg);
+                }
+                if argv.is_empty() {
+                    return Err(A::Error::custom(
+                        "a command is empty.\nHINT: Write the program to run followed by its arguments, as in `[\"make\", \"lib.o\"]`.",
+                    ));
+                }
+                Ok(CommandLine(argv))
+            }
         }
-        Ok(CommandLine(argv))
+        deserializer.deserialize_seq(CommandLineVisitor)
     }
 }
 
