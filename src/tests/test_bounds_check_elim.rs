@@ -540,3 +540,132 @@ fn test_fold_reading_at_a_fixed_index_reads_unchecked_once_tested() {
         "the fast version of the fold reading the row",
     );
 }
+
+/// A loop that stops where `!(i < arr.@size)` holds reads `arr.@(i)` with no range check: the
+/// negation of a comparison is a guard as the comparison is, with the arms the other way round.
+#[test]
+fn test_loop_guarded_by_a_negated_comparison_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |i| i * 2);
+            let s = loop((0, 0), |(i, s)|
+                if !(i < arr.@size) { break $ s } else { continue $ (i + 1, s + arr.@(i)) }
+            );
+            println(s.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "20",
+        "a loop guarded by a negated comparison",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop reading the array",
+    );
+}
+
+/// A loop whose state holds two arrays in a tuple, read at the counter over a bound the loop tests
+/// against the size of each, reads both with no range check in its fast version: the test on entry
+/// takes the state apart to read the sizes, and passes the state on whole.
+#[test]
+fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let a = Array::from_map(5, |k| k * 3 + 1);
+            let b = Array::from_map(6, |k| k * 7 + 2);
+            let r = loop((0, (a, b), 0), |(i, (x, y), acc)|
+                if i >= n { break $ acc + x.@size + y.@size }
+                else { continue $ (i + 1, (x, y), acc + x.@(i) + y.@(i)) }
+            );
+            println(r.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "83",
+        "a loop testing the arrays in its state",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::loop", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop reading the arrays in its state",
+    );
+}
+
+/// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
+/// non-negative, is not split: the only relation a test would add is that the counter is
+/// non-negative, and the check it would drop is bounded above already by the loop's guard. The
+/// loop keeps its check, and has no fast version.
+#[test]
+fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let s = args.@size - 1;
+            let arr = Array::from_map(5, |c| c * 10 + 1);
+            let total = Iterator::range(s, arr.@size).fold(0, |k, t| t + arr.@(k));
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "105",
+        "a fold reading an array from a start of unknown sign",
+    );
+    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64");
+    assert!(
+        fast.is_empty(),
+        "the fold reading the array from a start of unknown sign was split:\n{}",
+        fast.join("\n")
+    );
+    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("= array_check_range(")),
+        "the fold reading the array from a start of unknown sign checks no index, so the case no \
+         longer has the shape it is written around:\n{}",
+        bodies.join("\n")
+    );
+}
+
+/// A loop that stops where `!(i != arr.@size)` holds reads `arr.@(i)` with no range check: the
+/// negation of a negated comparison is a guard as the comparison itself is.
+#[test]
+fn test_loop_guarded_by_a_doubly_negated_comparison_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |i| i + 1);
+            let sum = loop((0, 0), |(i, acc)|
+                if !(i != arr.@size) { break $ acc } else { continue $ (i + 1, acc + arr.@(i)) }
+            );
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "15",
+        "a loop guarded by a doubly negated comparison",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop reading the array",
+    );
+}

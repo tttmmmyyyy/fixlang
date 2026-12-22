@@ -7,7 +7,8 @@
 //! The proof reads three kinds of fact about `I64` values:
 //!
 //! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
-//!   comparison came out the way the arm says.
+//!   comparison came out the way the arm says; in an arm of a `match` on its `bool_neg`, the other
+//!   way.
 //! - **Checks already passed.** Past an operation that checks an index, the index is in range
 //!   (`BuiltinOp::range_checks`).
 //! - **Facts about a function's inputs** that hold at every call of the function.
@@ -44,8 +45,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::BOOL_TRUE_TAG;
 use crate::fixstd::builtin::{
-    ArrayCheckRangeOp, ArrayGetSizeOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp,
-    IntLitOp, MakeStructOp,
+    ArrayCheckRangeOp, ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp,
+    IntLessThanOrEqOp, IntLitOp, MakeStructOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -322,8 +323,14 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding the outcome of comparing two `I64`s.
-    Comparison(Term, Comparison, Term),
+    /// A `Bool` holding the outcome of comparing two `I64`s, `lhs` with `rhs`, where `true_when`
+    /// is true, and the negation of that outcome where it is false.
+    Comparison {
+        lhs: Term,
+        comparison: Comparison,
+        rhs: Term,
+        true_when: bool,
+    },
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
     /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
@@ -714,14 +721,19 @@ impl<'a> Round<'a> {
     /// leaving `facts` as it found them.
     fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
         let guard = match self.shape_of(scrutinee) {
-            Shape::Comparison(a, comparison, b) => Some((a, comparison, b)),
+            Shape::Comparison {
+                lhs,
+                comparison,
+                rhs,
+                true_when,
+            } => Some((lhs, comparison, rhs, true_when)),
             _ => None,
         };
         for (i, arm) in arms.iter().enumerate() {
             let mark = facts.mark();
-            if let Some((a, comparison, b)) = &guard {
+            if let Some((a, comparison, b, true_when)) = &guard {
                 if let Some(outcome) = bool_arm_outcome(arms, i) {
-                    facts.assume(a, *comparison, b, outcome);
+                    facts.assume(a, *comparison, b, outcome == *true_when);
                 }
             }
             if let Some(binder) = &arm.binder {
@@ -797,11 +809,28 @@ impl<'a> Round<'a> {
         };
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
-                return Shape::Comparison(
-                    self.term_of(&args[0]),
+                return Shape::Comparison {
+                    lhs: self.term_of(&args[0]),
                     comparison,
-                    self.term_of(&args[1]),
-                );
+                    rhs: self.term_of(&args[1]),
+                    true_when: true,
+                };
+            }
+        }
+        if op.is::<BoolNegOp>() {
+            if let Shape::Comparison {
+                lhs,
+                comparison,
+                rhs,
+                true_when,
+            } = self.shape_of(&args[0])
+            {
+                return Shape::Comparison {
+                    lhs,
+                    comparison,
+                    rhs,
+                    true_when: !true_when,
+                };
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {

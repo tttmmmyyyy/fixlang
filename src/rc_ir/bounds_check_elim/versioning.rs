@@ -37,6 +37,11 @@
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
 //! back end no longer inlines a callee because it is called only once.
+//!
+//! A loop is not split either where every relation to test is that an `I64` input is
+//! non-negative. The checks it would drop are proven below their bounds without a test and lack
+//! only the lower half, which the back end removes on its own: it merges the check with the loop's
+//! guard into one unsigned comparison, or tests the range once before the loop.
 
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
@@ -54,6 +59,17 @@ use crate::rc_ir::ast::{
 };
 use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
 use std::sync::Arc;
+
+/// How many conditions a loop may have to choose its test from.
+///
+/// The choice tries dropping each condition in turn and runs a fixpoint over the loop for each
+/// try, with as many facts as there are conditions, so its cost grows faster than the square of
+/// the number of conditions. That number grows with the number of the loop's `I64` inputs times
+/// the number of its array inputs, and a loop with tens of each would make the choice dominate
+/// the build. A loop past the bound is not split: it keeps the checks the split would have
+/// dropped, and runs correctly. The value is chosen against the speedtest and LangArena programs,
+/// whose loops stay well under it.
+const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -131,7 +147,9 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 
 /// The relations among the inputs of `func` to test on its entry, with the variables of `func`
 /// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
-/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now.
+/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, where
+/// every relation to test is that an `I64` is non-negative, or where there are more relations to
+/// choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The fast version is entered with the facts `func` is entered with now, the conditions, and what
 /// its calls of itself establish; the fixpoint keeps the part of those that every such call
@@ -164,7 +182,7 @@ fn conditions_worth_testing(
         .into_iter()
         .filter(|c| !known.states(c) && is_testable(c, func, type_env))
         .collect();
-    if !proves_gained(&conditions) {
+    if conditions.len() > MAX_CONDITIONS_TO_CHOOSE_FROM || !proves_gained(&conditions) {
         return None;
     }
     let mut i = 0;
@@ -177,7 +195,13 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    (!conditions.is_empty()).then_some((conditions, gained))
+    // Where every condition is `NonNeg`, each check they would drop is proven below its bound
+    // without a test and lacks only the lower half, which the back end removes on its own (see the
+    // module doc). Dropping it saves nothing, and the test costs every entry.
+    let tests_an_upper_bound = conditions
+        .iter()
+        .any(|c| !matches!(c, Condition::NonNeg(_)));
+    tests_an_upper_bound.then_some((conditions, gained))
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every
