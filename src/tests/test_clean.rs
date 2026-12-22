@@ -28,7 +28,7 @@ fn write_project(dir: &Path, clean_section: &str) {
 /// Verifies that `fix clean` runs the `cleanup_commands` in the project directory once `.fixlang`
 /// is gone, so that they remove what the `preliminary_commands` made outside it.
 #[test]
-fn clean_runs_the_cleanup_commands_after_emptying_dot_fixlang() {
+fn clean_runs_the_cleanup_commands_after_removing_dot_fixlang() {
     let dir = TempDir::new().unwrap();
     write_project(
         dir.path(),
@@ -71,9 +71,9 @@ fn clean_fails_with_a_failing_cleanup_command() {
     );
 }
 
-/// Verifies that `fix clean` empties `.fixlang` in a directory with no project file.
+/// Verifies that `fix clean` removes `.fixlang` in a directory with no project file.
 #[test]
-fn clean_without_a_project_file_empties_dot_fixlang() {
+fn clean_without_a_project_file_removes_dot_fixlang() {
     let dir = TempDir::new().unwrap();
     fs::create_dir_all(dir.path().join(".fixlang").join("cache")).unwrap();
     assert_succeeded(
@@ -83,10 +83,10 @@ fn clean_without_a_project_file_empties_dot_fixlang() {
     assert!(!dir.path().join(".fixlang").exists());
 }
 
-/// Verifies that `fix clean` empties `.fixlang` when the project file cannot be parsed, runs no
+/// Verifies that `fix clean` removes `.fixlang` when the project file cannot be parsed, runs no
 /// cleanup command, and reports the project file.
 #[test]
-fn clean_with_a_broken_project_file_empties_dot_fixlang_and_reports_it() {
+fn clean_with_a_broken_project_file_removes_dot_fixlang_and_reports_it() {
     let dir = TempDir::new().unwrap();
     write_project(
         dir.path(),
@@ -168,4 +168,59 @@ fn clean_runs_no_cleanup_command_of_a_dependency() {
         !dep.join("dep-ran").exists(),
         "`fix clean` ran a cleanup command of the dependency"
     );
+}
+
+/// Verifies that the error for an empty command points at the empty command, not at the whole
+/// list holding it.
+#[test]
+fn the_empty_command_error_points_at_the_empty_command() {
+    let dir = TempDir::new().unwrap();
+    write_project(dir.path(), "[clean]\ncleanup_commands = [[\"true\"], []]\n");
+    let output = run_fix(dir.path(), &["check"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // `cleanup_commands = [["true"], []]` is line 11, and its `[]` takes columns 31 and 32.
+    assert!(
+        stderr.contains("11:31-11:33"),
+        "the error should point at `[]`.\nstderr: {}",
+        stderr
+    );
+}
+
+/// Verifies that a build accepts a dependency given by path whose project file has a `clean`
+/// section, and runs none of its cleanup commands.
+#[test]
+fn a_build_accepts_a_dependency_with_a_clean_section() {
+    let dir = TempDir::new().unwrap();
+    let dep = dir.path().join("dep");
+    fs::create_dir(&dep).unwrap();
+    fs::write(
+        dep.join("fixproj.toml"),
+        "[general]\nname = \"dep\"\nversion = \"0.1.0\"\nfix_version = \"*\"\n\n\
+         [build]\nfiles = [\"lib.fix\"]\n\n\
+         [clean]\ncleanup_commands = [[\"touch\", \"dep-ran\"]]\n",
+    )
+    .unwrap();
+    fs::write(
+        dep.join("lib.fix"),
+        "module Dep;\n\ngreet : IO ();\ngreet = println(\"hi\");\n",
+    )
+    .unwrap();
+    let proj = dir.path().join("proj");
+    fs::create_dir(&proj).unwrap();
+    write_project(
+        &proj,
+        "[[dependencies]]\nname = \"dep\"\nversion = \"*\"\npath = \"../dep\"\n",
+    );
+    fs::write(
+        proj.join("main.fix"),
+        "module Main;\nimport Dep;\n\nmain : IO ();\nmain = Dep::greet;\n",
+    )
+    .unwrap();
+    let output = run_fix(&proj, &["run"]);
+    assert_succeeded(&output, "`fix run` should succeed.");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).lines().last(),
+        Some("hi")
+    );
+    assert!(!dep.join("dep-ran").exists(), "a build ran a cleanup command");
 }
