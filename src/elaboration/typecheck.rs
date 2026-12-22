@@ -1138,21 +1138,21 @@ impl TypeCheckContext {
         err
     }
 
-    /// Writes into each resolution of an opaque type the type the inference found for it.
+    /// Writes into each resolution of an opaque type the type the inference found for it, and the
+    /// equalities the checked definition assumes.
     ///
     /// Where `#Std::repeat::?it` was instantiated to a type variable that unification sent to
     /// `MapIterator (RangeIterator I64) a`, every resolution recorded for `Std::repeat`'s opaque
     /// type constructor comes out holding that type.
     ///
-    /// The type is written in the variables of the signature as written, which a use site
-    /// instantiates: a variable `Scheme::flattened` made for an associated type application is
-    /// replaced by that application. Where `Std::Iterator::flatten` was checked under
-    /// `Item input = #app0`, its opaque type comes out as `FlattenIterator input (Item input)`.
+    /// The type is written in the variables of the signature the definition was checked against,
+    /// in the flattened form (see `Scheme::flattened`). Where `Std::Iterator::flatten` was checked
+    /// under `Item input = #app0`, its opaque type comes out as `FlattenIterator input #app0`, and
+    /// the equality `Item input = #app0` comes with it.
     pub fn fill_opaque_concrete_types(
         &mut self,
         opaque_types: &mut Map<FullName, Vec<OpaqueTyConResolution>>,
     ) {
-        let expansion = expansion_of(&self.named_applications);
         let instantiations = self.opaque_instantiations.clone();
         for (k, v) in instantiations {
             let fullname_str = k.strip_prefix(WRAP_OPAQUE_TYVAR_PREFIX).unwrap();
@@ -1160,18 +1160,18 @@ impl TypeCheckContext {
             let rhs = self
                 .substitute_and_reduce_type(&type_from_tyvar(v))
                 .unwrap_or_else(|_| panic!("failed to reduce opaque type rhs"));
-            let rhs = expansion.substitute_type(&rhs);
             if let Some(resolutions) = opaque_types.get_mut(&opaque_tycon_name) {
                 for resolution in resolutions {
                     assert!(resolution.rhs.is_none(), "opaque type rhs already filled");
                     resolution.rhs = Some(rhs.clone());
+                    resolution.equalities = self.local_assumed_eqs.clone();
                 }
             }
         }
     }
 
     /// The substitution that sends each of `tyvars` to a fresh type variable of the same kind.
-    fn instantiate_tyvars(&mut self, tyvars: &[Arc<TyVar>]) -> Substitution {
+    pub fn instantiate_tyvars(&mut self, tyvars: &[Arc<TyVar>]) -> Substitution {
         let mut sub = Substitution::default();
         for tv in tyvars {
             let new_tv = type_from_tyvar(self.new_tyvar_by(tv));
