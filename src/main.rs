@@ -825,7 +825,9 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         }
 
         // Set `output_file_path`.
-        config.out_file_path = read_output_file_option(args).or(config.out_file_path.clone());
+        if let Some(path) = read_output_file_option(args) {
+            config.set_out_file_path(path)?;
+        }
 
         // Set `output_file_type`. The `--output-type` argument is declared on the subcommand that
         // produces the output file alone, and reading an argument a subcommand does not declare

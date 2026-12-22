@@ -999,7 +999,7 @@ impl ProjectFile {
         // test run leaves the output file of a build where it is.
         if config.subcommand.produces_output_file() {
             if let Some(output) = self.build.output.as_ref() {
-                config.out_file_path = Some(PathBuf::from(output));
+                config.set_out_file_path(PathBuf::from(output))?;
             }
             if let Some(output_file_type) = output_file_type {
                 config.output_file_type = output_file_type;

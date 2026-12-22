@@ -9,7 +9,7 @@ use crate::constants::{
 };
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
-use crate::error::{panic_if_err, panic_with_msg, Error, Errors};
+use crate::error::{panic_if_err, Error, Errors};
 use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
 use crate::metafiles::project_file::{ProjectFile, ProjectName, ProjectOrigin};
@@ -610,8 +610,8 @@ pub struct Configuration {
     pub compilation_directory: PathBuf,
     /// Whether the build also writes the LLVM IR of each module it generates.
     pub emit_llvm: bool,
-    /// Where the build writes what it produces. `None` leaves the name to the build, which forms
-    /// it from the kind of file it produces.
+    /// Where the build writes what it produces, a path that names a file (`set_out_file_path`).
+    /// `None` leaves the name to the build, which forms it from the kind of file it produces.
     pub out_file_path: Option<PathBuf>,
     /// The kind of file the build produces, an executable or a dynamic library. It reaches the
     /// generated code as well: a dynamic library is compiled with position-independent
@@ -1045,24 +1045,36 @@ impl Configuration {
                 }
             }
             Some(out_file_path) => {
-                let file_name = out_file_path.file_name();
-                if file_name.is_none() {
-                    panic_with_msg(&format!(
-                        "Invalid output file path: `{}`",
-                        out_file_path.to_str().unwrap()
-                    ))
-                } else {
-                    let file_name = file_name.unwrap().to_str().unwrap();
-                    let ir_file_name = file_name.to_string()
-                        + "_"
-                        + unit_name
-                        + if optimized { "_optimized.ll" } else { ".ll" };
-                    let mut ir_path = out_file_path.clone();
-                    ir_path.set_file_name(ir_file_name);
-                    ir_path
-                }
+                let file_name = out_file_path
+                    .file_name()
+                    .expect("`set_out_file_path` accepts a path that names a file")
+                    .to_str()
+                    .unwrap();
+                let ir_file_name = file_name.to_string()
+                    + "_"
+                    + unit_name
+                    + if optimized { "_optimized.ll" } else { ".ll" };
+                let mut ir_path = out_file_path.clone();
+                ir_path.set_file_name(ir_file_name);
+                ir_path
             }
         }
+    }
+
+    /// Names `path` as where the build writes what it produces.
+    ///
+    /// The build names the files it writes beside the output, such as the LLVM IR and the files of
+    /// a WebAssembly program, after the file name of `path`, so a path that ends in no file name
+    /// (`..`, `/`) is an error.
+    pub fn set_out_file_path(&mut self, path: PathBuf) -> Result<(), Errors> {
+        if path.file_name().is_none() {
+            return Err(Errors::from_msg(format!(
+                "The output file path `{}` does not name a file.",
+                path.display()
+            )));
+        }
+        self.out_file_path = Some(path);
+        Ok(())
     }
 
     /// Where the build writes what it produces: the path the settings name, or

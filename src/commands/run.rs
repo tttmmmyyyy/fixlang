@@ -50,12 +50,11 @@ pub fn run(
 /// An executable built in a directory of its own under `RUN_PATH`, which is removed when the value
 /// is dropped.
 pub struct TemporaryExecutable {
-    /// The settings the executable was built with, whose output path is `path`.
+    /// The settings the executable was built with, whose output path is the executable, inside
+    /// `dir`.
     config: Configuration,
     /// The directory the build wrote into, which holds the files of the executable alone.
     dir: PathBuf,
-    /// The path of the executable, inside `dir`.
-    path: PathBuf,
 }
 
 impl TemporaryExecutable {
@@ -93,11 +92,10 @@ impl TemporaryExecutable {
             Some(name) => PathBuf::from(name),
             None => PathBuf::from(config.default_output_file_name()),
         };
-        let path = dir.join(name);
-        config.out_file_path = Some(path.clone());
+        config.out_file_path = Some(dir.join(name));
         // The value is made before the build, so that dropping it removes the directory when the
         // build fails.
-        let executable = TemporaryExecutable { config, dir, path };
+        let executable = TemporaryExecutable { config, dir };
         executable.config.validate_run_settings()?;
         build(&executable.config)?;
         Ok(executable)
@@ -108,22 +106,30 @@ impl TemporaryExecutable {
         &self.config
     }
 
+    /// The path of the executable.
+    fn path(&self) -> &Path {
+        self.config
+            .out_file_path
+            .as_deref()
+            .expect("`build` names the path of the executable")
+    }
+
     /// The command that runs the executable with the run settings it was built with, from any
     /// directory.
     pub fn command(&self) -> Result<Command, Errors> {
         self.config
-            .program_run_command(&self.config.compilation_directory.join(&self.path))
+            .program_run_command(&self.config.compilation_directory.join(self.path()))
     }
 
     /// Moves the files of the executable to `out_path`, where they stay. `out_path` has the file
     /// name of the `kept_at` given to `build`.
     pub fn keep_at(self, out_path: &Path) {
         assert_eq!(
-            self.path.file_name(),
+            self.path().file_name(),
             out_path.file_name(),
             "an executable is kept under the file name it was built under"
         );
-        let sources = self.config.output_files(&self.path);
+        let sources = self.config.output_files(self.path());
         let destinations = self.config.output_files(out_path);
         for (source, destination) in sources.iter().zip(&destinations) {
             if let Err(e) = fs::rename(source, destination) {

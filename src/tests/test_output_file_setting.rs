@@ -10,7 +10,8 @@
 
 use crate::configuration::OutputFileType;
 use crate::tests::test_util::{
-    assert_failed, assert_succeeded, run_fix, run_kept_test, setup_case_projects,
+    assert_failed, assert_failed_with, assert_succeeded, run_fix, run_kept_test,
+    setup_case_projects,
 };
 use std::fs;
 use std::path::Path;
@@ -271,4 +272,26 @@ fn test_an_output_file_named_like_an_options_file_is_written() {
         "`fix build -o @prog` should write the file `@prog`.",
     );
     assert!(run_program(&project_dir.join("@prog")).contains(PROGRAM_OUTPUT));
+}
+
+/// An output path that ends in no file name is an error naming the path, for every command that
+/// takes one: the files a build writes beside the output are named after the output's file name.
+#[test]
+fn test_an_output_path_naming_no_file_is_an_error() {
+    let (_temp_dir, project_dir) = setup_case_projects(CASES, "plain_program");
+    for command in ["build", "run", "test"] {
+        let output = run_fix(&project_dir, &[command, "-O", "none", "-o", ".."]);
+        assert_failed_with(
+            &output,
+            "The output file path `..` does not name a file.",
+            &format!("`fix {} -o ..` should report the path.", command),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "`fix {} -o ..` should report an error, not panic.\nstderr: {}",
+            command,
+            stderr,
+        );
+    }
 }
