@@ -880,7 +880,7 @@ fn read_base_config(loads_project: bool) -> Result<Configuration, Errors> {
     } else {
         Configuration::release_mode(SubCommand::Run)?
     };
-    config.run_preliminary_commands()?;
+    config.finish_settings()?;
     let (parsed, mut errors) = parse_source_files(&config)?;
     errors.to_result()?;
     config.parsed_source_files = Arc::new(parsed.into_iter().collect());

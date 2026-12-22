@@ -369,3 +369,27 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
         stderr
     );
 }
+
+/// The REPL checks the settings of the project it loads against the target, as a build does: a
+/// project for WebAssembly that asks for threads fails to load.
+#[test]
+fn test_the_repl_rejects_a_setting_the_target_cannot_carry_out() {
+    let dir = project_with_build_fields(&format!(
+        "target = \"{}\"\nthreaded = true\n",
+        WASM32_EMSCRIPTEN_TRIPLE
+    ));
+    let output = fix_command()
+        .arg("repl")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CACHE_HOME", dir.path().join(".cache"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("Failed to run fix repl");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fails to load"),
+        "the REPL reports that the project fails to load:\n{}",
+        stderr
+    );
+}

@@ -1654,14 +1654,22 @@ impl Configuration {
         self.target
     }
 
-    /// Checks the settings against the target, once every source of settings has been read.
+    /// Completes the settings once every source of them has been read: checks them against the
+    /// target (`fit_settings_to_target`), then runs the preliminary commands, whose output the
+    /// builds read. A preliminary command of a build the target rejects does not run.
+    pub fn finish_settings(&mut self) -> Result<(), Errors> {
+        self.fit_settings_to_target()?;
+        self.run_preliminary_commands()
+    }
+
+    /// Checks the settings against the target.
     ///
     /// A target other than the host runs the program somewhere the host's facilities are missing.
     /// A setting that decides what the program does there is an error, since a program built
     /// without it would do something other than what was asked. A setting that only helps to
     /// examine the program is dropped with a warning, so that a project written for the host builds
     /// for the target as it stands.
-    pub fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
+    fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
         if self.target == BuildTarget::Host {
             if let Some(wasm_output) = self.wasm_output {
                 return Err(Errors::from_msg(format!(
@@ -1770,7 +1778,7 @@ impl Configuration {
     }
 
     /// Runs the preliminary commands the project files list, in the order they were registered.
-    pub fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
+    fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
         for command in &self.preliminary_commands {
             self.ld_flags.extend(command.run()?);
         }

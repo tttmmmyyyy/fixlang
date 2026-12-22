@@ -972,9 +972,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));
-        panic_if_err(config.fit_settings_to_target());
-
-        panic_if_err(config.run_preliminary_commands());
+        panic_if_err(config.finish_settings());
         config
     }
 
