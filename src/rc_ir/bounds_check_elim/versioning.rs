@@ -38,9 +38,9 @@
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
 //! back end no longer inlines a callee because it is called only once.
 //!
-//! Nor is a loop split whose every relation to test is an `I64` being non-negative. Its checks are
-//! bounded above already, against the bound the loop is guarded by, and the back end folds such a
-//! check and the guard into one unsigned comparison.
+//! A loop is not split either where every relation to test is that an `I64` input is
+//! non-negative. Its checks already have an upper bound from the loop's guard, and the back end
+//! merges each such check with the guard into one unsigned comparison.
 
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
@@ -65,11 +65,11 @@ const VERSION_TAG: &str = "ver";
 /// How many conditions a loop may have to choose its test from.
 ///
 /// The choice tries dropping each condition in turn and runs a fixpoint over the loop for each
-/// try, under facts as many as the conditions, so its cost grows faster than the square of their
-/// number, which is the product of the loop's `I64` inputs and its array inputs. A loop with tens
-/// of each would make this choice dominate the build. Past the bound the loop is not split: that
-/// costs the checks the split would have dropped, never soundness. The value is chosen against the
-/// corpus, whose loops have at most 27.
+/// try, with as many facts as there are conditions, so its cost grows faster than the square of
+/// the number of conditions. That number grows with the number of the loop's `I64` inputs times
+/// the number of its array inputs, and a loop with tens of each would make the choice dominate
+/// the build. A loop past the bound is not split: it keeps the checks the split would have
+/// dropped, and runs correctly. The loops of the corpus have at most 27 conditions.
 const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 
 /// A relation among the inputs of a loop that its entry tests.
@@ -149,7 +149,7 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 /// The relations among the inputs of `func` to test on its entry, with the variables of `func`
 /// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
 /// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, where
-/// every relation to test is an `I64` being non-negative, or where there are more relations to
+/// every relation to test is that an `I64` is non-negative, or where there are more relations to
 /// choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The fast version is entered with the facts `func` is entered with now, the conditions, and what
@@ -196,9 +196,10 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    // A check whose index the facts bound above already, against the bound the loop is guarded
-    // by, and miss only below, is one the back end folds into that guard: the guard and the check
-    // become one unsigned comparison. Dropping it saves nothing, and the test costs every entry.
+    // Where every condition is `NonNeg`, each check they would drop already has an upper bound
+    // from the loop's guard and lacks only the lower one. The back end merges such a check with
+    // the guard into one unsigned comparison, so dropping it saves nothing, and the test costs
+    // every entry.
     let tests_an_upper_bound = conditions
         .iter()
         .any(|c| !matches!(c, Condition::NonNeg(_)));

@@ -322,8 +322,8 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding the outcome of comparing two `I64`s, or its negation where the flag is
-    /// false: the `Bool` is true exactly where the comparison comes out as the flag says.
+    /// A `Bool` that equals the outcome of comparing two `I64`s where the flag is true, and the
+    /// negation of that outcome where the flag is false.
     Comparison(Term, Comparison, Term, bool),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
