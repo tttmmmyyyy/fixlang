@@ -62,6 +62,16 @@ use std::sync::Arc;
 /// The tag of the names the versions of a loop take (`copy_suffix`).
 const VERSION_TAG: &str = "ver";
 
+/// How many conditions a loop may have to choose its test from.
+///
+/// The choice tries dropping each condition in turn and runs a fixpoint over the loop for each
+/// try, under facts as many as the conditions, so its cost grows faster than the square of their
+/// number, which is the product of the loop's `I64` inputs and its array inputs. A loop with tens
+/// of each would make this choice dominate the build. Past the bound the loop is not split: that
+/// costs the checks the split would have dropped, never soundness. The value is chosen against the
+/// corpus, whose loops have at most 27.
+const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
+
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Condition {
@@ -138,8 +148,9 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 
 /// The relations among the inputs of `func` to test on its entry, with the variables of `func`
 /// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
-/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, or
-/// where every relation to test is an `I64` being non-negative.
+/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, where
+/// every relation to test is an `I64` being non-negative, or where there are more relations to
+/// choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The fast version is entered with the facts `func` is entered with now, the conditions, and what
 /// its calls of itself establish; the fixpoint keeps the part of those that every such call
@@ -172,7 +183,7 @@ fn conditions_worth_testing(
         .into_iter()
         .filter(|c| !known.states(c) && is_testable(c, func, type_env))
         .collect();
-    if !proves_gained(&conditions) {
+    if conditions.len() > MAX_CONDITIONS_TO_CHOOSE_FROM || !proves_gained(&conditions) {
         return None;
     }
     let mut i = 0;
