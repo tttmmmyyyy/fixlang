@@ -73,7 +73,49 @@ jobs:
         run: sudo sysctl -w kernel.perf_event_paranoid=2
 
       - name: Run tests
-        run: cargo test --release -- --skip tests::test_thread_safety
+        run: cargo test --release -- --skip tests::test_thread_safety --skip tests::test_wasm
+
+  # The builds for WebAssembly link with Emscripten and run the program in Node, which the `test`
+  # job does not install, so only this job runs the tests of those builds.
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install LLVM
+        shell: bash
+        run: |
+          LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz"
+          mkdir -p llvm
+          wget -q "$LLVM_URL" -O llvm.tar.xz
+          tar -xf llvm.tar.xz -C llvm --strip-components=1
+          echo "LLVM_SYS_221_PREFIX=${GITHUB_WORKSPACE}/llvm" >> $GITHUB_ENV
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libmpfr-dev
+
+      - name: Install Rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          override: true
+
+      # The release `Document.md` names as the oldest a build for WebAssembly takes.
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run the WebAssembly tests
+        run: cargo test --release tests::test_wasm
 
   # ThreadSanitizer instruments every memory access, so a program built with it runs several times
   # slower. Only the tests that share a value between threads have a race to find, so only they are

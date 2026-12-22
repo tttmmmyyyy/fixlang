@@ -85,6 +85,7 @@
         - [Accessing elements of Fix's array from C](#accessing-elements-of-fixs-array-from-c)
     - [Multithreading](#multithreading)
         - [Checking for data races](#checking-for-data-races)
+    - [WebAssembly (Experimental)](#webassembly-experimental)
     - [`eval` syntax](#eval-syntax)
     - [Substitute Pattern](#substitute-pattern)
     - [Operator and Syntax Precedence](#operator-and-syntax-precedence)
@@ -2570,6 +2571,45 @@ follows on Linux, where ThreadSanitizer requires address space layout randomizat
 setarch $(uname -m) -R ./a.out
 ```
 
+## WebAssembly (Experimental)
+
+Fix builds a program into WebAssembly for the target `wasm32-unknown-emscripten`, which runs in a web browser and in [Node](https://nodejs.org/). Name the target with the `--target` compiler option or the `target` field of the project file:
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+```toml
+[build]
+target = "wasm32-unknown-emscripten"
+```
+
+The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later. Install it with emsdk, and load `emsdk_env.sh` so that `emcc` is on the `PATH`:
+
+```
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+./emsdk install latest
+./emsdk activate latest
+source ./emsdk_env.sh
+```
+
+`fix build` writes a `.wasm` file holding the program, and beside it the files the `--wasm-output` option or the `wasm_output` field of the project file chooses:
+
+- `js` (the default): JavaScript that runs the program in Node or in a web page that loads it. The program sees a file system that Emscripten keeps in memory, which is empty when the program starts.
+- `node`: JavaScript that runs the program in Node, where the program reads and writes the files of the machine. It does not run in a web browser.
+- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page.
+
+`-o` names the file of the chosen kind as it is given, and the other files are named after it without its extension. For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep the files side by side, because the JavaScript loads the `.wasm` file from the directory it is in.
+
+`fix run` and `fix test` build the program as `node` builds it, and run it with the `node` command, which has to be on the `PATH`. The program sees the files of the machine, the environment variables of the `fix` process, and the arguments given to it, as a native program does.
+
+A program run in Node gets the environment variables of the Node process, whichever kind it was built as.
+
+A program built for WebAssembly cannot use these settings, and a build that names one of them fails: `threaded`, linking object files or libraries (`objects`, `static_links`, `dynamic_links`), `preliminary_commands`, and a dynamic library as the output (`output_type`). A build drops `backtrace`, `sanitize` and `memcheck` with a warning, so that a project written for a native build also builds for WebAssembly.
+
+The C types of `Std::FFI` follow the target: `CLong`, `CUnsignedLong` and `CSizeT` are 32 bits wide in a program built for WebAssembly.
+
 ## `eval` syntax
 
 The expression `eval {expr0}; {expr1}` evaluates both `{expr0}` and `{expr1}`, and returns the value of `{expr1}`.
@@ -2992,6 +3032,20 @@ The following table shows how each setting is handled.
             <td>Merge</td>
             <td>Affects</td>
             <td>Commands to be executed before compilation</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>Target triple to build the program for. Unset builds it for the machine the compiler runs on. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>What <code>fix build</code> writes beside the <code>.wasm</code> file for a WebAssembly target: <code>node</code>, <code>js</code> or <code>html</code>. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
         </tr>
         <tr>
             <td>threaded</td>

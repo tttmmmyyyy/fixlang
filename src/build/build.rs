@@ -312,10 +312,11 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
 
 /// The JavaScript run before a program built for WebAssembly starts, which hands the program run
 /// by Node the environment variables of the Node process, as a native program has those of its
-/// process. In a web browser, the program keeps the values Emscripten gives it.
+/// process. In a web browser, the program keeps the values Emscripten gives it. Emscripten defines
+/// `ENV` only for a program that reads the environment, and a program that does not needs nothing.
 const WASM_PRE_JS: &str = "\
 Module['preRun'] = (Module['preRun'] || []).concat(function () {
-  if (ENVIRONMENT_IS_NODE) {
+  if (ENVIRONMENT_IS_NODE && typeof ENV !== 'undefined') {
     Object.assign(ENV, process.env);
   }
 });

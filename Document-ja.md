@@ -85,6 +85,7 @@
         - [CからFixの配列の要素にアクセスする](#cからfixの配列の要素にアクセスする)
     - [マルチスレッド](#マルチスレッド)
         - [データ競合の検査](#データ競合の検査)
+    - [WebAssembly（Experimental）](#webassemblyexperimental)
     - [`eval`構文](#eval構文)
     - [身代わりパターン](#身代わりパターン)
     - [演算子と構文の優先度](#演算子と構文の優先度)
@@ -2677,6 +2678,45 @@ Fixの関数の呼び出しは、始まってから終わるまで同じスレ�
 setarch $(uname -m) -R ./a.out
 ```
 
+## WebAssembly（Experimental）
+
+Fixは、ターゲット`wasm32-unknown-emscripten`向けに、プログラムをWebAssemblyにビルドできます。このターゲットのプログラムは、Webブラウザと[Node](https://nodejs.org/)で動きます。ターゲットは、`--target`コンパイラオプションまたはプロジェクトファイルの`target`フィールドで指定します。
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+```toml
+[build]
+target = "wasm32-unknown-emscripten"
+```
+
+ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。emsdkでインストールし、`emsdk_env.sh`を読み込んで、`emcc`がPATHにある状態にしてください。
+
+```
+git clone https://github.com/emscripten-core/emsdk.git
+cd emsdk
+./emsdk install latest
+./emsdk activate latest
+source ./emsdk_env.sh
+```
+
+`fix build`は、プログラムを収めた`.wasm`ファイルと、その隣に、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選んだファイルを書き出します。
+
+- `js`（既定）: プログラムをNodeで実行するJavaScriptです。このJavaScriptを読み込むWebページでも動きます。プログラムから見えるファイルシステムは、Emscriptenがメモリ上に用意するもので、プログラムの開始時には空です。
+- `node`: プログラムをNodeで実行するJavaScriptです。プログラムは、マシンのファイルを読み書きできます。Webブラウザでは動きません。
+- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。
+
+`-o`は、選んだ種類のファイルの名前を、そのまま指定します。ほかのファイルには、その名前から拡張子を除いた名前が付きます。たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。JavaScriptは、自身と同じディレクトリから`.wasm`ファイルを読み込むので、これらのファイルは同じディレクトリに置いてください。
+
+`fix run`と`fix test`は、`node`と同じ形でプログラムをビルドし、`node`コマンドで実行します。`node`はPATHにある必要があります。プログラムからは、ネイティブのプログラムと同じく、マシンのファイル、`fix`プロセスの環境変数、プログラムに渡した引数が見えます。
+
+Nodeで実行したプログラムは、どの種類でビルドしたものでも、Nodeプロセスの環境変数を受け取ります。
+
+WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルやライブラリのリンク（`objects`、`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+
+`Std::FFI`のCの型の幅は、ターゲットに従います。WebAssembly向けのプログラムでは、`CLong`、`CUnsignedLong`、`CSizeT`は32ビットです。
+
 ## `eval`構文
 
 式`eval {expr0}; {expr1}`は、`{expr0}`と`{expr1}`の両方を評価し、`{expr1}`の値を返します。
@@ -3099,6 +3139,20 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
             <td>マージ</td>
             <td>影響する</td>
             <td>コンパイル前に実行するコマンド</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>プログラムをビルドする対象のターゲットトリプル。指定しなければ、コンパイラを実行しているマシン向けにビルドします。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>WebAssembly向けのビルドで、<code>fix build</code>が<code>.wasm</code>ファイルの隣に書き出すもの: <code>node</code>、<code>js</code>、<code>html</code>のいずれか。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
         </tr>
         <tr>
             <td>threaded</td>

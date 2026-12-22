@@ -1,0 +1,251 @@
+// Builds for the WebAssembly target `wasm32-unknown-emscripten`: the files `fix build` writes, and
+// how `fix run` and `fix test` run the program in Node.
+//
+// These tests need `emcc` and `node` on the `PATH`. The `wasm` job of the CI installs them; the
+// `test` job skips this module.
+
+use crate::tests::test_util::fix_command;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use tempfile::TempDir;
+
+const TARGET: &str = "wasm32-unknown-emscripten";
+
+/// A temporary directory holding `main.fix` with `source`, for a test to build in.
+fn project_with_main(source: &str) -> TempDir {
+    let dir = TempDir::new().expect("Failed to create a temporary directory");
+    fs::write(dir.path().join("main.fix"), source).expect("Failed to write main.fix");
+    dir
+}
+
+/// Runs `fix <args>` in `dir` with `main.fix` as the source, for the WebAssembly target, feeding
+/// `stdin` to the program. `args` begins with the subcommand.
+fn fix_for_wasm(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = fix_command()
+        .arg(args[0])
+        .args(["--target", TARGET, "-f", "main.fix"])
+        .args(&args[1..])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to run fix");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().expect("Failed to wait for fix")
+}
+
+/// Fails the test with what `fix` printed unless it exited with status 0.
+fn assert_success(output: &Output, what: &str) {
+    assert!(
+        output.status.success(),
+        "{} failed with {}.\nstdout:\n{}\nstderr:\n{}",
+        what,
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The standard output of the JavaScript at `js`, run by Node in `dir`.
+fn node_stdout(dir: &Path, js: &str) -> String {
+    let output = Command::new("node")
+        .arg(js)
+        .current_dir(dir)
+        .output()
+        .expect("Failed to run node");
+    assert_success(&output, &format!("node {}", js));
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+const HELLO: &str = r#"module Main;
+
+main : IO ();
+main = println("Hello, wasm!");
+"#;
+
+/// `fix build` writes `a.out.js` and `a.out.wasm` by default, and Node runs the program from them.
+#[test]
+fn test_build_writes_javascript_and_wasm_that_node_runs() {
+    let dir = project_with_main(HELLO);
+    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert!(dir.path().join("a.out.wasm").is_file());
+    assert_eq!(node_stdout(dir.path(), "a.out.js"), "Hello, wasm!\n");
+}
+
+/// `-o` names the file of the kind `--wasm-output` chooses as it is given, and the other files are
+/// named after it without its extension.
+#[test]
+fn test_wasm_output_kinds_name_their_files_after_the_output_path() {
+    let dir = project_with_main(HELLO);
+    assert_success(
+        &fix_for_wasm(
+            dir.path(),
+            &["build", "--wasm-output", "html", "-o", "app.html"],
+            "",
+        ),
+        "fix build --wasm-output html",
+    );
+    for file in ["app.html", "app.js", "app.wasm"] {
+        assert!(dir.path().join(file).is_file(), "{} is written", file);
+    }
+    assert_eq!(node_stdout(dir.path(), "app.js"), "Hello, wasm!\n");
+
+    assert_success(
+        &fix_for_wasm(
+            dir.path(),
+            &["build", "--wasm-output", "node", "-o", "tool"],
+            "",
+        ),
+        "fix build --wasm-output node",
+    );
+    assert!(dir.path().join("tool.wasm").is_file());
+    assert_eq!(node_stdout(dir.path(), "tool"), "Hello, wasm!\n");
+}
+
+/// `fix run` gives the program its arguments, standard input and the files of the machine, and
+/// exits with the status the program exits with. The environment reaches the program as well, which
+/// `test_fix_test_runs_the_tests_in_node` relies on: `fix test` names the test to run in it.
+#[test]
+fn test_run_gives_the_program_what_a_native_program_has() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let args = *IO::get_args;
+    println("args: " + args.get_sub(1, args.@size).to_string);;
+    let line = *read_line(stdin).try(|e| eprintln(e) ;; pure(""));
+    println("stdin: " + line.strip_last_newlines);;
+    let text = *read_file_string("input.txt").try(|e| eprintln(e) ;; pure(""));
+    println("file: " + text);;
+    exit(3)
+);
+"#,
+    );
+    fs::write(dir.path().join("input.txt"), "on disk").unwrap();
+    let output = fix_for_wasm(dir.path(), &["run", "--", "a", "b"], "typed\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "args: [a, b]\nstdin: typed\nfile: on disk\n",
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(3));
+}
+
+/// `fix run -o` keeps every file of the program under the path it names, and they still run where
+/// they are kept.
+#[test]
+fn test_run_keeps_every_file_of_the_program() {
+    let dir = project_with_main(HELLO);
+    assert_success(
+        &fix_for_wasm(dir.path(), &["run", "-o", "kept.js"], ""),
+        "fix run -o kept.js",
+    );
+    assert!(dir.path().join("kept.wasm").is_file());
+    assert_eq!(node_stdout(dir.path(), "kept.js"), "Hello, wasm!\n");
+}
+
+/// `fix test` runs a passing test as passed and a failing one as failed.
+#[test]
+fn test_fix_test_runs_the_tests_in_node() {
+    for (assertion, passes) in [
+        ("assert_eq(|_|\"\", 42, 6 * 7)", true),
+        ("assert_eq(|_|\"\", 1, 2)", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("fixproj.toml"),
+            format!(
+                "[general]\nname = \"wasmtest\"\nversion = \"0.1.0\"\n\n[build]\nfiles = [\"main.fix\"]\ntarget = \"{}\"\n\n[build.test]\nfiles = [\"test.fix\"]\n",
+                TARGET
+            ),
+        )
+        .unwrap();
+        fs::write(dir.path().join("main.fix"), HELLO).unwrap();
+        fs::write(
+            dir.path().join("test.fix"),
+            format!("module Test;\n\ntest : IO ();\ntest = {};\n", assertion),
+        )
+        .unwrap();
+        let output = fix_command()
+            .arg("test")
+            .current_dir(dir.path())
+            .output()
+            .expect("Failed to run fix test");
+        assert_eq!(
+            output.status.success(),
+            passes,
+            "`{}`\nstdout:\n{}\nstderr:\n{}",
+            assertion,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The C types of `Std::FFI` are those of the target: `CLong` and `CSizeT` are 32 bits wide.
+#[test]
+fn test_c_types_follow_the_target() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let long : CLong = 2_I32;
+    let size : CSizeT = 3_U32;
+    println((long.i64 + size.i64).to_string)
+);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    assert_success(&output, "fix run");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
+}
+
+/// An array whose bytes do not fit in the 32-bit address space is stopped by the capacity check,
+/// rather than allocated with a byte count that wrapped around.
+#[test]
+fn test_a_capacity_beyond_the_address_space_stops_the_program() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let n = *pure(1000000000);
+    let array = Array::fill(n, 0_I64);
+    println(array.@(n - 1).to_string)
+);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1000000000"),
+        "the report names the capacity that does not fit:\n{}",
+        stderr
+    );
+}
+
+/// A setting a WebAssembly program cannot carry out is an error, and one for examining the program
+/// is dropped with a warning.
+#[test]
+fn test_settings_the_target_lacks() {
+    let dir = project_with_main(HELLO);
+    let output = fix_for_wasm(dir.path(), &["build", "--threaded"], "");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("`threaded`"));
+
+    let output = fix_for_wasm(dir.path(), &["run", "--backtrace"], "");
+    assert_success(&output, "fix run --backtrace");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("`backtrace`"));
+}

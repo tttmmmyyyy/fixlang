@@ -54,6 +54,18 @@ files = ["main.fix"]
 ## Overwritten by the command line argument.
 # output = "myprogram.out"
 
+## Target triple to build the program for. Unset builds it for this machine.
+## "wasm32-unknown-emscripten" builds WebAssembly, which runs in a web browser and in Node (Experimental).
+## Overwritten by the command line argument.
+# target = "wasm32-unknown-emscripten"
+
+## What "fix build" writes beside the ".wasm" file for a WebAssembly target.
+## One of "js" (default; runs in Node or a web page, with a file system kept in memory),
+## "node" (runs in Node alone, with the files of the machine) and
+## "html" (the JavaScript of "js", and an HTML page that runs it).
+## Overwritten by the command line argument.
+# wasm_output = "js"
+
 ## Whether to use the thread-safe reference counting.
 # threaded = false
 
