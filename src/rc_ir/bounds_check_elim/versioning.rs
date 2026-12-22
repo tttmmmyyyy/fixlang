@@ -39,8 +39,9 @@
 //! back end no longer inlines a callee because it is called only once.
 //!
 //! A loop is not split either where every relation to test is that an `I64` input is
-//! non-negative. Its checks already have an upper bound from the loop's guard, and the back end
-//! merges each such check with the guard into one unsigned comparison.
+//! non-negative. The checks it would drop are proven below their bounds without a test and lack
+//! only the lower half, which the back end removes on its own: it merges the check with the loop's
+//! guard into one unsigned comparison, or tests the range once before the loop.
 
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
@@ -69,7 +70,8 @@ const VERSION_TAG: &str = "ver";
 /// the number of conditions. That number grows with the number of the loop's `I64` inputs times
 /// the number of its array inputs, and a loop with tens of each would make the choice dominate
 /// the build. A loop past the bound is not split: it keeps the checks the split would have
-/// dropped, and runs correctly. The loops of the corpus have at most 27 conditions.
+/// dropped, and runs correctly. The value is chosen against the speedtest and LangArena programs,
+/// whose loops stay well under it.
 const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 
 /// A relation among the inputs of a loop that its entry tests.
@@ -196,10 +198,9 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    // Where every condition is `NonNeg`, each check they would drop already has an upper bound
-    // from the loop's guard and lacks only the lower one. The back end merges such a check with
-    // the guard into one unsigned comparison, so dropping it saves nothing, and the test costs
-    // every entry.
+    // Where every condition is `NonNeg`, each check they would drop is proven below its bound
+    // without a test and lacks only the lower half, which the back end removes on its own (see the
+    // module doc). Dropping it saves nothing, and the test costs every entry.
     let tests_an_upper_bound = conditions
         .iter()
         .any(|c| !matches!(c, Condition::NonNeg(_)));
