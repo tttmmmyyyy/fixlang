@@ -1272,7 +1272,7 @@ fn build_undefined_expr() -> Arc<ExprNode> {
     expr_app(expr_var(placeholder_name, None), vec![empty_array], None)
 }
 
-/// Replace opaque TyCons in a type with their concrete types.
+/// Replaces the opaque type constructors in a type with their concrete types.
 ///
 /// Each OpaqueTyConResolution maps `lhs` (e.g., `?it a`) to `rhs` (e.g., `ArrayIterator a`).
 /// The lhs is matched against the type to find the appropriate substitution, and
@@ -1386,7 +1386,7 @@ pub fn remove_opaque_wrapper_func(expr: Arc<ExprNode>) -> Arc<ExprNode> {
 }
 
 /// `pat` with the opaque type constructors in the type of every node replaced by what they resolve
-/// to. Instantiation, which calls this, removes the type annotations first.
+/// to. The type annotations must be removed beforehand.
 fn resolve_opaque_tycon_in_pattern(
     pat: &Arc<PatternNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
@@ -1423,7 +1423,7 @@ fn resolve_opaque_tycon_in_pattern(
 }
 
 /// `expr` with the opaque type constructors in the type of every node replaced by what they resolve
-/// to. Instantiation, which calls this, removes the type annotations first.
+/// to. The type annotations must be removed beforehand.
 pub fn resolve_opaque_tycon_in_expr(
     expr: &Arc<ExprNode>,
     opaque_resolutions: &Map<FullName, Vec<OpaqueTyConResolution>>,
