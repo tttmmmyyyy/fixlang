@@ -222,5 +222,8 @@ fn a_build_accepts_a_dependency_with_a_clean_section() {
         String::from_utf8_lossy(&output.stdout).lines().last(),
         Some("hi")
     );
-    assert!(!dep.join("dep-ran").exists(), "a build ran a cleanup command");
+    assert!(
+        !dep.join("dep-ran").exists(),
+        "a build ran a cleanup command"
+    );
 }
