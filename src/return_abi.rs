@@ -56,10 +56,11 @@ const CCC: u32 = 0;
 /// and a call to such a function at `CodeGenOpt::None` reloads the caller's frame before restoring
 /// the stack pointer, reading the wrong addresses (LLVM 17 through 22). And the convention has to be
 /// uniform, since a tail call between two conventions becomes an ordinary call in both directions.
+/// WebAssembly keeps the C convention as well, since its backend does not implement `tailcc`.
 pub fn lambda_calling_convention_of_target(triple: &str) -> u32 {
     match architecture_of_target(triple) {
         Architecture::X86_64 => TAILCC,
-        Architecture::AArch64 | Architecture::Other => CCC,
+        Architecture::AArch64 | Architecture::Wasm32 | Architecture::Other => CCC,
     }
 }
 
@@ -88,6 +89,15 @@ const AARCH64_CCC: ReturnRegisters = ReturnRegisters {
     float: 8,
 };
 
+/// What the C convention returns as values on WebAssembly: one value, since returning several needs
+/// the multivalue ABI, which the C convention does not use. The table counts the classes apart, so
+/// the entry admits one integer and no floating-point value, which sends a lone floating-point value
+/// through the out-pointer.
+const WASM32_CCC: ReturnRegisters = ReturnRegisters {
+    integer: 1,
+    float: 0,
+};
+
 /// The budget a module is built against: that of the target it names, under the convention
 /// `lambda_calling_convention_of_target` gives that target. `Generator` reads it once from the
 /// module's triple, which `create_module` copies from the target machine, so it follows the target
@@ -100,6 +110,7 @@ pub fn return_registers_of_target(triple: &str) -> ReturnRegisters {
     match architecture_of_target(triple) {
         Architecture::X86_64 => X86_64_TAILCC,
         Architecture::AArch64 => AARCH64_CCC,
+        Architecture::Wasm32 => WASM32_CCC,
         Architecture::Other => X86_64_TAILCC,
     }
 }

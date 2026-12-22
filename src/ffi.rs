@@ -18,8 +18,8 @@ use crate::fixstd::builtin::{I32_TYPE, PTR_TYPE};
 use crate::generator::Generator;
 use crate::object::int_type_of_bits;
 use crate::target_triple::{
-    architecture_name_of_target, architecture_of_target, target_is_cygwin, target_is_darwin,
-    target_is_uefi, target_is_windows, Architecture,
+    architecture_name_of_target, architecture_of_target, pointer_bits_of_target, target_is_cygwin,
+    target_is_darwin, target_is_uefi, target_is_windows, Architecture,
 };
 use inkwell::attributes::AttributeLoc;
 use inkwell::context::Context;
@@ -84,8 +84,8 @@ impl CIntegerExtension {
 ///
 /// The rule is clang's. x86-64 extends, and clang puts the attributes on its declarations, except on
 /// Windows, whose x64 ABI leaves the bits to the reader. AArch64 extends on Apple's operating
-/// systems, and AAPCS64 on every other one leaves the bits to the reader, where clang puts none. A
-/// declaration that promises the extension where the ABI does not make it reads the whole unit: a C
+/// systems, and AAPCS64 on every other one leaves the bits to the reader, where clang puts none.
+/// WebAssembly extends to the 32 bits of its integer values. A declaration that promises the extension where the ABI does not make it reads the whole unit: a C
 /// function returning `(int8_t)3000`, which is -72, hands Fix 3000.
 ///
 /// Any other architecture gets no attribute. Fix then narrows every value it reads, which is correct
@@ -94,12 +94,13 @@ impl CIntegerExtension {
 /// than `C_INTEGER_UNIT_BITS`; supporting it means an entry here and a wider unit.
 ///
 /// # Examples
-/// `x86_64-unknown-linux-gnu` and `arm64-apple-darwin23.0.0` extend; `aarch64-unknown-linux-gnu`
-/// does not.
+/// `x86_64-unknown-linux-gnu`, `arm64-apple-darwin23.0.0` and `wasm32-unknown-emscripten` extend;
+/// `aarch64-unknown-linux-gnu` does not.
 pub fn c_abi_extends_narrow_integers(triple: &str) -> bool {
     match architecture_of_target(triple) {
         Architecture::X86_64 => !target_is_windows(triple),
         Architecture::AArch64 => target_is_darwin(triple),
+        Architecture::Wasm32 => true,
         Architecture::Other => false,
     }
 }
@@ -143,15 +144,16 @@ pub struct CNumericTypes {
 impl CNumericTypes {
     /// The C numeric types of `triple`, by clang's rules.
     ///
-    /// The compiler builds for targets with 64-bit pointers (`Generator::ptr_size` asserts it), and
-    /// on those the C ABIs differ in two places only: the width of `long`
-    /// (`c_long_bits_of_target`) and the sign of plain `char` (`c_plain_char_is_signed`).
-    /// Every other type has the same width on all of them.
+    /// The C ABIs of the targets the compiler builds for differ in three places only: the width of
+    /// `long` (`c_long_bits_of_target`), the width of `size_t`, which is that of a pointer, and the
+    /// sign of plain `char` (`c_plain_char_is_signed`). Every other type has the same width on all
+    /// of them.
     ///
     /// # Examples
-    /// `x86_64-unknown-linux-gnu` has a signed `char` and a 64-bit `long`,
-    /// `aarch64-unknown-linux-gnu` an unsigned `char` and a 64-bit `long`, and
-    /// `x86_64-pc-windows-msvc` a signed `char` and a 32-bit `long`.
+    /// `x86_64-unknown-linux-gnu` has a signed `char`, a 64-bit `long` and a 64-bit `size_t`,
+    /// `aarch64-unknown-linux-gnu` an unsigned `char` and 64-bit `long` and `size_t`,
+    /// `x86_64-pc-windows-msvc` a signed `char` and a 32-bit `long`, and
+    /// `wasm32-unknown-emscripten` a signed `char` and 32-bit `long` and `size_t`.
     pub fn of_target(triple: &str) -> Self {
         CNumericTypes {
             char_is_signed: c_plain_char_is_signed(triple),
@@ -160,7 +162,7 @@ impl CNumericTypes {
             int_bits: 32,
             long_bits: c_long_bits_of_target(triple),
             long_long_bits: 64,
-            size_t_bits: 64,
+            size_t_bits: pointer_bits_of_target(triple),
             float_bits: 32,
             double_bits: 64,
         }
@@ -229,16 +231,20 @@ fn c_plain_char_is_signed(triple: &str) -> bool {
     }
 }
 
-/// The width of `long` in bits on `triple`, a target with 64-bit pointers, by clang's rule.
+/// The width of `long` in bits on `triple`, by clang's rule.
 ///
-/// Windows and UEFI follow LLP64, where `long` is 32 bits wide. Every other target follows LP64,
-/// where it is 64 bits wide; Cygwin on x86-64 is one of them, though LLVM names its operating
-/// system `windows`.
+/// A target with 32-bit pointers follows ILP32, where `long` is 32 bits wide. Among the targets with
+/// 64-bit pointers, Windows and UEFI follow LLP64, where `long` is 32 bits wide, and every other
+/// target follows LP64, where it is 64 bits wide; Cygwin on x86-64 is one of them, though LLVM names
+/// its operating system `windows`.
 ///
 /// # Examples
-/// `x86_64-pc-windows-msvc` and `x86_64-unknown-uefi` give 32; `x86_64-unknown-linux-gnu` and
-/// `x86_64-pc-cygwin` give 64.
+/// `wasm32-unknown-emscripten`, `x86_64-pc-windows-msvc` and `x86_64-unknown-uefi` give 32;
+/// `x86_64-unknown-linux-gnu` and `x86_64-pc-cygwin` give 64.
 fn c_long_bits_of_target(triple: &str) -> usize {
+    if pointer_bits_of_target(triple) == 32 {
+        return 32;
+    }
     let x86_64_cygwin =
         architecture_of_target(triple) == Architecture::X86_64 && target_is_cygwin(triple);
     if (target_is_windows(triple) && !x86_64_cygwin) || target_is_uefi(triple) {

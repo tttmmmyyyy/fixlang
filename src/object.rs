@@ -1861,7 +1861,8 @@ pub fn build_array_value<'c, 'm>(
 ///
 /// We bypass inkwell's `build_malloc` / `build_array_malloc` because they declare `@malloc` with an
 /// i32 size parameter and truncate the size, which breaks allocations >= 4 GiB. Instead we call our
-/// own `@malloc(i64)` declaration registered in `runtime.rs`.
+/// own `@malloc(size_t)` declaration registered in `runtime.rs`, with the size converted by
+/// `build_size_t`.
 ///
 /// The result is used without a test for null, so an allocation the system cannot supply ends the
 /// program with SIGSEGV. That failure is deterministic because `create_obj` initializes the control
@@ -1870,7 +1871,7 @@ pub fn build_array_value<'c, 'm>(
 /// it. Deferring that initialization would put a value the program chose into the faulting address
 /// and turn this into a wild write.
 fn build_malloc<'c, 'm>(
-    gc: &Generator<'c, 'm>,
+    gc: &mut Generator<'c, 'm>,
     sizeof: IntValue<'c>,
     name: &str,
 ) -> PointerValue<'c> {
@@ -1878,12 +1879,26 @@ fn build_malloc<'c, 'm>(
         .module
         .get_function(RUNTIME_MALLOC)
         .expect("malloc is not declared");
+    let sizeof = build_size_t(gc, sizeof);
     gc.builder()
         .build_call(malloc_fn, &[sizeof.into()], name)
         .unwrap()
         .try_as_basic_value()
         .unwrap_basic()
         .into_pointer_value()
+}
+
+/// `bytes`, a byte count of an allocation, as a `size_t` (`Generator::size_t_type`) to hand to the C
+/// allocator.
+///
+/// A byte count is computed in 64 bits, and the conversion keeps its low bits. An allocation's byte
+/// count is within the target's address space, since `build_capacity_check` bounds the capacity it
+/// comes from by that space, so the low bits are the whole count.
+pub fn build_size_t<'c, 'm>(gc: &mut Generator<'c, 'm>, bytes: IntValue<'c>) -> IntValue<'c> {
+    let size_t_ty = gc.size_t_type();
+    gc.builder()
+        .build_int_cast_sign_flag(bytes, size_t_ty, false, "size_t")
+        .unwrap()
 }
 
 /// The number of bytes one element of `elem_ty` occupies in an element buffer.
@@ -2016,10 +2031,12 @@ pub fn build_capacity_check<'c, 'm>(
     if layout.elem_stride == 0 {
         return;
     }
-    // The bound below is the widest byte count of a 64-bit address space, so it bounds a capacity
-    // of that width.
+    // The bound below is the widest byte count of the target's address space, which is no wider
+    // than the capacity, so the capacity holds every value up to it.
     assert_eq!(cap.get_type().get_bit_width(), 64);
-    let max_cap = (u64::MAX - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
+    let ptr_bits = gc.ptr_size() * 8;
+    let max_bytes = u64::MAX >> (64 - ptr_bits);
+    let max_cap = (max_bytes - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
     let is_capacity_overflow = gc
         .builder()
         .build_int_compare(

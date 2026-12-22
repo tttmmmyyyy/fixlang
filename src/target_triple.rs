@@ -83,6 +83,8 @@ pub enum Architecture {
     /// 64-bit ARM, which LLVM names `aarch64`, `arm64`, or a variant of either: `aarch64_lfi`,
     /// `arm64e` or `arm64ec`.
     AArch64,
+    /// WebAssembly with 32-bit pointers, which LLVM names `wasm32`.
+    Wasm32,
     /// Any other architecture.
     Other,
 }
@@ -96,7 +98,17 @@ pub fn architecture_of_target(triple: &str) -> Architecture {
     match normalized_part(triple, 0).as_str() {
         "x86_64" | "amd64" | "x86_64h" => Architecture::X86_64,
         "aarch64" | "aarch64_lfi" | "arm64" | "arm64e" | "arm64ec" => Architecture::AArch64,
+        "wasm32" => Architecture::Wasm32,
         _ => Architecture::Other,
+    }
+}
+
+/// The width of a pointer in bits on a target triple: 32 on `Wasm32`, and 64 on every other target
+/// Fix builds for.
+pub fn pointer_bits_of_target(triple: &str) -> usize {
+    match architecture_of_target(triple) {
+        Architecture::Wasm32 => 32,
+        Architecture::X86_64 | Architecture::AArch64 | Architecture::Other => 64,
     }
 }
 
