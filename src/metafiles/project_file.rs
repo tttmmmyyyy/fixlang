@@ -303,7 +303,7 @@ pub enum ProjectOrigin {
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectFileClean {
-    /// The commands `fix clean` runs in the project directory after it empties `.fixlang`, each
+    /// The commands `fix clean` runs in the project directory after it removes `.fixlang`, each
     /// written as a program followed by its arguments.
     #[serde(default)]
     cleanup_commands: Vec<CommandLine>,

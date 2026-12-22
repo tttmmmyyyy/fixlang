@@ -2900,7 +2900,7 @@ A project file is a TOML file which contains information about a Fix project, su
 - Which Fix source files are included in the project,
 - Dependencies to the other Fix projects,
 - Non-Fix programs (such as object files, static or dynamic libraries) to be linked,
-- Commands to be executed before the compilation, and after `fix clean` empties ".fixlang".
+- Commands to be executed before the compilation, and after `fix clean` removes ".fixlang".
 
 The project file should have a name "fixproj.toml".
 Many features of the "fix" command look for the project file in the current directory, and use the information in it when they find one.

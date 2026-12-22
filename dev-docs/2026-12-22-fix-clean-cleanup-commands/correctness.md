@@ -4,11 +4,11 @@
 
 ## 仕組み
 
-`fixproj.toml` の `[clean]` に `cleanup_commands` を書くと、`fix clean` (`clean_command`) は `.fixlang` の中身を消したあと、そのコマンドをプロジェクトのディレクトリで順に実行する。コマンドは `CommandLine` として読む。`CommandLine` は、読み込みの時点で空の配列を拒む。`build` と `build.test` の `preliminary_commands` も同じ型で読む。
+`fixproj.toml` の `[clean]` に `cleanup_commands` を書くと、`fix clean` (`clean_command`) は `.fixlang` を消したあと、そのコマンドをプロジェクトのディレクトリで順に実行する。コマンドは `CommandLine` として読む。`CommandLine` は、読み込みの時点で空の配列を拒む。`build` と `build.test` の `preliminary_commands` も同じ型で読む。
 
 ## 保つ性質
 
-1. `fix clean` は、どの場合も先に `.fixlang` の中身を消す。
+1. `fix clean` は、どの場合も先に `.fixlang` を消す。
 2. カレントディレクトリに `fixproj.toml` が無ければ、それ以上何もしない。
 3. `fixproj.toml` を読めれば、その `cleanup_commands` を書かれた順に 1 回ずつ、プロジェクトのディレクトリで実行し、最初の失敗で止めて 0 以外の終了ステータスで終わる。
 4. `fixproj.toml` を読めなければ、コマンドを実行せずに 0 以外の終了ステータスで終わる。
