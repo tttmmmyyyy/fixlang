@@ -529,6 +529,11 @@ impl Facts {
             }
     }
 
+    /// Whether `a == b` follows from the facts.
+    fn is_equal(&self, a: &Term, b: &Term) -> bool {
+        self.is_less_eq(a, b) && self.is_less_eq(b, a)
+    }
+
     /// Add what holds where a comparison has `outcome`.
     fn assume(&mut self, outcome: &Outcome) {
         let (a, b) = (&outcome.lhs, &outcome.rhs);
@@ -560,7 +565,7 @@ impl Facts {
             (Comparison::Less, false) => self.is_less_eq(b, a),
             (Comparison::LessEq, true) => self.is_less_eq(a, b),
             (Comparison::LessEq, false) => self.is_less(b, a),
-            (Comparison::Equal, true) => a == b,
+            (Comparison::Equal, true) => self.is_equal(a, b),
             (Comparison::Equal, false) => self.is_less(a, b) || self.is_less(b, a),
         }
     }
@@ -694,6 +699,11 @@ impl<'a> BodyWalk<'a> {
             let size = Term::SizeOf(Origin::Input(array.clone()));
             if relations & LT != 0 {
                 entry.add_less(int.clone(), size.clone());
+            }
+            // The term of `int` is the size of one of the arrays it equals the size of (`input_term`),
+            // so that it equals the size of each of the others is a fact to state.
+            if relations & EQ != 0 {
+                entry.add_less_eq(size.clone(), int.clone());
             }
             if relations & LE != 0 {
                 entry.add_less_eq(int, size);
@@ -1016,7 +1026,7 @@ impl<'a> BodyWalk<'a> {
                 let Some(origin) = origin else { continue };
                 let size = Term::SizeOf(origin.clone());
                 let mut relations = 0;
-                if *term == size {
+                if facts.is_equal(term, &size) {
                     relations |= EQ | LE;
                 }
                 if facts.is_less(term, &size) {
