@@ -18,11 +18,9 @@
 //! the invariant holding again. The proof fails where a path leaves the iteration another way, such
 //! as by breaking out of the loop.
 
+use super::facts::{Facts, Origin, Outcome, Term};
 use super::versioning::{Condition, Operand};
-use super::{
-    bool_arm_value, int_term_at, size_origin_at, BodyWalk, Facts, InputFacts, InputTerms, Origin,
-    Outcome, Shape, Term,
-};
+use super::{bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputFacts, InputTerms, Shape};
 use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
     ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,

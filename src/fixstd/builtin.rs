@@ -8531,7 +8531,9 @@ impl BuiltinOp for AfterNeverReturningOp {
     }
 }
 
-// `_undefined_internal` built-in function
+/// The built-in function `Std::_undefined_internal`, which stops the program with a message given
+/// as null-terminated bytes.
+/// Type: Array U8 -> a
 pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const UNDEFINED_ARG_NAME: &str = "msg";
