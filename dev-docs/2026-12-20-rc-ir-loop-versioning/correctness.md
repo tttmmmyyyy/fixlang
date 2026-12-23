@@ -1,6 +1,6 @@
 # RC IR の loop versioning: 正しさの論証
 
-この文書は commit `52c7b224a` のコードについての論証である。以後の変更には合わせない。以後の正しさは、assertion とテスト (`src/tests/test_bounds_check_elim.rs`) が守る。
+この文書は commit `00f3c049e` のコードについての論証である。以後の変更には合わせない。以後の正しさは、assertion とテスト (`src/tests/test_bounds_check_elim.rs`) が守る。
 
 境界チェックの除去そのものの論証は `dev-docs/2026-12-20-rc-ir-bounds-check-elim/correctness.md` にある。この文書はそれを前提にする。
 
