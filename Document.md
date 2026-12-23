@@ -2610,6 +2610,8 @@ A program built for WebAssembly cannot use these settings, and a build that name
 
 The memory of a program built for WebAssembly grows as the program allocates, up to 2 GiB. A program that allocates more than its memory can hold stops with an error.
 
+At `-O none` and `-O basic`, a tail call in a program built for WebAssembly takes stack, so a loop that runs many times, such as a `loop_m` of ten million iterations, may run out of stack. Build such a program with `-O max`.
+
 The C types of `Std::FFI` follow the target: `CLong`, `CUnsignedLong` and `CSizeT` are 32 bits wide in a program built for WebAssembly.
 
 ## `eval` syntax
