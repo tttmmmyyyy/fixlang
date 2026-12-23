@@ -800,6 +800,49 @@ fn test_loop_carrying_the_size_of_its_second_array_reads_unchecked_once_tested()
     );
 }
 
+/// A loop that reads at an index it takes from an array is tested for that index being below the
+/// size, and for its bound being at most the size. The bound being below the size and the index at
+/// most the size would prove the same check, and that test fails where the bound is the size, which
+/// is how a loop over the whole array is entered.
+#[test]
+fn test_loop_following_an_array_of_indices_is_tested_for_what_its_whole_run_keeps() {
+    let source = r#"
+        module Main;
+
+        follow : I64 -> I64 -> I64 -> Array I64 -> Array I64 -> I64 -> I64;
+        follow = |at, i, n, values, next, acc| (
+            if i >= n { acc };
+            let at = next.@(at);
+            follow(at, i + 1, n, values, next, acc * 10 + values.@(at))
+        );
+
+        main : IO ();
+        main = (
+            let args = *get_args;
+            let values = Array::from_map(args.@size + 3, |i| i + 1);
+            let next = Array::from_map(args.@size + 3, |i| (i + 1) % 4);
+            println(follow(0, 0, values.@size, values, next, 0).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "2341",
+        "a loop following an array of indices",
+    );
+    // `#v0` is the index `at`, and `#v2` the bound `n`.
+    assert!(
+        dump.contains("= int_lt(#v0#") && dump.contains("= int_leq(#v2#"),
+        "the loop is not tested for its index below the size and its bound at most the size:\n{}",
+        dump
+    );
+    assert!(
+        !dump.contains("= int_lt(#v2#"),
+        "the loop is tested for its bound below the size, which fails where the bound is the size:\n{}",
+        dump
+    );
+}
+
 /// A loop that carries the size of one of its three arrays, and exchanges the other two, reads
 /// unchecked in its fast version. The size carried equals the sizes of different arrays at the
 /// loop's own calls and at its entry, and what the pass proves is the same whichever of the arrays
