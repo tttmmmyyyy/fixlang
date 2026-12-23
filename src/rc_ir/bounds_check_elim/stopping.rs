@@ -75,11 +75,11 @@ pub(super) fn guard_of_loop_stopping_unless(
     let Shape::Comparison(outcome) = round.shape_of(scrutinee) else {
         return None;
     };
-    let goes_on = outcome.where_it(bool_arm_value(arms, going_on)?);
+    let going_on_outcome = outcome.where_it(bool_arm_value(arms, going_on)?);
 
     round.bind_payload(&arms[going_on]);
     for condition in conditions {
-        let invariant = [goes_on.clone(), failure_of(condition, known)];
+        let invariant = [going_on_outcome.clone(), failure_of(condition, known)];
         let mark = facts.mark();
         for outcome in &invariant {
             facts.assume(outcome);
