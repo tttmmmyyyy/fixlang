@@ -2718,7 +2718,7 @@ Nodeで実行したプログラムは、どの種類でビルドしたもので�
 
 標準入力を読むプログラムをNodeで実行するときは、種類を`node`にしてビルドしてください。`js`のJavaScriptは、標準入力をテキストとしてプログラムに渡します。また、まだデータの届いていないパイプから読むと失敗します。
 
-WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが持っていないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を持っており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが提供していないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を提供しており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
 
 WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。プログラムのスタックは8 MiBです。
 
