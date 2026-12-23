@@ -683,6 +683,8 @@ struct BodyWalk<'a> {
     observed: Map<FuncRef, InputFacts>,
     /// The variables bound to an operation whose every range check is proven.
     proven: Set<FullName>,
+    /// The terms of the indices the range checks seen so far check.
+    checked_indices: Set<Term>,
 }
 
 impl<'a> BodyWalk<'a> {
@@ -721,6 +723,19 @@ impl<'a> BodyWalk<'a> {
         (walk.observed, walk.proven)
     }
 
+    /// The terms of the indices the range checks of `func` check, where it is entered with `facts`.
+    fn indices_checked_in(
+        func: &RcFunc,
+        type_env: &'a TypeEnv,
+        input_leaves: &'a Map<FuncRef, InputLeaves>,
+        facts: &InputFacts,
+    ) -> Set<Term> {
+        let mut walk = BodyWalk::new(type_env, input_leaves);
+        let mut entry = walk.enter(func, Some(facts));
+        walk.follow(&func.body, &mut entry);
+        walk.checked_indices
+    }
+
     /// A walk that has followed nothing yet.
     fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> BodyWalk<'a> {
         BodyWalk {
@@ -729,6 +744,7 @@ impl<'a> BodyWalk<'a> {
             shapes: Map::default(),
             observed: Map::default(),
             proven: Set::default(),
+            checked_indices: Set::default(),
         }
     }
 
@@ -929,6 +945,7 @@ impl<'a> BodyWalk<'a> {
             for check in &checks {
                 let index = self.term_of(&args[check.index_arg]);
                 let bound = self.bound_term(check, args);
+                self.checked_indices.insert(index.clone());
                 // The check compares without sign, so against a negative bound it passes negative
                 // indices.
                 if facts.is_nonneg(&bound) {

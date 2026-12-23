@@ -52,7 +52,10 @@
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{Analysis, BodyWalk, Comparison, InputFacts, InputLeaves, Leaf, Relations, EQ, LE, LT};
+use super::{
+    Analysis, BodyWalk, Comparison, InputFacts, InputLeaves, InputTerms, Leaf, Relations, EQ, LE,
+    LT,
+};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -194,6 +197,12 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 /// that is not already known on entry, and each is then dropped where the checks the rest prove
 /// are the same. A condition earlier in the order is tried first, so of a relation `Below` and the
 /// weaker `AtMost` that both prove the checks, `AtMost` is the one kept.
+///
+/// `Below` of an `I64` that no range check checks as an index is tried before all others. Such an
+/// `I64` is mostly the bound a counter stops at, which a loop over a whole array enters equal to the
+/// size of the array. The checks can be provable both from that bound being below a size and an
+/// index at most a size, and from the bound at most and the index below. The test of the former
+/// fails on every such run, and sends it to the slow version.
 fn conditions_worth_testing(
     func: &RcFunc,
     leaves: &InputLeaves,
@@ -222,6 +231,14 @@ fn conditions_worth_testing(
     if conditions.len() > MAX_CONDITIONS_TO_CHOOSE_FROM || !proves_gained(&conditions) {
         return None;
     }
+    let itself = leaves_of_itself_alone(func, leaves);
+    let checked = BodyWalk::indices_checked_in(func, type_env, &itself, known);
+    let terms = InputTerms::under(known);
+    // The sort is stable, and puts the conditions the key is false of first.
+    conditions.sort_by_key(|condition| match condition {
+        Condition::Below(int, _) => checked.contains(&terms.of_int(int)),
+        Condition::NonNeg(_) | Condition::AtMost(..) => true,
+    });
     let mut i = 0;
     while i < conditions.len() {
         let mut fewer = conditions.clone();
