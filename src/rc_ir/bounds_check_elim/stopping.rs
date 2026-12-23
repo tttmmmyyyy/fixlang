@@ -18,10 +18,10 @@
 //! invariant holding again. A path that leaves the iteration another way, such as by breaking out
 //! of the loop, defeats it.
 
-use super::versioning::Condition;
+use super::versioning::{Condition, Operand};
 use super::{
-    bool_arm_value, input_term, int_term_at, size_origin_at, Comparison, Facts, InputFacts, Origin,
-    Outcome, Round, Shape, Term,
+    bool_arm_value, input_term, int_term_at, size_origin_at, Facts, InputFacts, Origin, Outcome,
+    Round, Shape, Term,
 };
 use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
@@ -29,7 +29,10 @@ use crate::fixstd::builtin::{
     MakeStructOp,
 };
 use crate::misc::{grow_stack, Map};
-use crate::rc_ir::ast::{for_each_node, MatchArm, RcExpr, RcExprNode, RcFunc, RcRhs};
+use crate::rc_ir::ast::{
+    for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr, RcExprNode, RcFunc,
+    RcRhs,
+};
 
 /// The guard at the head of a loop: the `match` its body comes to first, past bindings that only
 /// compute, which goes on with the iteration in one arm and leaves the loop in every other.
@@ -58,7 +61,7 @@ pub(super) fn guard_of_loop_stopping_unless(
         match node.expr.as_ref() {
             // The function returns what the arm taken evaluates to, so an arm can be replaced by
             // another expression of the type of its result (`Guard::leaving_or`).
-            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if matches!(k.expr.as_ref(), RcExpr::Ret(y) if y.name == x.name) => {
+            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 break (scrutinee, arms)
             }
             _ if only_computes(node) => node = round.step(node, &mut facts)?,
@@ -123,23 +126,16 @@ fn only_computes(node: &RcExprNode) -> bool {
 /// What a comparison of the inputs gives where `condition` does not hold of them, for a function
 /// whose inputs `known` holds of.
 fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
-    let (lhs, comparison, rhs) = match condition {
-        Condition::NonNeg(int) => (Term::Const(0), Comparison::LessEq, input_term(int, known)),
-        Condition::Below(int, array) => (
-            input_term(int, known),
-            Comparison::Less,
-            Term::SizeOf(Origin::Input(array.clone())),
-        ),
-        Condition::AtMost(int, array) => (
-            input_term(int, known),
-            Comparison::LessEq,
-            Term::SizeOf(Origin::Input(array.clone())),
-        ),
+    let term = |operand: Operand| match operand {
+        Operand::Zero => Term::Const(0),
+        Operand::Int(int) => input_term(int, known),
+        Operand::SizeOf(array) => Term::SizeOf(Origin::Input(array.clone())),
     };
+    let (lhs, comparison, rhs) = condition.comparison();
     Outcome {
-        lhs,
+        lhs: term(lhs),
         comparison,
-        rhs,
+        rhs: term(rhs),
         gives: false,
     }
 }
@@ -243,26 +239,14 @@ impl Guard {
     /// goes on with: it leaves the loop where the loop leaves it at once, and is `instead`, an
     /// expression of the type the loop returns, elsewhere.
     pub(super) fn leaving_or(&self, body: &RcExprNode, instead: RcExprNode) -> RcExprNode {
-        grow_stack(|| {
-            let expr = match body.expr.as_ref() {
-                RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) => {
-                    let mut arms = arms.clone();
-                    arms[self.going_on].body = instead;
-                    RcExpr::Let(x.clone(), RcRhs::Match(scrutinee.clone(), arms), k.clone())
-                }
-                RcExpr::Let(x, rhs, k) => {
-                    RcExpr::Let(x.clone(), rhs.clone(), self.leaving_or(k, instead))
-                }
-                RcExpr::DestructureUnboxed(container, fields, k) => RcExpr::DestructureUnboxed(
-                    container.clone(),
-                    fields.clone(),
-                    self.leaving_or(k, instead),
-                ),
-                RcExpr::Retain(..) | RcExpr::Release(..) | RcExpr::Eval(..) | RcExpr::Ret(_) => {
-                    unreachable!("the guard of a loop comes after bindings alone")
-                }
-            };
-            RcExprNode::new(expr, body.source.clone())
+        grow_stack(|| match body.expr.as_ref() {
+            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), _) => {
+                let mut arms = arms.clone();
+                arms[self.going_on] = arms[self.going_on].with_body(instead);
+                tail_match(x.clone(), scrutinee, arms, &body.source)
+            }
+            RcExpr::Ret(_) => unreachable!("the guard of a loop comes before its `Ret`"),
+            _ => map_continuation(body, |k| self.leaving_or(k, instead)),
         })
     }
 }

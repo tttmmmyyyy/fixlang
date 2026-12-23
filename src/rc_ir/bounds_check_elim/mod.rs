@@ -608,11 +608,13 @@ fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
     }
 }
 
-/// One round of the fixpoint: a walk over every body under the input facts of the round before.
+/// A walk over bodies under facts about their inputs, which follows the shape of each variable and
+/// records what the calls establish. A round of the fixpoint is such a walk over every body, under
+/// the input facts of the round before.
 struct Round<'a> {
     /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
-    /// The input leaves of each function whose every call the pass sees.
+    /// The input leaves of each function whose calls the walk records.
     input_leaves: &'a Map<FuncRef, InputLeaves>,
     /// The shape of each variable bound so far. Local names are unique across the program, so one
     /// map serves every body.

@@ -643,6 +643,26 @@ pub(crate) fn returned_var(node: &RcExprNode) -> &RcVar {
     })
 }
 
+/// Whether `node` is exactly `ret name`.
+pub(crate) fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
+    matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
+}
+
+/// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
+/// position.
+pub(crate) fn tail_match(
+    x: RcVar,
+    scrut: &RcVar,
+    arms: Vec<MatchArm>,
+    source: &Option<Span>,
+) -> RcExprNode {
+    let ret = RcExprNode::new(RcExpr::Ret(x.clone()), source.clone());
+    RcExprNode::new(
+        RcExpr::Let(x, RcRhs::Match(scrut.clone(), arms), ret),
+        source.clone(),
+    )
+}
+
 /// `node` with its continuation replaced by what `f` makes of it. A `Ret` has no continuation and
 /// comes back as it is.
 pub(crate) fn map_continuation(

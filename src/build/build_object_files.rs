@@ -84,8 +84,8 @@ fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, 
 }
 
 /// Lower `symbols` to the RC IR, run the optimizations that read the program before reference
-/// counting is in it (`simplify` and `eliminate_bounds_checks`, at `Max` and above), and insert
-/// reference counting. The optimizations over the reference counting are `optimize_rc_program`.
+/// counting is in it (`simplify` and `eliminate_bounds_checks`, where `config` enables them), and
+/// insert reference counting. The optimizations over the reference counting are `optimize_rc_program`.
 ///
 /// # Arguments
 /// * `symbols` — the symbols of the whole program, which are lowered together.

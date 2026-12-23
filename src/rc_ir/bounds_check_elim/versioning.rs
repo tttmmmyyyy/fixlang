@@ -51,7 +51,7 @@
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
+use super::{Analysis, Comparison, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -63,8 +63,8 @@ use crate::fixstd::builtin::{
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
-    RcVar,
+    for_each_node, map_children, tail_match, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc,
+    RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
 use std::sync::Arc;
@@ -89,6 +89,33 @@ pub(super) enum Condition {
     Below(Leaf, Leaf),
     /// The `I64` leaf is at most the size of the array leaf.
     AtMost(Leaf, Leaf),
+}
+
+/// An `I64` a condition compares, read where the loop is entered.
+pub(super) enum Operand<'a> {
+    /// Zero.
+    Zero,
+    /// The `I64` leaf.
+    Int(&'a Leaf),
+    /// The size of the array leaf.
+    SizeOf(&'a Leaf),
+}
+
+impl Condition {
+    /// The comparison that is true exactly where this condition holds, with its operands.
+    pub(super) fn comparison(&self) -> (Operand<'_>, Comparison, Operand<'_>) {
+        match self {
+            Condition::NonNeg(int) => (Operand::Zero, Comparison::LessEq, Operand::Int(int)),
+            Condition::Below(int, array) => {
+                (Operand::Int(int), Comparison::Less, Operand::SizeOf(array))
+            }
+            Condition::AtMost(int, array) => (
+                Operand::Int(int),
+                Comparison::LessEq,
+                Operand::SizeOf(array),
+            ),
+        }
+    }
 }
 
 /// Version every loop of `prog` that has a relation among its inputs worth testing on entry, and
@@ -486,11 +513,7 @@ impl<'a> EntryTest<'a> {
                     body: slow_call,
                 },
             ];
-            body = RcExprNode::without_source(RcExpr::Let(
-                result.clone(),
-                RcRhs::Match(test.clone(), arms),
-                ret(result),
-            ));
+            body = tail_match(result, test, arms, &None);
         }
         for binding in self.prelude.into_iter().rev() {
             body = match binding {
@@ -537,27 +560,13 @@ impl<'a> EntryTest<'a> {
 
     /// A `Bool` variable holding whether `condition` holds, bound in the prelude.
     fn test(&mut self, condition: &Condition) -> RcVar {
-        let (lhs, rhs, op): (RcVar, RcVar, Box<dyn BuiltinOp>) = match condition {
-            Condition::NonNeg(int) => {
-                let zero = self.mint("zero", make_i64_ty());
-                self.prelude.push(Binding::Let(
-                    zero.clone(),
-                    RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
-                ));
-                let int = self.leaf_var(int);
-                let op = IntLessThanOrEqOp::new(zero.name.clone(), int.name.clone());
-                (zero, int, Box::new(op))
-            }
-            Condition::Below(int, array) => {
-                let (int, size) = (self.leaf_var(int), self.size_var(array));
-                let op = IntLessThanOp::new(int.name.clone(), size.name.clone());
-                (int, size, Box::new(op))
-            }
-            Condition::AtMost(int, array) => {
-                let (int, size) = (self.leaf_var(int), self.size_var(array));
-                let op = IntLessThanOrEqOp::new(int.name.clone(), size.name.clone());
-                (int, size, Box::new(op))
-            }
+        let (lhs, comparison, rhs) = condition.comparison();
+        let (lhs, rhs) = (self.operand_var(lhs), self.operand_var(rhs));
+        let (lhs_name, rhs_name) = (lhs.name.clone(), rhs.name.clone());
+        let op: Box<dyn BuiltinOp> = match comparison {
+            Comparison::Less => Box::new(IntLessThanOp::new(lhs_name, rhs_name)),
+            Comparison::LessEq => Box::new(IntLessThanOrEqOp::new(lhs_name, rhs_name)),
+            Comparison::Equal => unreachable!("no condition is an equality"),
         };
         let test = self.mint("holds", make_bool_ty());
         self.prelude.push(Binding::Let(
@@ -565,6 +574,22 @@ impl<'a> EntryTest<'a> {
             RcRhs::Builtin(op, vec![lhs, rhs]),
         ));
         test
+    }
+
+    /// The variable holding `operand`, bound in the prelude.
+    fn operand_var(&mut self, operand: Operand) -> RcVar {
+        match operand {
+            Operand::Zero => {
+                let zero = self.mint("zero", make_i64_ty());
+                self.prelude.push(Binding::Let(
+                    zero.clone(),
+                    RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
+                ));
+                zero
+            }
+            Operand::Int(int) => self.leaf_var(int),
+            Operand::SizeOf(array) => self.size_var(array),
+        }
     }
 
     /// The variable holding the size of the array at `leaf` of the inputs, read in the prelude
