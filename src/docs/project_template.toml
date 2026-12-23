@@ -126,6 +126,11 @@ files = ["test.fix"]
 ## If a suppression file named `valgrind.supp` exists in the project root, it is automatically loaded.
 # memcheck = true
 
+## Commands to be executed by `fix clean`.
+## This is useful when you need to remove files that the preliminary commands write outside ".fixlang".
+# [clean]
+# cleanup_commands = [["make", "clean"]]
+
 ## By "[[dependencies]]" array, you can add a Fix project as a dependency.
 ## Each dependency must have "fixproj.toml" file at the project root directory.
 ## If a dependency also has their dependencies, "fix" will consider them recursively.

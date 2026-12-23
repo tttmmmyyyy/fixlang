@@ -66,10 +66,13 @@ impl BuildTarget {
             // A null answer ends the program whatever the byte count was, so every byte count that
             // does not wrap is within the bound.
             BuildTarget::Host => u64::MAX,
-            // `PTRDIFF_MAX`. The `malloc` of Emscripten answers null, where the program goes on
-            // running, for a byte count close to 4 GiB, and aborts on failure for a smaller one. The
-            // memory of a program grows to 2 GiB, so the bound refuses nothing it could supply.
-            BuildTarget::Wasm32Emscripten => i32::MAX as u64,
+            // The `malloc` of Emscripten aborts the program when the memory cannot grow, and answers
+            // null, where the program goes on running, when the end of the memory in use plus the
+            // request passes 4 GiB. The memory grows to 2 GiB, so a request that `malloc` rounds up
+            // to less than 2 GiB never passes it. The 128 KiB below 2 GiB are room for that rounding,
+            // which is to 64 KiB, and the memory has no more to supply: the program's stack and data
+            // take part of it.
+            BuildTarget::Wasm32Emscripten => (2 << 30) - (128 << 10),
         }
     }
 

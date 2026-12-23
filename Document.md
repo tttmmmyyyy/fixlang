@@ -87,6 +87,7 @@
         - [Checking for data races](#checking-for-data-races)
     - [WebAssembly (Experimental)](#webassembly-experimental)
     - [`eval` syntax](#eval-syntax)
+    - [Runtime errors](#runtime-errors)
     - [Substitute Pattern](#substitute-pattern)
     - [Operator and Syntax Precedence](#operator-and-syntax-precedence)
 - [Compiler and Tool Features](#compiler-and-tool-features)
@@ -2363,24 +2364,24 @@ Take the number of bytes to copy as an argument, and pass `sizeof(struct pair)` 
 type Pair = box struct { a : I64, b : F64 };
 
 // Fills the `struct pair` that `dst` points to.
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // Reads the `struct pair` that `src` points to.
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Managing External Resources in Fix
@@ -2598,17 +2599,23 @@ source ./emsdk_env.sh
 
 - `js` (the default): JavaScript that runs the program in Node or in a web page that loads it. The program sees a file system that Emscripten keeps in memory, which is empty when the program starts.
 - `node`: JavaScript that runs the program in Node, where the program reads and writes the files of the machine. It does not run in a web browser.
-- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page.
+- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page. Open the page through a web server, such as the one `python3 -m http.server` starts, because a web browser refuses to load the `.wasm` file for a page opened as a local file.
 
 `-o` names the file of the chosen kind as it is given, and the other files are named after it without its extension. For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep the files side by side, because the JavaScript loads the `.wasm` file from the directory it is in.
+
+The JavaScript is a CommonJS script. In a project whose `package.json` has `"type": "module"`, Node reads a `.js` file as an ES module, so give the file the extension `.cjs`, as in `-o app.cjs`.
 
 `fix run` and `fix test` build the program as `node` builds it, and run it with the `node` command, which has to be on the `PATH`. The program sees the files of the machine, the environment variables of the `fix` process, and the arguments given to it, as a native program does.
 
 A program run in Node gets the environment variables of the Node process, whichever kind it was built as.
 
+To run in Node a program that reads the standard input, build the kind `node`. The JavaScript of `js` hands the program an input that is text, and reading a pipe that has nothing to give yet fails.
+
 A program built for WebAssembly cannot use these settings, and a build that names one of them fails: `threaded`, linking object files (`objects`), linking a library that Emscripten does not provide (`static_links`, `dynamic_links`), `preliminary_commands`, and a dynamic library as the output (`output_type`). Emscripten provides the libraries `c`, `dl`, `m`, `pthread` and `rt`, and a build links them as a native build does. A build drops `backtrace`, `sanitize` and `memcheck` with a warning, so that a project written for a native build also builds for WebAssembly.
 
-The memory of a program built for WebAssembly grows as the program allocates, up to 2 GiB. A program that allocates more than its memory can hold stops with an error.
+The memory of a program built for WebAssembly grows as the program allocates, up to 2 GiB. A program that allocates more than its memory can hold stops with an error. The stack of the program has 8 MiB.
+
+`Std::Debug::consumed_time_while_io` and `Std::Debug::consumed_time_while_lazy` measure the time that passes in a program built for WebAssembly, because it cannot read the processor time it uses.
 
 At `-O none` and `-O basic`, a tail call in a program built for WebAssembly takes stack, so a loop that runs many times, such as a `loop_m` of ten million iterations, may run out of stack. Build such a program with `-O max`.
 
@@ -2653,6 +2660,19 @@ For code like this, there is no guarantee whether "evaluated" will be output eve
 The `--skip-eval` compiler option and the `skip_eval` field of the project file compile `eval {expr0}; {expr1}` as `{expr1}`, leaving `{expr0}` unevaluated.
 
 This is the setting for taking a debugging `eval` out of a build. Write `eval debug_println(...)` while developing, and turn this on to stop the output without editing the source.
+
+## Runtime errors
+
+Some operations, such as reading an array outside its range and `undefined`, print an error message and stop the program.
+
+Which error stops the program, and at which point, depends on the compiler's optimizations.
+
+- When a computation can fail with two or more errors, which of them stops the program is not guaranteed.
+- The program may stop before it reaches the operation that fails.
+- An error in a value that is not used may not happen (see [`eval` syntax](#eval-syntax)).
+- The order between a pure computation and an IO action is not guaranteed. What is guaranteed is the order among IO actions, and that an IO action using the value of a failed computation is not performed.
+
+A program that runs to its end without an error never stops with one.
 
 ## Substitute Pattern
 
@@ -2944,7 +2964,8 @@ A project file is a TOML file which contains information about a Fix project, su
 - Which Fix source files are included in the project,
 - Dependencies to the other Fix projects,
 - Non-Fix programs (such as object files, static or dynamic libraries) to be linked,
-- Commands to be executed before the compilation.
+- Commands to be executed before the compilation,
+- Commands to be executed by `fix clean`.
 
 The project file should have a name "fixproj.toml".
 Many features of the "fix" command look for the project file in the current directory, and use the information in it when they find one.
@@ -3136,7 +3157,7 @@ The Fix build system compiles all the projects of a build as a single set of com
 
 ## Security
 
-`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. Run them only when you trust the project and its dependencies.
+`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
 
 `fix check`, `fix deps add`, `fix deps install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server are specified to run no arbitrary code.
 

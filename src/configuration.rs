@@ -19,7 +19,7 @@ use crate::misc::{
 };
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
-use crate::preliminary_command::PreliminaryCommand;
+use crate::project_command::ProjectCommand;
 use crate::target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
@@ -251,12 +251,17 @@ impl WasmOutput {
         }
     }
 
-    /// What a build of this kind calls the file it writes when the settings name no path for it.
-    pub fn default_file_name(&self) -> &'static str {
+    /// The extension the file the settings name usually has, which its content calls for.
+    pub fn extension(&self) -> &'static str {
         match self {
-            WasmOutput::Node | WasmOutput::Js => "a.out.js",
-            WasmOutput::Html => "a.out.html",
+            WasmOutput::Node | WasmOutput::Js => "js",
+            WasmOutput::Html => "html",
         }
+    }
+
+    /// What a build of this kind calls the file it writes when the settings name no path for it.
+    pub fn default_file_name(&self) -> String {
+        format!("a.out.{}", self.extension())
     }
 
     /// The files a build of this kind writes, given the path of the one the settings name. The
@@ -704,7 +709,7 @@ pub struct Configuration {
     pub subcommand: SubCommand,
     /// The commands `fixproj.toml` asks to be run before the build, those of the root project and
     /// of every dependency.
-    pub preliminary_commands: Vec<PreliminaryCommand>,
+    pub preliminary_commands: Vec<ProjectCommand>,
     /// Where the results of type-checking the global values are kept, so that a value whose sources
     /// are unchanged is served rather than checked again.
     pub type_check_store: TypeCheckStore,
@@ -1123,9 +1128,9 @@ impl Configuration {
 
     /// The name of the file the build writes when the settings name no path for it: the default
     /// name of the kind of file being produced.
-    pub fn default_output_file_name(&self) -> &'static str {
+    pub fn default_output_file_name(&self) -> String {
         match self.target {
-            BuildTarget::Host => self.output_file_type.default_file_name(),
+            BuildTarget::Host => self.output_file_type.default_file_name().to_string(),
             BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
         }
     }
@@ -1143,6 +1148,24 @@ impl Configuration {
             BuildTarget::Host => vec![out_path.to_path_buf()],
             BuildTarget::Wasm32Emscripten => self.wasm_output().files(out_path),
         }
+    }
+
+    /// Checks that the files a build writes at `out_path` (`output_files`) are different files. A
+    /// path that ends in the extension of a file written beside it, such as `app.wasm`, names both.
+    pub fn check_output_files_are_distinct(&self, out_path: &Path) -> Result<(), Errors> {
+        let files = self.output_files(out_path);
+        let (named, beside) = files.split_first().expect("a build writes a file");
+        if beside.contains(named) {
+            let name = Path::new(named.file_name().unwrap_or(named.as_os_str()));
+            return Err(Errors::from_msg(format!(
+                "The output file `{}` has the name of another file the build writes beside it.\n\
+                 HINT: Name the output file `{}`.",
+                name.display(),
+                name.with_extension(self.wasm_output().extension())
+                    .display()
+            )));
+        }
+        Ok(())
     }
 
     /// Generates the debug information a debugger reads, and takes the optimization level down to
@@ -1825,7 +1848,7 @@ impl Configuration {
     /// Runs the preliminary commands the project files list, in the order they were registered.
     fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
         for command in &self.preliminary_commands {
-            self.ld_flags.extend(command.run()?);
+            self.ld_flags.extend(command.run_reading_ld_flags()?);
         }
         Ok(())
     }
@@ -1895,7 +1918,7 @@ mod tests {
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
-    use crate::preliminary_command::PreliminaryCommand;
+    use crate::project_command::ProjectCommand;
     use crate::target_triple::BuildTarget;
     use crate::test_build::TestBuild;
     use std::path::PathBuf;
@@ -2321,10 +2344,10 @@ mod tests {
         let mut config = Configuration::develop_mode();
         config.set_target(BuildTarget::Wasm32Emscripten);
         config.object_files.push(PathBuf::from("lib.o"));
-        config.preliminary_commands.push(PreliminaryCommand {
-            work_dir: PathBuf::from("/"),
-            command: vec!["true".to_string()],
-        });
+        config.preliminary_commands.push(ProjectCommand::new(
+            PathBuf::from("/"),
+            serde_json::from_str("[\"true\"]").unwrap(),
+        ));
         config.output_file_type = OutputFileType::DynamicLibrary;
 
         let message = config

@@ -2,7 +2,7 @@ use crate::commands::build::build;
 use crate::configuration::{Configuration, OutputFileType, WasmOutput};
 use crate::constants::{DOT_FIXLANG, RUN_PATH};
 use crate::error::{panic_if_err, panic_with_msg, Errors};
-use crate::project_fs::remove_inside_dot_fixlang;
+use crate::project_fs::{remove_inside_dot_fixlang, replace_file};
 use crate::target_triple::BuildTarget;
 use rand::{thread_rng, Rng};
 use std::fs;
@@ -47,13 +47,28 @@ pub fn run(
     Ok(output)
 }
 
+/// The `package.json` put in `RUN_PATH`. Node reads a JavaScript file as a CommonJS script or as an
+/// ES module by the nearest `package.json` above it. The JavaScript of a program built for
+/// WebAssembly is a CommonJS script, and the project the program is built in may be a package of ES
+/// modules.
+const RUN_PACKAGE_JSON: &str = "{\"type\": \"commonjs\"}\n";
+
+/// Writes `RUN_PACKAGE_JSON` in `RUN_PATH`, which has to exist.
+fn write_run_package_json() -> Result<(), Errors> {
+    let path = PathBuf::from(RUN_PATH).join("package.json");
+    replace_file(&path, |tmp_path| fs::write(tmp_path, RUN_PACKAGE_JSON))
+        .map_err(|e| Errors::from_msg(format!("Failed to write \"{}\": {}", path.display(), e)))
+}
+
 /// An executable built in a directory of its own under `RUN_PATH`, which is removed when the value
-/// is dropped.
+/// is dropped. The directory stays when it holds something else the build was asked to write, such
+/// as the LLVM IR of `--emit-llvm`.
 pub struct TemporaryExecutable {
     /// The settings the executable was built with, whose output path is the executable, inside
     /// `dir`.
     config: Configuration,
-    /// The directory the build wrote into, which holds the files of the executable alone.
+    /// The directory the build wrote into: the files of the executable, and what else the settings
+    /// have the build write beside its output.
     dir: PathBuf,
 }
 
@@ -87,14 +102,14 @@ impl TemporaryExecutable {
 
         if config.target() == BuildTarget::Wasm32Emscripten {
             config.wasm_output = Some(WasmOutput::Node);
+            write_run_package_json()?;
         }
         let name = match kept_at.and_then(|path| path.file_name()) {
             Some(name) => PathBuf::from(name),
             None => PathBuf::from(config.default_output_file_name()),
         };
         config.out_file_path = Some(dir.join(name));
-        // The value is made before the build, so that dropping it removes the directory when the
-        // build fails.
+        // The value is made before the build, so that dropping it removes what a failed build left.
         let executable = TemporaryExecutable { config, dir };
         executable.config.validate_run_settings()?;
         build(&executable.config)?;
@@ -146,7 +161,12 @@ impl TemporaryExecutable {
 
 impl Drop for TemporaryExecutable {
     fn drop(&mut self) {
-        let _ = remove_inside_dot_fixlang(&self.dir); // Ignore the error.
+        // The errors are ignored: a file that was moved away or never written is missing, and a
+        // directory that holds something else is to stay.
+        for file in self.config.output_files(self.path()) {
+            let _ = remove_inside_dot_fixlang(&file);
+        }
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 

@@ -87,6 +87,7 @@
         - [データ競合の検査](#データ競合の検査)
     - [WebAssembly（Experimental）](#webassemblyexperimental)
     - [`eval`構文](#eval構文)
+    - [実行時エラー](#実行時エラー)
     - [身代わりパターン](#身代わりパターン)
     - [演算子と構文の優先度](#演算子と構文の優先度)
 - [コンパイラとツールの機能](#コンパイラとツールの機能)
@@ -2469,24 +2470,24 @@ FFI_EXPORT[x, f]; // int f(int);
 type Pair = box struct { a : I64, b : F64 };
 
 // `dst`が指す`struct pair`を埋めます。
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // `src`が指す`struct pair`を読みます。
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Fixで外部リソースを管理する
@@ -2705,17 +2706,23 @@ source ./emsdk_env.sh
 
 - `js`（既定）: プログラムをNodeで実行するJavaScriptです。このJavaScriptを読み込むWebページでも動きます。プログラムから見えるファイルシステムは、Emscriptenがメモリ上に用意するもので、プログラムの開始時には空です。
 - `node`: プログラムをNodeで実行するJavaScriptです。プログラムは、マシンのファイルを読み書きできます。Webブラウザでは動きません。
-- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。
+- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。ローカルのファイルとして開いたページでは、Webブラウザが`.wasm`ファイルの読み込みを拒みます。
 
 `-o`は、選んだ種類のファイルの名前を、そのまま指定します。ほかのファイルには、その名前から拡張子を除いた名前が付きます。たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。JavaScriptは、自身と同じディレクトリから`.wasm`ファイルを読み込むので、これらのファイルは同じディレクトリに置いてください。
+
+JavaScriptは、CommonJSのスクリプトです。`package.json`に`"type": "module"`と書いたプロジェクトでは、Nodeが`.js`ファイルをESモジュールとして読みます。その場合は、`-o app.cjs`のように、拡張子を`.cjs`にしてください。
 
 `fix run`と`fix test`は、`node`と同じ形でプログラムをビルドし、`node`コマンドで実行します。`node`はPATHにある必要があります。プログラムからは、ネイティブのプログラムと同じく、マシンのファイル、`fix`プロセスの環境変数、プログラムに渡した引数が見えます。
 
 Nodeで実行したプログラムは、どの種類でビルドしたものでも、Nodeプロセスの環境変数を受け取ります。
 
-WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが持っていないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を持っており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+標準入力を読むプログラムをNodeで実行するときは、種類を`node`にしてビルドしてください。`js`のJavaScriptは、標準入力をテキストとしてプログラムに渡します。また、まだデータの届いていないパイプから読むと失敗します。
 
-WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。
+WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが提供していないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を提供しており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
+
+WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。プログラムのスタックは8 MiBです。
+
+WebAssembly向けのプログラムでは、`Std::Debug::consumed_time_while_io`と`Std::Debug::consumed_time_while_lazy`は、経過した時間を測ります。プログラムが自分の使ったCPU時間を知る手段がないためです。
 
 `-O none`と`-O basic`でWebAssembly向けにビルドしたプログラムでは、末尾呼び出しもスタックを消費します。そのため、1000万回の`loop_m`のように反復の多いループでは、スタックが足りなくなることがあります。そのようなプログラムは`-O max`でビルドしてください。
 
@@ -2761,6 +2768,19 @@ truth : I64 = eval debug_println("evaluated"); 42;
 `--skip-eval`コンパイラオプション、またはプロジェクトファイルの`skip_eval`フィールドを指定すると、`eval {expr0}; {expr1}`は`{expr1}`としてコンパイルされます。すなわち、`{expr0}`は評価されません。
 
 これは、デバッグのために書いた`eval`をビルドから外すための設定です。開発中は`eval debug_println(...)`を書いておき、不要になったらこの設定を有効にすることで、ソースを書き換えずに出力を止められます。
+
+## 実行時エラー
+
+配列の範囲外の読み出しや`undefined`など、いくつかの操作はエラーメッセージを出力してプログラムを停止します。
+
+どのエラーで、どの時点で停止するかは、コンパイラの最適化によって変わります。
+
+- 1つの計算の中で2つ以上のエラーが起こりうるとき、そのどれで停止するかは保証されません。
+- 失敗する操作に達する前に停止することもあります。
+- 使われない値の中のエラーは、起きないことがあります（[`eval`構文](#eval構文)を参照）。
+- 純粋な計算とIOアクションの順序は保証されません。保証されるのは、IOアクションどうしの順序と、エラーになった値を使うIOアクションが実行されないことです。
+
+エラーなしで最後まで実行されるプログラムが、エラーで停止することはありません。
 
 ## 身代わりパターン
 
@@ -3052,6 +3072,7 @@ main = (
 - 他のFixプロジェクトへの依存関係
 - リンクされる非Fixプログラム（オブジェクトファイル、静的または動的ライブラリなど）
 - コンパイル前に実行されるコマンド
+- `fix clean` が実行するコマンド
 
 プロジェクトファイルの名前は"fixproj.toml"である必要があります。
 "fix"コマンドの多くの機能は、現在のディレクトリ内のプロジェクトファイルを読み取り、見つかった場合、その情報を使用します。
@@ -3243,7 +3264,7 @@ Fixのビルドシステムは、ビルドに含まれるすべてのプロジ�
 
 ## セキュリティ
 
-`fix run` と `fix test` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
+`fix run` と `fix test` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。`fix clean` も、プロジェクトの作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
 
 `fix check`、`fix deps add`、`fix deps install`、`fix deps update`、`fix docs`、`fix edit explicit-import` と言語サーバーは、任意のコードを実行しない仕様です。
 

@@ -14,8 +14,9 @@
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
 - #1172, #1176: `fix test --show-output` also shows the output of the tests that pass, after all the tests have finished.
 - #1079, #1131, #1147, #1154: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
-- #35: `fix build`, `fix run` and `fix test` build a program into WebAssembly (experimental) with `--target wasm32-unknown-emscripten`, or `target` in the project file. `--wasm-output` chooses what `fix build` writes beside the `.wasm` file: JavaScript for Node or a web page (`js`), for Node alone with access to the machine's files (`node`), or an HTML page as well (`html`). It needs Emscripten on the `PATH`; see "WebAssembly (Experimental)" in `Document.md`.
+- #35, #1216: `fix build`, `fix run` and `fix test` build a program into WebAssembly (experimental) with `--target wasm32-unknown-emscripten`, or `target` in the project file. `--wasm-output` chooses what `fix build` writes beside the `.wasm` file: JavaScript for Node or a web page (`js`), for Node alone with access to the machine's files (`node`), or an HTML page as well (`html`). It needs Emscripten on the `PATH`; see "WebAssembly (Experimental)" in `Document.md`.
 - #1174: New build option `--trace-uniqueness`, for compiler development: the built program counts how often each operation that writes into a value found the value unique and wrote in place, or found it shared and copied it, and appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names. `tools/uniqueness_trace/compare.py` compares the counts of one program built at two optimization levels.
+- #1208, #1213: `fix clean` now runs the commands listed in `cleanup_commands` of the `[clean]` section of the project file. Use it to remove the files that `preliminary_commands` write outside `.fixlang`. As a result, `fix clean` can now run code written by the authors of the project: run it only on a project you trust.
 
 #### Std
 
@@ -25,6 +26,7 @@
 
 #### Language
 
+- #1214, #1215: "Runtime errors" in `Document.md` now states what a runtime error, such as reading an array outside its range or `undefined`, promises. Which error stops the program, and at which point, depends on the compiler's optimizations, and a pure computation may run before or after an IO action written around it. IO actions keep their order, and a program that runs to its end without an error never stops with one.
 - #1154: A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
 - #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
@@ -61,7 +63,7 @@
 
 #### Tool
 
-- An output path that names no file, such as `-o ..`, is now reported as an error naming the path. The build used to go on and fail when it linked or moved the output file.
+- #1216: An output path that names no file, such as `-o ..`, is now reported as an error naming the path. The build used to go on and fail when it linked or moved the output file.
 - #1133: In the language server, completion asked for before the first analysis of the project ends, or while every analysis fails, now answers an empty list marked incomplete, so that the editor asks again as you type and shows the candidates once an analysis succeeds. It used to answer a plain empty list, after which an editor could keep showing no candidates.
 - #1133: In the language server, document symbols and workspace symbols asked for before the first analysis ends are now answered as soon as it ends. They used to wait for the editor's next message.
 - #1133: The language server now answers requests sent after `shutdown` with `InvalidRequest`, and answers document symbol and workspace symbol requests still waiting for an analysis at `shutdown` with `RequestFailed`. It used to answer the former as usual and leave the latter unanswered.
@@ -82,6 +84,7 @@
 - #1129: In the language server, renaming a union now rewrites it in a pattern that writes it before a variant, as `U` in `U::v(n)`.
 - #1129: In the language server, renaming a trait started from an import item naming it now rewrites the trait where it is written as the namespace of its member, as `ToQ` in `ToQ::to_q`.
 - #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
+- #687, #1213: An empty command in `preliminary_commands`, as in `preliminary_commands = [[]]`, is now reported as an error of the project file. It used to stop the compiler with an internal error.
 
 ## [1.6.1] - 2026-11-13
 
