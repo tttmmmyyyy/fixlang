@@ -636,6 +636,40 @@ fn test_loop_carrying_the_size_of_its_second_array_reads_unchecked_once_tested()
     );
 }
 
+/// A loop that carries the size of one of its three arrays, and exchanges the other two, reads
+/// unchecked in its fast version. The size carried equals the sizes of different arrays at the
+/// loop's own calls and at its entry, and what the pass proves is the same whichever of the arrays
+/// of one size it reads the size of.
+#[test]
+fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        total : I64 -> Array I64 -> Array I64 -> Array I64 -> I64 -> I64 -> I64;
+        total = |acc, z, y, x, i, m|
+            if i != m { total(acc + x.@(i) + z.@(i), x, y, y, i + 1, m) } else { acc };
+
+        main : IO ();
+        main = (
+            let args = *get_args;
+            let a = Array::from_map(args.@size + 4, |i| i);
+            let b = Array::from_map(args.@size + 5, |i| i * 10);
+            println(total(0, a, a, b, 0, a.@size).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "29",
+        "a loop exchanging arrays beside the size it carries",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Main::total", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop exchanging arrays beside the size it carries",
+    );
+}
+
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
 /// non-negative, is not split: the only relation a test would add is that the counter is
 /// non-negative, and the check it would drop is bounded above already by the loop's guard. The
