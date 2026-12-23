@@ -1,6 +1,6 @@
 # loop versioning の遅い版が戻らないこと: 正しさの論証
 
-この文書は commit `eb8510bc4` のコードについての論証である。以後の変更には合わせない。以後の正しさは、assertion とテスト (`src/tests/test_bounds_check_elim.rs`) が守る。
+この文書は commit `92e59560d` のコードについての論証である。以後の変更には合わせない。以後の正しさは、assertion とテスト (`src/tests/test_bounds_check_elim.rs`) が守る。
 
 loop versioning そのものの論証は `dev-docs/2026-12-20-rc-ir-loop-versioning/correctness.md` にある。この文書はそれを前提にする。
 
