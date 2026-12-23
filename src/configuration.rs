@@ -19,7 +19,7 @@ use crate::misc::{
 };
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
-use crate::preliminary_command::PreliminaryCommand;
+use crate::project_command::ProjectCommand;
 use crate::target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
@@ -704,7 +704,7 @@ pub struct Configuration {
     pub subcommand: SubCommand,
     /// The commands `fixproj.toml` asks to be run before the build, those of the root project and
     /// of every dependency.
-    pub preliminary_commands: Vec<PreliminaryCommand>,
+    pub preliminary_commands: Vec<ProjectCommand>,
     /// Where the results of type-checking the global values are kept, so that a value whose sources
     /// are unchanged is served rather than checked again.
     pub type_check_store: TypeCheckStore,
@@ -1843,7 +1843,7 @@ impl Configuration {
     /// Runs the preliminary commands the project files list, in the order they were registered.
     fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
         for command in &self.preliminary_commands {
-            self.ld_flags.extend(command.run()?);
+            self.ld_flags.extend(command.run_reading_ld_flags()?);
         }
         Ok(())
     }
@@ -1913,7 +1913,7 @@ mod tests {
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
-    use crate::preliminary_command::PreliminaryCommand;
+    use crate::project_command::ProjectCommand;
     use crate::target_triple::BuildTarget;
     use crate::test_build::TestBuild;
     use std::path::PathBuf;
@@ -2339,10 +2339,10 @@ mod tests {
         let mut config = Configuration::develop_mode();
         config.set_target(BuildTarget::Wasm32Emscripten);
         config.object_files.push(PathBuf::from("lib.o"));
-        config.preliminary_commands.push(PreliminaryCommand {
-            work_dir: PathBuf::from("/"),
-            command: vec!["true".to_string()],
-        });
+        config.preliminary_commands.push(ProjectCommand::new(
+            PathBuf::from("/"),
+            serde_json::from_str("[\"true\"]").unwrap(),
+        ));
         config.output_file_type = OutputFileType::DynamicLibrary;
 
         let message = config
