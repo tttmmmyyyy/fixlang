@@ -602,6 +602,40 @@ fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
     );
 }
 
+/// A loop that carries the size of its second array beside both arrays, and reads that size again
+/// for each call, reads the first array unchecked in its fast version: the equality of the size
+/// carried and the size of the second array holds at the entry that passes the inputs on, as at the
+/// loop's own calls.
+#[test]
+fn test_loop_carrying_the_size_of_its_second_array_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        dot : I64 -> Array I64 -> Array I64 -> I64 -> I64 -> I64;
+        dot = |i, x, y, size, acc|
+            if i >= y.@size { acc } else { dot(i + 1, x, y, y.@size, acc + x.@(i) * y.@(i) + size) };
+
+        main : IO ();
+        main = (
+            let args = *get_args;
+            let x = Array::from_map(args.@size + 4, |i| i);
+            let y = Array::from_map(args.@size + 4, |i| i);
+            println(dot(0, x, y, y.@size, 0).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "55",
+        "a loop carrying the size of its second array",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Main::dot", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop carrying the size of its second array",
+    );
+}
+
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
 /// non-negative, is not split: the only relation a test would add is that the counter is
 /// non-negative, and the check it would drop is bounded above already by the loop's guard. The
