@@ -114,11 +114,8 @@ files = ["test.fix"]
 ## If a suppression file named `valgrind.supp` exists in the project root, it is automatically loaded.
 # memcheck = true
 
-## Commands `fix clean` runs in the project directory, in order, after it removes ".fixlang".
-## This is useful to remove the files the preliminary_commands write outside ".fixlang".
-## A command that fails makes `fix clean` fail. `fix clean` runs only the commands of the project in the current directory.
-##
-## Note: `fix clean` runs the cleanup_commands of the project. See "Security" in Document.md.
+## Commands to be executed by `fix clean`.
+## This is useful when you need to remove files that the preliminary commands write outside ".fixlang".
 # [clean]
 # cleanup_commands = [["make", "clean"]]
 
