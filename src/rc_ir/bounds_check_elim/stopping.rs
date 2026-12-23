@@ -77,19 +77,24 @@ pub(super) fn guard_of_loop_stopping_unless(
     };
     let goes_on = outcome.where_it(bool_arm_value(arms, going_on)?);
 
-    let mut invariant = vec![goes_on];
+    round.bind_payload(&arms[going_on]);
     for condition in conditions {
-        invariant.push(failure_of(condition, known));
+        let invariant = [goes_on.clone(), failure_of(condition, known)];
         let mark = facts.mark();
         for outcome in &invariant {
             facts.assume(outcome);
         }
-        let stops = arm_never_returns(&mut round, &arms[going_on], func, &invariant, &mut facts);
+        let stops = never_returns(
+            &mut round,
+            &arms[going_on].body,
+            func,
+            &invariant,
+            &mut facts,
+        );
         facts.retract_to(mark);
         if !stops {
             return None;
         }
-        invariant.pop();
     }
     Some(Guard { going_on })
 }
@@ -138,18 +143,6 @@ fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
         rhs: term(rhs),
         gives: false,
     }
-}
-
-/// `never_returns` for the body of `arm`.
-fn arm_never_returns(
-    round: &mut Round,
-    arm: &MatchArm,
-    func: &RcFunc,
-    invariant: &[Outcome],
-    facts: &mut Facts,
-) -> bool {
-    round.bind_payload(arm);
-    never_returns(round, &arm.body, func, invariant, facts)
 }
 
 /// Whether evaluating `node`, a part of the body of the loop `func`, under `facts` never comes to

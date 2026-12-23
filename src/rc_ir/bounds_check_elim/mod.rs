@@ -761,7 +761,10 @@ impl<'a> Round<'a> {
                         Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
                             shapes[*i].clone()
                         }
-                        _ => self.unknown_shape(field),
+                        Shape::Struct(_) | Shape::Opaque => self.unknown_shape(field),
+                        Shape::Int(_) | Shape::Array(_) | Shape::Comparison(_) => {
+                            unreachable!("`{}` is not a struct", container.name.to_string())
+                        }
                     };
                     self.shapes.insert(field.name.clone(), field_shape);
                 }
@@ -940,7 +943,8 @@ impl<'a> Round<'a> {
         let field_tys = ty.field_types(self.type_env);
         let mut fields = match shape {
             Shape::Struct(fields) => fields,
-            _ => vec![Shape::Opaque; field_tys.len()],
+            Shape::Opaque => vec![Shape::Opaque; field_tys.len()],
+            _ => unreachable!("a value of type `{}` is not a struct", ty.to_string()),
         };
         let field = mem::replace(&mut fields[i], Shape::Opaque);
         fields[i] = self.place_at(field, &field_tys[i], below, placed);
@@ -1036,7 +1040,8 @@ fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
     for i in &leaf.1 {
         match shape {
             Shape::Struct(fields) => shape = &fields[*i],
-            _ => return None,
+            Shape::Opaque => return None,
+            _ => unreachable!("the input leaf {:?} is not under unboxed structs", leaf),
         }
     }
     Some(shape)
@@ -1046,7 +1051,8 @@ fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
 fn int_term_at(inputs: &[Shape], leaf: &Leaf) -> Option<Term> {
     match shape_at(inputs, leaf)? {
         Shape::Int(term) => Some(term.clone()),
-        _ => None,
+        Shape::Opaque => None,
+        _ => unreachable!("the input leaf {:?} is not an `I64`", leaf),
     }
 }
 
@@ -1055,7 +1061,8 @@ fn int_term_at(inputs: &[Shape], leaf: &Leaf) -> Option<Term> {
 fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
     match shape_at(inputs, leaf)? {
         Shape::Array(origin) => Some(origin.clone()),
-        _ => None,
+        Shape::Opaque => None,
+        _ => unreachable!("the input leaf {:?} holds no array", leaf),
     }
 }
 

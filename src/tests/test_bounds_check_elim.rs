@@ -670,16 +670,22 @@ fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
     );
 }
 
-/// Assert that the program `source`, whose loop is entered with a relation its entry tests failing
-/// and returns all the same, prints `expected`, and that nothing in it says that the slow version
-/// of a loop never returns.
-fn assert_loop_past_the_size_returns(source: &str, expected: &str, what: &str) {
-    let dump = build_run_and_read_rc_ir(source, "max", expected, what);
+/// Assert that the loop `loop_fn` became where it returns `result_ty` is split into two versions,
+/// where `what` names the loop in a failure message.
+fn assert_split(dump: &str, loop_fn: &str, result_ty: &str, what: &str) {
     assert!(
-        dump.contains("#verS"),
+        !version_bodies(dump, loop_fn, "#verS", result_ty).is_empty(),
         "{} is not split, so the case no longer has the shape it is written around",
         what
     );
+}
+
+/// Assert that the program `source`, whose loop `loop_fn` returning an `I64` is entered with a
+/// relation its entry tests failing and returns all the same, prints `expected`, and that nothing in
+/// it says that the slow version of a loop never returns.
+fn assert_loop_past_the_size_returns(source: &str, loop_fn: &str, expected: &str, what: &str) {
+    let dump = build_run_and_read_rc_ir(source, "max", expected, what);
+    assert_split(&dump, loop_fn, "Std::I64", what);
     assert!(
         !says_slow_version_never_returns(&dump),
         "the entry of {} says that its slow version never returns, and it returns",
@@ -707,6 +713,7 @@ fn test_loop_breaking_out_before_the_end_returns() {
             println(found.to_string)
         );
     "#,
+        "Std::loop",
         "3",
         "the loop searching an array over a bound past its size",
     );
@@ -730,6 +737,7 @@ fn test_loop_reading_on_some_iterations_returns() {
             println(total.to_string)
         );
     "#,
+        "Std::Iterator::fold",
         "18",
         "the fold reading an array on some iterations",
     );
@@ -849,6 +857,7 @@ fn test_loop_leaving_before_it_reads_past_the_end_returns() {
         .replace("{leaves}", leaves);
         assert_loop_past_the_size_returns(
             &source,
+            "Std::loop",
             expected,
             &format!("the loop leaving where `{}`", leaves),
         );
@@ -876,6 +885,7 @@ fn test_loop_replacing_a_short_array_with_a_long_one_returns() {
             println(total.to_string)
         );
     "#,
+        "Std::loop",
         "121",
         "the loop replacing the array it reads",
     );
@@ -908,6 +918,7 @@ fn test_loop_stopped_by_one_array_and_not_by_the_other_returns() {
         .replace("{some}", some);
         assert_loop_past_the_size_returns(
             &source,
+            "Std::loop",
             "604",
             &format!("the loop reading `{}` on some iterations", some),
         );
@@ -942,10 +953,7 @@ fn test_recursion_adding_to_the_value_of_its_guard_adds_on_every_call() {
         "100 406",
         "a recursion adding to the value of its guard",
     );
-    assert!(
-        !version_bodies(&dump, "Main::sum_from", "#verS", "Std::I64").is_empty(),
-        "the recursion is not split, so the case no longer has the shape it is written around"
-    );
+    assert_split(&dump, "Main::sum_from", "Std::I64", "the recursion");
 }
 
 /// A loop that has an effect before its guard has it once an iteration: its entry evaluates the
@@ -974,14 +982,10 @@ fn test_effect_before_the_guard_happens_once_an_iteration() {
         "....6",
         "a loop having an effect before its guard",
     );
-    assert!(
-        !version_bodies(
-            &dump,
-            "Main::sum_from",
-            "#verS",
-            "(Std::IO::IOState, Std::I64)"
-        )
-        .is_empty(),
-        "the loop is not split, so the case no longer has the shape it is written around"
+    assert_split(
+        &dump,
+        "Main::sum_from",
+        "(Std::IO::IOState, Std::I64)",
+        "the loop",
     );
 }
