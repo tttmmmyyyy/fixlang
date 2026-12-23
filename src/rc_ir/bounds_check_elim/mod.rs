@@ -764,8 +764,11 @@ impl<'a> BodyWalk<'a> {
                         Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
                             shapes[*i].clone()
                         }
-                        Shape::Struct(_) | Shape::Opaque => self.unknown_shape(field),
-                        Shape::Int(_) | Shape::Array(_) | Shape::Comparison(_) => {
+                        // A punched array is a struct whose shape is that of an array.
+                        Shape::Struct(_) | Shape::Opaque | Shape::Array(_) => {
+                            self.unknown_shape(field)
+                        }
+                        Shape::Int(_) | Shape::Comparison(_) => {
                             unreachable!("`{}` is not a struct", container.name.to_string())
                         }
                     };
