@@ -453,6 +453,41 @@ fn test_run_inside_a_package_of_es_modules() {
     }
 }
 
+/// A build for the host ignores the `wasm_output` of the project file, which a build given
+/// `--target` follows, and rejects `--wasm-output`.
+#[test]
+fn test_a_build_for_the_host_ignores_the_output_kind_of_the_project_file() {
+    let dir = project_with_build_fields("wasm_output = \"html\"\n");
+    let build = |args: &[&str]| {
+        fix_command()
+            .arg("build")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .expect("Failed to run fix build")
+    };
+
+    assert_success(&build(&["-o", "native"]), "fix build");
+    let output = Command::new(dir.path().join("native"))
+        .output()
+        .expect("Failed to run the native program");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
+
+    assert_success(
+        &build(&["--target", WASM32_EMSCRIPTEN_TRIPLE, "-o", "app.html"]),
+        "fix build --target",
+    );
+    assert!(dir.path().join("app.js").exists());
+
+    let output = build(&["--wasm-output", "js"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("`--wasm-output` is given to a build"),
+        "the build rejects the option:\n{}",
+        stderr
+    );
+}
+
 /// A target or a kind of WebAssembly output the project file names that the compiler does not know
 /// is an error naming it.
 #[test]

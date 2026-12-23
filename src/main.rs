@@ -803,8 +803,16 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             config.set_target(BuildTarget::from_triple(target)?);
         }
 
-        // Set `wasm_output`.
+        // Set `wasm_output`. The option is an instruction for this build, so one that has no effect
+        // is reported, while the setting of a project file waits for a build for WebAssembly.
         if let Some(wasm_output) = args.value_of("wasm-output") {
+            if config.target() == BuildTarget::Host {
+                return Err(Errors::from_msg(format!(
+                    "`--wasm-output` is given to a build for this machine.\n\
+                     HINT: Add `--target {}` to build for WebAssembly.",
+                    WASM32_EMSCRIPTEN_TRIPLE
+                )));
+            }
             config.wasm_output = Some(WasmOutput::from_str(wasm_output)?);
         }
 

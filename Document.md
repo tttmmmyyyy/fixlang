@@ -2601,6 +2601,8 @@ source ./emsdk_env.sh
 - `node`: JavaScript that runs the program in Node, where the program reads and writes the files of the machine. It does not run in a web browser.
 - `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page. Open the page through a web server, such as the one `python3 -m http.server` starts, because a web browser refuses to load the `.wasm` file for a page opened as a local file.
 
+A build for the machine the compiler runs on ignores the `wasm_output` field, so a project built natively can keep it for the builds given `--target`. Giving the `--wasm-output` option to such a build is an error.
+
 `-o` names the file of the chosen kind as it is given, and the other files are named after it without its extension. For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep the files side by side, because the JavaScript loads the `.wasm` file from the directory it is in.
 
 The JavaScript is a CommonJS script. In a project whose `package.json` has `"type": "module"`, Node reads a `.js` file as an ES module, so give the file the extension `.cjs`, as in `-o app.cjs`.

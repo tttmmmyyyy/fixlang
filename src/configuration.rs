@@ -20,7 +20,7 @@ use crate::misc::{
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::project_command::ProjectCommand;
-use crate::target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
+use crate::target_triple::BuildTarget;
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
 use inkwell::OptimizationLevel;
@@ -680,7 +680,8 @@ pub struct Configuration {
     /// types that follow from it.
     target: BuildTarget,
     /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
-    /// `WasmOutput::Js`. A build for the host takes none (`fit_settings_to_target`).
+    /// `WasmOutput::Js`. A build for the host does not read it, so that a project file can keep the
+    /// kind for the builds that name a WebAssembly target on the command line.
     pub wasm_output: Option<WasmOutput>,
     /// The C numeric types of the target, which the `Std::FFI` type aliases such as `CChar` are
     /// defined from.
@@ -1724,14 +1725,6 @@ impl Configuration {
     /// for the target as it stands.
     fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
         if self.target == BuildTarget::Host {
-            if let Some(wasm_output) = self.wasm_output {
-                return Err(Errors::from_msg(format!(
-                    "The kind of WebAssembly output `{}` is given to a build for this machine.\n\
-                     HINT: Set the target to `{}` to build for WebAssembly.",
-                    wasm_output.to_str(),
-                    WASM32_EMSCRIPTEN_TRIPLE
-                )));
-            }
             return Ok(());
         }
         let mut unsupported = vec![];

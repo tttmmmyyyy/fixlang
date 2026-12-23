@@ -63,6 +63,7 @@ files = ["main.fix"]
 ## One of "js" (default; runs in Node or a web page, with a file system kept in memory),
 ## "node" (runs in Node alone, with the files of the machine) and
 ## "html" (the JavaScript of "js", and an HTML page that runs it).
+## A build for this machine ignores it.
 ## Overwritten by the command line argument.
 # wasm_output = "js"
 

@@ -2708,6 +2708,8 @@ source ./emsdk_env.sh
 - `node`: プログラムをNodeで実行するJavaScriptです。プログラムは、マシンのファイルを読み書きできます。Webブラウザでは動きません。
 - `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。ローカルのファイルとして開いたページでは、Webブラウザが`.wasm`ファイルの読み込みを拒みます。
 
+コンパイラを実行しているマシン向けのビルドは、`wasm_output`フィールドを無視します。そのため、普段はネイティブ向けにビルドするプロジェクトでも、`--target`を付けたビルドのために`wasm_output`を書いておけます。`--wasm-output`オプションをこのマシン向けのビルドに指定すると、エラーになります。
+
 `-o`は、選んだ種類のファイルの名前を、そのまま指定します。ほかのファイルには、その名前から拡張子を除いた名前が付きます。たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。JavaScriptは、自身と同じディレクトリから`.wasm`ファイルを読み込むので、これらのファイルは同じディレクトリに置いてください。
 
 JavaScriptは、CommonJSのスクリプトです。`package.json`に`"type": "module"`と書いたプロジェクトでは、Nodeが`.js`ファイルをESモジュールとして読みます。その場合は、`-o app.cjs`のように、拡張子を`.cjs`にしてください。
