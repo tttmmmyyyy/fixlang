@@ -411,3 +411,49 @@ fn a_listed_source_a_dependency_command_writes_is_built() {
     assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
 }
+
+/// Verifies that a preliminary command with no program, in the `build` or the `build.test`
+/// section, is reported as an error of the project file.
+#[test]
+fn an_empty_preliminary_command_is_an_error() {
+    for (build_commands, test_commands) in [("[[]]", "[]"), ("[]", "[[]]")] {
+        let dir = TempDir::new().unwrap();
+        write_project(dir.path(), "proj", build_commands, test_commands, "");
+        let output = run_fix(dir.path(), &["build"]);
+        assert_failed(&output, "`fix build` should fail.");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("a command is empty.") && !stderr.contains("panicked"),
+            "`fix build` should report the empty command.\nstderr: {}",
+            stderr
+        );
+    }
+}
+
+/// Verifies that the linker flags a preliminary command prints on a `fix.ld_flags=` line reach the
+/// linker: the command builds a static library and names it there, and the program calls into it.
+#[test]
+fn the_ld_flags_a_command_prints_reach_the_linker() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("lib.c"),
+        "int fixtest_ld_flags_value(void) { return 42; }\n",
+    )
+    .unwrap();
+    let build_commands = format!(
+        "[[\"sh\", \"-c\", \"cc -c lib.c -o lib.o && ar rcs libfixtestldflags.a lib.o && echo 'fix.ld_flags=-L{} -lfixtestldflags'\"]]",
+        dir.path().display()
+    );
+    write_project(dir.path(), "proj", &build_commands, "[]", "");
+    fs::write(
+        dir.path().join("main.fix"),
+        "module Main;\n\nmain : IO ();\nmain = println(FFI_CALL[I32 fixtest_ld_flags_value()].to_string);\n",
+    )
+    .unwrap();
+    let output = run_fix(dir.path(), &["run"]);
+    assert_succeeded(&output, "`fix run` should succeed.");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).lines().last(),
+        Some("42")
+    );
+}

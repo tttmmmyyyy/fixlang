@@ -2914,7 +2914,8 @@ A project file is a TOML file which contains information about a Fix project, su
 - Which Fix source files are included in the project,
 - Dependencies to the other Fix projects,
 - Non-Fix programs (such as object files, static or dynamic libraries) to be linked,
-- Commands to be executed before the compilation.
+- Commands to be executed before the compilation,
+- Commands to be executed by `fix clean`.
 
 The project file should have a name "fixproj.toml".
 Many features of the "fix" command look for the project file in the current directory, and use the information in it when they find one.
@@ -3092,7 +3093,7 @@ The Fix build system compiles all the projects of a build as a single set of com
 
 ## Security
 
-`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. Run them only when you trust the project and its dependencies.
+`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
 
 `fix check`, `fix deps add`, `fix deps install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server are specified to run no arbitrary code.
 
