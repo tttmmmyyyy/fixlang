@@ -2598,9 +2598,11 @@ source ./emsdk_env.sh
 
 - `js` (the default): JavaScript that runs the program in Node or in a web page that loads it. The program sees a file system that Emscripten keeps in memory, which is empty when the program starts.
 - `node`: JavaScript that runs the program in Node, where the program reads and writes the files of the machine. It does not run in a web browser.
-- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page.
+- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page. Open the page through a web server, such as the one `python3 -m http.server` starts, because a web browser refuses to load the `.wasm` file for a page opened as a local file.
 
 `-o` names the file of the chosen kind as it is given, and the other files are named after it without its extension. For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep the files side by side, because the JavaScript loads the `.wasm` file from the directory it is in.
+
+The JavaScript is a CommonJS script. In a project whose `package.json` has `"type": "module"`, Node reads a `.js` file as an ES module, so give the file the extension `.cjs`, as in `-o app.cjs`.
 
 `fix run` and `fix test` build the program as `node` builds it, and run it with the `node` command, which has to be on the `PATH`. The program sees the files of the machine, the environment variables of the `fix` process, and the arguments given to it, as a native program does.
 

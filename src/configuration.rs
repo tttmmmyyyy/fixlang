@@ -251,12 +251,17 @@ impl WasmOutput {
         }
     }
 
-    /// What a build of this kind calls the file it writes when the settings name no path for it.
-    pub fn default_file_name(&self) -> &'static str {
+    /// The extension the file the settings name usually has, which its content calls for.
+    pub fn extension(&self) -> &'static str {
         match self {
-            WasmOutput::Node | WasmOutput::Js => "a.out.js",
-            WasmOutput::Html => "a.out.html",
+            WasmOutput::Node | WasmOutput::Js => "js",
+            WasmOutput::Html => "html",
         }
+    }
+
+    /// What a build of this kind calls the file it writes when the settings name no path for it.
+    pub fn default_file_name(&self) -> String {
+        format!("a.out.{}", self.extension())
     }
 
     /// The files a build of this kind writes, given the path of the one the settings name. The
@@ -1118,9 +1123,9 @@ impl Configuration {
 
     /// The name of the file the build writes when the settings name no path for it: the default
     /// name of the kind of file being produced.
-    pub fn default_output_file_name(&self) -> &'static str {
+    pub fn default_output_file_name(&self) -> String {
         match self.target {
-            BuildTarget::Host => self.output_file_type.default_file_name(),
+            BuildTarget::Host => self.output_file_type.default_file_name().to_string(),
             BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
         }
     }
@@ -1138,6 +1143,24 @@ impl Configuration {
             BuildTarget::Host => vec![out_path.to_path_buf()],
             BuildTarget::Wasm32Emscripten => self.wasm_output().files(out_path),
         }
+    }
+
+    /// Checks that the files a build writes at `out_path` (`output_files`) are different files. A
+    /// path that ends in the extension of a file written beside it, such as `app.wasm`, names both.
+    pub fn check_output_files_are_distinct(&self, out_path: &Path) -> Result<(), Errors> {
+        let files = self.output_files(out_path);
+        let (named, beside) = files.split_first().expect("a build writes a file");
+        if beside.contains(named) {
+            let name = Path::new(named.file_name().unwrap_or(named.as_os_str()));
+            return Err(Errors::from_msg(format!(
+                "The output file `{}` has the name of another file the build writes beside it.\n\
+                 HINT: Name the output file `{}`.",
+                name.display(),
+                name.with_extension(self.wasm_output().extension())
+                    .display()
+            )));
+        }
+        Ok(())
     }
 
     /// Generates the debug information a debugger reads, and takes the optimization level down to

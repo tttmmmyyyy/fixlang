@@ -6,7 +6,7 @@ use crate::constants::INTERMEDIATE_PATH;
 use crate::elaboration::elaborate_via_config;
 use crate::error::Errors;
 use crate::misc::info_msg;
-use crate::project_fs::{remove_inside_dot_fixlang, replace_file};
+use crate::project_fs::remove_inside_dot_fixlang;
 use crate::target_triple::BuildTarget;
 use rand::{thread_rng, Rng};
 use semver::Version;
@@ -60,6 +60,15 @@ fn check_emcc_version() -> Result<(), Errors> {
                 .arg("--version")
                 .output()
                 .map_err(|e| format!("Failed to run `{}`: {}.\n{}", EMCC, e, install_hint))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "`{} --version` failed with {}:\n{}\n{}",
+                    EMCC,
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim_end(),
+                    install_hint
+                ));
+            }
             let text = String::from_utf8_lossy(&output.stdout);
             let version = text
                 .lines()
@@ -237,6 +246,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     assert!(config.subcommand.build_binary());
 
     let out_path = config.get_output_file_path();
+    config.check_output_files_are_distinct(&out_path)?;
 
     let mut program = elaborate_via_config(&config)?;
     if let Some(generated_sources) = &config.generated_sources {
@@ -297,8 +307,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
             }
         }
         BuildTarget::Wasm32Emscripten => {
-            let pre_js_path = write_wasm_pre_js()?;
-            com.args(wasm_link_flags(config, &pre_js_path));
+            com.args(wasm_link_flags(config));
         }
     }
     com.arg("-o").arg(file_operand(&out_path));
@@ -315,39 +324,9 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     Ok(())
 }
 
-/// The JavaScript run before a program built for WebAssembly starts, which hands the program run
-/// by Node the environment variables of the Node process, as a native program has those of its
-/// process. In a web browser, the program keeps the values Emscripten gives it. Emscripten defines
-/// `ENV` only for a program that reads the environment, and a program that does not needs nothing.
-const WASM_PRE_JS: &str = "\
-Module['preRun'] = (Module['preRun'] || []).concat(function () {
-  if (ENVIRONMENT_IS_NODE && typeof ENV !== 'undefined') {
-    Object.assign(ENV, process.env);
-  }
-});
-";
-
-/// The path `WASM_PRE_JS` is written to for emcc to read.
-const WASM_PRE_JS_PATH: &str = "wasm_pre.js";
-
-/// Writes `WASM_PRE_JS` under `INTERMEDIATE_PATH` for emcc to read, and returns the path written.
-fn write_wasm_pre_js() -> Result<PathBuf, Errors> {
-    let pre_js_path = PathBuf::from(INTERMEDIATE_PATH).join(WASM_PRE_JS_PATH);
-    fs::create_dir_all(INTERMEDIATE_PATH)
-        .and_then(|()| replace_file(&pre_js_path, |tmp_path| fs::write(tmp_path, WASM_PRE_JS)))
-        .map_err(|e| {
-            Errors::from_msg(format!(
-                "Failed to write \"{}\": {}",
-                pre_js_path.display(),
-                e
-            ))
-        })?;
-    Ok(pre_js_path)
-}
-
 /// The flags emcc links a program for WebAssembly with, beside the object files and the output
-/// path. `pre_js_path` is where `write_wasm_pre_js` wrote `WASM_PRE_JS`.
-fn wasm_link_flags(config: &Configuration, pre_js_path: &Path) -> Vec<String> {
+/// path.
+fn wasm_link_flags(config: &Configuration) -> Vec<String> {
     let wasm_output = config.wasm_output();
     let mut flags = vec![
         // The optimization of the JavaScript and of the `.wasm` file the link writes. Below
@@ -368,7 +347,9 @@ fn wasm_link_flags(config: &Configuration, pre_js_path: &Path) -> Vec<String> {
                 WasmOutput::Html => "html",
             }
         ),
-        format!("--pre-js={}", pre_js_path.display()),
+        // Run by Node, the program has the environment variables of the Node process, as a native
+        // program has those of its process. In a web browser, it has the values Emscripten gives.
+        "-sNODE_HOST_ENV=1".to_string(),
         // The memory grows as the program allocates, as a native process's does. Without this, the
         // program has the 16 MiB it starts with.
         "-sALLOW_MEMORY_GROWTH=1".to_string(),
@@ -379,6 +360,10 @@ fn wasm_link_flags(config: &Configuration, pre_js_path: &Path) -> Vec<String> {
         // status, as a native program does.
         "-sEXIT_RUNTIME=1".to_string(),
     ];
+    if config.debug_info {
+        // Without this, the link drops the debug information the object files carry.
+        flags.push("-g".to_string());
+    }
     if wasm_output == WasmOutput::Node {
         // The program reads and writes the files of the machine through Node.
         flags.push("-sNODERAWFS=1".to_string());

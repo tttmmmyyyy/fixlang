@@ -323,7 +323,7 @@ main = (
 }
 
 /// A program built as the default kind and run by Node gets the environment variables of the Node
-/// process.
+/// process, and no others: `LOGNAME` is one Emscripten gives a program by itself.
 #[test]
 fn test_the_default_output_hands_the_program_the_environment_of_node() {
     let dir = project_with_main(
@@ -331,7 +331,13 @@ fn test_the_default_output_hands_the_program_the_environment_of_node() {
 
 main : IO ();
 main = (
-    let value = *"FIX_WASM_TEST_VAR".borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
+    print_variable("FIX_WASM_TEST_VAR");;
+    print_variable("LOGNAME")
+);
+
+print_variable : String -> IO ();
+print_variable = |name| (
+    let value = *name.borrow_c_str_io(|name| FFI_CALL_IO[Ptr getenv(Ptr), name]);
     if value == nullptr { println("unset") };
     println(String::unsafe_from_c_str_ptr(value))
 );
@@ -341,11 +347,67 @@ main = (
     let output = Command::new("node")
         .arg("a.out.js")
         .env("FIX_WASM_TEST_VAR", "from node")
+        .env_remove("LOGNAME")
         .current_dir(dir.path())
         .output()
         .expect("Failed to run node");
     assert_success(&output, "node a.out.js");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "from node\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "from node\nunset\n"
+    );
+}
+
+/// An output path with the name of a file written beside it is an error, whichever command writes
+/// the file.
+#[test]
+fn test_an_output_path_naming_a_file_written_beside_it_is_an_error() {
+    let dir = project_with_main(HELLO);
+    for args in [
+        &["build", "-o", "app.wasm"][..],
+        &["build", "--wasm-output", "html", "-o", "app.js"],
+        &["run", "-o", "app.wasm"],
+    ] {
+        let output = fix_for_wasm(dir.path(), args, "");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let name = args.last().unwrap();
+        assert!(
+            !output.status.success() && stderr.contains(&format!("The output file `{}`", name)),
+            "`fix {}` reports the name:\n{}",
+            args.join(" "),
+            stderr
+        );
+        assert!(!dir.path().join(name).exists());
+    }
+}
+
+/// A build with `-g` keeps the debug information in the `.wasm` file.
+#[test]
+fn test_debug_information_reaches_the_wasm_file() {
+    let dir = project_with_main(HELLO);
+    assert_success(
+        &fix_for_wasm(dir.path(), &["build", "-g"], ""),
+        "fix build -g",
+    );
+    let wasm = fs::read(dir.path().join("a.out.wasm")).unwrap();
+    let section = b".debug_info";
+    assert!(
+        wasm.windows(section.len()).any(|bytes| bytes == section),
+        "the `.wasm` file has a `.debug_info` section"
+    );
+}
+
+/// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
+/// ES modules.
+#[test]
+fn test_run_inside_a_package_of_es_modules() {
+    let dir = project_with_main(HELLO);
+    fs::write(dir.path().join("package.json"), "{\"type\": \"module\"}\n").unwrap();
+    for args in [&["run"][..], &["run", "-o", "hello"]] {
+        let output = fix_for_wasm(dir.path(), args, "");
+        assert_success(&output, &format!("fix {}", args.join(" ")));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
+    }
 }
 
 /// A target or a kind of WebAssembly output the project file names that the compiler does not know

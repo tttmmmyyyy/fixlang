@@ -2705,9 +2705,11 @@ source ./emsdk_env.sh
 
 - `js`（既定）: プログラムをNodeで実行するJavaScriptです。このJavaScriptを読み込むWebページでも動きます。プログラムから見えるファイルシステムは、Emscriptenがメモリ上に用意するもので、プログラムの開始時には空です。
 - `node`: プログラムをNodeで実行するJavaScriptです。プログラムは、マシンのファイルを読み書きできます。Webブラウザでは動きません。
-- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。
+- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。ローカルのファイルとして開いたページでは、Webブラウザが`.wasm`ファイルの読み込みを拒みます。
 
 `-o`は、選んだ種類のファイルの名前を、そのまま指定します。ほかのファイルには、その名前から拡張子を除いた名前が付きます。たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。JavaScriptは、自身と同じディレクトリから`.wasm`ファイルを読み込むので、これらのファイルは同じディレクトリに置いてください。
+
+JavaScriptは、CommonJSのスクリプトです。`package.json`に`"type": "module"`と書いたプロジェクトでは、Nodeが`.js`ファイルをESモジュールとして読みます。その場合は、`-o app.cjs`のように、拡張子を`.cjs`にしてください。
 
 `fix run`と`fix test`は、`node`と同じ形でプログラムをビルドし、`node`コマンドで実行します。`node`はPATHにある必要があります。プログラムからは、ネイティブのプログラムと同じく、マシンのファイル、`fix`プロセスの環境変数、プログラムに渡した引数が見えます。
 
