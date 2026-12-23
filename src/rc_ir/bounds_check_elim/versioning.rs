@@ -18,9 +18,9 @@
 //! - the slow version, a copy of `f` calling itself, entered where it did not.
 //!
 //! The test is a branch: whichever way it goes, the version called computes what `f` computed, so
-//! the program does what it did. Which checks of the fast version are dropped
-//! is decided by the fixpoint run again over the versioned program, which sees the fast version
-//! entered only under the test and from itself.
+//! the program does what it did. Which checks of the fast version are dropped is decided by the
+//! fixpoint run again over the versioned program, which sees the fast version entered only under the
+//! test and from itself.
 //!
 //! # Which loops, and which relations
 //!
@@ -51,8 +51,9 @@
 //! only the lower half, which the back end removes on its own: it merges the check with the loop's
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
+use super::facts::Comparison;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{Analysis, BodyWalk, Comparison, InputFacts, InputLeaves, Leaf, Relations, EQ, LE, LT};
+use super::{Analysis, BodyWalk, InputFacts, InputLeaves, Leaf, Relations, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
