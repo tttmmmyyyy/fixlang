@@ -220,11 +220,11 @@ main = (
     assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
 }
 
-/// An array of more bytes than `PTRDIFF_MAX` of a 32-bit target is stopped by the capacity check,
-/// which names its capacity. Its 2.4 GB are within what 32-bit addresses reach, so the byte count
-/// does not wrap, and `malloc` would answer null for them.
+/// An array of more bytes than one allocation may ask for on WebAssembly is stopped by the capacity
+/// check, which names its capacity. Its 2.4 GB are within what 32-bit addresses reach, so it is the
+/// limit of the target that stops it.
 #[test]
-fn test_a_capacity_beyond_the_largest_object_stops_the_program() {
+fn test_a_capacity_beyond_the_largest_allocation_stops_the_program() {
     let dir = project_with_main(
         r#"module Main;
 

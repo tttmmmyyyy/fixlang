@@ -59,6 +59,20 @@ impl BuildTarget {
         }
     }
 
+    /// The most bytes one allocation may ask the target's `malloc` for: the widest byte count for
+    /// which a `malloc` that cannot supply it is sure to end the program (`build_malloc`).
+    pub fn max_allocation_bytes(&self) -> u64 {
+        match self {
+            // A null answer ends the program whatever the byte count was, so every byte count that
+            // does not wrap is within the bound.
+            BuildTarget::Host => u64::MAX,
+            // `PTRDIFF_MAX`. The `malloc` of Emscripten answers null, where the program goes on
+            // running, for a byte count close to 4 GiB, and aborts on failure for a smaller one. The
+            // memory of a program grows to 2 GiB, so the bound refuses nothing it could supply.
+            BuildTarget::Wasm32Emscripten => i32::MAX as u64,
+        }
+    }
+
     /// The triple of this target.
     pub fn triple(&self) -> TargetTriple {
         match self {
