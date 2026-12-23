@@ -2469,24 +2469,24 @@ FFI_EXPORT[x, f]; // int f(int);
 type Pair = box struct { a : I64, b : F64 };
 
 // `dst`が指す`struct pair`を埋めます。
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // `src`が指す`struct pair`を読みます。
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Fixで外部リソースを管理する
@@ -2715,9 +2715,13 @@ JavaScriptは、CommonJSのスクリプトです。`package.json`に`"type": "mo
 
 Nodeで実行したプログラムは、どの種類でビルドしたものでも、Nodeプロセスの環境変数を受け取ります。
 
+標準入力を読むプログラムをNodeで実行するときは、種類を`node`にしてビルドしてください。`js`のJavaScriptは、標準入力をテキストとしてプログラムに渡します。また、まだデータの届いていないパイプから読むと失敗します。
+
 WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが持っていないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を持っており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
 
-WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。
+WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。プログラムのスタックは8 MiBです。
+
+WebAssembly向けのプログラムでは、`Std::Debug::consumed_time_while_io`と`Std::Debug::consumed_time_while_lazy`は、経過した時間を測ります。プログラムが自分の使ったCPU時間を知る手段がないためです。
 
 `-O none`と`-O basic`でWebAssembly向けにビルドしたプログラムでは、末尾呼び出しもスタックを消費します。そのため、1000万回の`loop_m`のように反復の多いループでは、スタックが足りなくなることがあります。そのようなプログラムは`-O max`でビルドしてください。
 

@@ -397,6 +397,88 @@ fn test_debug_information_reaches_the_wasm_file() {
     );
 }
 
+/// `fix run` hands on the bytes the program writes to standard output as they are, whether they end
+/// in a newline and whether they are text. The program opens no file, so nothing in it asks emcc
+/// for a file system.
+#[test]
+fn test_run_hands_on_the_bytes_of_the_standard_output() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = write_bytes(stdout, [65_U8, 255_U8, 0_U8, 66_U8, 128_U8, 10_U8, 67_U8]).try(eprintln);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    assert_success(&output, "fix run");
+    assert_eq!(output.stdout, [65, 255, 0, 66, 128, 10, 67]);
+}
+
+/// A recursion that is not a tail call goes as deep as an ordinary program needs: this one takes
+/// more than the 64 KiB of stack Emscripten gives a program by default.
+#[test]
+fn test_a_recursion_has_the_stack_of_a_native_program() {
+    let dir = project_with_main(
+        r#"module Main;
+
+main : IO ();
+main = (
+    let (sum, count) = *pure(sum_and_count(8000));
+    println(sum.to_string + " " + count.to_string)
+);
+
+sum_and_count : I64 -> (I64, I64);
+sum_and_count = |n| (
+    if n == 0 { (0, 0) };
+    let (sum, count) = sum_and_count(n - 1);
+    (sum + n, count + 1)
+);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    assert_success(&output, "fix run");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "32004000 8000\n");
+}
+
+/// Narrow integers, floats and 64-bit values cross an exported function in both directions.
+#[test]
+fn test_exported_functions_exchange_narrow_and_wide_numbers() {
+    let dir = project_with_main(
+        r#"module Main;
+
+add_i8 : I8 -> I8;
+add_i8 = |x| x + 100_I8;
+FFI_EXPORT[add_i8, wasmtest_add_i8];
+
+add_u16 : U16 -> U16 -> IO U16;
+add_u16 = |x, y| pure $ x + y;
+FFI_EXPORT[add_u16, wasmtest_add_u16];
+
+add_floats : F32 -> F64 -> F32;
+add_floats = |x, y| x * 2.0_F32 + y.f32;
+FFI_EXPORT[add_floats, wasmtest_add_floats];
+
+wide : I64;
+wide = 123456789012345;
+FFI_EXPORT[wide, wasmtest_wide];
+
+main : IO ();
+main = (
+    println $ FFI_CALL[I8 wasmtest_add_i8(I8), 100_I8].to_string;;
+    println $ (*FFI_CALL_IO[U16 wasmtest_add_u16(U16, U16), 65535_U16, 3_U16]).to_string;;
+    println $ FFI_CALL[F32 wasmtest_add_floats(F32, F64), 1.5_F32, 2.25].to_string;;
+    println $ FFI_CALL[I64 wasmtest_wide()].to_string
+);
+"#,
+    );
+    let output = fix_for_wasm(dir.path(), &["run"], "");
+    assert_success(&output, "fix run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "-56\n2\n5.25\n123456789012345\n"
+    );
+}
+
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
 /// ES modules.
 #[test]

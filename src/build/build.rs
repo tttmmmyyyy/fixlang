@@ -353,6 +353,9 @@ fn wasm_link_flags(config: &Configuration) -> Vec<String> {
         // The memory grows as the program allocates, as a native process's does. Without this, the
         // program has the 16 MiB it starts with.
         "-sALLOW_MEMORY_GROWTH=1".to_string(),
+        // The stack a native program usually has for its main thread. Without this, the program has
+        // 64 KiB.
+        "-sSTACK_SIZE=8MB".to_string(),
         // An allocation the memory cannot supply aborts the program. Address 0 is memory a program
         // for WebAssembly can write, so the null `malloc` answers otherwise would not fault.
         "-sABORTING_MALLOC=1".to_string(),
@@ -367,6 +370,10 @@ fn wasm_link_flags(config: &Configuration) -> Vec<String> {
     if wasm_output == WasmOutput::Node {
         // The program reads and writes the files of the machine through Node.
         flags.push("-sNODERAWFS=1".to_string());
+        // Without this, emcc gives a program that opens no file a standard output that writes whole
+        // lines of text: it adds a newline to an unfinished line and replaces bytes that are not
+        // UTF-8.
+        flags.push("-sFORCE_FILESYSTEM=1".to_string());
     }
     flags
 }
