@@ -8415,15 +8415,7 @@ impl BuiltinOp for UndefinedInternalOp {
             let c_str = get_array_storage_buf(gc, &msg);
             gc.call_runtime(RUNTIME_STOP, &[c_str.into()]);
         } else {
-            gc.builder().build_unreachable().unwrap();
-
-            // To satisfy LLVM, we need to create a valid control flow.
-            let current_func = gc.current_function();
-            let unreachable_bb = gc
-                .context
-                .append_basic_block(current_func, "unreachable_bb");
-            // Following codes should be implemented in unreachable_bb.
-            gc.builder().position_at_end(unreachable_bb);
+            build_unreachable_and_go_on(gc);
         }
 
         // Control never reaches this point, so the value it must produce is poison.
@@ -8472,6 +8464,72 @@ impl BuiltinOp for UndefinedInternalOp {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// Says that control never comes past the operand, the result of a call that never returns, and
+/// stands for a value of the result type that is never produced.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UnreachableOp {
+    /// The variable bound to the call that never returns.
+    never_produced_name: FullName,
+}
+
+impl UnreachableOp {
+    /// Control never comes past the binding of `never_produced_name`.
+    pub fn new(never_produced_name: FullName) -> UnreachableOp {
+        UnreachableOp {
+            never_produced_name,
+        }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for UnreachableOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
+        build_unreachable_and_go_on(gc);
+        Object::poison(ty.clone(), gc)
+    }
+
+    fn name(&self) -> String {
+        format!("unreachable({})", self.never_produced_name.to_string())
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.never_produced_name]
+    }
+
+    fn result_prov(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> Provenance {
+        // The value never exists, so its leaves have no source (see `UndefinedInternalOp`).
+        Provenance::uniform_bottom(result_ty, type_env)
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::bottom(result_ty, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Emit an `unreachable` instruction, and position the builder at a block no control reaches, where
+/// the code that follows in the source of the instruction is emitted.
+fn build_unreachable_and_go_on(gc: &mut Generator) {
+    gc.builder().build_unreachable().unwrap();
+    let unreachable_bb = gc
+        .context
+        .append_basic_block(gc.current_function(), "unreachable_bb");
+    gc.builder().position_at_end(unreachable_bb);
 }
 
 // `_undefined_internal` built-in function

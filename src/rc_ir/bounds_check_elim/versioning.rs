@@ -43,6 +43,7 @@
 //! only the lower half, which the back end removes on its own: it merges the check with the loop's
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
+use super::stopping::{guard_of_loop_stopping_unless, Guard};
 use super::{Analysis, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -50,7 +51,7 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_FALSE_TAG, BOOL_TRUE_TAG};
 use crate::fixstd::builtin::{
-    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
+    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, UnreachableOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -73,7 +74,7 @@ const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Condition {
+pub(super) enum Condition {
     /// The `I64` leaf is non-negative.
     NonNeg(Leaf),
     /// The `I64` leaf is below the size of the array leaf.
@@ -111,7 +112,7 @@ pub(super) fn version_loops(
                 fast,
                 slow,
                 fast_renaming,
-            } = split(func, &conditions, type_env);
+            } = split(func, &conditions, &analysis.facts[fref], type_env);
             expected.extend(gained.iter().map(|name| fast_renaming[name].clone()));
             for version in [&fast, &slow] {
                 assert!(
@@ -347,8 +348,13 @@ struct Split {
 }
 
 /// Split `func` into the function that tests `conditions` on entry and the fast and the slow
-/// version it calls.
-fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
+/// version it calls. `known` holds of the inputs of `func` at every call of it.
+fn split(
+    func: &RcFunc,
+    conditions: &[Condition],
+    known: &InputFacts,
+    type_env: &TypeEnv,
+) -> Split {
     // The test reads the parameters alone and passes them on alone.
     assert!(
         !func.takes_capture(),
@@ -361,8 +367,9 @@ fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
         rarely_called: true,
         ..slow
     };
+    let guard = guard_of_loop_stopping_unless(conditions, func, known, type_env);
     let dispatch = RcFunc {
-        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name),
+        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name, guard),
         inline_into_callers: true,
         ..func.clone()
     };
@@ -443,11 +450,25 @@ impl<'a> EntryTest<'a> {
 
     /// The body: it computes each condition, and calls `fast` where every one holds and `slow`
     /// where one does not, with the inputs of the loop.
-    fn build(mut self, conditions: &[Condition], fast: &FuncRef, slow: &FuncRef) -> RcExprNode {
+    ///
+    /// `guard` is the guard of the loop where a call that fails a condition never returns once the
+    /// guard goes on. The body then does all this only where the guard goes on, and says that
+    /// control does not come past the call of `slow`; where the guard leaves the loop at once, it
+    /// does what the loop does there.
+    fn build(
+        mut self,
+        conditions: &[Condition],
+        fast: &FuncRef,
+        slow: &FuncRef,
+        guard: Option<Guard>,
+    ) -> RcExprNode {
         let tests: Vec<RcVar> = conditions.iter().map(|c| self.test(c)).collect();
         let mut body = self.call(fast);
         for test in tests.iter().rev() {
-            let slow_call = self.call(slow);
+            let slow_call = match guard {
+                Some(_) => self.call_never_returning(slow),
+                None => self.call(slow),
+            };
             let result = self.mint("versioned", self.func.ret_ty.clone());
             let payload_tys = test.ty.field_types(self.type_env);
             let arms = vec![
@@ -465,7 +486,7 @@ impl<'a> EntryTest<'a> {
             body = RcExprNode::without_source(RcExpr::Let(
                 result.clone(),
                 RcRhs::Match(test.clone(), arms),
-                RcExprNode::without_source(RcExpr::Ret(result)),
+                ret(result),
             ));
         }
         for binding in self.prelude.into_iter().rev() {
@@ -476,17 +497,38 @@ impl<'a> EntryTest<'a> {
                 }
             };
         }
-        body
+        match guard {
+            Some(guard) => guard.leaving_or(&self.func.body, body),
+            None => body,
+        }
     }
 
     /// `let r = callee(inputs); ret r`.
     fn call(&mut self, callee: &FuncRef) -> RcExprNode {
-        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         let result = self.mint("versioned", self.func.ret_ty.clone());
+        self.call_then(callee, result.clone(), ret(result))
+    }
+
+    /// `let r = callee(inputs); let u = unreachable(r); ret u`, where `callee` never returns.
+    fn call_never_returning(&mut self, callee: &FuncRef) -> RcExprNode {
+        let result = self.mint("versioned", self.func.ret_ty.clone());
+        let never = self.mint("never", self.func.ret_ty.clone());
+        let op = UnreachableOp::new(result.name.clone());
+        let past_the_call = RcExprNode::without_source(RcExpr::Let(
+            never.clone(),
+            RcRhs::Builtin(Box::new(op), vec![result.clone()]),
+            ret(never),
+        ));
+        self.call_then(callee, result, past_the_call)
+    }
+
+    /// `let result = callee(inputs); k`.
+    fn call_then(&self, callee: &FuncRef, result: RcVar, k: RcExprNode) -> RcExprNode {
+        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         RcExprNode::without_source(RcExpr::Let(
-            result.clone(),
+            result,
             RcRhs::App(callee_var, self.func.params.clone()),
-            RcExprNode::without_source(RcExpr::Ret(result)),
+            k,
         ))
     }
 
@@ -583,4 +625,9 @@ impl<'a> EntryTest<'a> {
         ));
         RcVar::without_source(name, ty)
     }
+}
+
+/// `ret x`.
+fn ret(x: RcVar) -> RcExprNode {
+    RcExprNode::without_source(RcExpr::Ret(x))
 }

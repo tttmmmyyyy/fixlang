@@ -56,6 +56,7 @@ use crate::rc_ir::ast::{
 use std::mem;
 use std::sync::Arc;
 
+mod stopping;
 mod versioning;
 
 /// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
@@ -358,6 +359,8 @@ enum Fact {
     Less(Term),
     /// A `less_eq` fact with the term on its left.
     LessEq(Term),
+    /// A successor of the term.
+    Successor(Term),
 }
 
 /// The facts known at a point of a body, about the terms of the values in scope there. A walk adds
@@ -371,6 +374,9 @@ struct Facts {
     less: Map<Term, Vec<Term>>,
     /// For each term, the terms it is known to be at most.
     less_eq: Map<Term, Vec<Term>>,
+    /// For each term, the terms computed as one more than it, wrapping around where it is the
+    /// largest `I64`.
+    successors: Map<Term, Vec<Term>>,
     /// The facts in the order they were added.
     log: Vec<Fact>,
 }
@@ -396,6 +402,9 @@ impl Facts {
                 Fact::LessEq(a) => {
                     self.less_eq.get_mut(&a).unwrap().pop();
                 }
+                Fact::Successor(counter) => {
+                    self.successors.get_mut(&counter).unwrap().pop();
+                }
             }
         }
     }
@@ -413,8 +422,33 @@ impl Facts {
         if matches!(a, Term::Const(c) if c >= -1) {
             self.add_nonneg(b.clone());
         }
+        for succ in self.successors.get(&a).cloned().unwrap_or_default() {
+            self.add_bound_of_successor(&a, &succ, &b);
+        }
         self.less.entry(a.clone()).or_default().push(b);
         self.log.push(Fact::Less(a));
+    }
+
+    /// Add that `succ` is `counter + 1`, wrapping around where `counter` is the largest `I64`.
+    fn add_successor(&mut self, counter: Term, succ: Term) {
+        for b in self.less_than(&counter).to_vec() {
+            self.add_bound_of_successor(&counter, &succ, &b);
+        }
+        self.successors
+            .entry(counter.clone())
+            .or_default()
+            .push(succ);
+        self.log.push(Fact::Successor(counter));
+    }
+
+    /// Add what holds of `succ`, a successor of `counter`, where `counter < b`: `succ <= b`; and
+    /// since `b` is an `I64`, `counter + 1` does not wrap, so `succ` is non-negative where
+    /// `counter` is.
+    fn add_bound_of_successor(&mut self, counter: &Term, succ: &Term, b: &Term) {
+        if self.is_nonneg(counter) {
+            self.add_nonneg(succ.clone());
+        }
+        self.add_less_eq(succ.clone(), b.clone());
     }
 
     /// Add that `a <= b`.
@@ -494,6 +528,19 @@ impl Facts {
                     self.add_less(b.clone(), a.clone());
                 }
             }
+        }
+    }
+
+    /// Whether it follows from the facts that comparing `a` with `b` by `comparison` gives
+    /// `outcome`.
+    fn proves(&self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) -> bool {
+        match (comparison, outcome) {
+            (Comparison::Less, true) => self.is_less(a, b),
+            (Comparison::Less, false) => self.is_less_eq(b, a),
+            (Comparison::LessEq, true) => self.is_less_eq(a, b),
+            (Comparison::LessEq, false) => self.is_less(b, a),
+            (Comparison::Equal, true) => a == b,
+            (Comparison::Equal, false) => self.is_less(a, b) || self.is_less(b, a),
         }
     }
 }
@@ -672,32 +719,45 @@ impl<'a> Round<'a> {
     }
 
     /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
-    fn walk_chain(&mut self, mut node: &RcExprNode, facts: &mut Facts) {
-        loop {
-            match node.expr.as_ref() {
-                RcExpr::Let(x, rhs, k) => {
-                    self.bind(x, rhs, facts);
-                    node = k;
-                }
-                RcExpr::DestructureUnboxed(container, fields, k) => {
-                    let shape = self.shape_of(container);
-                    for (i, field) in fields {
-                        let field_shape = match &shape {
-                            Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
-                                shapes[*i].clone()
-                            }
-                            _ => self.unknown_shape(field),
-                        };
-                        self.shapes.insert(field.name.clone(), field_shape);
-                    }
-                    node = k;
-                }
-                RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) | RcExpr::Eval(_, k) => {
-                    node = k;
-                }
-                RcExpr::Ret(_) => return,
-            }
+    fn walk_chain(&mut self, node: &RcExprNode, facts: &mut Facts) {
+        let mut next = Some(node);
+        while let Some(node) = next {
+            next = self.step(node, facts);
         }
+    }
+
+    /// Bind the shape of every variable the head of `node` binds, adding to `facts` what holds past
+    /// it, and return its continuation, or `None` where `node` is a `Ret`.
+    fn step<'n>(&mut self, node: &'n RcExprNode, facts: &mut Facts) -> Option<&'n RcExprNode> {
+        match node.expr.as_ref() {
+            RcExpr::Let(x, rhs, k) => {
+                self.bind(x, rhs, facts);
+                Some(k)
+            }
+            RcExpr::DestructureUnboxed(container, fields, k) => {
+                let shape = self.shape_of(container);
+                for (i, field) in fields {
+                    let field_shape = match &shape {
+                        Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
+                            shapes[*i].clone()
+                        }
+                        _ => self.unknown_shape(field),
+                    };
+                    self.shapes.insert(field.name.clone(), field_shape);
+                }
+                Some(k)
+            }
+            RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) | RcExpr::Eval(_, k) => {
+                Some(k)
+            }
+            RcExpr::Ret(_) => None,
+        }
+    }
+
+    /// Bind `x` to the shape of a value nothing is known of.
+    fn bind_unknown(&mut self, x: &RcVar) {
+        let shape = self.unknown_shape(x);
+        self.shapes.insert(x.name.clone(), shape);
     }
 
     /// Bind `x` to the shape of `rhs`, adding to `facts` what holds once `rhs` is evaluated.
@@ -721,6 +781,22 @@ impl<'a> Round<'a> {
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them.
     fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
+        self.each_arm(scrutinee, arms, facts, &mut |round, arm, facts| {
+            round.walk(&arm.body, facts);
+            true
+        });
+    }
+
+    /// Whether `visit` answers `true` for each arm of a `match` on `scrutinee`, given the arm under
+    /// `facts` and what its variant says, up to the first it answers `false` for. The payload of
+    /// the arm is bound, and `facts` is left as it was found.
+    fn each_arm(
+        &mut self,
+        scrutinee: &RcVar,
+        arms: &[MatchArm],
+        facts: &mut Facts,
+        visit: &mut impl FnMut(&mut Round<'a>, &MatchArm, &mut Facts) -> bool,
+    ) -> bool {
         let guard = match self.shape_of(scrutinee) {
             Shape::Comparison {
                 lhs,
@@ -730,19 +806,24 @@ impl<'a> Round<'a> {
             } => Some((lhs, comparison, rhs, true_when)),
             _ => None,
         };
-        for (i, arm) in arms.iter().enumerate() {
+        arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
             if let Some((a, comparison, b, true_when)) = &guard {
                 if let Some(outcome) = bool_arm_outcome(arms, i) {
                     facts.assume(a, *comparison, b, outcome == *true_when);
                 }
             }
-            if let Some(binder) = &arm.binder {
-                let shape = self.unknown_shape(binder);
-                self.shapes.insert(binder.name.clone(), shape);
-            }
-            self.walk(&arm.body, facts);
+            self.bind_payload(arm);
+            let answer = visit(self, arm, facts);
             facts.retract_to(mark);
+            answer
+        })
+    }
+
+    /// Bind the payload `arm` takes to the shape of a value nothing is known of.
+    fn bind_payload(&mut self, arm: &MatchArm) {
+        if let Some(binder) = &arm.binder {
+            self.bind_unknown(binder);
         }
     }
 
@@ -842,7 +923,7 @@ impl<'a> Round<'a> {
             };
             let sum = Term::Value(Origin::Local(x.name.clone()));
             if let Some(counter) = counter {
-                self.add_successor_facts(&counter, &sum, facts);
+                facts.add_successor(counter, sum.clone());
             }
             return Shape::Int(sum);
         }
@@ -864,21 +945,6 @@ impl<'a> Round<'a> {
         Shape::Struct(fields)
     }
 
-    /// Add what holds of `succ = counter + 1`. Where `counter < b`, `succ <= b`; and since `b` is an
-    /// `I64`, `counter + 1` then does not wrap, so `succ` is non-negative where `counter` is.
-    fn add_successor_facts(&self, counter: &Term, succ: &Term, facts: &mut Facts) {
-        let bounds = facts.less_than(counter).to_vec();
-        if bounds.is_empty() {
-            return;
-        }
-        if facts.is_nonneg(counter) {
-            facts.add_nonneg(succ.clone());
-        }
-        for b in bounds {
-            facts.add_less_eq(succ.clone(), b);
-        }
-    }
-
     /// The term of the size `check` checks its index against.
     fn bound_term(&self, check: &RangeCheck, args: &[RcVar]) -> Term {
         match check.bound {
@@ -891,6 +957,15 @@ impl<'a> Round<'a> {
     fn is_in_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
         let index = self.term_of(&args[check.index_arg]);
         facts.is_nonneg(&index) && facts.is_less(&index, &self.bound_term(check, args))
+    }
+
+    /// Whether `facts` prove that `check` fails, stopping the program.
+    fn is_out_of_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
+        let index = self.term_of(&args[check.index_arg]);
+        let bound = self.bound_term(check, args);
+        // The check compares without sign, so against a negative bound it passes a negative index.
+        facts.is_nonneg(&bound)
+            && (facts.is_less(&index, &Term::Const(0)) || facts.is_less_eq(&bound, &index))
     }
 
     /// Record what a call of `callee` with `args` establishes about the callee's inputs, where the
