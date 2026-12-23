@@ -113,7 +113,7 @@ impl Analysis {
             .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
             .collect();
         let proven = loop {
-            let (observed, proven) = Round::run(prog, type_env, &input_leaves, &facts);
+            let (observed, proven) = BodyWalk::run(prog, type_env, &input_leaves, &facts);
             let mut changed = false;
             for (fref, current) in facts.iter_mut() {
                 // A function no call reaches keeps the facts it has. No execution enters it, so the
@@ -360,7 +360,7 @@ struct Outcome {
 
 impl Outcome {
     /// This outcome where `holds` is true, and the opposite one where it is false.
-    fn where_it(&self, holds: bool) -> Outcome {
+    fn negated_unless(&self, holds: bool) -> Outcome {
         Outcome {
             gives: self.gives == holds,
             ..self.clone()
@@ -440,7 +440,7 @@ impl Facts {
             self.add_nonneg(b.clone());
         }
         for succ in self.successors.get(&a).cloned().unwrap_or_default() {
-            self.add_bound_of_successor(&a, &succ, &b);
+            self.add_successor_facts(&a, &succ, &b);
         }
         self.less.entry(a.clone()).or_default().push(b);
         self.log.push(Fact::Less(a));
@@ -449,7 +449,7 @@ impl Facts {
     /// Add that `succ` is `counter + 1`, wrapping around where `counter` is the largest `I64`.
     fn add_successor(&mut self, counter: Term, succ: Term) {
         for b in self.less_than(&counter).to_vec() {
-            self.add_bound_of_successor(&counter, &succ, &b);
+            self.add_successor_facts(&counter, &succ, &b);
         }
         self.successors
             .entry(counter.clone())
@@ -461,7 +461,7 @@ impl Facts {
     /// Add what holds of `succ`, a successor of `counter`, where `counter < b`: `succ <= b`; and
     /// since `b` is an `I64`, `counter + 1` does not wrap, so `succ` is non-negative where
     /// `counter` is.
-    fn add_bound_of_successor(&mut self, counter: &Term, succ: &Term, b: &Term) {
+    fn add_successor_facts(&mut self, counter: &Term, succ: &Term, b: &Term) {
         if self.is_nonneg(counter) {
             self.add_nonneg(succ.clone());
         }
@@ -611,7 +611,7 @@ fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
 /// A walk over bodies under facts about their inputs, which follows the shape of each variable and
 /// records what the calls establish. A round of the fixpoint is such a walk over every body, under
 /// the input facts of the round before.
-struct Round<'a> {
+struct BodyWalk<'a> {
     /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
     /// The input leaves of each function whose calls the walk records.
@@ -625,7 +625,7 @@ struct Round<'a> {
     proven: Set<FullName>,
 }
 
-impl<'a> Round<'a> {
+impl<'a> BodyWalk<'a> {
     /// Walk every body of `prog`, and return what the calls established about the inputs of each
     /// function they reach, with the variables bound to an operation whose every range check is
     /// proven.
@@ -635,15 +635,15 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &Map<FuncRef, InputFacts>,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut round = Round::new(type_env, input_leaves);
+        let mut walk = BodyWalk::new(type_env, input_leaves);
         for (fref, func) in &prog.funcs {
-            let mut entry = round.enter(func, facts.get(fref));
-            round.walk(&func.body, &mut entry);
+            let mut entry = walk.enter(func, facts.get(fref));
+            walk.follow(&func.body, &mut entry);
         }
         for g in &prog.globals {
-            round.walk(&g.init, &mut Facts::default());
+            walk.follow(&g.init, &mut Facts::default());
         }
-        (round.observed, round.proven)
+        (walk.observed, walk.proven)
     }
 
     /// Walk the body of `func` alone, entered with `facts`, and return what its calls established
@@ -655,15 +655,15 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &InputFacts,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut round = Round::new(type_env, input_leaves);
-        let mut entry = round.enter(func, Some(facts));
-        round.walk(&func.body, &mut entry);
-        (round.observed, round.proven)
+        let mut walk = BodyWalk::new(type_env, input_leaves);
+        let mut entry = walk.enter(func, Some(facts));
+        walk.follow(&func.body, &mut entry);
+        (walk.observed, walk.proven)
     }
 
-    /// A round that has walked nothing yet.
-    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> Round<'a> {
-        Round {
+    /// A walk that has followed nothing yet.
+    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> BodyWalk<'a> {
+        BodyWalk {
             type_env,
             input_leaves,
             shapes: Map::default(),
@@ -734,12 +734,12 @@ impl<'a> Round<'a> {
 
     /// Walk `node` under `facts`, binding the shape of every variable it binds and adding to `facts`
     /// what holds past each binding.
-    fn walk(&mut self, node: &RcExprNode, facts: &mut Facts) {
-        grow_stack(|| self.walk_chain(node, facts))
+    fn follow(&mut self, node: &RcExprNode, facts: &mut Facts) {
+        grow_stack(|| self.follow_chain(node, facts))
     }
 
     /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
-    fn walk_chain(&mut self, node: &RcExprNode, facts: &mut Facts) {
+    fn follow_chain(&mut self, node: &RcExprNode, facts: &mut Facts) {
         let mut next = Some(node);
         while let Some(node) = next {
             next = self.step(node, facts);
@@ -794,7 +794,7 @@ impl<'a> Round<'a> {
             RcRhs::Closure(..) => self.unknown_shape(x),
             RcRhs::Builtin(op, args) => self.bind_builtin(x, op.as_ref(), args, facts),
             RcRhs::Match(scrutinee, arms) => {
-                self.walk_arms(scrutinee, arms, facts);
+                self.follow_arms(scrutinee, arms, facts);
                 self.unknown_shape(x)
             }
         };
@@ -803,9 +803,9 @@ impl<'a> Round<'a> {
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them.
-    fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
-        self.each_arm(scrutinee, arms, facts, &mut |round, arm, facts| {
-            round.walk(&arm.body, facts);
+    fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
+        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
+            walk.follow(&arm.body, facts);
             true
         });
     }
@@ -813,12 +813,12 @@ impl<'a> Round<'a> {
     /// Whether `visit` answers `true` for each arm of a `match` on `scrutinee`, given the arm under
     /// `facts` and what its variant says, up to the first it answers `false` for. The payload of
     /// the arm is bound, and `facts` is left as it was found.
-    fn each_arm(
+    fn all_arms(
         &mut self,
         scrutinee: &RcVar,
         arms: &[MatchArm],
         facts: &mut Facts,
-        visit: &mut impl FnMut(&mut Round<'a>, &MatchArm, &mut Facts) -> bool,
+        visit: &mut impl FnMut(&mut BodyWalk<'a>, &MatchArm, &mut Facts) -> bool,
     ) -> bool {
         let guard = match self.shape_of(scrutinee) {
             Shape::Comparison(outcome) => Some(outcome),
@@ -827,7 +827,7 @@ impl<'a> Round<'a> {
         arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
             if let (Some(outcome), Some(value)) = (&guard, bool_arm_value(arms, i)) {
-                facts.assume(&outcome.where_it(value));
+                facts.assume(&outcome.negated_unless(value));
             }
             self.bind_payload(arm);
             let answer = visit(self, arm, facts);
@@ -917,7 +917,7 @@ impl<'a> Round<'a> {
         }
         if op.is::<BoolNegOp>() {
             if let Shape::Comparison(outcome) = self.shape_of(&args[0]) {
-                return Shape::Comparison(outcome.where_it(false));
+                return Shape::Comparison(outcome.negated_unless(false));
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {

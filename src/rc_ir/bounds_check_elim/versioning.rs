@@ -51,7 +51,7 @@
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{Analysis, Comparison, InputFacts, InputLeaves, Leaf, Relations, Round, EQ, LE, LT};
+use super::{Analysis, BodyWalk, Comparison, InputFacts, InputLeaves, Leaf, Relations, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -271,7 +271,7 @@ fn kept_across_calls_of_itself(
     let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let (observed, _) = Round::run_func(func, type_env, &itself, &facts);
+        let (observed, _) = BodyWalk::run_func(func, type_env, &itself, &facts);
         if !facts.meet(&observed[&func.name]) {
             return facts;
         }
@@ -286,7 +286,7 @@ fn proven_in(
     facts: &InputFacts,
     type_env: &TypeEnv,
 ) -> Set<FullName> {
-    Round::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
+    BodyWalk::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -524,7 +524,7 @@ impl<'a> EntryTest<'a> {
             };
         }
         match guard {
-            Some(guard) => guard.leaving_or(&self.func.body, body),
+            Some(guard) => guard.replace_going_on_arm(&self.func.body, body),
             None => body,
         }
     }

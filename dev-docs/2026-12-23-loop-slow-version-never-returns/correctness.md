@@ -36,12 +36,12 @@ guard がループを続けると言い、かつ条件のどれかが成り立�
 ## 前提と、それぞれを守るもの
 
 - S1. `known` は、`f` のすべての呼び出しで成り立つ。境界チェックの除去の不動点の結果である。`#verS` は `f` の複製なので、`#verS` が自分を呼ぶときにも成り立つ。
-- S2. guard が比べる 2 つの値は、定数か、ループの入力から読んだ値である。ループの中で計算した値を比べる guard は、`term_among` が `None` を返し、自分への呼び出しで証明が失敗する。
+- S2. guard が比べる 2 つの値は、定数か、ループの入力から読んだ値である。ループの中で計算した値を比べる guard は、`substitute_inputs` が `None` を返し、自分への呼び出しで証明が失敗する。
 - S3. guard までの束縛は、値を計算するだけである。`only_computes` が、許す操作を列挙している。よって、入口の関数と `#verS` で 2 回計算しても、プログラムの動作は変わらない。
 - S4. guard の `match` の結果が、そのまま関数の戻り値である。よって、ループを続ける側の腕を、同じ型の別の式に置き換えられる。`guard_of_loop_stopping_unless` が継続の形を調べる。
-- S5. 境界チェックは、添字とサイズを符号なしで比べる。サイズが非負で、添字が負かサイズ以上なら、必ず停止する (`Round::is_out_of_range`)。`--no-runtime-check` ではチェックがないので、`Configuration::enable_bounds_check_elimination` がこのパスを動かさない。
+- S5. 境界チェックは、添字とサイズを符号なしで比べる。サイズが非負で、添字が負かサイズ以上なら、必ず停止する (`BodyWalk::is_out_of_range`)。`--no-runtime-check` ではチェックがないので、`Configuration::enable_bounds_check_elimination` がこのパスを動かさない。
 - S6. 後のパスは、結果が使われないチェックも `#verS` に残す。RC IR の後のパスは束縛を消さず、LLVM は停止する呼び出しへの分岐を消さない。
-- S7. `counter + 1` は、`counter < b` となる `I64` の `b` があれば、桁あふれせず、`b` 以下である (`Facts::add_bound_of_successor`)。
+- S7. `counter + 1` は、`counter < b` となる `I64` の `b` があれば、桁あふれせず、`b` 以下である (`Facts::add_successor_facts`)。
 
 ## 論証
 
