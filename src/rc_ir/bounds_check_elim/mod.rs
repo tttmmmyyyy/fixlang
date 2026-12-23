@@ -61,6 +61,9 @@ mod versioning;
 
 /// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
 /// whose checks a test on entry would let it prove (`versioning`).
+///
+/// The program is to be generated with its range checks: a loop is split on the premise that an
+/// index out of range stops it.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let mut analysis = Analysis::of(prog, type_env);
     let expected = versioning::version_loops(prog, type_env, &analysis);
@@ -325,14 +328,8 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding the outcome of comparing two `I64`s, `lhs` with `rhs`, where `true_when`
-    /// is true, and the negation of that outcome where it is false.
-    Comparison {
-        lhs: Term,
-        comparison: Comparison,
-        rhs: Term,
-        true_when: bool,
-    },
+    /// A `Bool` holding whether this outcome is the one the comparison gives.
+    Comparison(Outcome),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
     /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
@@ -349,6 +346,26 @@ enum Comparison {
     LessEq,
     /// `a == b`.
     Equal,
+}
+
+/// An outcome of comparing two `I64`s: that comparing `lhs` with `rhs` by `comparison` gives
+/// `gives`.
+#[derive(Clone)]
+struct Outcome {
+    lhs: Term,
+    comparison: Comparison,
+    rhs: Term,
+    gives: bool,
+}
+
+impl Outcome {
+    /// This outcome where `holds` is true, and the opposite one where it is false.
+    fn where_it(&self, holds: bool) -> Outcome {
+        Outcome {
+            gives: self.gives == holds,
+            ..self.clone()
+        }
+    }
 }
 
 /// A fact as `Facts` recorded it, for `Facts::retract_to` to take back.
@@ -509,9 +526,10 @@ impl Facts {
             }
     }
 
-    /// Add what holds where comparing `a` with `b` by `comparison` gave `outcome`.
-    fn assume(&mut self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) {
-        match (comparison, outcome) {
+    /// Add what holds where a comparison has `outcome`.
+    fn assume(&mut self, outcome: &Outcome) {
+        let (a, b) = (&outcome.lhs, &outcome.rhs);
+        match (outcome.comparison, outcome.gives) {
             (Comparison::Less, true) => self.add_less(a.clone(), b.clone()),
             (Comparison::Less, false) => self.add_less_eq(b.clone(), a.clone()),
             (Comparison::LessEq, true) => self.add_less_eq(a.clone(), b.clone()),
@@ -531,10 +549,10 @@ impl Facts {
         }
     }
 
-    /// Whether it follows from the facts that comparing `a` with `b` by `comparison` gives
-    /// `outcome`.
-    fn proves(&self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) -> bool {
-        match (comparison, outcome) {
+    /// Whether it follows from the facts that a comparison has `outcome`.
+    fn proves(&self, outcome: &Outcome) -> bool {
+        let (a, b) = (&outcome.lhs, &outcome.rhs);
+        match (outcome.comparison, outcome.gives) {
             (Comparison::Less, true) => self.is_less(a, b),
             (Comparison::Less, false) => self.is_less_eq(b, a),
             (Comparison::LessEq, true) => self.is_less_eq(a, b),
@@ -798,20 +816,13 @@ impl<'a> Round<'a> {
         visit: &mut impl FnMut(&mut Round<'a>, &MatchArm, &mut Facts) -> bool,
     ) -> bool {
         let guard = match self.shape_of(scrutinee) {
-            Shape::Comparison {
-                lhs,
-                comparison,
-                rhs,
-                true_when,
-            } => Some((lhs, comparison, rhs, true_when)),
+            Shape::Comparison(outcome) => Some(outcome),
             _ => None,
         };
         arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
-            if let Some((a, comparison, b, true_when)) = &guard {
-                if let Some(outcome) = bool_arm_outcome(arms, i) {
-                    facts.assume(a, *comparison, b, outcome == *true_when);
-                }
+            if let (Some(outcome), Some(value)) = (&guard, bool_arm_value(arms, i)) {
+                facts.assume(&outcome.where_it(value));
             }
             self.bind_payload(arm);
             let answer = visit(self, arm, facts);
@@ -891,28 +902,17 @@ impl<'a> Round<'a> {
         };
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
-                return Shape::Comparison {
+                return Shape::Comparison(Outcome {
                     lhs: self.term_of(&args[0]),
                     comparison,
                     rhs: self.term_of(&args[1]),
-                    true_when: true,
-                };
+                    gives: true,
+                });
             }
         }
         if op.is::<BoolNegOp>() {
-            if let Shape::Comparison {
-                lhs,
-                comparison,
-                rhs,
-                true_when,
-            } = self.shape_of(&args[0])
-            {
-                return Shape::Comparison {
-                    lhs,
-                    comparison,
-                    rhs,
-                    true_when: !true_when,
-                };
+            if let Shape::Comparison(outcome) = self.shape_of(&args[0]) {
+                return Shape::Comparison(outcome.where_it(false));
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {
@@ -981,18 +981,12 @@ impl<'a> Round<'a> {
         let int_terms: Vec<Option<Term>> = leaves
             .ints
             .iter()
-            .map(|leaf| match shape_at(&arg_shapes, leaf) {
-                Some(Shape::Int(term)) => Some(term.clone()),
-                _ => None,
-            })
+            .map(|leaf| int_term_at(&arg_shapes, leaf))
             .collect();
         let size_origins: Vec<Option<Origin>> = leaves
             .arrays
             .iter()
-            .map(|leaf| match shape_at(&arg_shapes, leaf) {
-                Some(Shape::Array(origin)) => Some(origin.clone()),
-                _ => None,
-            })
+            .map(|leaf| size_origin_at(&arg_shapes, leaf))
             .collect();
         let mut established = InputFacts {
             nonneg: Set::default(),
@@ -1046,8 +1040,25 @@ fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
     Some(shape)
 }
 
+/// The term of the `I64` at `leaf` of the inputs whose shapes are `inputs`, where the shapes say it.
+fn int_term_at(inputs: &[Shape], leaf: &Leaf) -> Option<Term> {
+    match shape_at(inputs, leaf)? {
+        Shape::Int(term) => Some(term.clone()),
+        _ => None,
+    }
+}
+
+/// The origin whose arrays have the size of the array at `leaf` of the inputs whose shapes are
+/// `inputs`, where the shapes say it.
+fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
+    match shape_at(inputs, leaf)? {
+        Shape::Array(origin) => Some(origin.clone()),
+        _ => None,
+    }
+}
+
 /// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.
-fn bool_arm_outcome(arms: &[MatchArm], i: usize) -> Option<bool> {
+fn bool_arm_value(arms: &[MatchArm], i: usize) -> Option<bool> {
     match arms[i].tag {
         Some(tag) => Some(tag == BOOL_TRUE_TAG),
         // A catch-all arm beside one variant arm takes the other variant.

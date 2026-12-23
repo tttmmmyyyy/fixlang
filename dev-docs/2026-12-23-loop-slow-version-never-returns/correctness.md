@@ -22,16 +22,16 @@ f(k, n, row) = if k < n { let x = row.@(k); f(k + 1, n, row) } else { .. }
 f(k, n, row) =
   if k < n {
     if n <= row.@size { f#verF(k, n, row) }
-    else { let r = f#verS(k, n, row); unreachable(r) }
+    else { let r = f#verS(k, n, row); after_never_returning(r) }
   } else { .. }
 ```
 
 - ループの先頭の判定 (guard) を複製し、すぐに抜ける場合はその場で抜ける。
-- `unreachable` (`UnreachableOp`) は、LLVM の `unreachable` 命令になる。
+- `after_never_returning` (`AfterNeverReturningOp`) は、プログラムを停止するランタイム関数の呼び出しになる。この関数は `noreturn` なので、LLVM は後の処理への合流を消す。証明に誤りがあって `#verS` から戻った場合も、未定義動作にはならず、内部エラーとして停止する。
 
 ## 守る性質
 
-guard がループを続けると言い、かつ条件のどれかが成り立たない入力について、`#verS` の呼び出しは戻らない。よって、`unreachable` に実行が達することはない。
+guard がループを続けると言い、かつ条件のどれかが成り立たない入力について、`#verS` の呼び出しは戻らない。よって、`after_never_returning` に実行が達することはない。
 
 ## 前提と、それぞれを守るもの
 
@@ -39,8 +39,9 @@ guard がループを続けると言い、かつ条件のどれかが成り立�
 - S2. guard が比べる 2 つの値は、定数か、ループの入力から読んだ値である。ループの中で計算した値を比べる guard は、`term_among` が `None` を返し、自分への呼び出しで証明が失敗する。
 - S3. guard までの束縛は、値を計算するだけである。`only_computes` が、許す操作を列挙している。よって、入口の関数と `#verS` で 2 回計算しても、プログラムの動作は変わらない。
 - S4. guard の `match` の結果が、そのまま関数の戻り値である。よって、ループを続ける側の腕を、同じ型の別の式に置き換えられる。`guard_of_loop_stopping_unless` が継続の形を調べる。
-- S5. 境界チェックは、添字とサイズを符号なしで比べる。サイズが非負で、添字が負かサイズ以上なら、必ず停止する (`Round::is_out_of_range`)。
-- S6. `counter + 1` は、`counter < b` となる `I64` の `b` があれば、桁あふれせず、`b` 以下である (`Facts::add_bound_of_successor`)。
+- S5. 境界チェックは、添字とサイズを符号なしで比べる。サイズが非負で、添字が負かサイズ以上なら、必ず停止する (`Round::is_out_of_range`)。`--no-runtime-check` ではチェックがないので、`Configuration::enable_bounds_check_elimination` がこのパスを動かさない。
+- S6. 後のパスは、結果が使われないチェックも `#verS` に残す。RC IR の後のパスは束縛を消さず、LLVM は停止する呼び出しへの分岐を消さない。
+- S7. `counter + 1` は、`counter < b` となる `I64` の `b` があれば、桁あふれせず、`b` 以下である (`Facts::add_bound_of_successor`)。
 
 ## 論証
 
@@ -57,4 +58,4 @@ guard がループを続けると言い、かつ条件のどれかが成り立�
 
 ## `#verS` の関数に `noreturn` を付けないこと
 
-`noreturn` を関数に付けると、`#verS` が自分を呼ぶ箇所の後ろも、LLVM は到達しないものとして扱う。すると、その呼び出しは末尾呼び出しではなくなり、長い配列でスタックがあふれうる。`unreachable` は入口の関数の呼び出しの後だけに置くので、`#verS` の本体は変わらない。`test_slow_version_reaches_the_end_of_a_long_array` が、要素 300 万個の配列で確かめる。
+`noreturn` を関数に付けると、`#verS` が自分を呼ぶ箇所の後ろも、LLVM は到達しないものとして扱う。すると、その呼び出しは末尾呼び出しではなくなり、長い配列でスタックがあふれうる。`after_never_returning` は入口の関数の呼び出しの後だけに置くので、`#verS` の本体は変わらない。`test_slow_version_reaches_the_end_of_a_long_array` が、要素 300 万個の配列で確かめる。

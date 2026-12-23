@@ -20,8 +20,8 @@
 
 use super::versioning::Condition;
 use super::{
-    bool_arm_outcome, input_term, shape_at, Comparison, Facts, InputFacts, Origin, Round, Shape,
-    Term,
+    bool_arm_value, input_term, int_term_at, size_origin_at, Comparison, Facts, InputFacts, Origin,
+    Outcome, Round, Shape, Term,
 };
 use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
@@ -36,15 +36,6 @@ use crate::rc_ir::ast::{for_each_node, MatchArm, RcExpr, RcExprNode, RcFunc, RcR
 pub(super) struct Guard {
     /// The position of the arm that goes on with the iteration.
     going_on: usize,
-}
-
-/// The outcome of comparing two `I64`s, `lhs` with `rhs`, each a constant or read from the inputs
-/// of a loop.
-struct InputRelation {
-    lhs: Term,
-    comparison: Comparison,
-    rhs: Term,
-    outcome: bool,
 }
 
 /// The guard of the loop `func`, where a call of `func` whose inputs fail any one of `conditions`
@@ -78,33 +69,17 @@ pub(super) fn guard_of_loop_stopping_unless(
     let (Some(going_on), None) = (arms_with_call.next(), arms_with_call.next()) else {
         return None;
     };
-    let Shape::Comparison {
-        lhs,
-        comparison,
-        rhs,
-        true_when,
-    } = round.shape_of(scrutinee)
-    else {
+    let Shape::Comparison(outcome) = round.shape_of(scrutinee) else {
         return None;
     };
-    let goes_on = InputRelation {
-        lhs,
-        comparison,
-        rhs,
-        outcome: bool_arm_outcome(arms, going_on)? == true_when,
-    };
+    let goes_on = outcome.where_it(bool_arm_value(arms, going_on)?);
 
     let mut invariant = vec![goes_on];
     for condition in conditions {
         invariant.push(failure_of(condition, known));
         let mark = facts.mark();
-        for relation in &invariant {
-            facts.assume(
-                &relation.lhs,
-                relation.comparison,
-                &relation.rhs,
-                relation.outcome,
-            );
+        for outcome in &invariant {
+            facts.assume(outcome);
         }
         let stops = arm_never_returns(&mut round, &arms[going_on], func, &invariant, &mut facts);
         facts.retract_to(mark);
@@ -145,9 +120,9 @@ fn only_computes(node: &RcExprNode) -> bool {
     }
 }
 
-/// The relation that holds of the inputs where `condition` does not, for a function whose inputs
-/// `known` holds of.
-fn failure_of(condition: &Condition, known: &InputFacts) -> InputRelation {
+/// What a comparison of the inputs gives where `condition` does not hold of them, for a function
+/// whose inputs `known` holds of.
+fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
     let (lhs, comparison, rhs) = match condition {
         Condition::NonNeg(int) => (Term::Const(0), Comparison::LessEq, input_term(int, known)),
         Condition::Below(int, array) => (
@@ -161,11 +136,11 @@ fn failure_of(condition: &Condition, known: &InputFacts) -> InputRelation {
             Term::SizeOf(Origin::Input(array.clone())),
         ),
     };
-    InputRelation {
+    Outcome {
         lhs,
         comparison,
         rhs,
-        outcome: false,
+        gives: false,
     }
 }
 
@@ -174,7 +149,7 @@ fn arm_never_returns(
     round: &mut Round,
     arm: &MatchArm,
     func: &RcFunc,
-    invariant: &[InputRelation],
+    invariant: &[Outcome],
     facts: &mut Facts,
 ) -> bool {
     round.bind_payload(arm);
@@ -182,12 +157,13 @@ fn arm_never_returns(
 }
 
 /// Whether evaluating `node`, a part of the body of the loop `func`, under `facts` never comes to
-/// its `Ret`, given that no call of `func` whose inputs bear every relation of `invariant` returns.
+/// its `Ret`, given that no call of `func` returns whose inputs have every outcome of
+/// `invariant`, each a comparison of constants and terms of the inputs.
 fn never_returns(
     round: &mut Round,
     node: &RcExprNode,
     func: &RcFunc,
-    invariant: &[InputRelation],
+    invariant: &[Outcome],
     facts: &mut Facts,
 ) -> bool {
     grow_stack(|| {
@@ -196,7 +172,7 @@ fn never_returns(
             match node.expr.as_ref() {
                 RcExpr::Let(_, RcRhs::App(callee, args), _) if callee.name == func.name.name => {
                     let inputs: Vec<Shape> = args.iter().map(|a| round.shape_of(a)).collect();
-                    if invariant.iter().all(|r| r.holds_of(&inputs, facts)) {
+                    if invariant.iter().all(|o| holds_of(o, &inputs, facts)) {
                         return true;
                     }
                 }
@@ -235,16 +211,19 @@ fn never_returns(
     })
 }
 
-impl InputRelation {
-    /// Whether `facts` prove that this relation holds of the inputs whose shapes are `inputs`.
-    fn holds_of(&self, inputs: &[Shape], facts: &Facts) -> bool {
-        let lhs = term_among(&self.lhs, inputs);
-        let rhs = term_among(&self.rhs, inputs);
-        match (lhs, rhs) {
-            (Some(lhs), Some(rhs)) => facts.proves(&lhs, self.comparison, &rhs, self.outcome),
-            _ => false,
-        }
-    }
+/// Whether `facts` prove that `outcome`, of a comparison of constants and terms of the inputs of a
+/// function, is had by the inputs whose shapes are `inputs`.
+fn holds_of(outcome: &Outcome, inputs: &[Shape], facts: &Facts) -> bool {
+    let lhs = term_among(&outcome.lhs, inputs);
+    let rhs = term_among(&outcome.rhs, inputs);
+    let (Some(lhs), Some(rhs)) = (lhs, rhs) else {
+        return false;
+    };
+    facts.proves(&Outcome {
+        lhs,
+        rhs,
+        ..outcome.clone()
+    })
 }
 
 /// The term that `term`, a constant or a term of the inputs of a function, stands for where the
@@ -253,14 +232,8 @@ impl InputRelation {
 fn term_among(term: &Term, inputs: &[Shape]) -> Option<Term> {
     match term {
         Term::Const(_) => Some(term.clone()),
-        Term::SizeOf(Origin::Input(leaf)) => match shape_at(inputs, leaf)? {
-            Shape::Array(origin) => Some(Term::SizeOf(origin.clone())),
-            _ => None,
-        },
-        Term::Value(Origin::Input(leaf)) => match shape_at(inputs, leaf)? {
-            Shape::Int(term) => Some(term.clone()),
-            _ => None,
-        },
+        Term::SizeOf(Origin::Input(leaf)) => size_origin_at(inputs, leaf).map(Term::SizeOf),
+        Term::Value(Origin::Input(leaf)) => int_term_at(inputs, leaf),
         Term::SizeOf(Origin::Local(_)) | Term::Value(Origin::Local(_)) => None,
     }
 }

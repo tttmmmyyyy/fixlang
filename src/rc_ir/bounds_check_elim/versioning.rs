@@ -30,12 +30,12 @@
 //! bound to stop at a check, and it is the rare one. The back end is told so
 //! (`RcFunc::rarely_called`), and keeps the slow version out of its callers. A check reached only
 //! in an arm the data decides can leave the test failing on a run that completes, and that run
-//! takes the slow version all the same. The function that tests is a handful of comparisons, and
-//! is inlined into every caller, so the test sits in front of the loop it guards.
+//! takes the slow version all the same. The function that tests is inlined into every caller, so
+//! the test sits in front of the loop it guards.
 //!
 //! Where it is proven that a loop failing the test stops the program once it goes into its first
 //! iteration (`stopping`), `f` first leaves where the loop leaves at once, and past the call of the
-//! slow version it says that control never comes there (`UnreachableOp`). The value the slow version
+//! slow version it stops the program, so that control never comes past there (`AfterNeverReturningOp`). The value the slow version
 //! returns then joins nothing in the callers of `f`, and the back end optimizes the code after the
 //! loop for the fast version alone. The slow version itself says nothing of the kind: its calls of
 //! itself would no longer be tail calls, and would use up the stack.
@@ -58,8 +58,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_FALSE_TAG, BOOL_TRUE_TAG};
 use crate::fixstd::builtin::{
-    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    UnreachableOp,
+    make_bool_ty, make_i64_ty, AfterNeverReturningOp, ArrayGetSizeOp, IntLessThanOp,
+    IntLessThanOrEqOp, IntLitOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -455,8 +455,8 @@ impl<'a> EntryTest<'a> {
     /// where one does not, with the inputs of the loop.
     ///
     /// `guard` is the guard of the loop where a call that fails a condition never returns once the
-    /// guard goes on. The body then does all this only where the guard goes on, and says that
-    /// control does not come past the call of `slow`; where the guard leaves the loop at once, it
+    /// guard goes on. The body then does all this only where the guard goes on, and stops the
+    /// program past the call of `slow`; where the guard leaves the loop at once, it
     /// does what the loop does there.
     fn build(
         mut self,
@@ -512,11 +512,11 @@ impl<'a> EntryTest<'a> {
         self.call_then(callee, result.clone(), ret(result))
     }
 
-    /// `let r = callee(inputs); let u = unreachable(r); ret u`, where `callee` never returns.
+    /// `let r = callee(inputs); let u = after_never_returning(r); ret u`, where `callee` never returns.
     fn call_never_returning(&mut self, callee: &FuncRef) -> RcExprNode {
         let result = self.mint("versioned", self.func.ret_ty.clone());
         let never = self.mint("never", self.func.ret_ty.clone());
-        let op = UnreachableOp::new(result.name.clone());
+        let op = AfterNeverReturningOp::new(result.name.clone());
         let past_the_call = RcExprNode::without_source(RcExpr::Let(
             never.clone(),
             RcRhs::Builtin(Box::new(op), vec![result.clone()]),

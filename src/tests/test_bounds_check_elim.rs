@@ -605,7 +605,7 @@ fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
 /// Whether `dump` says somewhere that control never comes past a call, which the test on the entry
 /// of a loop alone says, of its call of the slow version.
 fn says_slow_version_never_returns(dump: &str) -> bool {
-    dump.contains("= unreachable(")
+    dump.contains("= after_never_returning(")
 }
 
 /// Where a loop reads an array at its counter on every iteration, and leaves only at its bound, a
