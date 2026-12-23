@@ -67,9 +67,7 @@ pub(super) fn guard_of_loop_stopping_unless(
         match node.expr.as_ref() {
             // The function returns what the arm taken evaluates to, so an arm can be replaced by
             // another expression of the type of its result (`Guard::leaving_or`).
-            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k)
-                if matches!(k.expr.as_ref(), RcExpr::Ret(y) if y.name == x.name) =>
-            {
+            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if matches!(k.expr.as_ref(), RcExpr::Ret(y) if y.name == x.name) => {
                 break (scrutinee, arms)
             }
             _ if only_computes(node) => node = round.step(node, &mut facts)?,
@@ -151,11 +149,7 @@ fn only_computes(node: &RcExprNode) -> bool {
 /// `known` holds of.
 fn failure_of(condition: &Condition, known: &InputFacts) -> InputRelation {
     let (lhs, comparison, rhs) = match condition {
-        Condition::NonNeg(int) => (
-            Term::Const(0),
-            Comparison::LessEq,
-            input_term(int, known),
-        ),
+        Condition::NonNeg(int) => (Term::Const(0), Comparison::LessEq, input_term(int, known)),
         Condition::Below(int, array) => (
             input_term(int, known),
             Comparison::Less,

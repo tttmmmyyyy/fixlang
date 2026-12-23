@@ -602,6 +602,161 @@ fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
     );
 }
 
+/// Whether `dump` says somewhere that control never comes past a call, which the test on the entry
+/// of a loop alone says, of its call of the slow version.
+fn says_slow_version_never_returns(dump: &str) -> bool {
+    dump.contains("= unreachable(")
+}
+
+/// Where a loop reads an array at its counter on every iteration, and leaves only at its bound, a
+/// bound past the size of the array makes some iteration fail the check. So the entry of the loop
+/// says that control never comes past the call of the slow version.
+#[test]
+fn test_slow_version_of_loop_reading_on_every_iteration_never_returns() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = Iterator::range(0, n).fold(0, |k, t| t + arr.@(k));
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "22",
+        "a fold reading an array on every iteration",
+    );
+    assert!(
+        says_slow_version_never_returns(&dump),
+        "the entry of the fold does not say that its slow version never returns:\n{}",
+        loop_bodies(&dump, "Std::Iterator::fold", "Std::I64").join("\n")
+    );
+}
+
+/// A loop that reads an array at a fixed index past its end and runs no iteration reads nothing, so
+/// the program runs to its end, though the relation the entry of the loop tests fails and the slow
+/// version never returns where it is called.
+#[test]
+fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let j = args.@size + 6;
+            let n = args.@size - 1;
+            let row = Array::from_map(5, |c| c * 10);
+            let total = loop((0, 42), |(i, acc)|
+                if i == n { break $ acc } else { continue $ (i + 1, acc + row.@(j)) }
+            );
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "42",
+        "a loop running no iteration, which reads at an index past the end",
+    );
+    assert!(
+        says_slow_version_never_returns(&dump),
+        "the entry of the loop does not say that its slow version never returns, so the case no \
+         longer has the shape it is written around:\n{}",
+        loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
+    );
+}
+
+/// Assert that a program made of `body`, whose loop is entered with a bound past the size of the
+/// array it reads and returns all the same, prints `expected`, and that nothing in it says that the
+/// slow version of a loop never returns.
+fn assert_loop_past_the_size_returns(source: &str, expected: &str, what: &str) {
+    let dump = build_run_and_read_rc_ir(source, "max", expected, what);
+    assert!(
+        dump.contains("#verS"),
+        "{} is not split, so the case no longer has the shape it is written around",
+        what
+    );
+    assert!(
+        !says_slow_version_never_returns(&dump),
+        "the entry of {} says that its slow version never returns, and it returns",
+        what
+    );
+}
+
+/// A loop that breaks out on what it reads returns before it reaches the end of the array, though
+/// its bound is past that end.
+#[test]
+fn test_loop_breaking_out_before_the_end_returns() {
+    assert_loop_past_the_size_returns(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 9;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let found = loop(0, |i|
+                if i >= n { break $ -1 };
+                if arr.@(i) == 10 { break $ i };
+                continue $ i + 1
+            );
+            println(found.to_string)
+        );
+    "#,
+        "3",
+        "the loop searching an array over a bound past its size",
+    );
+}
+
+/// A loop that reads an array only at the even values of its counter returns where the one value
+/// past the end of the array is odd.
+#[test]
+fn test_loop_reading_on_some_iterations_returns() {
+    assert_loop_past_the_size_returns(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 5;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = Iterator::range(0, n).fold(0, |k, t|
+                if k % 2 == 0 { t + arr.@(k) } else { t - 1 }
+            );
+            println(total.to_string)
+        );
+    "#,
+        "18",
+        "the fold reading an array on some iterations",
+    );
+}
+
+/// The slow version of a loop runs in constant stack though control never comes past its call: it
+/// reaches the end of an array of three million elements and stops there.
+#[test]
+fn test_slow_version_reaches_the_end_of_a_long_array() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(3000000, |k| k);
+            let n = arr.@size + args.@size;
+            let total = Iterator::range(0, n).fold(0, |k, t| (t * 31 + arr.@(k)).bit_xor(k));
+            println(total.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=3000000, size=3000000",
+    );
+}
+
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
 /// non-negative, is not split: the only relation a test would add is that the counter is
 /// non-negative, and the check it would drop is bounded above already by the loop's guard. The

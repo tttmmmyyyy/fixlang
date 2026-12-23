@@ -51,7 +51,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_FALSE_TAG, BOOL_TRUE_TAG};
 use crate::fixstd::builtin::{
-    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, UnreachableOp,
+    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
+    UnreachableOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
@@ -349,12 +350,7 @@ struct Split {
 
 /// Split `func` into the function that tests `conditions` on entry and the fast and the slow
 /// version it calls. `known` holds of the inputs of `func` at every call of it.
-fn split(
-    func: &RcFunc,
-    conditions: &[Condition],
-    known: &InputFacts,
-    type_env: &TypeEnv,
-) -> Split {
+fn split(func: &RcFunc, conditions: &[Condition], known: &InputFacts, type_env: &TypeEnv) -> Split {
     // The test reads the parameters alone and passes them on alone.
     assert!(
         !func.takes_capture(),
