@@ -201,7 +201,12 @@ impl InputLeaves {
             arrays: vec![],
         };
         for (i, param) in func.params.iter().enumerate() {
-            leaves.collect(&input_shape(&param.ty, &mut (i, vec![]), None, type_env));
+            leaves.collect(&input_shape(
+                &param.ty,
+                &mut (i, vec![]),
+                &InputTerms::default(),
+                type_env,
+            ));
         }
         leaves
     }
@@ -529,11 +534,6 @@ impl Facts {
             }
     }
 
-    /// Whether `a == b` follows from the facts.
-    fn is_equal(&self, a: &Term, b: &Term) -> bool {
-        self.is_less_eq(a, b) && self.is_less_eq(b, a)
-    }
-
     /// Add what holds where a comparison has `outcome`.
     fn assume(&mut self, outcome: &Outcome) {
         let (a, b) = (&outcome.lhs, &outcome.rhs);
@@ -565,33 +565,30 @@ impl Facts {
             (Comparison::Less, false) => self.is_less_eq(b, a),
             (Comparison::LessEq, true) => self.is_less_eq(a, b),
             (Comparison::LessEq, false) => self.is_less(b, a),
-            (Comparison::Equal, true) => self.is_equal(a, b),
+            (Comparison::Equal, true) => a == b,
             (Comparison::Equal, false) => self.is_less(a, b) || self.is_less(b, a),
         }
     }
 }
 
 /// The shape of the input leaf `leaf`, where the value there has type `ty` and the function is
-/// entered with `facts` (none, where the pass does not see its every call).
+/// entered with the facts that `terms` is built from.
 fn input_shape(
     ty: &Arc<TypeNode>,
     leaf: &mut Leaf,
-    facts: Option<&InputFacts>,
+    terms: &InputTerms,
     type_env: &TypeEnv,
 ) -> Shape {
     match ValueKind::of(ty, type_env) {
-        ValueKind::Int => Shape::Int(match facts {
-            Some(facts) => input_term(leaf, facts),
-            None => Term::Value(Origin::Input(leaf.clone())),
-        }),
-        ValueKind::Array => Shape::Array(Origin::Input(leaf.clone())),
+        ValueKind::Int => Shape::Int(terms.of_int(leaf)),
+        ValueKind::Array => Shape::Array(terms.origin_of_array(leaf)),
         ValueKind::Struct => Shape::Struct(
             ty.field_types(type_env)
                 .iter()
                 .enumerate()
                 .map(|(i, field_ty)| {
                     leaf.1.push(i);
-                    let shape = input_shape(field_ty, leaf, facts, type_env);
+                    let shape = input_shape(field_ty, leaf, terms, type_env);
                     leaf.1.pop();
                     shape
                 })
@@ -601,18 +598,73 @@ fn input_shape(
     }
 }
 
-/// The term of the `I64` input leaf `leaf`: the size of an array input it equals, where the facts
-/// say it equals one, so that it compares equal to that size wherever the body reads it.
-fn input_term(leaf: &Leaf, facts: &InputFacts) -> Term {
-    let array_of_equal_size = facts
-        .size_relations
-        .iter()
-        .filter(|((int, _), relations)| int == leaf && *relations & EQ != 0)
-        .map(|((_, array), _)| array)
-        .min();
-    match array_of_equal_size {
-        Some(array) => Term::SizeOf(Origin::Input(array.clone())),
-        None => Term::Value(Origin::Input(leaf.clone())),
+/// The terms of a function's inputs, under facts about them. The arrays that the facts say have one
+/// size share an origin, and an `I64` they say equals a size has the term of that size. So two
+/// inputs that the facts say are equal have equal terms, whichever of them the body reads.
+///
+/// Facts state the equality of two arrays' sizes through an `I64` that equals both. Two inputs are
+/// equal in the facts exactly where every call passes equal terms for them (`observe_call`), so an
+/// `I64` that equals the size of one array of such a group equals the size of each.
+///
+/// The terms decide what the pass can prove, and `versioning` relies on that growing with the facts:
+/// where more is known of the inputs, more of the terms coincide, and every proof still goes
+/// through.
+///
+/// The default is the terms where nothing is known of the inputs.
+#[derive(Default)]
+struct InputTerms {
+    /// For each `I64` leaf that equals the size of an array leaf, the first array leaf it equals the
+    /// size of.
+    array_of_int: Map<Leaf, Leaf>,
+    /// For each array leaf whose size an `I64` leaf equals, the first array leaf that `I64` equals
+    /// the size of.
+    array_of_array: Map<Leaf, Leaf>,
+}
+
+impl InputTerms {
+    /// The terms where `facts` hold of the inputs.
+    fn under(facts: &InputFacts) -> InputTerms {
+        let equalities = || {
+            facts
+                .size_relations
+                .iter()
+                .filter(|(_, relations)| *relations & EQ != 0)
+                .map(|(pair, _)| pair)
+        };
+        let mut terms = InputTerms::default();
+        for (int, array) in equalities() {
+            keep_first(&mut terms.array_of_int, int, array);
+        }
+        for (int, array) in equalities() {
+            keep_first(&mut terms.array_of_array, array, &terms.array_of_int[int]);
+        }
+        terms
+    }
+
+    /// The term of the `I64` leaf `leaf`.
+    fn of_int(&self, leaf: &Leaf) -> Term {
+        match self.array_of_int.get(leaf) {
+            Some(array) => Term::SizeOf(Origin::Input(array.clone())),
+            None => Term::Value(Origin::Input(leaf.clone())),
+        }
+    }
+
+    /// The origin of the array leaf `leaf`.
+    fn origin_of_array(&self, leaf: &Leaf) -> Origin {
+        Origin::Input(self.array_of_array.get(leaf).unwrap_or(leaf).clone())
+    }
+
+    /// The term of the size of the array leaf `leaf`.
+    fn of_size(&self, leaf: &Leaf) -> Term {
+        Term::SizeOf(self.origin_of_array(leaf))
+    }
+}
+
+/// Map `key` to `array`, unless it is mapped to a leaf before `array` already.
+fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
+    let first = map.entry(key.clone()).or_insert_with(|| array.clone());
+    if array < first {
+        *first = array.clone();
     }
 }
 
@@ -682,9 +734,10 @@ impl<'a> BodyWalk<'a> {
 
     /// Bind the inputs of `func` to their shapes, and return the facts it is entered with.
     fn enter(&mut self, func: &RcFunc, facts: Option<&InputFacts>) -> Facts {
+        let terms = facts.map_or_else(InputTerms::default, InputTerms::under);
         let inputs = func.params.iter().chain(func.capture.iter());
         for (i, var) in inputs.enumerate() {
-            let shape = input_shape(&var.ty, &mut (i, vec![]), facts, self.type_env);
+            let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.type_env);
             self.shapes.insert(var.name.clone(), shape);
         }
         let mut entry = Facts::default();
@@ -692,18 +745,12 @@ impl<'a> BodyWalk<'a> {
             return entry;
         };
         for leaf in &facts.nonneg {
-            entry.add_nonneg(input_term(leaf, facts));
+            entry.add_nonneg(terms.of_int(leaf));
         }
         for ((int, array), relations) in &facts.size_relations {
-            let int = input_term(int, facts);
-            let size = Term::SizeOf(Origin::Input(array.clone()));
+            let (int, size) = (terms.of_int(int), terms.of_size(array));
             if relations & LT != 0 {
                 entry.add_less(int.clone(), size.clone());
-            }
-            // The term of `int` is the size of one of the arrays it equals the size of (`input_term`),
-            // so that it equals the size of each of the others is a fact to state.
-            if relations & EQ != 0 {
-                entry.add_less_eq(size.clone(), int.clone());
             }
             if relations & LE != 0 {
                 entry.add_less_eq(int, size);
@@ -1026,7 +1073,7 @@ impl<'a> BodyWalk<'a> {
                 let Some(origin) = origin else { continue };
                 let size = Term::SizeOf(origin.clone());
                 let mut relations = 0;
-                if facts.is_equal(term, &size) {
+                if *term == size {
                     relations |= EQ | LE;
                 }
                 if facts.is_less(term, &size) {

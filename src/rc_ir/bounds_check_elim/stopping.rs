@@ -20,7 +20,7 @@
 
 use super::versioning::{Condition, Operand};
 use super::{
-    bool_arm_value, input_term, int_term_at, size_origin_at, BodyWalk, Facts, InputFacts, Origin,
+    bool_arm_value, int_term_at, size_origin_at, BodyWalk, Facts, InputFacts, InputTerms, Origin,
     Outcome, Shape, Term,
 };
 use crate::ast::type_env::TypeEnv;
@@ -134,10 +134,11 @@ fn only_computes(node: &RcExprNode) -> bool {
 /// # Arguments
 /// * `known` — facts that hold of the inputs, which decide the term of each.
 fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
+    let terms = InputTerms::under(known);
     let term = |operand: Operand| match operand {
         Operand::Zero => Term::Const(0),
-        Operand::Int(int) => input_term(int, known),
-        Operand::SizeOf(array) => Term::SizeOf(Origin::Input(array.clone())),
+        Operand::Int(int) => terms.of_int(int),
+        Operand::SizeOf(array) => terms.of_size(array),
     };
     let (lhs, comparison, rhs) = condition.comparison();
     Outcome {
