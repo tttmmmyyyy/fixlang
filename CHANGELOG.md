@@ -24,7 +24,7 @@
 
 #### Language
 
-- #1214: "Runtime errors" in `Document.md` now states what a runtime error, such as reading an array outside its range or `undefined`, promises. Which error stops the program, and at which point, depends on the compiler's optimizations, and a pure computation may run before or after an IO action written around it. IO actions keep their order, and a program that runs to its end without an error never stops with one.
+- #1214, #1215: "Runtime errors" in `Document.md` now states what a runtime error, such as reading an array outside its range or `undefined`, promises. Which error stops the program, and at which point, depends on the compiler's optimizations, and a pure computation may run before or after an IO action written around it. IO actions keep their order, and a program that runs to its end without an error never stops with one.
 - #1154: A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
 - #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
