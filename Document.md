@@ -86,6 +86,7 @@
     - [Multithreading](#multithreading)
         - [Checking for data races](#checking-for-data-races)
     - [`eval` syntax](#eval-syntax)
+    - [Runtime errors](#runtime-errors)
     - [Substitute Pattern](#substitute-pattern)
     - [Operator and Syntax Precedence](#operator-and-syntax-precedence)
 - [Compiler and Tool Features](#compiler-and-tool-features)
@@ -2609,6 +2610,19 @@ For code like this, there is no guarantee whether "evaluated" will be output eve
 The `--skip-eval` compiler option and the `skip_eval` field of the project file compile `eval {expr0}; {expr1}` as `{expr1}`, leaving `{expr0}` unevaluated.
 
 This is the setting for taking a debugging `eval` out of a build. Write `eval debug_println(...)` while developing, and turn this on to stop the output without editing the source.
+
+## Runtime errors
+
+Some operations, such as reading an array outside its range and `undefined`, print an error message and stop the program.
+
+Which error stops the program, and at which point, depends on the compiler's optimizations.
+
+- When a computation can fail with two or more errors, which of them stops the program is not guaranteed.
+- The program may stop before it reaches the operation that fails.
+- An error in a value that is not used may not happen (see [`eval` syntax](#eval-syntax)).
+- The order between a pure computation and an IO action is not guaranteed. What is guaranteed is the order among IO actions, and that an IO action using the value of a failed computation is not performed.
+
+A program that runs to its end without an error never stops with one.
 
 ## Substitute Pattern
 
