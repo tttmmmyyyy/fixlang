@@ -8474,9 +8474,9 @@ impl BuiltinOp for UndefinedInternalOp {
     }
 }
 
-/// Stands after a call that never returns, taking what the call would have returned, and evaluates
-/// to a value that is never produced. It stops the program, which is what tells the back end that
-/// nothing after it runs.
+/// Stops the program past a call that never returns, which tells the back end that nothing after
+/// the call runs. It takes what the call would have returned, and stands where a value of the type
+/// it is generated at is expected.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AfterNeverReturningOp {
     /// The variable bound to the call that never returns.
@@ -8493,8 +8493,8 @@ impl AfterNeverReturningOp {
 #[typetag::serde]
 impl BuiltinOp for AfterNeverReturningOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
-        // Stopping here rather than emitting `unreachable` keeps a call wrongly taken to never
-        // return from running into undefined behavior.
+        // A panic keeps the program defined even if the call does return, where `unreachable` would
+        // be undefined behavior.
         gc.panic("Internal error: a call that never returns has returned.");
         Object::poison(ty.clone(), gc)
     }

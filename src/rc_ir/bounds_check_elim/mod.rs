@@ -62,8 +62,8 @@ mod versioning;
 /// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
 /// whose checks a test on entry would let it prove (`versioning`).
 ///
-/// The program is to be generated with its range checks: a loop is split on the premise that an
-/// index out of range stops it.
+/// `prog` must be generated with its range checks: the pass relies on an index out of range
+/// stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let mut analysis = Analysis::of(prog, type_env);
     let expected = versioning::version_loops(prog, type_env, &analysis);
@@ -328,7 +328,7 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding whether this outcome is the one the comparison gives.
+    /// A `Bool` that is true exactly where the comparison has this outcome.
     Comparison(Outcome),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
@@ -348,13 +348,16 @@ enum Comparison {
     Equal,
 }
 
-/// An outcome of comparing two `I64`s: that comparing `lhs` with `rhs` by `comparison` gives
-/// `gives`.
+/// An outcome of comparing two `I64`s, such as `a < b` being false.
 #[derive(Clone)]
 struct Outcome {
+    /// The left operand of the comparison.
     lhs: Term,
+    /// How the operands are compared.
     comparison: Comparison,
+    /// The right operand of the comparison.
     rhs: Term,
+    /// The `Bool` the comparison gives.
     gives: bool,
 }
 
@@ -458,8 +461,8 @@ impl Facts {
         self.log.push(Fact::Successor(counter));
     }
 
-    /// Add what holds of `succ`, a successor of `counter`, where `counter < b`: `succ <= b`; and
-    /// since `b` is an `I64`, `counter + 1` does not wrap, so `succ` is non-negative where
+    /// Add what holds of `succ`, a successor of `counter`, where `counter < b`. Since `b` is an
+    /// `I64`, `counter + 1` does not wrap around. So `succ <= b`, and `succ` is non-negative where
     /// `counter` is.
     fn add_successor_facts(&mut self, counter: &Term, succ: &Term, b: &Term) {
         if self.is_nonneg(counter) {
@@ -810,9 +813,11 @@ impl<'a> BodyWalk<'a> {
         });
     }
 
-    /// Whether `visit` answers `true` for each arm of a `match` on `scrutinee`, given the arm under
-    /// `facts` and what its variant says, up to the first it answers `false` for. The payload of
-    /// the arm is bound, and `facts` is left as it was found.
+    /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
+    /// first `false` are not visited.
+    ///
+    /// `visit` is called with the payload of the arm bound, and with `facts` extended by what the
+    /// variant of the arm says. `facts` is left as it was found.
     fn all_arms(
         &mut self,
         scrutinee: &RcVar,
@@ -969,13 +974,14 @@ impl<'a> BodyWalk<'a> {
     fn is_out_of_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
         let index = self.term_of(&args[check.index_arg]);
         let bound = self.bound_term(check, args);
-        // The check compares without sign, so against a negative bound it passes a negative index.
+        // The check compares its operands as unsigned, where a negative bound is a large number
+        // that an index can be below. So only a non-negative bound lets the check be shown to fail.
         facts.is_nonneg(&bound)
             && (facts.is_less(&index, &Term::Const(0)) || facts.is_less_eq(&bound, &index))
     }
 
     /// Record what a call of `callee` with `args` establishes about the callee's inputs, where the
-    /// callee is a function whose every call the pass sees.
+    /// callee is a function whose calls the walk records.
     fn observe_call(&mut self, callee: &RcVar, args: &[RcVar], facts: &Facts) {
         let fref = FuncRef {
             name: callee.name.clone(),

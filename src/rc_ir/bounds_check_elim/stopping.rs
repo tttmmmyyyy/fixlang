@@ -12,11 +12,11 @@
 //! same two relations. No iteration entered with them returns, so the loop runs until a check stops
 //! the program.
 //!
-//! The relations are thus taken as an invariant: the guard at the head of the loop going on
-//! (`Guard`), and the failure of the relation in question. The proof is a walk of one iteration
-//! under them, which has every path end at a check that fails, or at a call of the loop with the
-//! invariant holding again. A path that leaves the iteration another way, such as by breaking out
-//! of the loop, defeats it.
+//! The proof thus takes two things as an invariant: that the guard at the head of the loop
+//! (`Guard`) goes on with the iteration, and that the relation in question fails. It walks one
+//! iteration under them. Every path must end at a check that fails, or at a call of the loop with
+//! the invariant holding again. The proof fails where a path leaves the iteration another way, such
+//! as by breaking out of the loop.
 
 use super::versioning::{Condition, Operand};
 use super::{
@@ -34,24 +34,25 @@ use crate::rc_ir::ast::{
     RcRhs,
 };
 
-/// The guard at the head of a loop: the `match` its body comes to first, past bindings that only
-/// compute, which goes on with the iteration in one arm and leaves the loop in every other.
+/// The guard at the head of a loop: the first `match` of its body, with nothing but computation
+/// before it. One arm goes on with the iteration, and every other arm leaves the loop.
 pub(super) struct Guard {
     /// The position of the arm that goes on with the iteration.
     going_on_arm: usize,
 }
 
-/// The guard of the loop `func`, where a call of `func` whose inputs fail any one of `conditions`
-/// never returns once the guard goes on. `None` where that is not proven.
+/// Proves that a call of the loop `func` whose inputs fail any one of `conditions` never returns
+/// once the guard goes on, and returns the guard. `None` where the proof fails.
 ///
-/// `known` holds of the inputs of `func` at every call of it.
+/// # Arguments
+/// * `known` — facts that hold of the inputs of `func` at every call of it.
 pub(super) fn guard_of_loop_stopping_unless(
     conditions: &[Condition],
     func: &RcFunc,
     known: &InputFacts,
     type_env: &TypeEnv,
 ) -> Option<Guard> {
-    // The proof reads what a call passes on by itself, so the walk is to record no call.
+    // `never_returns` reads the arguments of each call itself, so the walk records no call.
     let no_calls_recorded = Map::default();
     let mut walk = BodyWalk::new(type_env, &no_calls_recorded);
     let mut facts = walk.enter(func, Some(known));
@@ -108,8 +109,8 @@ fn has_call(node: &RcExprNode) -> bool {
     found
 }
 
-/// Whether the binding `node` heads with does nothing but compute the value it binds, so that the
-/// program does the same where it is evaluated once more.
+/// Whether the head of `node` is a binding that only computes a value, so that evaluating it a
+/// second time does not change what the program does.
 fn only_computes(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
@@ -128,8 +129,10 @@ fn only_computes(node: &RcExprNode) -> bool {
     }
 }
 
-/// What a comparison of the inputs gives where `condition` does not hold of them, for a function
-/// whose inputs `known` holds of.
+/// The outcome, over the terms of the inputs of a function, that `condition` does not hold.
+///
+/// # Arguments
+/// * `known` — facts that hold of the inputs, which decide the term of each.
 fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
     let term = |operand: Operand| match operand {
         Operand::Zero => Term::Const(0),
@@ -145,9 +148,12 @@ fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
     }
 }
 
-/// Whether evaluating `node`, a part of the body of the loop `func`, under `facts` never comes to
-/// its `Ret`, given that no call of `func` returns whose inputs have every outcome of
-/// `invariant`, each a comparison of constants and terms of the inputs.
+/// Whether evaluating `node` under `facts` never reaches its `Ret`, taking as given that a call of
+/// `func` never returns where every outcome of `invariant` holds of its inputs.
+///
+/// # Arguments
+/// * `node` — a part of the body of the loop `func`.
+/// * `invariant` — outcomes of comparing constants and terms of the inputs of `func`.
 fn never_returns(
     walk: &mut BodyWalk,
     node: &RcExprNode,
@@ -200,8 +206,10 @@ fn never_returns(
     })
 }
 
-/// Whether `facts` prove that `outcome`, of a comparison of constants and terms of the inputs of a
-/// function, is had by the inputs whose shapes are `inputs`.
+/// Whether `facts` prove `outcome` for a call whose arguments have the shapes `inputs`.
+///
+/// # Arguments
+/// * `outcome` — an outcome of comparing constants and terms of the inputs of the function called.
 fn holds_of(outcome: &Outcome, inputs: &[Shape], facts: &Facts) -> bool {
     let lhs = substitute_inputs(&outcome.lhs, inputs);
     let rhs = substitute_inputs(&outcome.rhs, inputs);
@@ -215,9 +223,12 @@ fn holds_of(outcome: &Outcome, inputs: &[Shape], facts: &Facts) -> bool {
     })
 }
 
-/// The term that `term`, a constant or a term of the inputs of a function, stands for where the
-/// inputs have the shapes `inputs`. `None` where the shapes do not say, or where `term` is of
-/// another value.
+/// `term`, a constant or a term of the inputs of a function, rewritten for a call whose arguments
+/// have the shapes `inputs`. `None` where the shapes do not say, or where `term` is of a value
+/// local to a body.
+///
+/// # Examples
+/// Where the first argument is the `I64` of the term `t`, the term of the first input becomes `t`.
 fn substitute_inputs(term: &Term, inputs: &[Shape]) -> Option<Term> {
     match term {
         Term::Const(_) => Some(term.clone()),
@@ -228,9 +239,13 @@ fn substitute_inputs(term: &Term, inputs: &[Shape]) -> Option<Term> {
 }
 
 impl Guard {
-    /// `body`, the body of the loop this is the guard of, with `instead` in place of what the guard
-    /// goes on with: it leaves the loop where the loop leaves it at once, and is `instead`, an
-    /// expression of the type the loop returns, elsewhere.
+    /// `body` with the arm that goes on with the iteration replaced by `instead`. The result does
+    /// what the loop does where the guard leaves the loop, and evaluates `instead` where it goes
+    /// on.
+    ///
+    /// # Arguments
+    /// * `body` — the body of the loop this is the guard of.
+    /// * `instead` — an expression of the type the loop returns.
     pub(super) fn replace_going_on_arm(
         &self,
         body: &RcExprNode,

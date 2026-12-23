@@ -602,15 +602,15 @@ fn test_loop_testing_the_arrays_in_its_state_reads_unchecked() {
     );
 }
 
-/// Whether `dump` says somewhere that control never comes past a call, which the test on the entry
-/// of a loop alone says, of its call of the slow version.
+/// Whether `dump` says of some call that it never returns. Only the entry of a split loop says so,
+/// of its call of the slow version.
 fn says_slow_version_never_returns(dump: &str) -> bool {
     dump.contains("= after_never_returning(")
 }
 
-/// Where a loop reads an array at its counter on every iteration, and leaves only at its bound, a
-/// bound past the size of the array makes some iteration fail the check. So the entry of the loop
-/// says that control never comes past the call of the slow version.
+/// A loop that reads an array at its counter on every iteration, and leaves only at its bound,
+/// fails a check where the bound is past the size of the array. So the entry of the loop says that
+/// its call of the slow version never returns.
 #[test]
 fn test_slow_version_of_loop_reading_on_every_iteration_never_returns() {
     let source = r#"
@@ -637,9 +637,9 @@ fn test_slow_version_of_loop_reading_on_every_iteration_never_returns() {
     );
 }
 
-/// A loop that reads an array at a fixed index past its end and runs no iteration reads nothing, so
-/// the program runs to its end, though the relation the entry of the loop tests fails and the slow
-/// version never returns where it is called.
+/// A loop that would read an array at a fixed index past its end, but runs no iteration, reads
+/// nothing. The program runs to its end, though the relation the entry of the loop tests fails and
+/// a call of the slow version never returns.
 #[test]
 fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
     let source = r#"
@@ -670,8 +670,8 @@ fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
     );
 }
 
-/// Assert that the loop `loop_fn` became where it returns `result_ty` is split into two versions,
-/// where `what` names the loop in a failure message.
+/// Assert that the loop `loop_fn` that returns `result_ty` is split into two versions, where `what`
+/// names the loop in a failure message.
 fn assert_split(dump: &str, loop_fn: &str, result_ty: &str, what: &str) {
     assert!(
         !version_bodies(dump, loop_fn, "#verS", result_ty).is_empty(),
@@ -680,9 +680,10 @@ fn assert_split(dump: &str, loop_fn: &str, result_ty: &str, what: &str) {
     );
 }
 
-/// Assert that the program `source`, whose loop `loop_fn` returning an `I64` is entered with a
-/// relation its entry tests failing and returns all the same, prints `expected`, and that nothing in
-/// it says that the slow version of a loop never returns.
+/// Assert that the program `source` prints `expected`, and that its loop `loop_fn`, which returns
+/// an `I64`, is split with nothing saying that the slow version never returns. `source` is to
+/// enter the loop where the relation its entry tests fails, and the loop is to return all the
+/// same.
 fn assert_loop_past_the_size_returns(source: &str, loop_fn: &str, expected: &str, what: &str) {
     let dump = build_run_and_read_rc_ir(source, "max", expected, what);
     assert_split(&dump, loop_fn, "Std::I64", what);
@@ -743,8 +744,8 @@ fn test_loop_reading_on_some_iterations_returns() {
     );
 }
 
-/// The slow version of a loop runs in constant stack though control never comes past its call: it
-/// reaches the end of an array of three million elements and stops there.
+/// The slow version of a loop runs in constant stack, also where the entry of the loop says that it
+/// never returns: it reaches the end of an array of three million elements and stops there.
 #[test]
 fn test_slow_version_reaches_the_end_of_a_long_array() {
     let source = r#"
@@ -833,8 +834,8 @@ fn test_loop_guarded_by_a_doubly_negated_comparison_reads_unchecked() {
     );
 }
 
-/// A loop that never comes to an index past the end of an array returns, whichever comparison it
-/// leaves by: the comparison goes on at one iteration, and not at every one after it.
+/// A loop that leaves before it reads past the end of an array returns, whichever comparison it
+/// leaves by: that the loop goes on at one iteration does not mean that it goes on at the next.
 #[test]
 fn test_loop_leaving_before_it_reads_past_the_end_returns() {
     for (leaves, expected) in [("i >= n", "4"), ("i == n", "4"), ("i + i >= n", "2")] {
@@ -865,8 +866,7 @@ fn test_loop_leaving_before_it_reads_past_the_end_returns() {
 }
 
 /// A loop that reads two arrays and goes on with the second in the place of the first returns where
-/// the first alone is shorter than the bound: the array an iteration reads up to the end of is not
-/// the one the next iteration reads.
+/// the first alone is shorter than the bound: the next iteration does not read the short array.
 #[test]
 fn test_loop_replacing_a_short_array_with_a_long_one_returns() {
     assert_loop_past_the_size_returns(
@@ -892,8 +892,9 @@ fn test_loop_replacing_a_short_array_with_a_long_one_returns() {
 }
 
 /// A loop that reads one array on every iteration and another on some of them returns where the
-/// bound is past the end of the second alone: that a bound past the end of the first stops the
-/// program says nothing of the second. The arrays take both orders in the state of the loop.
+/// bound is past the end of the second alone: a bound past the end of the first stops the program,
+/// and a bound past the end of the second need not. The arrays take both orders in the state of the
+/// loop.
 #[test]
 fn test_loop_stopped_by_one_array_and_not_by_the_other_returns() {
     for (every, some) in [("x", "y"), ("y", "x")] {
@@ -925,9 +926,9 @@ fn test_loop_stopped_by_one_array_and_not_by_the_other_returns() {
     }
 }
 
-/// A recursive function that adds to what its guard evaluates to answers the same where it is
-/// entered past its bound as where it recurses: its entry leaves early only where the function
-/// returns the value of the guard as it is.
+/// A recursive function that adds to the value of its guard does so on every call, also on one
+/// entered past its bound: the entry of a loop returns early only where the function returns the
+/// value of its guard as it is.
 #[test]
 fn test_recursion_adding_to_the_value_of_its_guard_adds_on_every_call() {
     let source = r#"
@@ -956,8 +957,8 @@ fn test_recursion_adding_to_the_value_of_its_guard_adds_on_every_call() {
     assert_split(&dump, "Main::sum_from", "Std::I64", "the recursion");
 }
 
-/// A loop that has an effect before its guard has it once an iteration: its entry evaluates the
-/// guard once more only where nothing but computation comes before it.
+/// A loop that has an effect before its guard performs it once an iteration: the entry of a loop
+/// evaluates the guard an extra time only where nothing but computation comes before it.
 #[test]
 fn test_effect_before_the_guard_happens_once_an_iteration() {
     let source = r#"
