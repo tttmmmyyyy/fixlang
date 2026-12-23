@@ -33,6 +33,13 @@
 //! takes the slow version all the same. The function that tests is a handful of comparisons, and
 //! is inlined into every caller, so the test sits in front of the loop it guards.
 //!
+//! Where it is proven that a loop failing the test stops the program once it goes into its first
+//! iteration (`stopping`), `f` first leaves where the loop leaves at once, and past the call of the
+//! slow version it says that control never comes there (`UnreachableOp`). The value the slow version
+//! returns then joins nothing in the callers of `f`, and the back end optimizes the code after the
+//! loop for the fast version alone. The slow version itself says nothing of the kind: its calls of
+//! itself would no longer be tail calls, and would use up the stack.
+//!
 //! Only a loop that calls nothing but itself is split. A loop that calls another function spends
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
