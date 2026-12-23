@@ -3,7 +3,7 @@
 mod integration_tests {
     use crate::constants::TEMPORARY_SRC_PATH;
     use crate::tests::test_util::{assert_succeeded, run_fix};
-    use std::fs;
+    use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
 
@@ -21,9 +21,9 @@ mod integration_tests {
         assert_succeeded(&run_fix(proj, &["run", "-f", "main.fix"]), "the first run");
 
         let saved_dir = proj.join(TEMPORARY_SRC_PATH);
-        fs::set_permissions(&saved_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&saved_dir, Permissions::from_mode(0o555)).unwrap();
         let output = run_fix(proj, &["run", "-f", "main.fix"]);
-        fs::set_permissions(&saved_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&saved_dir, Permissions::from_mode(0o755)).unwrap();
 
         assert_succeeded(&output, "the run with the saved sources read-only");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n");

@@ -218,9 +218,10 @@ fn run_cli() {
         .long("sanitize")
         .takes_value(true)
         .possible_value(
-            PossibleValue::new("none").help("Build the program as it is built for use."),
+            PossibleValue::new(Sanitizer::None.to_str())
+                .help("Build the program as it is built for use."),
         )
-        .possible_value(PossibleValue::new("thread").help(
+        .possible_value(PossibleValue::new(Sanitizer::Thread.to_str()).help(
             "Instrument the program with ThreadSanitizer, which reports data races at run time. \
              The instrumented program runs several times slower and uses much more memory.",
         ))
@@ -261,8 +262,8 @@ fn run_cli() {
     let output_type = Arg::new("output-file-type")
         .long("output-type")
         .takes_value(true)
-        .possible_value(PossibleValue::new("exe").help("Builds an executable file."))
-        .possible_value(PossibleValue::new("dylib").help("Builds a dynamic library."))
+        .possible_value(PossibleValue::new(OutputFileType::Executable.to_str()).help("Builds an executable file."))
+        .possible_value(PossibleValue::new(OutputFileType::DynamicLibrary.to_str()).help("Builds a dynamic library."))
         // The option carries no default value, so that an invocation that gives it explicitly is
         // told apart from one that leaves the kind to the project file.
         .help("The kind of file the build produces. An executable file, unless this option or the project file asks for a dynamic library.");

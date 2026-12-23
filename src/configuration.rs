@@ -180,7 +180,7 @@ impl OutputFileType {
     }
 
     /// The name this kind is written under in a project file and on the command line.
-    pub fn to_str(&self) -> &str {
+    pub fn to_str(&self) -> &'static str {
         match self {
             OutputFileType::Executable => "exe",
             OutputFileType::DynamicLibrary => "dylib",
@@ -315,13 +315,9 @@ pub enum Sanitizer {
 }
 
 impl fmt::Display for Sanitizer {
-    /// Writes the name a `sanitize` setting spells this sanitizer with, which `Sanitizer::from_str`
-    /// reads back.
+    /// Writes the name `Sanitizer::to_str` gives.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Sanitizer::None => write!(f, "none"),
-            Sanitizer::Thread => write!(f, "thread"),
-        }
+        write!(f, "{}", self.to_str())
     }
 }
 
@@ -345,6 +341,15 @@ impl Sanitizer {
         match self {
             Sanitizer::None => true,
             Sanitizer::Thread => platform_thread_sanitizer_supported(),
+        }
+    }
+
+    /// The name a `sanitize` setting spells this sanitizer with, which `Sanitizer::from_str` reads
+    /// back.
+    pub fn to_str(&self) -> &'static str {
+        match self {
+            Sanitizer::None => "none",
+            Sanitizer::Thread => "thread",
         }
     }
 
