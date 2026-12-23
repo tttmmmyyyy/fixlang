@@ -670,9 +670,9 @@ fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
     );
 }
 
-/// Assert that a program made of `body`, whose loop is entered with a bound past the size of the
-/// array it reads and returns all the same, prints `expected`, and that nothing in it says that the
-/// slow version of a loop never returns.
+/// Assert that the program `source`, whose loop is entered with a relation its entry tests failing
+/// and returns all the same, prints `expected`, and that nothing in it says that the slow version
+/// of a loop never returns.
 fn assert_loop_past_the_size_returns(source: &str, expected: &str, what: &str) {
     let dump = build_run_and_read_rc_ir(source, "max", expected, what);
     assert!(
@@ -822,5 +822,166 @@ fn test_loop_guarded_by_a_doubly_negated_comparison_reads_unchecked() {
         &loop_bodies(&dump, "Std::loop", "Std::I64"),
         "array_check_range",
         "the loop reading the array",
+    );
+}
+
+/// A loop that never comes to an index past the end of an array returns, whichever comparison it
+/// leaves by: the comparison goes on at one iteration, and not at every one after it.
+#[test]
+fn test_loop_leaving_before_it_reads_past_the_end_returns() {
+    for (leaves, expected) in [("i >= n", "4"), ("i == n", "4"), ("i + i >= n", "2")] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let j = args.@size + 6;
+                let n = args.@size + 3;
+                let row = Array::from_map(5, |c| c * 10);
+                let total = loop((0, 0), |(i, acc)|
+                    if {leaves} { break $ acc };
+                    let acc = if acc > 1000 { acc + row.@(j) } else { acc + 1 };
+                    continue $ (i + 1, acc)
+                );
+                println(total.to_string)
+            );
+        "#
+        .replace("{leaves}", leaves);
+        assert_loop_past_the_size_returns(
+            &source,
+            expected,
+            &format!("the loop leaving where `{}`", leaves),
+        );
+    }
+}
+
+/// A loop that reads two arrays and goes on with the second in the place of the first returns where
+/// the first alone is shorter than the bound: the array an iteration reads up to the end of is not
+/// the one the next iteration reads.
+#[test]
+fn test_loop_replacing_a_short_array_with_a_long_one_returns() {
+    assert_loop_past_the_size_returns(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let short = Array::from_map(3, |k| k + 1);
+            let long = Array::from_map(10, |k| k * 10);
+            let total = loop((0, short, long, 0), |(i, x, y, acc)|
+                if i >= n { break $ acc };
+                continue $ (i + 1, y, y, acc + x.@(i) + y.@(i))
+            );
+            println(total.to_string)
+        );
+    "#,
+        "121",
+        "the loop replacing the array it reads",
+    );
+}
+
+/// A loop that reads one array on every iteration and another on some of them returns where the
+/// bound is past the end of the second alone: that a bound past the end of the first stops the
+/// program says nothing of the second. The arrays take both orders in the state of the loop.
+#[test]
+fn test_loop_stopped_by_one_array_and_not_by_the_other_returns() {
+    for (every, some) in [("x", "y"), ("y", "x")] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let n = args.@size + 3;
+                let {every} = Array::from_map(9, |k| k * 100);
+                let {some} = Array::from_map(3, |k| k + 1);
+                let total = loop((0, x, y, 0), |(i, x, y, acc)|
+                    if i >= n { break $ acc };
+                    let acc = acc + {every}.@(i);
+                    let acc = if i % 2 == 0 { acc + {some}.@(i) } else { acc };
+                    continue $ (i + 1, x, y, acc)
+                );
+                println(total.to_string)
+            );
+        "#
+        .replace("{every}", every)
+        .replace("{some}", some);
+        assert_loop_past_the_size_returns(
+            &source,
+            "604",
+            &format!("the loop reading `{}` on some iterations", some),
+        );
+    }
+}
+
+/// A recursive function that adds to what its guard evaluates to answers the same where it is
+/// entered past its bound as where it recurses: its entry leaves early only where the function
+/// returns the value of the guard as it is.
+#[test]
+fn test_recursion_adding_to_the_value_of_its_guard_adds_on_every_call() {
+    let source = r#"
+        module Main;
+
+        sum_from : I64 -> I64 -> Array I64 -> I64;
+        sum_from = |k, n, row| (
+            let rest = if k < n { row.@(k) + sum_from(k + 1, n, row) } else { 0 };
+            rest + 100
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5, |c| c + 1);
+            let none = sum_from(0, args.@size - 1, row);
+            let some = sum_from(0, args.@size + 2, row);
+            println(none.to_string + " " + some.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "100 406",
+        "a recursion adding to the value of its guard",
+    );
+    assert!(
+        !version_bodies(&dump, "Main::sum_from", "#verS", "Std::I64").is_empty(),
+        "the recursion is not split, so the case no longer has the shape it is written around"
+    );
+}
+
+/// A loop that has an effect before its guard has it once an iteration: its entry evaluates the
+/// guard once more only where nothing but computation comes before it.
+#[test]
+fn test_effect_before_the_guard_happens_once_an_iteration() {
+    let source = r#"
+        module Main;
+
+        sum_from : I64 -> I64 -> Array I64 -> I64 -> IO I64;
+        sum_from = |k, n, row, acc| (
+            FFI_CALL_IO[I32 putchar(I32), 46_I32];;
+            if k < n { sum_from(k + 1, n, row, acc + row.@(k)) } else { pure(acc) }
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5, |c| c + 1);
+            let total = *sum_from(0, args.@size + 2, row, 0);
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "....6",
+        "a loop having an effect before its guard",
+    );
+    assert!(
+        !version_bodies(
+            &dump,
+            "Main::sum_from",
+            "#verS",
+            "(Std::IO::IOState, Std::I64)"
+        )
+        .is_empty(),
+        "the loop is not split, so the case no longer has the shape it is written around"
     );
 }
