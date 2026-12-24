@@ -1185,6 +1185,23 @@ impl Configuration {
         self.set_fix_opt_level(FixOptimizationLevel::None);
     }
 
+    /// Whether the debug information tells a debugger about the local variables of the program.
+    ///
+    /// On WebAssembly it does where no pass runs over the generated code, as at the level
+    /// `set_debug_info` chooses. The passes turn the stack slot of a variable into the values the
+    /// variable takes, and LLVM 22 and 23 place the record of such a value behind the tail call it
+    /// precedes. The function then leaves by the tail call without giving its stack slots back, so
+    /// a deep tail recursion overruns the stack and overwrites other memory. LLVM 24 no longer does
+    /// this, since it takes the tail call for the end of its block (`RET_CALL_RESULTS` in
+    /// `WebAssemblyInstrCall.td`).
+    pub fn describes_local_variables(&self) -> bool {
+        self.debug_info
+            && match self.target {
+                BuildTarget::Host => true,
+                BuildTarget::Wasm32Emscripten => self.llvm_passes().is_empty(),
+            }
+    }
+
     /// Works at optimization level `level`, or at the highest level the environment allows where
     /// that is lower.
     pub fn set_fix_opt_level(&mut self, level: FixOptimizationLevel) {

@@ -502,6 +502,39 @@ main = (
     }
 }
 
+/// A tail recursion runs in constant stack in a build with debug information too. The program
+/// recurses through the `bind` of `IO`, whose continuation takes a value of no size.
+#[test]
+fn test_a_tail_recursion_runs_in_constant_stack_with_debug_information() {
+    let dir = project_with_main(
+        r#"module Main;
+
+count_in_io : I64 -> I64 -> I64 -> IO I64;
+count_in_io = |k, n, acc| (
+    if n <= 0 { pure(acc) };
+    let _ = *pure(0);
+    count_in_io(k, n - k, acc + 1)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    println((*count_in_io(k, 1000000 * k, 0)).to_string)
+);
+"#,
+    );
+    for level in ["none", "basic", "max", "experimental"] {
+        let output = fix_for_wasm(dir.path(), &["run", "-g", "-O", level], "");
+        assert_success(&output, &format!("fix run -g -O {}", level));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "1000000\n",
+            "at -O {}",
+            level
+        );
+    }
+}
+
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
 /// ES modules.
 #[test]
