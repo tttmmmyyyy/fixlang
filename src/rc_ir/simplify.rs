@@ -17,9 +17,9 @@
 //!   copied anywhere.
 //!
 //! Composed, they cancel the `Option`/`LoopState`/tuple union a loop builds and immediately matches
-//! each iteration, exposing the scalar loop state underneath — which is what lets the back end form a
-//! scalar induction variable, eliminate the bounds check, and vectorize (see
-//! `dev-docs/2026-07-18-bounds-check-elim/`).
+//! each iteration, exposing the scalar loop state underneath. That is what lets `bounds_check_elim`
+//! prove the range checks of the loop, and the back end form a scalar induction variable and
+//! vectorize (see `dev-docs/2026-07-18-bounds-check-elim/` for the latter).
 //!
 //! Running before `insert_rc` keeps the rewrites free of reference-count bookkeeping: they only move
 //! and drop plumbing, and `insert_rc` computes the reference counting afterward. Each rewrite fires

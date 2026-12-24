@@ -2101,8 +2101,8 @@ namespace Iterator {
     impl ArrayIterator a : Iterator {
         type Item (ArrayIterator a) = a;
         // Stop with `idx >= arr.@size` (not `idx == arr.@size`) so the loop guard is `idx < arr.@size`,
-        // the same condition as the bounds check inside `arr.@(idx)`. LLVM then proves the check
-        // redundant and vectorizes the read loop; see `RangeIterator` for the full rationale.
+        // the same condition as the bounds check inside `arr.@(idx)`. The compiler then proves the
+        // check redundant, and LLVM vectorizes the read loop; see `RangeIterator` for the full rationale.
         advance : ArrayIterator a -> Option (ArrayIterator a, a) = |ArrayIterator { arr : arr, idx : idx }| (
             if idx >= arr.@size { none() };
             let v = arr.@(idx);
@@ -2145,8 +2145,8 @@ namespace Iterator {
         type Item RangeIterator = I64;
         // Stop when `next` reaches `end` via `>=`, and let `range` pass `end` through unclamped
         // (below). The loop guard is then `next < end`, syntactically the same as the array bounds
-        // check `i < arr.@size` when iterating `range(0, arr.@size)`, so LLVM proves the per-element
-        // check redundant and vectorizes the loop. Testing `next == end` instead would force `range`
+        // check `i < arr.@size` when iterating `range(0, arr.@size)`, so the compiler proves the
+        // per-element check redundant, and LLVM vectorizes the loop. Testing `next == end` instead would force `range`
         // to clamp `end` to `start` for empty ranges, and that clamp lowers to a `select` on the size
         // that hides the equality and blocks the vectorization.
         advance = |RangeIterator { next : next, end : end }| (
