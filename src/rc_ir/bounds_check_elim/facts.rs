@@ -1,7 +1,7 @@
 //! What the pass knows of `I64` values at a point of a body: the terms the values are named by, and
 //! the facts stated about the terms.
 
-use super::Leaf;
+use super::leaf_facts::Leaf;
 use crate::ast::name::FullName;
 use crate::misc::Map;
 use crate::rc_ir::ast::FieldPath;

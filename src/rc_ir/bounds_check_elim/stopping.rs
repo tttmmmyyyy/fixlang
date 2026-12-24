@@ -19,11 +19,11 @@
 //! as by breaking out of the loop.
 
 use super::facts::{Facts, Origin, Outcome, Term};
+use super::leaf_facts::LeafFacts;
+use super::shape::{int_term_at, size_origin_at, InputTerms, Shape};
 use super::versioning::{Condition, Operand};
-use super::{
-    bool_arm_value, int_term_at, only_computes, size_origin_at, BodyWalk, InputTerms, LeafFacts,
-    ProgramFacts, Shape,
-};
+use super::walk::{bool_arm_value, BodyWalk};
+use super::ProgramFacts;
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
     for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr, RcExprNode, RcFunc,
@@ -111,7 +111,7 @@ fn has_call(node: &RcExprNode) -> bool {
 fn binds_computed_value(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
-        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => only_computes(op.as_ref()),
+        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => op.only_computes(),
         _ => false,
     }
 }

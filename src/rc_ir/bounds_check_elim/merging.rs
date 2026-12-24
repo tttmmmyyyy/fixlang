@@ -19,7 +19,6 @@
 //! last used. No effect is lost, and no other error comes first.
 
 use super::facts::Term;
-use super::only_computes;
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -253,7 +252,7 @@ pub(super) fn check_before(
 /// Whether `op` does nothing but compute its result, once the range checks it makes pass.
 fn only_computes_past_its_checks(op: &dyn BuiltinOp) -> bool {
     let any = op.as_any();
-    only_computes(op)
+    op.only_computes()
         || any.is::<ArrayCheckRangeOp>()
         || any.is::<ArraySetOp>()
         || any.is::<ArraySwapOp>()

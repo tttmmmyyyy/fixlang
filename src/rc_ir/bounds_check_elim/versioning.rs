@@ -60,11 +60,11 @@
 //! second iteration.
 
 use super::facts::Comparison;
+use super::leaf_facts::{InputLeaves, Leaf, LeafFacts, Relations, EQ, LE, LT};
+use super::shape::InputTerms;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{
-    Analysis, BodyWalk, CheckFindings, InputLeaves, InputTerms, Leaf, LeafFacts, ProgramFacts,
-    Relations, EQ, LE, LT,
-};
+use super::walk::BodyWalk;
+use super::{Analysis, CheckFindings, ProgramFacts};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
