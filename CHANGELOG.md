@@ -6,7 +6,7 @@
 
 #### Language
 
-- #1224: At `-O max`, the default level, a deep tail recursion could overflow the stack if one arm of a `match` passed a value on and another arm made a tail call without using that value. This was a regression in 1.7.0.
+- #1224, #1227: At `-O max`, the default level, a deep tail recursion could overflow the stack if one arm of a `match` passed a value on and another arm made a tail call without using that value. This was a regression in 1.7.0.
 
 ## [1.7.0] - 2026-12-25
 
