@@ -111,6 +111,19 @@ impl KindScope {
         }
         for eq in eqs {
             self.extend_by_assoc_ty_application(eq.lhs(), kind_env)?;
+            match &eq.value.ty {
+                // The right side of an equality has the kind of the associated type's value. Where
+                // another constraint gives the variable a kind already, `Equality::check_kinds`
+                // compares the two and reports a mismatch at the equality.
+                Type::TyVar(tv) => {
+                    let value_kind = kind_env.assoc_tys[&eq.assoc_type].value_kind.clone();
+                    self.scope.entry(tv.name.clone()).or_insert(value_kind);
+                }
+                Type::AssocTy(_, _) => {
+                    self.extend_by_assoc_ty_application(eq.value.clone(), kind_env)?;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }

@@ -4,14 +4,15 @@ use crate::ast::name::{FullName, Name, NameSpace, NameSrc};
 use crate::ast::predicate::Predicate;
 use crate::ast::program::EndNode;
 use crate::ast::qual_type::{scheme_parts_to_string, QualType};
-use crate::ast::traits::{KindSignature, TraitEnv, TraitId};
+use crate::ast::traits::{KindSignature, TraitId};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::typedecl::Field;
 use crate::constants::{
-    TraverserWorkType, GENERATED_NAME_PREFIX, I128_NAME, I16_NAME, I32_NAME, I64_NAME, I8_NAME,
-    INFERENCE_TYVAR_PREFIX, PUNCHED_TYPE_SYMBOL, STD_NAME, TRAVERSER_WORK_MARK_GLOBAL,
-    TRAVERSER_WORK_MARK_THREADED, TRAVERSER_WORK_RELEASE, TYPE_WILDCARD_VAR_PREFIX, U128_NAME,
-    U16_NAME, U32_NAME, U64_NAME, U8_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
+    TraverserWorkType, APPLICATION_TYVAR_PREFIX, GENERATED_NAME_PREFIX, I128_NAME, I16_NAME,
+    I32_NAME, I64_NAME, I8_NAME, INFERENCE_TYVAR_PREFIX, OPAQUE_APPLICATION_TYVAR_PREFIX,
+    PUNCHED_TYPE_SYMBOL, STD_NAME, TRAVERSER_WORK_MARK_GLOBAL, TRAVERSER_WORK_MARK_THREADED,
+    TRAVERSER_WORK_RELEASE, TYPE_WILDCARD_VAR_PREFIX, U128_NAME, U16_NAME, U32_NAME, U64_NAME,
+    U8_NAME, WRAP_OPAQUE_TYVAR_PREFIX,
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionType};
 use crate::elaboration::typecheck::{Substitution, TypeCheckContext};
@@ -753,19 +754,106 @@ impl TypeNode {
         }
     }
 
-    /// How deep associated type applications nest in this type: 0 for a type holding none, and, for
-    /// an associated type application, one more than the deepest of its arguments.
-    pub fn assoc_ty_depth(&self) -> usize {
+    /// An associated type application in this type whose first argument passes `first_arg_test`,
+    /// if there is one. An application is looked at before the applications inside it.
+    pub fn find_assoc_ty_with_first_arg(
+        self: &Arc<TypeNode>,
+        first_arg_test: &impl Fn(&Arc<TypeNode>) -> bool,
+    ) -> Option<Arc<TypeNode>> {
         match &self.ty {
-            Type::TyVar(_) | Type::TyCon(_) => 0,
-            Type::TyApp(head, arg) => head.assoc_ty_depth().max(arg.assoc_ty_depth()),
+            Type::TyVar(_) | Type::TyCon(_) => None,
+            Type::TyApp(fun, arg) => fun
+                .find_assoc_ty_with_first_arg(first_arg_test)
+                .or_else(|| arg.find_assoc_ty_with_first_arg(first_arg_test)),
             Type::AssocTy(_, args) => {
-                1 + args
-                    .iter()
-                    .map(|arg| arg.assoc_ty_depth())
-                    .max()
-                    .expect("an associated type is applied to at least one argument")
+                if first_arg_test(&args[0]) {
+                    return Some(self.clone());
+                }
+                args.iter()
+                    .find_map(|arg| arg.find_assoc_ty_with_first_arg(first_arg_test))
             }
+        }
+    }
+
+    /// An associated type application in this type whose first argument is neither a type variable
+    /// nor an associated type application, if there is one. No flattened form of a constraint
+    /// holds such an application.
+    pub fn find_assoc_ty_unfit_for_constraints(self: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
+        self.find_assoc_ty_with_first_arg(&|arg| !arg.is_tyvar_or_assoc_ty())
+    }
+
+    /// This type with each associated type application in it, innermost first, replaced by what
+    /// `replace` gives for it. `replace` receives the application with its arguments already
+    /// replaced, and the application as this type writes it.
+    ///
+    /// # Examples
+    /// For `Array (Item (Item c))`, `replace` is called with `Item c`, then with `Item x` where `x`
+    /// is what the first call gave.
+    pub fn map_assoc_tys_innermost(
+        self: &Arc<TypeNode>,
+        replace: &mut impl FnMut(Arc<TypeNode>, &Arc<TypeNode>) -> Arc<TypeNode>,
+    ) -> Arc<TypeNode> {
+        match &self.ty {
+            Type::TyVar(_) | Type::TyCon(_) => self.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(
+                fun.map_assoc_tys_innermost(replace),
+                arg.map_assoc_tys_innermost(replace),
+            ),
+            Type::AssocTy(assoc_type, args) => {
+                let args = args
+                    .iter()
+                    .map(|arg| arg.map_assoc_tys_innermost(replace))
+                    .collect();
+                replace(type_assocty(assoc_type.clone(), args), self)
+            }
+        }
+    }
+
+    /// This type with each occurrence of `target` in it replaced by `replacement`.
+    pub fn replaced(
+        self: &Arc<TypeNode>,
+        target: &Arc<TypeNode>,
+        replacement: &Arc<TypeNode>,
+    ) -> Arc<TypeNode> {
+        if self == target {
+            return replacement.clone();
+        }
+        match &self.ty {
+            Type::TyVar(_) | Type::TyCon(_) => self.clone(),
+            Type::TyApp(fun, arg) => type_tyapp(
+                fun.replaced(target, replacement),
+                arg.replaced(target, replacement),
+            ),
+            Type::AssocTy(assoc_type, args) => type_assocty(
+                assoc_type.clone(),
+                args.iter()
+                    .map(|arg| arg.replaced(target, replacement))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Whether a trait constraint of a type signature may be on this type: the type is a type
+    /// variable or an associated type application, and so is the first argument of each associated
+    /// type application in it.
+    pub fn fits_trait_constraint(self: &Arc<TypeNode>) -> bool {
+        self.is_tyvar_or_assoc_ty() && self.find_assoc_ty_unfit_for_constraints().is_none()
+    }
+
+    /// Whether this type is a type variable standing on its own or an associated type application.
+    pub fn is_tyvar_or_assoc_ty(&self) -> bool {
+        matches!(&self.ty, Type::TyVar(_) | Type::AssocTy(..))
+    }
+
+    /// The associated type and the arguments of this associated type application. Panics for a
+    /// type that is not an associated type application.
+    pub fn as_assoc_ty(&self) -> (&AssocType, &Vec<Arc<TypeNode>>) {
+        match &self.ty {
+            Type::AssocTy(assoc_type, args) => (assoc_type, args),
+            _ => panic!(
+                "`as_assoc_ty` called for a type that is not an associated type application: {:?}",
+                self
+            ),
         }
     }
 
@@ -826,6 +914,12 @@ impl TypeNode {
     /// Whether this type is an opaque type variable, one whose name starts with `?`.
     pub fn is_opaque_tyvar(&self) -> bool {
         matches!(&self.ty, Type::TyVar(tv) if is_opaque_tyvar(&tv.name))
+    }
+
+    /// Whether this type is an opaque type variable the compiler made to stand for an associated
+    /// type of an opaque type (see `Scheme::with_opaque_applications_named`).
+    pub fn is_opaque_application_tyvar(&self) -> bool {
+        matches!(&self.ty, Type::TyVar(tv) if is_opaque_application_tyvar(&tv.name))
     }
 
     /// Whether this type is a type constructor standing on its own, with no argument applied.
@@ -2561,265 +2655,6 @@ pub struct Scheme {
 }
 
 impl Scheme {
-    /// Reject a scheme whose constraints are in a form the type checker cannot work with, or whose
-    /// generalized variables a use site would be left unable to determine.
-    ///
-    /// The first thing found decides the report.
-    pub fn validate_constraints(&self, trait_env: &TraitEnv) -> Result<(), Errors> {
-        // Validate constraints.
-        // NOTE:
-        // This validation is too restrictive.
-        // We should allow more general constraints in a future by converting user-specified constraints to a form where the following restrictions are satisfied.
-        for pred in &self.predicates {
-            // Each predicate constraint should be in the form of `type_var : Trait`.
-            // This ensures that the predicate constraint is on the "terminal" type, i.e., a type which cannot be reduced further.
-            // For example, if a user is writing `Elem c = e, Elem c : ToString`, then the typechecker may fail to prove `Elem c : ToString`.
-            // Writing `Elem c = e, e : ToString` instead is ok.
-            if !pred.ty.is_tyvar() {
-                return Err(Errors::from_msg_srcs(
-                    "Trait constraint should be in the form of `{type_var} : {Trait}`.\n\
-                     HINT: If you want to put a constraint on an associated type application, e.g., `Elem c : ToString`, you should write `Elem c = e, e : ToString` instead.\n\
-                     NOTE: We will support more general constraints by implementing such conversion in a future.".to_string(),
-                    &[&pred.src],
-                ));
-            }
-        }
-        let mut preds = vec![];
-        for pred in &self.predicates {
-            let mut pred = pred.resolve_trait_aliases(&trait_env.aliases)?;
-            preds.append(&mut pred);
-        }
-        for eq in &self.equalities {
-            if !eq.on_opaque_tyvar() {
-                // Right hand side of an equality should be free from associated type.
-                // This ensures that the reduction of a type terminates in a finite number of steps.
-                if !eq.value.is_assoc_ty_free() {
-                    return Err(Errors::from_msg_srcs(
-                        "Right side of an equality constraint cannot contain an associated type.\n\
-                         HINT: Instead of using associated type in the right side, e.g., `Elem c1 = Elem c2`, you can write `Elem c1 = e, Elem c2 = e`.\n\
-                         NOTE: We will support more general constraints by implementing such conversion in a future.".to_string(),
-                        &[&eq.src],
-                    ));
-                }
-                // The first argument of the left side of an equality constraint should be a type variable.
-                // If this condition is not satisified, then a type can be reduced in two ways, by this equality and by an instance of the associated type,
-                // which implies that there is no "normal form" of the type.
-                // An opaque type variable stands there too; an equality on one is checked where
-                // `on_opaque_tyvar` holds.
-                if !eq.args[0].is_tyvar() {
-                    return Err(Errors::from_msg_srcs(
-                        "The first argument of the left side of an equality constraint should be a type variable or an opaque type.".to_string(),
-                        &[&eq.src],
-                    ));
-                }
-                // The left side of an equality constraint should be free from associated type.
-                // This ensures that this equality constraint can be applied without reducing the left side of the equality.
-                for arg in &eq.args[1..] {
-                    if !arg.is_assoc_ty_free() {
-                        return Err(Errors::from_msg_srcs(
-                            "In left side of an equality constraint, arguments of an associated type cannot contain an associated type.\n\
-                             HINT: Instead of using associated type in the argument, e.g., `Elem (Elem c) = I64`, you can write `Elem c = e, Elem e = I64`.\n\
-                             NOTE: We will support more general constraints by implementing such conversion in a future.".to_string(),
-                            &[&eq.src],
-                        ));
-                    }
-                }
-            }
-            // An equality on an associated type, e.g., `Elem c = I64`, needs the constraint that
-            // its first argument implements the trait, e.g., `c : Collects`.
-            let required = Predicate::make(eq.assoc_type.trait_id(), eq.args[0].clone());
-            if !preds.contains(&required) {
-                return Err(Errors::from_msg_srcs(
-                    format!(
-                        "The equality constraint `{}` is invalid here because `{}` is not assumed.",
-                        eq.to_string(),
-                        required.to_string()
-                    ),
-                    &[&eq.src],
-                ));
-            }
-        }
-        // An opaque type variable stands for a type this signature hides from the use site. So an
-        // equality naming one has to have an opaque type variable as `args[0]`: such an equality
-        // states what a hidden type is like and is given to the use site. An equality on another
-        // type states a condition the use site has to meet, and a use site can meet only
-        // conditions about types it sees.
-        for eq in &self.equalities {
-            if eq.on_opaque_tyvar() {
-                continue;
-            }
-            let mut vars = vec![];
-            eq.free_vars_to_vec(&mut vars);
-            if vars.iter().any(|tv| is_opaque_tyvar(&tv.name)) {
-                return Err(Errors::from_msg_srcs(
-                    "The first argument of the left side of an equality constraint involving an \
-                     opaque type should be an opaque type."
-                        .to_string(),
-                    &[&eq.src],
-                ));
-            }
-        }
-        // For an equality on an opaque type variable, the extra arguments (args[1..]) must be
-        // mutually distinct type variables, and they must not appear elsewhere in the scheme
-        // (other equalities, predicates, or the main type).
-        // First, collect free variables appearing in everything except opaque equality.
-        let mut outside_vars = Set::<Name>::default();
-        for v in self.ty.free_vars_vec() {
-            outside_vars.insert(v.name.clone());
-        }
-        for p in &self.predicates {
-            let mut vars = vec![];
-            p.free_vars_to_vec(&mut vars);
-            for v in vars {
-                outside_vars.insert(v.name.clone());
-            }
-        }
-        for eq in &self.equalities {
-            if eq.on_opaque_tyvar() {
-                continue;
-            }
-            let mut vars = vec![];
-            eq.free_vars_to_vec(&mut vars);
-            for v in vars {
-                outside_vars.insert(v.name.clone());
-            }
-        }
-        // Validate args[1..] of each opaque equality.
-        for eq in &self.equalities {
-            if !eq.on_opaque_tyvar() {
-                continue;
-            }
-            let mut param_set = Set::<Name>::default();
-            for arg in &eq.args[1..] {
-                let is_non_opaque_tyvar = match &arg.ty {
-                    Type::TyVar(tv) => !is_opaque_tyvar(&tv.name),
-                    _ => false,
-                };
-                if !is_non_opaque_tyvar {
-                    return Err(Errors::from_msg_srcs(
-                        "Extra arguments on the left side of an equality constraint involving an opaque type must be type variables.".to_string(),
-                        &[&eq.src],
-                    ));
-                }
-                let Type::TyVar(tv) = &arg.ty else {
-                    unreachable!()
-                };
-                param_set.insert(tv.name.clone());
-            }
-            if param_set.len() != eq.args[1..].len() {
-                return Err(Errors::from_msg_srcs(
-                    "Extra arguments on the left side of an equality constraint involving an opaque type must be mutually distinct type variables.".to_string(),
-                    &[&eq.src],
-                ));
-            }
-            for name in &param_set {
-                if outside_vars.contains(name) {
-                    return Err(Errors::from_msg_srcs(
-                        "Extra arguments on the left side of an equality constraint involving an opaque type must not appear elsewhere in the type signature.".to_string(),
-                        &[&eq.src],
-                    ));
-                }
-            }
-            outside_vars.extend(param_set);
-        }
-        // Two equality constraints with the same left side are rejected.
-        //
-        // We should check if two left sides are not unifiable, but this syntactic check is sufficient for now.
-        // Since type variables in the type scheme of a global value are fixed during type checking,
-        // being unifiable is equivalent to being syntactically equal.
-        //
-        // This restriction is necessary to ensure that type reduction by equalities is deterministic.
-        for i in 0..self.equalities.len() {
-            for j in i + 1..self.equalities.len() {
-                if self.equalities[i].lhs() == self.equalities[j].lhs() {
-                    return Err(Errors::from_msg_srcs(
-                        "Multiple equality constraints with the same left side are not allowed."
-                            .to_string(),
-                        &[&self.equalities[i].src, &self.equalities[j].src],
-                    ));
-                }
-            }
-        }
-
-        // Each generalized type variable and each opaque type variable must be "fixed" in the
-        // sense of `Fixv` from the section "Well-formed programs" of "Associated Type Synonyms". A
-        // variable is fixed iff it appears outside of any associated type application, either in
-        // the main type or on the right-hand side of an equality constraint. A generalized variable
-        // that only appears under an associated type application (or only in a class predicate)
-        // would not be determined by unification at a use site, which would make the scheme
-        // ambiguous. An opaque one would not be determined by the body either: the body determines
-        // the type it hides by unifying it with the type of a subexpression, which reaches the
-        // variable only at a position where it is fixed.
-        let fixed_vars = self.fixed_vars();
-        // First occurrence wins, which gives a useful span pointing at the
-        // offending position.
-        let occurrences = self.all_tyvar_occurrences_with_span();
-        for var in self.gen_vars.iter().chain(&self.opaque_vars()) {
-            if fixed_vars.contains(&var.name) {
-                continue;
-            }
-            let (_, span) = occurrences
-                .iter()
-                .find(|(tv, _)| tv.name == var.name)
-                .unwrap();
-            return Err(unfixed_type_variable_error(
-                &var.name,
-                "outside of any associated type application",
-                span,
-            ));
-        }
-
-        Ok(())
-    }
-
-    /// This scheme written in the forms a type signature accepts. Each associated type application
-    /// in the type, in an argument or the right side of an equality, or in a trait constraint is
-    /// replaced by the type an equality of the scheme gives it, or else by a new generalized
-    /// variable that a new equality gives it.
-    ///
-    /// An associated type application on an opaque type variable that no equality gives a type
-    /// stays as it is: the opaque type variable hides that type, so no type variable chosen at a
-    /// use site can stand for it.
-    ///
-    /// # Examples
-    /// `[Item a : ToString, a : Iterator] a -> Option String` gives
-    /// `[b : ToString, a : Iterator, Item a = b] a -> Option String`, and
-    /// `[a : Iterator, b : Iterator, Item (Item a) = I64, Item a = b] a -> Item (Item a)` gives
-    /// `[a : Iterator, b : Iterator, Item a = b, Item b = I64] a -> I64`.
-    pub fn with_assoc_types_named_by_tyvars(&self) -> Arc<Scheme> {
-        let mut namer = AssocTypeNamer {
-            gen_vars: self.gen_vars.clone(),
-            equalities: vec![],
-        };
-        // Name the arguments of the left sides first, shallowest first, so that an application
-        // inside an argument finds the equality that gives it a type. Then name the right sides,
-        // which can find every left side.
-        let mut equalities = self.equalities.clone();
-        equalities.sort_by_key(|eq| eq.args.iter().map(|arg| arg.assoc_ty_depth()).max());
-        for mut eq in equalities {
-            eq.args = eq.args.iter().map(|arg| namer.name_inside(arg)).collect();
-            namer.equalities.push(eq);
-        }
-        for i in 0..namer.equalities.len() {
-            let value = namer.equalities[i].value.clone();
-            namer.equalities[i].value = namer.name_inside(&value);
-        }
-        let mut predicates = vec![];
-        for pred in &self.predicates {
-            let mut pred = pred.clone();
-            pred.ty = namer.name_inside(&pred.ty);
-            predicates.push(pred);
-        }
-        let ty = namer.name_inside(&self.ty);
-        Scheme::new_arc(
-            namer.gen_vars,
-            self.kind_signs.clone(),
-            predicates,
-            namer.equalities,
-            ty,
-        )
-    }
-
     /// The scheme written out with its generalized variables renamed `a`, `b`, ... in the order
     /// `gen_vars` lists them, so that the names the source happened to use stay out of the text.
     ///
@@ -3026,72 +2861,6 @@ impl Scheme {
     }
 }
 
-/// The state of replacing the associated type applications of a scheme by the types its equalities
-/// give them.
-struct AssocTypeNamer {
-    /// The generalized variables of the scheme, including those made for an application.
-    gen_vars: Vec<Arc<TyVar>>,
-    /// The equalities written so far, each giving an application its type.
-    equalities: Vec<Equality>,
-}
-
-impl AssocTypeNamer {
-    /// `ty` with each associated type application in it, innermost first, replaced by the type an
-    /// equality gives it. An application that no equality gives a type gets a new generalized
-    /// variable and an equality, except on an opaque type variable, where it stays as it is.
-    fn name_inside(&mut self, ty: &Arc<TypeNode>) -> Arc<TypeNode> {
-        match &ty.ty {
-            Type::TyVar(_) | Type::TyCon(_) => ty.clone(),
-            Type::TyApp(fun, arg) => type_tyapp(self.name_inside(fun), self.name_inside(arg)),
-            Type::AssocTy(assoc_type, args) => {
-                let args = args.iter().map(|arg| self.name_inside(arg)).collect();
-                self.name(&type_assocty(assoc_type.clone(), args))
-            }
-        }
-    }
-
-    /// The type an equality gives `application`. Where no equality gives it a type, a new
-    /// generalized variable is made and a new equality gives it to `application`; an application on
-    /// an opaque type variable stays as it is instead (see
-    /// `Scheme::with_assoc_types_named_by_tyvars`).
-    ///
-    /// # Arguments
-    /// * `application` — an associated type applied to arguments that hold no associated type.
-    fn name(&mut self, application: &Arc<TypeNode>) -> Arc<TypeNode> {
-        if let Some(value) = self.value_of(application) {
-            return value;
-        }
-        let Type::AssocTy(assoc_type, args) = &application.ty else {
-            unreachable!("only an associated type application is named")
-        };
-        if args[0].is_opaque_tyvar() {
-            return application.clone();
-        }
-        let name = (self.gen_vars.len()..)
-            .map(|number| format!("#{}", number_to_varname(number)))
-            .find(|name| self.gen_vars.iter().all(|var| &var.name != name))
-            .unwrap();
-        let var = make_tyvar(&name, &kind_star());
-        self.gen_vars.push(var.clone());
-        let value = type_from_tyvar(var);
-        self.equalities.push(Equality {
-            assoc_type: assoc_type.clone(),
-            args: args.clone(),
-            value: value.clone(),
-            src: None,
-        });
-        value
-    }
-
-    /// The type an equality written so far gives `application`.
-    fn value_of(&self, application: &Arc<TypeNode>) -> Option<Arc<TypeNode>> {
-        self.equalities
-            .iter()
-            .find(|eq| &eq.lhs() == application)
-            .map(|eq| eq.value.clone())
-    }
-}
-
 /// The report that a type signature leaves `tyvar_name` undetermined, so that a use site cannot
 /// tell which types the signature is instantiated at.
 ///
@@ -3130,6 +2899,46 @@ pub fn is_type_wildcard_tyvar(name: &str) -> bool {
 /// `GENERATED_NAME_PREFIX`.
 pub fn is_generated_tyvar(name: &str) -> bool {
     name.starts_with(GENERATED_NAME_PREFIX)
+}
+
+/// A name for a type variable the compiler makes to stand for an associated type application, which
+/// `is_application_tyvar` recognizes: `APPLICATION_TYVAR_PREFIX` followed by the smallest number
+/// that makes a name not in `used`.
+///
+/// # Examples
+/// For `used` of `{"#app0", "a"}`, the name is `"#app1"`.
+pub fn fresh_application_tyvar_name(used: &Set<Name>) -> Name {
+    fresh_name_with_prefix(APPLICATION_TYVAR_PREFIX, used)
+}
+
+/// A name for an opaque type variable the compiler makes to stand for an associated type of an
+/// opaque type, which `is_opaque_application_tyvar` recognizes: `OPAQUE_APPLICATION_TYVAR_PREFIX`
+/// followed by the smallest number that makes a name not in `used`.
+///
+/// # Examples
+/// For `used` of `{"?#app0", "?it"}`, the name is `"?#app1"`.
+pub fn fresh_opaque_application_tyvar_name(used: &Set<Name>) -> Name {
+    fresh_name_with_prefix(OPAQUE_APPLICATION_TYVAR_PREFIX, used)
+}
+
+/// `prefix` followed by the smallest number that makes a name not in `used`.
+fn fresh_name_with_prefix(prefix: &str, used: &Set<Name>) -> Name {
+    (0..)
+        .map(|number| format!("{}{}", prefix, number))
+        .find(|name| !used.contains(name))
+        .unwrap()
+}
+
+/// Whether a type variable name is one the compiler made to stand for an associated type
+/// application, which starts with `APPLICATION_TYVAR_PREFIX`.
+pub fn is_application_tyvar(name: &str) -> bool {
+    name.starts_with(APPLICATION_TYVAR_PREFIX)
+}
+
+/// Whether a type variable name is one the compiler made to stand for an associated type of an
+/// opaque type, which starts with `OPAQUE_APPLICATION_TYVAR_PREFIX`.
+pub fn is_opaque_application_tyvar(name: &str) -> bool {
+    name.starts_with(OPAQUE_APPLICATION_TYVAR_PREFIX)
 }
 
 /// Whether a type variable name is one that stands for the concrete type behind an opaque type,
@@ -3261,10 +3070,101 @@ pub struct OpaqueTyConResolution {
     pub lhs: Arc<TypeNode>,
     /// The concrete type. E.g., `MapIterator (RangeIterator I64) a`.
     /// None until type-checking resolves it.
+    ///
+    /// It is written in the variables of the flattened scheme the definition was type-checked
+    /// against (see `Scheme::flattened`), so it may contain a variable such as `#app0` that stands
+    /// for an associated type application. Such a variable is unrelated to a variable of `lhs` of
+    /// the same name.
     pub rhs: Option<Arc<TypeNode>>,
+    /// The equalities the definition was type-checked under, filled in together with `rhs`. They
+    /// determine the type variables of `rhs` that `lhs` does not. For
+    /// `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose `lhs` is `?it (By i)`, the
+    /// equality `Item i = j` determines the `j` of the `rhs` `MapIterator i j String`.
+    pub equalities: Vec<Equality>,
     /// The source of the definition whose type-checking fills in `rhs`: the declaration of a
     /// simple value, and the member's name in the implementation for a trait member.
     pub src: Option<Span>,
+}
+
+impl OpaqueTyConResolution {
+    /// The concrete type this resolution gives an opaque type application, where `lhs_match` is
+    /// the match of the application against `lhs`.
+    ///
+    /// The type variables of `rhs` that `lhs_match` leaves open get the types `equalities` give
+    /// them, by unification in `tc`.
+    ///
+    /// # Examples
+    /// For the resolution of `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose `lhs`
+    /// is `?it (By i)` and whose `rhs` is `MapIterator i j String`, the match `i -> RangeIterator`
+    /// gives `MapIterator RangeIterator I64 String`, because `Item RangeIterator` is `I64`.
+    pub fn instantiate_rhs(
+        &self,
+        lhs_match: &Substitution,
+        tc: &mut TypeCheckContext,
+    ) -> Arc<TypeNode> {
+        let rhs = self
+            .rhs
+            .as_ref()
+            .expect("opaque type resolution rhs should be filled in by type-checking");
+        // The variables `build_opaque_resolutions` made for associated type applications in the
+        // lhs are used only for matching. The rhs and the equalities use the variables the
+        // flattened scheme made for its own applications, and the two sets of names may overlap.
+        let lhs_application_vars: Vec<Arc<TyVar>> = self
+            .lhs
+            .free_vars_vec()
+            .into_iter()
+            .filter(|tv| is_application_tyvar(&tv.name))
+            .collect();
+        let rhs_match = lhs_match.without(&lhs_application_vars);
+        let open_vars: Vec<Arc<TyVar>> = rhs
+            .free_vars_vec()
+            .into_iter()
+            .filter(|tv| rhs_match.replacement_of(&tv.name).is_none())
+            .collect();
+        if open_vars.is_empty() {
+            return rhs_match.substitute_type(rhs);
+        }
+
+        // An equality may contain a variable that appears in neither the lhs nor the rhs.
+        // Unifying the equalities determines it along with the rest.
+        let mut vars = open_vars;
+        for eq in &self.equalities {
+            eq.free_vars_to_vec(&mut vars);
+        }
+        let mut seen: Set<Name> = Set::default();
+        let vars: Vec<Arc<TyVar>> = vars
+            .into_iter()
+            .filter(|tv| {
+                rhs_match.replacement_of(&tv.name).is_none() && seen.insert(tv.name.clone())
+            })
+            .collect();
+        let mut sub = rhs_match;
+        assert!(sub.merge(&tc.instantiate_tyvars(&vars)));
+        for eq in &self.equalities {
+            let mut eq = eq.clone();
+            sub.substitute_equality(&mut eq);
+            if tc.unify(&eq.lhs(), &eq.value).is_err() {
+                panic!(
+                    "the equality `{}` fails where the lhs `{}` of its resolution matches",
+                    eq.to_string(),
+                    self.lhs.to_string()
+                );
+            }
+        }
+        let ty = tc.substitute_type(&sub.substitute_type(rhs));
+        let matched_vars = lhs_match.substitute_type(&self.lhs).free_vars();
+        for tv in ty.free_vars_vec() {
+            assert!(
+                matched_vars.contains_key(&tv.name),
+                "the type variable `{}` of the rhs `{}` is determined by neither the lhs `{}` nor \
+                 the equalities of its resolution",
+                tv.name,
+                rhs.to_string(),
+                self.lhs.to_string()
+            );
+        }
+        ty
+    }
 }
 
 #[cfg(test)]

@@ -9020,15 +9020,14 @@ pub fn test_iterator_product() {
 }
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the Pythagorean triples with
-/// `a <= b < 50` and `c < 5000`, and prints the time it takes. It runs at optimization levels
-/// above `None`.
+/// `a <= b < 50` and `c < 5000`, and prints the time it takes. Between two triples `filter_map`
+/// skips hundreds of thousands of elements on average by tail calls, so the test also checks that
+/// those calls run in constant stack at every optimization level.
+///
+/// The depth makes this a stack test, so Valgrind is switched off to keep it fast;
+/// `test_iterator_filtermap_fast` runs the same pipeline under Valgrind.
 #[test]
 pub fn test_iterator_filtermap() {
-    if env_vars::get_max_opt_level() <= FixOptimizationLevel::None {
-        // At optimization level `None`, this input overflows the stack.
-        // `test_iterator_filtermap_fast` runs the same pipeline on a smaller input.
-        return;
-    }
     let source = r##"
     module Main;
     
@@ -9053,12 +9052,14 @@ pub fn test_iterator_filtermap() {
         pure()
     );
     "##;
-    test_source(&source, Configuration::develop_mode());
+    let mut config = Configuration::develop_mode();
+    config.set_valgrind(ValgrindTool::None);
+    test_source(&source, config);
 }
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the one Pythagorean triple
-/// with `a <= b < 5` and `c < 50`, `(3, 4, 5)`. The input is small enough to run at every
-/// optimization level.
+/// with `a <= b < 5` and `c < 50`, `(3, 4, 5)`. The input is small enough to run under
+/// Valgrind.
 #[test]
 pub fn test_iterator_filtermap_fast() {
     let source = r##"
@@ -10477,9 +10478,8 @@ pub fn test_struct_act_dropping_the_punched_struct_beside_a_sibling_field() {
     test_source(&source, Configuration::develop_mode());
 }
 
-/// `act` at the pair functor, whose implementation punches with the clone and plugs without the
-/// uniqueness check, a combination only this functor uses. The field is shared with a binding
-/// that outlives the update, for a boxed and for an unboxed struct.
+/// `act` at the pair functor, where the field is shared with a binding that outlives the update,
+/// for a boxed and for an unboxed struct.
 #[test]
 pub fn test_struct_act_at_the_pair_functor() {
     let source = r##"
@@ -15095,12 +15095,11 @@ main = (
     test_source(&source, Configuration::develop_mode());
 }
 
-/// Checks `act_y` on a one-field struct that the compiler keeps as a struct, at the functors
-/// the field-update code handles specially: `Option`, which may discard the rest of the struct;
-/// a tuple, which carries it beside another value; and `Identity`, which `mod_` is written
-/// with.
+/// Checks `act_y` on a one-field struct that the compiler keeps as a struct, at three functors:
+/// `Option`, which may discard the rest of the struct; a tuple, which carries it beside another
+/// value; and `Identity`.
 #[test]
-pub fn test_kept_newtype_act_at_the_specialized_functors() {
+pub fn test_kept_newtype_act_at_option_tuple_and_identity() {
     let source = r##"
 module Main;
 
@@ -15125,9 +15124,9 @@ main = (
 }
 
 /// Checks `act_next` on `Std::DynIterator`, whose one field is a closure, at the tuple and
-/// `Identity` functors that the field-update code handles specially.
+/// `Identity` functors.
 #[test]
-pub fn test_dyn_iterator_act_at_the_specialized_functors() {
+pub fn test_dyn_iterator_act_at_the_tuple_and_identity_functors() {
     let source = r##"
 module Main;
 

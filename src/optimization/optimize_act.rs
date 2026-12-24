@@ -6,10 +6,7 @@
 Act-family functions refer to `Std::Array::act(i)` and struct field accessors `act_{field}`.
 These functions have the type `[f : Functor] (T -> f T) -> U -> f U`.
 
-This optimization replaces the implementation of act-family functions instantiated with specific functors with more efficient implementations:
-- `Std::Identity`
-- `Std::Const T`
-- `Std::Tuple2 X`
+This optimization replaces the implementation of act-family functions instantiated with the functor `Std::Const T` with a more efficient implementation, which reads the element and never writes the container.
 
 ## Notes
 
@@ -23,22 +20,19 @@ use crate::{
         expr::expr_var_typed,
         name::{FullName, Name},
         program::{Program, Symbol},
-        types::{tycon, type_tyapp, type_tycon, TyCon, Type::TyApp, TypeNode},
+        types::{tycon, type_tycon, TyCon, Type::TyApp, TypeNode},
     },
     configuration::Configuration,
-    constants::{
-        ARRAY_NAME, BUILTIN_ACT_NAME, CONST_NAME, IDENTITY_NAME, STD_NAME, STRUCT_ACT_SYMBOL,
-    },
+    constants::{ARRAY_NAME, BUILTIN_ACT_NAME, CONST_NAME, STD_NAME, STRUCT_ACT_SYMBOL},
     elaboration::typecheck::TypeCheckContext,
     error::Errors,
-    fixstd::builtin::make_tuple_name_abs,
     misc::{info_msg, Map},
 };
 use std::{mem::replace, sync::Arc};
 
-/// Replaces the body of each instantiated act-family function whose functor is `Std::Identity`,
-/// `Std::Const C` or `Std::Tuple2 X` with a call to the specialized implementation. An error here
-/// panics in development mode and is otherwise reported as information.
+/// Replaces the body of each instantiated act-family function whose functor is `Std::Const C` with
+/// a call to the specialized implementation. An error here panics in development mode and is
+/// otherwise reported as information.
 pub fn run(prg: &mut Program, config: &Configuration) {
     match run_internal(prg, config) {
         Ok(_) => {}
@@ -67,8 +61,8 @@ fn run_internal(prg: &mut Program, config: &Configuration) -> Result<(), Errors>
     Ok(())
 }
 
-/// Replaces the body of `sym` when it is an instance of `Std::Array::act` or of a struct field's
-/// `act_{field}` at one of the functors this optimization knows.
+/// Replaces the body of `sym` when it is an instance of `Std::Array::_unsafe_act_bounds_unchecked`
+/// or of a struct field's `act_{field}` at the functor `Std::Const C`.
 fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> Result<(), Errors> {
     if is_builtin_array_act(&sym.generic_name) {
         return run_on_array_act(sym, prg, tc);
@@ -78,8 +72,8 @@ fn run_on_symbol(sym: &mut Symbol, prg: &mut Program, tc: &TypeCheckContext) -> 
     Ok(())
 }
 
-/// Replaces the body of `sym`, an instance of `Std::Array::act`, with the specialized
-/// implementation for its functor, when there is one.
+/// Replaces the body of `sym`, an instance of `Std::Array::_unsafe_act_bounds_unchecked`, with the
+/// implementation specialized for `Std::Const C` when that is its functor.
 fn run_on_array_act(
     sym: &mut Symbol,
     prg: &mut Program,
@@ -89,42 +83,24 @@ fn run_on_array_act(
     let act_ty = sym.ty.clone(); // I64 -> (T -> f T) -> U -> f U
     let lens_ty = act_ty.get_lambda_dst(); // (T -> f T) -> U -> f U
 
-    let opt_func_name = if is_functor_identity(&lens_ty) {
-        Some(FullName::from_strs(
-            &[STD_NAME, ARRAY_NAME],
-            &format!("{}_identity", BUILTIN_ACT_NAME),
-        ))
-    } else if is_functor_const(&lens_ty) {
-        Some(FullName::from_strs(
-            &[STD_NAME, ARRAY_NAME],
-            &format!("{}_const", BUILTIN_ACT_NAME),
-        ))
-    } else if is_functor_tuple2(&lens_ty) {
-        Some(FullName::from_strs(
-            &[STD_NAME, ARRAY_NAME],
-            &format!("{}_tuple2", BUILTIN_ACT_NAME),
-        ))
-    } else {
-        None
-    };
-
-    if let Some(opt_func_name) = opt_func_name {
-        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty, &mut tc.clone())?;
-        prg.instantiate_symbols(tc)?;
-        let optimized_val = expr_var_typed(inst_name, act_ty.clone());
-        sym.expr = Some(optimized_val);
+    if !is_functor_const(&lens_ty) {
+        return Ok(());
     }
-
-    Ok(())
+    let opt_func_name = FullName::from_strs(
+        &[STD_NAME, ARRAY_NAME],
+        &format!("{}_const", BUILTIN_ACT_NAME),
+    );
+    replace_body_with_instance(sym, &opt_func_name, prg, tc)
 }
 
-/// Whether `generic_name` names `Std::Array::act`.
+/// Whether `generic_name` names `Std::Array::_unsafe_act_bounds_unchecked`, which `Std::Array::act`
+/// calls once it has checked the index.
 fn is_builtin_array_act(generic_name: &FullName) -> bool {
     generic_name.is(&[STD_NAME, ARRAY_NAME], BUILTIN_ACT_NAME)
 }
 
 /// Replaces the body of `sym`, an instance of `act_{field}` of the struct `str`, with the
-/// specialized implementation for its functor, when there is one.
+/// implementation specialized for `Std::Const C` when that is its functor.
 fn run_on_struct_field_act(
     str: &TyCon,
     field: &Name,
@@ -135,33 +111,26 @@ fn run_on_struct_field_act(
     // Get the type `T`
     let act_ty = sym.ty.clone(); // (T -> f T) -> U -> f U
 
-    let str_namespace = str.name.to_namespace();
-    let opt_func_name = if is_functor_identity(&act_ty) {
-        Some(FullName::new(
-            &str_namespace,
-            &format!("_{}{}_identity", STRUCT_ACT_SYMBOL, field),
-        ))
-    } else if is_functor_const(&act_ty) {
-        Some(FullName::new(
-            &str_namespace,
-            &format!("_{}{}_const", STRUCT_ACT_SYMBOL, field),
-        ))
-    } else if is_functor_tuple2(&act_ty) {
-        Some(FullName::new(
-            &str_namespace,
-            &format!("_{}{}_tuple2", STRUCT_ACT_SYMBOL, field),
-        ))
-    } else {
-        None
-    };
-
-    if let Some(opt_func_name) = opt_func_name {
-        let inst_name = prg.require_instantiation(&opt_func_name, &act_ty, &mut tc.clone())?;
-        prg.instantiate_symbols(tc)?;
-        let optimized_val = expr_var_typed(inst_name, act_ty.clone());
-        sym.expr = Some(optimized_val);
+    if !is_functor_const(&act_ty) {
+        return Ok(());
     }
+    let opt_func_name = FullName::new(
+        &str.name.to_namespace(),
+        &format!("_{}{}_const", STRUCT_ACT_SYMBOL, field),
+    );
+    replace_body_with_instance(sym, &opt_func_name, prg, tc)
+}
 
+/// Replaces the body of `sym` with the instance of `generic_name` at the type of `sym`.
+fn replace_body_with_instance(
+    sym: &mut Symbol,
+    generic_name: &FullName,
+    prg: &mut Program,
+    tc: &TypeCheckContext,
+) -> Result<(), Errors> {
+    let inst_name = prg.require_instantiation(generic_name, &sym.ty, &mut tc.clone())?;
+    prg.instantiate_symbols(tc)?;
+    sym.expr = Some(expr_var_typed(inst_name, sym.ty.clone()));
     Ok(())
 }
 
@@ -179,38 +148,14 @@ fn destructure_act_ty(
     (t_ty, u_ty, ft_ty, fu_ty)
 }
 
-/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Identity`.
-fn is_functor_identity(lens_ty: &Arc<TypeNode>) -> bool {
-    let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(lens_ty);
-
-    let id_ty = type_tycon(&tycon(FullName::from_strs(&[STD_NAME], IDENTITY_NAME)));
-    ft_ty == type_tyapp(id_ty.clone(), t_ty) && fu_ty == type_tyapp(id_ty, u_ty)
-}
-
 /// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Const C` for some
-/// type `C`.
+/// type `C`. `f T` and `f U` have to carry the same `C`.
 fn is_functor_const(lens_ty: &Arc<TypeNode>) -> bool {
     let const_ty = type_tycon(&tycon(FullName::from_strs(&[STD_NAME], CONST_NAME)));
-    is_functor_applied_once(lens_ty, &const_ty)
-}
-
-/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `Std::Tuple2 X` for some
-/// type `X`.
-fn is_functor_tuple2(lens_ty: &Arc<TypeNode>) -> bool {
-    let tuple2_ty = type_tycon(&tycon(make_tuple_name_abs(2)));
-    is_functor_applied_once(lens_ty, &tuple2_ty)
-}
-
-/// Whether `f` in the act type `lens_ty`, `(T -> f T) -> U -> f U`, is `g C` for some type `C`.
-/// `f T` and `f U` have to carry the same `C`.
-///
-/// # Arguments
-/// * `g` — a type constructor that takes two arguments, such as `Std::Const`.
-fn is_functor_applied_once(lens_ty: &Arc<TypeNode>, g: &Arc<TypeNode>) -> bool {
     let (t_ty, u_ty, ft_ty, fu_ty) = destructure_act_ty(lens_ty);
     match (
-        functor_fixed_argument(&ft_ty, &t_ty, g),
-        functor_fixed_argument(&fu_ty, &u_ty, g),
+        functor_fixed_argument(&ft_ty, &t_ty, &const_ty),
+        functor_fixed_argument(&fu_ty, &u_ty, &const_ty),
     ) {
         (Some(ft_c), Some(fu_c)) => ft_c == fu_c,
         _ => false,

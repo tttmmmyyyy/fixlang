@@ -23,15 +23,13 @@ use crate::constants::{
     C_ENTRY_POINT_NAME, DOT_FIXLANG, FFI_NAME, INSTANCIATED_NAME_SEPARATOR, MARK_THREADED_NAME,
     MAX_UNION_VARIANTS, PACK_FOR_THREAD_IOS_NAME, PACK_FOR_THREAD_NAME, STD_NAME,
     STRUCT_ACCESSOR_PREFIXES, STRUCT_ACT_SYMBOL, STRUCT_GETTER_SYMBOL, STRUCT_MODIFIER_SYMBOL,
-    STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL,
-    STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE, UNION_ACCESSOR_PREFIXES,
-    UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
+    STRUCT_PLUG_IN_SYMBOL, STRUCT_PUNCH_SYMBOL, STRUCT_SETTER_SYMBOL, TUPLE_SIZE_BASE,
+    UNION_ACCESSOR_PREFIXES, UNION_AS_SYMBOL, UNION_IS_SYMBOL, UNION_MOD_SYMBOL,
 };
 use crate::elaboration::desugar_opaque::{
     remove_opaque_wrapper_func, resolve_opaque_tycon_in_expr, resolve_opaque_type_in_type,
 };
 use crate::elaboration::name_resolution::{NameResolutionContext, NameResolutionEnv};
-use crate::elaboration::report_tyvar_names::ReportTyVarNames;
 use crate::elaboration::typecheck::{
     cannot_infer_type_error, Substitution, TypeCheckContext, UnifOrOtherErr,
 };
@@ -43,9 +41,8 @@ use crate::error::{
 use crate::ffi::{c_entry_point_signature, unpassable_variadic_type_msg, CSignature};
 use crate::fixstd::builtin::{
     boxed_trait_instance, builtin_tycons, make_io_unit_ty, make_unit_ty, struct_act,
-    struct_act_const, struct_act_identity, struct_act_tuple2, struct_get, struct_mod,
-    struct_plug_in, struct_punch, struct_set, tuple_defn, union_as, union_is, union_mod_function,
-    union_new,
+    struct_act_const, struct_get, struct_mod, struct_plug_in, struct_punch, struct_set, tuple_defn,
+    union_as, union_is, union_mod_function, union_new,
 };
 use crate::graph::Graph;
 use crate::hash::HashSource;
@@ -1786,7 +1783,7 @@ impl Program {
         // The references in the body are instantiated before the resolution, which loses the
         // types the referenced values' type variables are given (`InstantiationRequest`).
         let expr = self.instantiate_expr(&expr, &mut tc)?;
-        let expr = resolve_opaque_tycon_in_expr(&expr, &self.opaque_types);
+        let expr = resolve_opaque_tycon_in_expr(&expr, &self.opaque_types, &mut tc);
         // Reduce associated types newly exposed by opaque-tycon resolution:
         // an opaque rhs may carry an `AssocTy` whose arguments only become
         // concrete here (e.g. `Item it` with `it := RangeIterator` becomes
@@ -1826,7 +1823,7 @@ impl Program {
         let mut args = Substitution::default();
         for tv in scm.ty.free_vars_vec() {
             let arg = tc.substitute_type(&type_from_tyvar(tv.clone()));
-            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types);
+            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types, &mut tc);
             assert!(args.merge(&Substitution::single(&tv.name, arg)));
         }
         args.substitute_type(&scm.ty)
@@ -2084,7 +2081,7 @@ impl Program {
         let ret_ty = ret.type_.as_ref().unwrap();
         if !ret_ty.is_ground() {
             let tvs = ret_ty.free_vars_vec();
-            let names = ReportTyVarNames::new(&tvs);
+            let names = tc.report_names(&tvs);
             return Err(Errors::from_err(cannot_infer_type_error(
                 "expression",
                 &ret.source,
@@ -2113,7 +2110,7 @@ impl Program {
         ty_before_resolution: &Arc<TypeNode>,
         tc: &mut TypeCheckContext,
     ) -> Result<FullName, Errors> {
-        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types);
+        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types, tc);
         let ty = tc.substitute_and_reduce_type(&ty)?;
         let inst_name = self.determine_symbol_name(name, &ty)?;
         if !self.symbols.contains_key(&inst_name)
@@ -3244,7 +3241,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_SETTER_SYMBOL, &field.name),
                             ),
-                            struct_set(&struct_name, defn, &field.name),
+                            struct_set(defn, &field.name),
                             Some(format!(
                                 "Updates a value of `{}` by setting field `{}` to a specified one.",
                                 struct_name.name, &field.name,
@@ -3268,7 +3265,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_ACT_SYMBOL, &field.name),
                             ),
-                            struct_act(&struct_name, defn, &field.name),
+                            struct_act(defn, &field.name),
                             Some(format!(
                                 "Updates a value of `{}` by applying a functorial action to field `{}`.",
                                 struct_name.name, &field.name,
@@ -3277,31 +3274,11 @@ impl Program {
                         errors.eat_err(self.add_compiler_defined_method(
                             FullName::new(
                                 &defn.name.to_namespace(),
-                                &format!("_{}{}_identity", STRUCT_ACT_SYMBOL, &field.name),
-                            ),
-                            struct_act_identity(&struct_name, defn, &field.name),
-                            Some(format!(
-                                "Optimized implementation of `act_{{field}}` function for `Identity` functor."
-                            )),
-                        ));
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
                                 &format!("_{}{}_const", STRUCT_ACT_SYMBOL, &field.name),
                             ),
-                            struct_act_const(&struct_name, defn, &field.name),
+                            struct_act_const(defn, &field.name),
                             Some(format!(
                                 "Optimized implementation of `act_{{field}}` function for `Const r` functor."
-                            )),
-                        ));
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &format!("_{}{}_tuple2", STRUCT_ACT_SYMBOL, &field.name),
-                            ),
-                            struct_act_tuple2(&struct_name, defn, &field.name),
-                            Some(format!(
-                                "Optimized implementation of `act_{{field}}` function for `Tuple2 x` functor."
                             )),
                         ));
                         // Add punch functions.
@@ -3310,7 +3287,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_PUNCH_SYMBOL, &field.name),
                             ),
-                            struct_punch(defn, &field.name, false),
+                            struct_punch(defn, &field.name),
                             None,
                         ));
                         // Add plug-in functions.
@@ -3319,25 +3296,7 @@ impl Program {
                                 &defn.name.to_namespace(),
                                 &format!("{}{}", STRUCT_PLUG_IN_SYMBOL, &field.name),
                             ),
-                            struct_plug_in(defn, &field.name, false),
-                            None,
-                        ));
-                        // Add punch functions (force-unique version)
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &format!("{}{}", STRUCT_PUNCH_FORCE_UNIQUE_SYMBOL, &field.name),
-                            ),
-                            struct_punch(defn, &field.name, true),
-                            None,
-                        ));
-                        // Add plug-in functions (force-unique version)
-                        errors.eat_err(self.add_compiler_defined_method(
-                            FullName::new(
-                                &defn.name.to_namespace(),
-                                &format!("{}{}", STRUCT_PLUG_IN_FORCE_UNIQUE_SYMBOL, &field.name),
-                            ),
-                            struct_plug_in(defn, &field.name, true),
+                            struct_plug_in(defn, &field.name),
                             None,
                         ));
                     }

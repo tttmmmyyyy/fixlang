@@ -627,6 +627,34 @@ main = pure();
     test_source_fail(source, Configuration::develop_mode(), "Kind mismatch");
 }
 
+/// A type variable in an argument of the associated type application on the right side of an
+/// equality takes the kind the associated type declares for that parameter.
+#[test]
+pub fn test_higher_kinded_param_of_associated_type_on_equality_right_side() {
+    let source = r#"
+module Main;
+
+trait a : MyTrait {
+    type [f : *->*] MyAssoc a f;
+}
+
+impl I64 : MyTrait {
+    type MyAssoc I64 f = f I64;
+}
+
+impl Bool : MyTrait {
+    type MyAssoc Bool f = f I64;
+}
+
+first : [a : MyTrait, b : MyTrait, MyAssoc a Option = MyAssoc b g] a -> b -> g I64 -> I64;
+first = |_, _, _| 0;
+
+main : IO ();
+main = println(first(0, true, some(1)).to_string);
+    "#;
+    test_source(source, Configuration::develop_mode());
+}
+
 /// An equality constraint whose left side names an associated type with no argument at all. The
 /// left side is then a bare name, and the report asks for the application of an associated type
 /// there.
@@ -1064,6 +1092,27 @@ main = pure();
     test_source(source, Configuration::develop_mode());
 }
 
+/// An opaque type whose definition hides a type written through a nested associated type
+/// application of the signature (`Item input` under `Item ?out = Item (Item input)`) is resolved
+/// at a use site, and the value it types runs.
+#[test]
+pub fn test_opaque_type_hiding_an_associated_type_application_of_the_signature() {
+    let source = r##"
+    module Main;
+
+    first_row : [?out : Iterator, Item ?out = Item (Item rows), rows : Iterator, Item rows : Iterator] rows -> ?out;
+    first_row = |rows| rows.advance.as_some.@1;
+
+    main : IO ();
+    main = (
+        let row = first_row([[1, 2], [3]].to_iter.map(Array::to_iter));
+        assert_eq(|_|"", row.to_array, [1, 2]);;
+        pure()
+    );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A type variable of a signature that is tied to the rest only through equality constraints —
 /// the shape `Std::Iterator::flatten` has — is resolved and the value it types runs.
 #[test]
@@ -1238,10 +1287,10 @@ main = println([1, 2].first.to_string);
     );
 }
 
-/// Two equality constraints on one associated type application are rejected, which is what leaves
-/// the reduction of a type by the assumed equalities a single answer.
+/// Two equality constraints giving one associated type application two different values are
+/// rejected, which is what leaves the reduction of a type by the assumed equalities a single answer.
 #[test]
-pub fn test_two_equality_constraints_with_the_same_left_side() {
+pub fn test_two_equality_constraints_giving_one_application_two_values() {
     let source = r#"
 module Main;
 
@@ -1264,8 +1313,23 @@ main = println(bad([1, 2]).to_string);
     test_source_fail(
         source,
         Configuration::develop_mode(),
-        "Multiple equality constraints with the same left side are not allowed.",
+        "The equality constraints make `Main::Coll::Ele c` equal to both `Std::I64` and `Std::Bool`.",
     );
+}
+
+/// Two equality constraints giving one associated type application one value are accepted.
+#[test]
+pub fn test_two_equality_constraints_giving_one_application_one_value() {
+    let source = r#"
+module Main;
+
+f : [c : Iterator, Item c = a, Item c = a] c -> a;
+f = |it| it.advance.as_some.@1;
+
+main : IO ();
+main = assert_eq(|_| "", f([7].to_iter), 7);
+    "#;
+    test_source(source, Configuration::develop_mode());
 }
 
 /// Two implementations of a trait that declares an associated type and no value member are reported
@@ -1339,23 +1403,71 @@ main = (
     test_source(&source, Configuration::develop_mode());
 }
 
-/// An equality constraint whose right side names an associated type. Reducing such a type would
-/// ask for a reduction again, so the reduction is not known to end and the constraint is rejected.
+/// Equality constraints between associated types make them one type, however the equalities are
+/// ordered.
 #[test]
-pub fn test_equality_right_side_naming_an_associated_type_is_rejected() {
+pub fn test_equality_constraints_between_associated_types() {
     let source = r##"
         module Main;
 
-        f : [c : Iterator, d : Iterator, Item c = Item d] c -> d -> I64;
-        f = |_, _| 0;
+        first : [c : Iterator] c -> Item c;
+        first = |it| it.advance.as_some.@1;
+
+        f : [c : Iterator, d : Iterator, e : Iterator, Item c = Item d, Item d = Item e, Item e = I64]
+            c -> d -> e -> I64;
+        f = |x, y, z| first(x) + first(y) + first(z);
+
+        g : [c : Iterator, d : Iterator, e : Iterator, Item e = I64, Item d = Item e, Item c = Item d]
+            c -> d -> e -> I64;
+        g = |x, y, z| first(x) + first(y) + first(z);
 
         main : IO ();
-        main = println(f(Iterator::range(0, 1), Iterator::range(0, 1)).to_string);
+        main = (
+            assert_eq(|_| "f", f([1].to_iter, [2].to_iter, Iterator::range(3, 4)), 6);;
+            assert_eq(|_| "g", g([1].to_iter, [2].to_iter, Iterator::range(3, 4)), 6)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Equality constraints between associated types that lead from one application back to itself
+/// make every application on the way one type.
+#[test]
+pub fn test_equality_constraints_between_associated_types_going_round() {
+    let source = r##"
+        module Main;
+
+        first : [c : Iterator] c -> Item c;
+        first = |it| it.advance.as_some.@1;
+
+        f : [c : Iterator, d : Iterator, Item c = Item d, Item d = Item c, Item c : ToString]
+            c -> d -> String;
+        f = |x, y| first(x).to_string + first(y).to_string;
+
+        main : IO ();
+        main = assert_eq(|_| "", f([1].to_iter, [2].to_iter), "12");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An equality constraint that makes an associated type application equal to a type containing
+/// that application is rejected.
+#[test]
+pub fn test_equality_constraint_making_an_application_contain_itself_is_rejected() {
+    let source = r##"
+        module Main;
+
+        f : [c : Iterator, Item c = Array (Item c)] c -> I64;
+        f = |_| 0;
+
+        main : IO ();
+        main = println(f([1].to_iter).to_string);
     "##;
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "Right side of an equality constraint cannot contain an associated type.",
+        "The equality constraints make `Std::Iterator::Item c` equal to \
+         `Std::Array (Std::Iterator::Item c)`, which contains `Std::Iterator::Item c`.",
     );
 }
 
@@ -1647,5 +1759,1009 @@ pub fn test_type_too_deep_to_reduce_is_reported_where_it_is_written() {
         errmsg.contains(" in \""),
         "the report does not say where the type is written:\n{}",
         errmsg
+    );
+}
+
+/// A type signature puts a trait constraint on an associated type application, and the body uses
+/// the trait on values of that type.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type() {
+    let source = r##"
+        module Main;
+
+        show_first : [c : Iterator, Item c : ToString] c -> String;
+        show_first = |it| it.advance.as_some.@1.to_string;
+
+        main : IO ();
+        main = assert_eq(|_| "", show_first([1, 2].to_iter), "1");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A type signature puts a trait constraint and an equality constraint on associated type
+/// applications nested in one another.
+#[test]
+pub fn test_constraints_on_nested_associated_types() {
+    let source = r##"
+        module Main;
+
+        show_inner : [c : Iterator, Item c : Iterator, Item (Item c) : ToString] c -> String;
+        show_inner = |it| it.advance.as_some.@1.advance.as_some.@1.to_string;
+
+        sum_inner : [c : Iterator, Item c : Iterator, Item (Item c) = I64] c -> I64;
+        sum_inner = |it| it.advance.as_some.@1.fold(0, add);
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "show_inner", show_inner([[5].to_iter].to_iter), "5");;
+            assert_eq(|_| "sum_inner", sum_inner([[5, 6].to_iter].to_iter), 11)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The context of a trait implementation puts a trait constraint on an associated type
+/// application, and the implementation uses the trait on values of that type.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_in_an_implementation_context() {
+    let source = r##"
+        module Main;
+
+        type Bx a = box struct { v : a };
+
+        impl [it : Iterator, Item it : ToString] Bx it : ToString {
+            to_string = |b| b.@v.map(to_string).to_array.to_iter.join(",");
+        }
+
+        main : IO ();
+        main = assert_eq(|_| "", Bx { v : [1, 2, 3].to_iter }.to_string, "1,2,3");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A trait constraint on a type other than a type variable or an associated type application is
+/// rejected.
+#[test]
+pub fn test_trait_constraint_on_a_type_constructor_application_is_rejected() {
+    let source = r##"
+        module Main;
+
+        f : [Array a : ToString] a -> I64;
+        f = |_| 0;
+
+        main : IO ();
+        main = println(f(0).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "A trait constraint has to be on a type variable or on an associated type.",
+    );
+}
+
+/// A trait constraint on an associated type of an opaque type states that the type the definition
+/// hides there implements the trait, and a use site can rely on it.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+        numbers = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_| "", numbers(3).map(to_string).join(","), "0,1,2");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Trait constraints on nested associated types of an opaque type state what the hidden types at
+/// each depth implement, whichever order they are written in.
+#[test]
+pub fn test_trait_constraints_on_nested_associated_types_of_an_opaque_type() {
+    for constraints in [
+        "Item ?it : Iterator, Item (Item ?it) : ToString",
+        "Item (Item ?it) : ToString, Item ?it : Iterator",
+    ] {
+        let source = format!(
+            r##"
+            module Main;
+
+            nested : [?it : Iterator, {}] I64 -> ?it;
+            nested = |n| Iterator::range(0, n).map(|k| Iterator::range(0, k));
+
+            main : IO ();
+            main = assert_eq(|_| "", nested(4).map(|it| it.map(to_string).join("+")).join(","), ",0,0+1,0+1+2");
+        "##,
+            constraints
+        );
+        test_source(&source, Configuration::develop_mode());
+    }
+}
+
+/// A trait constraint on an associated type of kind `* -> *` of an opaque type states what the
+/// hidden type constructor implements, and a use site can rely on it.
+#[test]
+pub fn test_trait_constraint_on_a_higher_kinded_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Container {
+            type Wrap c : * -> *;
+            wrap : c -> Wrap c I64;
+        }
+
+        impl I64 : Container {
+            type Wrap I64 = Option;
+            wrap = |n| some(n);
+        }
+
+        wrapper : [?c : Container, Wrap ?c : Functor] I64 -> ?c;
+        wrapper = |n| n;
+
+        main : IO ();
+        main = (eval wrapper(3).wrap.map(|x| x + 1); pure());
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A trait constraint on an associated type of an opaque type that an equality constraint gives
+/// another opaque type is a trait constraint on that opaque type.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_given_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        numbers : [?it : Iterator, Item ?it = ?e, Item ?it : ToString] I64 -> ?it;
+        numbers = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_| "", numbers(3).map(to_string).join(","), "0,1,2");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A use site that asks of an associated type of an opaque type more than the trait constraints on
+/// it promise is reported with the associated type written as the signature writes it.
+#[test]
+pub fn test_use_site_report_writes_an_associated_type_of_an_opaque_type() {
+    let cases = [
+        (
+            "numbers : [?it : Iterator, Item ?it : ToString] I64 -> ?it;\n\
+             numbers = |n| Iterator::range(0, n);",
+            "numbers(3).map(|x| x + 1).map(to_string).join(\",\")",
+            "`Std::Iterator::Item Main::numbers::?it : Std::Add` cannot be deduced.",
+        ),
+        (
+            "numbers : [?it : Iterator, Item ?it : Iterator, Item (Item ?it) : ToString] I64 -> ?it;\n\
+             numbers = |n| Iterator::range(0, n).map(|k| Iterator::range(0, k));",
+            "numbers(3).map(|it| it.map(|x| x + 1).map(to_string).join(\"+\")).join(\",\")",
+            "`Std::Iterator::Item (Std::Iterator::Item Main::numbers::?it) : Std::Add` cannot be \
+             deduced.",
+        ),
+        (
+            "numbers : [?it : Iterator, Item ?it : ToString] a -> I64 -> ?it;\n\
+             numbers = |_, n| Iterator::range(0, n);",
+            "numbers(\"a\", 3).map(|x| x + 1).map(to_string).join(\",\")",
+            "`Std::Iterator::Item (Main::numbers::?it Std::String) : Std::Add` cannot be deduced.",
+        ),
+    ];
+    for (definition, use_, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            {}
+
+            main : IO ();
+            main = println({});
+        "##,
+            definition, use_
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// A type required to equal an associated type of an opaque type of a value taking a type argument
+/// is reported against the whole opaque type, written as the signature writes it.
+#[test]
+pub fn test_mismatch_with_an_associated_type_of_an_opaque_type_taking_a_type_argument() {
+    let cases = [
+        (
+            "[?it : Iterator, Item ?it : ToString]",
+            "`Std::Iterator::Item (Main::numbers::?it Std::String)` and \
+             `Std::Result Std::String Std::I64` do not match.",
+        ),
+        (
+            "[?it : Iterator, Item ?it = ?e, ?e : ToString]",
+            "`Main::numbers::?e Std::String` and `Std::Result Std::String Std::I64` do not match.",
+        ),
+    ];
+    for (constraints, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            numbers : {} a -> I64 -> ?it;
+            numbers = |_, n| Iterator::range(0, n);
+
+            main : IO ();
+            main = (
+                let y : Result String I64 = numbers("s", 3).advance.as_some.@1;
+                println(y.to_string)
+            );
+        "##,
+            constraints
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// A definition giving the hidden associated type of an opaque type a type that contains it is
+/// reported with that associated type written as the signature writes it.
+#[test]
+pub fn test_cycle_through_an_associated_type_of_an_opaque_type_is_reported_as_written() {
+    let source = r##"
+        module Main;
+
+        f : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+        f = |n| (
+            let x = f(n - 1).advance.as_some.@1;
+            Iterator::range(0, n).map(|_| [x])
+        );
+
+        main : IO ();
+        main = println(f(3).map(to_string).join(","));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The concrete type of the opaque type `Std::Iterator::Item Main::f::?it` cannot be \
+         determined, because the definition gives it a type which contains that opaque type itself.",
+    );
+}
+
+/// A cycle running through the hidden associated type of an opaque type and another opaque type is
+/// reported with that associated type written as the signature writes it.
+#[test]
+pub fn test_cycle_of_two_opaque_types_through_an_associated_type_is_reported_as_written() {
+    let source = r##"
+        module Main;
+
+        f : [?it : Iterator, Item ?it : ToString] I64 -> ?it;
+        f = |n| Iterator::range(0, n).map(|_| [g(n - 1)]);
+
+        g : [?a : ToString] I64 -> ?a;
+        g = |n| [f(n - 1).advance.as_some.@1];
+
+        main : IO ();
+        main = println(g(3).to_string);
+    "##;
+    let errmsg = run_source_assert_failed(&source, Configuration::develop_mode());
+    assert!(
+        errmsg.contains("cannot be determined, because they are written in terms of each other"),
+        "{}",
+        errmsg
+    );
+    assert!(
+        errmsg.contains("`Std::Iterator::Item Main::f::?it`"),
+        "{}",
+        errmsg
+    );
+    assert!(errmsg.contains("`Main::g::?a`"), "{}", errmsg);
+}
+
+/// A trait member declared with a trait constraint on an associated type of an opaque type is
+/// implemented with a signature written the same way, with the constraint written on an opaque
+/// type that an equality gives the associated type, and with no signature.
+#[test]
+pub fn test_trait_member_with_a_trait_constraint_on_an_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Items {
+            items : [?it : Iterator, Item ?it : ToString] c -> ?it;
+        }
+
+        impl I64 : Items {
+            items : [?out : Iterator, Item ?out : ToString] I64 -> ?out;
+            items = |n| Iterator::range(0, n);
+        }
+
+        impl String : Items {
+            items : [?it : Iterator, Item ?it = ?e, ?e : ToString] String -> ?it;
+            items = |s| [s, s].to_iter;
+        }
+
+        impl Bool : Items {
+            items = |b| [b, !b].to_iter;
+        }
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "", items(3).map(to_string).join(","), "0,1,2");;
+            assert_eq(|_| "", items("a").map(to_string).join(","), "a,a");;
+            assert_eq(|_| "", items(true).map(to_string).join(","), "true,false")
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An implementation whose signature disagrees with a trait member declared with a trait constraint
+/// on an associated type of an opaque type is reported with both signatures as they are written.
+#[test]
+pub fn test_impl_signature_disagreeing_with_a_trait_constraint_on_an_associated_type_of_an_opaque_type(
+) {
+    let source = r##"
+        module Main;
+
+        trait c : Items {
+            items : [?it : Iterator, Item ?it : ToString] c -> ?it;
+        }
+
+        impl I64 : Items {
+            items : [?out : Iterator, Item ?out = I64] I64 -> ?out;
+            items = |n| Iterator::range(0, n);
+        }
+
+        main : IO ();
+        main = println(items(3).map(to_string).join(","));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Expected: `[?it : Std::Iterator, Std::Iterator::Item ?it : Std::ToString] Std::I64 -> ?it`\n\
+         Found: `[?out : Std::Iterator, Std::Iterator::Item ?out = Std::I64] Std::I64 -> ?out`",
+    );
+}
+
+/// A trait constraint on a nested associated type of an opaque type, as `Item (Item ?out)`, is
+/// rejected where the signature does not assume `Item ?out : Iterator`, and the error writes both
+/// as the signature writes them.
+#[test]
+pub fn test_trait_constraint_on_a_nested_associated_type_of_an_opaque_type_needs_the_inner_constraint(
+) {
+    let source = r##"
+        module Main;
+
+        f : [?out : Iterator, it : Iterator, Item (Item ?out) : ToString] it -> ?out;
+        f = |it| it;
+
+        main : IO ();
+        main = println(f([1].to_iter).advance.as_some.@1.to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item (Std::Iterator::Item ?out)` is \
+         invalid here because `Std::Iterator::Item ?out : Std::Iterator` is not assumed.",
+    );
+}
+
+/// A trait constraint on an associated type of an opaque type that an equality constraint gives a
+/// type other than an opaque type is rejected, with a hint that writes the constraint in terms of
+/// that type or drops it.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_given_another_type_is_rejected(
+) {
+    let cases = [
+        (
+            "Item ?out = Item it, Item ?out : ToString",
+            "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
+             because the equality constraint `Std::Iterator::Item ?out = Std::Iterator::Item it` \
+             already gives `Std::Iterator::Item ?out` its type.\nHINT: Write \
+             `Std::Iterator::Item it : Std::ToString` instead.",
+        ),
+        (
+            "Item ?out = a, Item it = a, Item ?out : ToString",
+            "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
+             because the equality constraint `Std::Iterator::Item ?out = a` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Write `a : Std::ToString` instead.",
+        ),
+        (
+            "Item ?out = I64, Item ?out : ToString",
+            "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
+             because the equality constraint `Std::Iterator::Item ?out = Std::I64` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
+        ),
+        (
+            "Item ?out = Array I64, Item (Item ?out) : ToString",
+            "The trait constraint `Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString` \
+             is not allowed, because the equality constraint \
+             `Std::Iterator::Item ?out = Std::Array Std::I64` already gives \
+             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
+        ),
+    ];
+    for (constraints, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            f : [?out : Iterator, it : Iterator, {}] it -> ?out;
+            f = |it| it;
+
+            main : IO ();
+            main = println(f([1].to_iter).advance.as_some.@1.to_string);
+        "##,
+            constraints
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// A trait constraint on an associated type of an opaque type that takes arguments after the
+/// opaque type, with no equality constraint giving it a type, is rejected, and so is one on an
+/// associated type whose first argument is not the opaque type.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_with_further_arguments_is_rejected(
+) {
+    let cases = [
+        (
+            "Rebuild ?c I64 : ToString",
+            "The trait constraint `Main::Rebuildable::Rebuild ?c Std::I64 : Std::ToString` is not \
+             allowed, because `Main::Rebuildable::Rebuild ?c Std::I64` has arguments after the \
+             opaque type, and no equality constraint gives it a type.",
+        ),
+        (
+            "Rebuild d ?c : ToString",
+            "The trait constraint `Main::Rebuildable::Rebuild d ?c : Std::ToString` is not \
+             allowed, because it is on an associated type of an opaque type.",
+        ),
+    ];
+    for (constraint, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            trait c : Rebuildable {{
+                type Rebuild c a;
+            }}
+
+            impl Array a : Rebuildable {{
+                type Rebuild (Array a) b = Array b;
+            }}
+
+            make : [?c : Rebuildable, d : Rebuildable, {}] d -> I64 -> ?c;
+            make = |_, n| [n];
+
+            main : IO ();
+            main = (eval make([true], 1); pure());
+        "##,
+            constraint
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// An associated type application in a constraint whose first argument is written as a type
+/// constructor application, or as an associated type application applied to a further type, is
+/// rejected, naming that argument.
+#[test]
+pub fn test_associated_type_on_a_type_constructor_application_in_a_constraint_is_rejected() {
+    let cases = [
+        (
+            "Item (Array a) : ToString",
+            "The associated type application `Std::Iterator::Item (Std::Array a)` is not allowed \
+             in a constraint, because its first argument `Std::Array a` is neither a type variable \
+             nor an associated type application.",
+        ),
+        (
+            "Item (Item a a) : ToString",
+            "The associated type application `Std::Iterator::Item (Std::Iterator::Item a a)` is \
+             not allowed in a constraint, because its first argument `Std::Iterator::Item a a` is \
+             neither a type variable nor an associated type application.",
+        ),
+    ];
+    for (constraint, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            f : [a : Iterator, {}] a -> I64;
+            f = |_| 0;
+
+            main : IO ();
+            main = println(f([1].to_iter).to_string);
+        "##,
+            constraint
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// An associated type application whose first argument the equality constraints make equal to a
+/// type constructor application is rejected.
+#[test]
+pub fn test_associated_type_on_an_application_equal_to_a_type_constructor_application_is_rejected()
+{
+    let source = r##"
+        module Main;
+
+        f : [c : Iterator, Item c = Array b, Item (Item c) = I64] c -> b -> I64;
+        f = |_, _| 0;
+
+        main : IO ();
+        main = println(f([[1]].to_iter, 0).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item (Std::Iterator::Item c)` is not \
+         allowed, because the equality constraints make its first argument \
+         `Std::Iterator::Item c` equal to `Std::Array b`, which is not a type variable.",
+    );
+}
+
+/// A trait constraint on an associated type application is accepted only where the signature also
+/// assumes that the first argument of the application implements the trait of the associated
+/// type.
+#[test]
+pub fn test_trait_constraint_on_an_associated_type_needs_its_trait_assumed() {
+    let source = r##"
+        module Main;
+
+        f : [Item c : ToString] c -> I64;
+        f = |_| 0;
+
+        main : IO ();
+        main = println(f([1].to_iter).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item c` is invalid here because \
+         `c : Std::Iterator` is not assumed.",
+    );
+}
+
+/// A type error in a body whose signature constrains an associated type names that associated
+/// type as the signature writes it.
+#[test]
+pub fn test_type_error_names_a_constrained_associated_type_as_written() {
+    let source = r##"
+        module Main;
+
+        f : [c : Iterator, Item c : ToString] c -> Bool;
+        f = |it| it.advance.as_some.@1 == it.advance.as_some.@1;
+
+        main : IO ();
+        main = println(f([1].to_iter).to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "`Std::Iterator::Item c : Std::Eq` cannot be deduced.",
+    );
+}
+
+/// The report that an implementation's type signature disagrees with the trait's writes the
+/// constraints on associated types as the signatures write them.
+#[test]
+pub fn test_implementation_signature_mismatch_writes_associated_type_constraints() {
+    let source = r##"
+        module Main;
+
+        trait a : Foo {
+            foo : [c : Iterator, Item c : ToString] c -> a -> String;
+        }
+
+        impl I64 : Foo {
+            foo : [c : Iterator, Item c : Eq] c -> I64 -> String;
+            foo = |_, x| x.to_string;
+        }
+
+        main : IO ();
+        main = println(foo([1].to_iter, 3));
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Expected: `[Std::Iterator::Item c : Std::ToString, c : Std::Iterator] c -> Std::I64 -> \
+         Std::String`\nFound: `[Std::Iterator::Item c : Std::Eq, c : Std::Iterator] c -> \
+         Std::I64 -> Std::String`",
+    );
+}
+
+/// Equality constraints that make the first arguments of two nested associated type applications
+/// equal make the two applications one type, whether the equality between the first arguments
+/// comes before or after the constraints on the nested applications.
+#[test]
+pub fn test_equality_constraints_making_nested_associated_types_one_type() {
+    let source = r##"
+        module Main;
+
+        first : [c : Iterator] c -> Item c;
+        first = |it| it.advance.as_some.@1;
+
+        f : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item (Item a) = I64, Item (Item b) = I64, Item a = Item b] a -> b -> I64;
+        f = |x, y| first(first(x)) + first(first(y));
+
+        g : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item a = Item b, Item (Item a) = I64, Item (Item b) = I64] a -> b -> I64;
+        g = |x, y| first(first(x)) + first(first(y));
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "f", f([[1].to_iter].to_iter, [[2].to_iter].to_iter), 3);;
+            assert_eq(|_| "g", g([[1].to_iter].to_iter, [[2].to_iter].to_iter), 3)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Equality constraints that make the first arguments of two nested associated type applications
+/// equal, and give the two applications different types, are rejected.
+#[test]
+pub fn test_equality_constraints_giving_merged_nested_associated_types_two_values_are_rejected() {
+    let source = r##"
+        module Main;
+
+        f : [a : Iterator, b : Iterator, Item a : Iterator,
+             Item (Item a) = I64, Item (Item b) = Bool, Item a = Item b] a -> b -> I64;
+        f = |_, _| 0;
+
+        main : IO ();
+        main = println(f([[1].to_iter].to_iter, [[true].to_iter].to_iter).to_string);
+    "##;
+    test_source_fail(&source, Configuration::develop_mode(), "equal to both");
+}
+
+/// Constraints on an associated type of kind `* -> *`: a trait constraint on it, and an equality
+/// between two such associated types.
+#[test]
+pub fn test_constraints_on_higher_kinded_associated_types() {
+    let source = r##"
+        module Main;
+
+        trait [m : * -> *] m : MyTrait {
+            type MyResult m : * -> *;
+            some_method : m a -> IO (MyResult m a);
+        }
+
+        impl IOFail : MyTrait {
+            type MyResult IOFail = Result ErrMsg;
+            some_method = |iofail| iofail.to_result;
+        }
+
+        impl Option : MyTrait {
+            type MyResult Option = Result ErrMsg;
+            some_method = |opt| pure $ opt.map_or(err("none"), ok);
+        }
+
+        mapped : [m : MyTrait, MyResult m : Functor] (a -> b) -> m a -> IO (MyResult m b);
+        mapped = |f, ma| ma.some_method.map(map(f));
+
+        second : [m : MyTrait, n : MyTrait, MyResult m = MyResult n] m a -> n a -> IO (MyResult m a);
+        second = |_, y| y.some_method;
+
+        main : IO ();
+        main = (
+            let iof : IOFail I64 = pure(42);
+            assert_eq(|_| "mapped", *iof.mapped(to_string), ok("42"));;
+            assert_eq(|_| "second", *second(iof, some(2)), ok(2))
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A trait constraint naming a trait alias on an associated type application gives the body every
+/// trait the alias stands for.
+#[test]
+pub fn test_trait_alias_constraint_on_associated_type() {
+    let source = r##"
+        module Main;
+
+        trait Shown = ToString + Eq;
+
+        show_alias : [c : Iterator, Item c : Shown] c -> String;
+        show_alias = |it| let x = it.advance.as_some.@1; if x == x { x.to_string } else { "" };
+
+        main : IO ();
+        main = assert_eq(|_| "alias", show_alias([2].to_iter), "2");
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A signature with thirty trait constraints on associated types, each of which the compiler gives
+/// a type variable of its own, is accepted and runs.
+#[test]
+pub fn test_many_trait_constraints_on_associated_types() {
+    let vars: Vec<String> = (0..30).map(|k| format!("i{}", k)).collect();
+    let constraints = vars
+        .iter()
+        .map(|v| format!("{} : Iterator", v))
+        .chain(vars.iter().map(|v| format!("Item {} : ToString", v)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        r##"
+        module Main;
+
+        show_last : [{constraints}] {params} -> String;
+        show_last = |{args}| {last}.advance.as_some.@1.to_string;
+
+        main : IO ();
+        main = assert_eq(|_| "", show_last({iters}), "29");
+    "##,
+        constraints = constraints,
+        params = vars.join(" -> "),
+        args = vars.join(", "),
+        last = vars.last().unwrap(),
+        iters = (0..30)
+            .map(|k| format!("[{}].to_iter", k))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// Two equality constraints on one associated type of an opaque type are reported, whether they
+/// give it one type or two.
+#[test]
+pub fn test_two_equalities_on_an_associated_type_of_an_opaque_type() {
+    for values in [("I64", "I64"), ("I64", "Bool")] {
+        let source = format!(
+            r##"
+            module Main;
+
+            count_up : [?it : Iterator, Item ?it = {}, Item ?it = {}] I64 -> ?it;
+            count_up = |n| Iterator::range(0, n);
+
+            main : IO ();
+            main = assert_eq(|_| "", count_up(3).fold(0, add), 3);
+        "##,
+            values.0, values.1
+        );
+        test_source_fail(
+            &source,
+            Configuration::develop_mode(),
+            "Multiple equality constraints on one associated type of an opaque type are not \
+             allowed.",
+        );
+    }
+}
+
+/// An implementation of a trait member whose type has an opaque type may write its signature with
+/// a trait constraint on an associated type where the trait writes a type variable with the trait
+/// constraint: the two signatures agree, whether or not the type the implementation hides holds
+/// that associated type.
+#[test]
+pub fn test_impl_signature_of_an_opaque_member_with_a_trait_constraint_on_an_associated_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d = e, e : ToString] c -> d -> ?it;
+        }
+
+        impl I64 : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString] I64 -> d -> ?it;
+            count_after = |n, it| Iterator::range(0, n + it.advance.as_some.@1.to_string.get_size);
+        }
+
+        impl Bool : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString] Bool -> d -> ?it;
+            count_after = |_, it| it.map(|x| x.to_string.get_size);
+        }
+
+        main : IO ();
+        main = (
+            assert_eq(|_| "I64", Counter::count_after(1, ["ab"].to_iter).fold(0, add), 3);;
+            assert_eq(|_| "Bool", Counter::count_after(true, ["ab", "c"].to_iter).fold(0, add), 3)
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// An equality constraint giving an associated type of kind `*` a type variable that a trait
+/// constraint gives kind `*->*` is reported at the equality, with both kinds.
+#[test]
+pub fn test_kind_mismatch_on_the_value_of_an_equality_constraint() {
+    let source = r##"
+        module Main;
+
+        first_count : [c : Iterator, a : Functor, Item c = a] c -> I64;
+        first_count = |_| 0;
+
+        main : IO ();
+        main = assert_eq(|_| "", first_count([1].to_iter), 0);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Kind mismatch in `a`. Expect: *, found: *->*.",
+    );
+}
+
+/// Equality constraints that give one associated type application two values, which hold
+/// applications of their own, are reported with the values as written, and with the pair of types
+/// that cannot be made equal where it lies inside them.
+#[test]
+pub fn test_equality_constraints_failing_inside_the_values_they_give() {
+    let cases = [
+        (
+            "Item c = (Item d, I64), Item c = (Array (Item d), I64)",
+            "The equality constraints make `Std::Iterator::Item c` equal to both \
+             `(Std::Iterator::Item d, Std::I64)` and `(Std::Array (Std::Iterator::Item d), Std::I64)`, \
+             and so make `Std::Iterator::Item d` equal to `Std::Array (Std::Iterator::Item d)`, which \
+             contains `Std::Iterator::Item d`.",
+        ),
+        (
+            "Item c = (Item d, Item d), Item c = (Bool, I64)",
+            "The equality constraints make `Std::Iterator::Item c` equal to both \
+             `(Std::Iterator::Item d, Std::Iterator::Item d)` and `(Std::Bool, Std::I64)`.",
+        ),
+    ];
+    for (equalities, message) in cases {
+        let source = format!(
+            r##"
+            module Main;
+
+            f : [c : Iterator, d : Iterator, {}] c -> d -> I64;
+            f = |_, _| 0;
+
+            main : IO ();
+            main = println(f([(1, 2)].to_iter, [1].to_iter).to_string);
+        "##,
+            equalities
+        );
+        test_source_fail(&source, Configuration::develop_mode(), message);
+    }
+}
+
+/// Two equality constraints on one associated type of an opaque type are reported where they write
+/// different formal parameters for its extra argument.
+#[test]
+pub fn test_two_equalities_on_a_higher_arity_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Rebuildable {
+            type Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Rebuild (Array a) b = Array b;
+        }
+
+        make_rebuildable : [?c : Rebuildable, Rebuild ?c a = Array a, Rebuild ?c b = Array b] () -> ?c;
+        make_rebuildable = |_| [1, 2, 3];
+
+        main : IO ();
+        main = (eval make_rebuildable(); pure());
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Multiple equality constraints on one associated type of an opaque type are not allowed.",
+    );
+}
+
+/// The hint for a trait constraint on an associated type application of an opaque type gives the
+/// formal parameters of the equality constraint on it the arguments the application writes.
+#[test]
+pub fn test_hint_for_a_constraint_on_a_higher_arity_associated_type_of_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Rebuildable {
+            type Rebuild c a;
+        }
+
+        impl Array a : Rebuildable {
+            type Rebuild (Array a) b = b;
+        }
+
+        make_rebuildable : [?c : Rebuildable, Rebuild ?c b = b, Rebuild ?c a : ToString] a -> ?c;
+        make_rebuildable = |_| [1, 2, 3];
+
+        main : IO ();
+        main = (eval make_rebuildable(1); pure());
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "HINT: Write `a : Std::ToString` instead.",
+    );
+}
+
+/// An implementation of a trait member whose type has an opaque type may write trait constraints on
+/// two associated types where the trait writes type variables with the trait constraints, and each
+/// use of the member finds the implementation's opaque type.
+#[test]
+pub fn test_impl_signature_of_an_opaque_member_with_trait_constraints_on_two_associated_types() {
+    let source = r##"
+        module Main;
+
+        trait c : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d = e, e : ToString, f : Iterator, Item f = g, g : ToString] c -> d -> f -> ?it;
+        }
+
+        impl I64 : Counter {
+            count_after : [?it : Iterator, Item ?it = I64, d : Iterator, Item d : ToString, f : Iterator, Item f : ToString] I64 -> d -> f -> ?it;
+            count_after = |n, it, jt| Iterator::range(0, n + it.advance.as_some.@1.to_string.get_size + jt.advance.as_some.@1.to_string.get_size);
+        }
+
+        main : IO ();
+        main = assert_eq(|_| "", Counter::count_after(1, ["ab"].to_iter, [100].to_iter).fold(0, add), 15);
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// A trait constraint on an associated type application whose first argument is a type constructor
+/// applied to an opaque type, as in `Item (Array ?it) : ToString`, is reported for that first
+/// argument, which is neither a type variable nor an associated type application.
+#[test]
+pub fn test_trait_constraint_on_an_application_unfit_for_constraints_involving_an_opaque_type() {
+    let source = r##"
+        module Main;
+
+        count_up : [?it : Iterator, Item (Array ?it) : ToString] I64 -> ?it;
+        count_up = |n| Iterator::range(0, n);
+
+        main : IO ();
+        main = assert_eq(|_| "", count_up(3).fold(0, add), 3);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "The associated type application `Std::Iterator::Item (Std::Array ?it)` is not allowed in a \
+         constraint, because its first argument `Std::Array ?it` is neither a type variable nor an \
+         associated type application.",
+    );
+}
+
+/// A signature whose equality on an opaque type has a concrete type as an extra argument, and which
+/// also writes a trait constraint on that associated type with other extra arguments, is rejected
+/// with a diagnostic.
+#[test]
+pub fn test_trait_constraint_on_an_opaque_associated_type_beside_an_equality_with_a_concrete_parameter(
+) {
+    let source = r##"
+        module Main;
+
+        import Std::* hiding Indexable::Elem;
+
+        trait c : Rebuildable {
+            type Elem c;
+            type Rebuild c a;
+            rebuild : (Elem c -> a) -> c -> Rebuild c a;
+        }
+
+        foo : [?c : Rebuildable, Elem ?c = a, Rebuild ?c I64 = Array I64, Rebuild ?c Bool : ToString] Array a -> ?c;
+        foo = |arr| arr;
+
+        main : IO ();
+        main = assert_eq(|_| "", foo([1]).rebuild(|x| x).get_size, 1);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "Extra arguments on the left side of an equality constraint involving an opaque type must \
+         be type variables.",
+    );
+}
+
+/// The hidden associated types of two opaque types of one value are two types, even where the
+/// definition gives them one concrete type.
+#[test]
+pub fn test_hidden_associated_types_of_two_opaque_types_differ() {
+    let source = r##"
+        module Main;
+
+        two : [?a : Iterator, ?b : Iterator, Item ?a : ToString, Item ?b : ToString] I64 -> (?a, ?b);
+        two = |n| (Iterator::range(0, n), Iterator::range(0, n));
+
+        main : IO ();
+        main = (
+            let (a, b) = two(2);
+            println([a.advance.as_some.@1, b.advance.as_some.@1].map(to_string).to_string)
+        );
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "`Std::Iterator::Item Main::two::?b` and `Std::Iterator::Item Main::two::?a` do not match.",
     );
 }

@@ -16,7 +16,7 @@ use crate::{
     metafiles::{config_file::ConfigFile, registry_file::RegistryFile},
     misc::{info_msg, to_absolute_path, warn_msg, Set},
     parse::sourcefile::{SourceFile, Span},
-    preliminary_command::PreliminaryCommand,
+    project_command::{CommandLine, ProjectCommand},
     project_fs::{
         resolve_guarding_project_links, write_file_guarding_project_links, DOT_FIXLANG_LINK_HINT,
     },
@@ -94,7 +94,7 @@ pub struct ProjectFileBuild {
     /// The commands run in the project directory before the Fix program is compiled, each written
     /// as a program followed by its arguments.
     #[serde(default)]
-    preliminary_commands: Vec<Vec<String>>,
+    preliminary_commands: Vec<CommandLine>,
 
     /// Whether to build the program with thread-safe reference counting, which lets a value cross
     /// threads. Unset builds it with single-threaded reference counting.
@@ -176,7 +176,7 @@ pub struct ProjectFileBuildTest {
     ld_flags: Vec<String>,
     /// The commands run before a test build compiles, added to the ones the `build` section gives.
     #[serde(default)]
-    preliminary_commands: Vec<Vec<String>>,
+    preliminary_commands: Vec<CommandLine>,
 
     /// Whether to build a test with thread-safe reference counting. A test is built with it when
     /// this section or the `build` section asks for it.
@@ -299,6 +299,16 @@ pub enum ProjectOrigin {
     Git { url: String, commit: String },
 }
 
+/// The `clean` section of the project file, holding the settings `fix clean` reads.
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFileClean {
+    /// The commands `fix clean` runs in the project directory after it removes `.fixlang`, each
+    /// written as a program followed by its arguments.
+    #[serde(default)]
+    cleanup_commands: Vec<CommandLine>,
+}
+
 /// A project file (`fixproj.toml`): what the project is, how it is built, what it depends on, and
 /// what the loader that read it knows about where it came from.
 #[derive(Deserialize, Default, Clone)]
@@ -308,6 +318,9 @@ pub struct ProjectFile {
     pub general: ProjectFileGeneral,
     /// The `build` section, holding the settings a build reads.
     pub build: ProjectFileBuild,
+    /// The `clean` section, holding the settings `fix clean` reads.
+    #[serde(default)]
+    pub clean: ProjectFileClean,
     /// The `dependencies` entries: the projects every build of this one may use.
     #[serde(default)]
     pub dependencies: Vec<ProjectFileDependency>,
@@ -353,12 +366,7 @@ impl ProjectFile {
         let mut proj_file = ProjectFile::read_file(&proj_file_path)?;
         proj_file.check_fix_version_compatible()?;
         proj_file.role = ProjectFileRole::Root;
-        proj_file.source = Some(ProjectOrigin::Local(to_absolute_path(
-            proj_file
-                .path
-                .parent()
-                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
-        )?));
+        proj_file.source = Some(ProjectOrigin::Local(proj_file.absolute_project_dir()?));
         Ok(proj_file)
     }
 
@@ -567,6 +575,33 @@ impl ProjectFile {
         Self::validate_disable_cpu_features(&self.build.disable_cpu_features)?;
 
         Ok(())
+    }
+
+    /// The commands of the `clean` section's `cleanup_commands`, which run in the project
+    /// directory.
+    pub fn cleanup_commands(&self) -> Result<Vec<ProjectCommand>, Errors> {
+        self.commands_in_project_dir(&self.clean.cleanup_commands)
+    }
+
+    /// `commands`, each to run in the project directory.
+    fn commands_in_project_dir(
+        &self,
+        commands: &[CommandLine],
+    ) -> Result<Vec<ProjectCommand>, Errors> {
+        let work_dir = self.absolute_project_dir()?;
+        Ok(commands
+            .iter()
+            .map(|command| ProjectCommand::new(work_dir.clone(), command.clone()))
+            .collect())
+    }
+
+    /// The absolute path of the directory holding this project file.
+    fn absolute_project_dir(&self) -> Result<PathBuf, Errors> {
+        to_absolute_path(
+            self.path
+                .parent()
+                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
+        )
     }
 
     /// Checks that every entry of `disable_cpu_features` is a valid regular expression.
@@ -870,28 +905,14 @@ impl ProjectFile {
         }
 
         // Set preliminary commands.
-        let work_dir = to_absolute_path(
-            self.path
-                .parent()
-                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
-        )?;
-        for command in &self.build.preliminary_commands {
-            config.preliminary_commands.push(PreliminaryCommand {
-                work_dir: work_dir.clone(),
-                command: command.clone(),
-            });
-        }
+        config
+            .preliminary_commands
+            .extend(self.commands_in_project_dir(&self.build.preliminary_commands)?);
         if mode == BuildConfigType::Test {
-            for command in &self
-                .build
-                .test
-                .as_ref()
-                .map_or(vec![], |test| test.preliminary_commands.clone())
-            {
-                config.preliminary_commands.push(PreliminaryCommand {
-                    work_dir: work_dir.clone(),
-                    command: command.clone(),
-                });
+            if let Some(test) = &self.build.test {
+                config
+                    .preliminary_commands
+                    .extend(self.commands_in_project_dir(&test.preliminary_commands)?);
             }
         }
 

@@ -19,7 +19,7 @@ use crate::misc::{
 };
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
-use crate::preliminary_command::PreliminaryCommand;
+use crate::project_command::ProjectCommand;
 use crate::target_triple::build_target_triple;
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
@@ -601,7 +601,7 @@ pub struct Configuration {
     pub subcommand: SubCommand,
     /// The commands `fixproj.toml` asks to be run before the build, those of the root project and
     /// of every dependency.
-    pub preliminary_commands: Vec<PreliminaryCommand>,
+    pub preliminary_commands: Vec<ProjectCommand>,
     /// Where the results of type-checking the global values are kept, so that a value whose sources
     /// are unchanged is served rather than checked again.
     pub type_check_store: TypeCheckStore,
@@ -719,9 +719,13 @@ impl Default for DeprecationMode {
 
 /// How hard the compiler works to make the program fast, trading compile time for run time. The
 /// variants are ordered, so a pass can turn itself on from a given level up.
+///
+/// Every level compiles a call of a Fix function in tail position as a jump, so a tail-recursive
+/// loop runs in constant stack whichever level builds it. A level decides how fast the program
+/// runs, never whether it overflows the stack.
 #[derive(PartialEq, Eq, Clone, Copy, PartialOrd, Ord)]
 pub enum FixOptimizationLevel {
-    /// For debugging: even tail call optimization is skipped.
+    /// For debugging: no optimization pass runs, and code generation works at LLVM's lowest level.
     None,
     /// Runs LLVM's optimization pipeline once, and some of the compiler's own optimizations.
     Basic,
@@ -1125,9 +1129,9 @@ impl Configuration {
     }
 
     /// Replace an act-family function — `Std::Array::act(i)` and a struct's `act_{field}` — at the
-    /// functors `Std::Identity`, `Std::Const` and `Std::Tuple2` by an implementation written for
-    /// that functor. It rewrites the definitions of global symbols, so it is placed above the
-    /// inlining that would otherwise dissolve them. Runs at `Max` and above.
+    /// functor `Std::Const` by an implementation written for that functor. It rewrites the
+    /// definitions of global symbols, so it is placed above the inlining that would otherwise
+    /// dissolve them. Runs at `Max` and above.
     pub fn enable_act_optimization(&self) -> bool {
         self.runs_from(FixOptimizationLevel::Max)
     }
@@ -1571,7 +1575,7 @@ impl Configuration {
     /// Runs the preliminary commands the project files list, in the order they were registered.
     pub fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
         for command in &self.preliminary_commands {
-            self.ld_flags.extend(command.run()?);
+            self.ld_flags.extend(command.run_reading_ld_flags()?);
         }
         Ok(())
     }

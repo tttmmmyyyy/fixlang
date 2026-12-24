@@ -86,6 +86,7 @@
     - [Multithreading](#multithreading)
         - [Checking for data races](#checking-for-data-races)
     - [`eval` syntax](#eval-syntax)
+    - [Runtime errors](#runtime-errors)
     - [Substitute Pattern](#substitute-pattern)
     - [Operator and Syntax Precedence](#operator-and-syntax-precedence)
 - [Compiler and Tool Features](#compiler-and-tool-features)
@@ -1630,11 +1631,11 @@ Here, we define a type level function `Item`.
 
 In a type signature of a function, you can write constraints on associated types.
 For example, consider writing the type of a function that compares two iterators.
-This function should take two iterators whose `Item`s are the same and implements the `Eq` trait.
+This function should take two iterators whose `Item`s are the same and implement the `Eq` trait.
 Therefore, it has the following type:
 
 ```
-is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = a, Item iter2 = a, a : Eq] iter1 -> iter2 -> Bool;
+is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = Item iter2, Item iter1 : Eq] iter1 -> iter2 -> Bool;
 ```
 
 Associated type can have higher arity. 
@@ -2610,6 +2611,19 @@ The `--skip-eval` compiler option and the `skip_eval` field of the project file 
 
 This is the setting for taking a debugging `eval` out of a build. Write `eval debug_println(...)` while developing, and turn this on to stop the output without editing the source.
 
+## Runtime errors
+
+Some operations, such as reading an array outside its range and `undefined`, print an error message and stop the program.
+
+Which error stops the program, and at which point, depends on the compiler's optimizations.
+
+- When a computation can fail with two or more errors, which of them stops the program is not guaranteed.
+- The program may stop before it reaches the operation that fails.
+- An error in a value that is not used may not happen (see [`eval` syntax](#eval-syntax)).
+- The order between a pure computation and an IO action is not guaranteed. What is guaranteed is the order among IO actions, and that an IO action using the value of a failed computation is not performed.
+
+A program that runs to its end without an error never stops with one.
+
 ## Substitute Pattern
 
 This section explains a phenomenon that can be considered one of Fix's weaknesses and the "substitute pattern" as a workaround.
@@ -2900,7 +2914,8 @@ A project file is a TOML file which contains information about a Fix project, su
 - Which Fix source files are included in the project,
 - Dependencies to the other Fix projects,
 - Non-Fix programs (such as object files, static or dynamic libraries) to be linked,
-- Commands to be executed before the compilation.
+- Commands to be executed before the compilation,
+- Commands to be executed by `fix clean`.
 
 The project file should have a name "fixproj.toml".
 Many features of the "fix" command look for the project file in the current directory, and use the information in it when they find one.
@@ -3078,7 +3093,7 @@ The Fix build system compiles all the projects of a build as a single set of com
 
 ## Security
 
-`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. Run them only when you trust the project and its dependencies.
+`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
 
 `fix check`, `fix deps add`, `fix deps install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server are specified to run no arbitrary code.
 

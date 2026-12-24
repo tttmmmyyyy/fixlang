@@ -46,7 +46,7 @@
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::{Type, TypeNode};
+use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
@@ -60,7 +60,7 @@ use crate::rc_ir::ownership::{
     UnitStep, VarTable,
 };
 use crate::rc_ir::rename::copy_tag;
-use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
+use crate::rc_ir::specialization::{specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
 /// The parameter leaves borrow inference found `Own`, keyed by the parameter variable's name and the
@@ -300,15 +300,10 @@ pub(crate) fn borrow_ify(prog: &RcProgram, type_env: &TypeEnv, develop_mode: boo
 
     // Only uncurried functions are considered: a closure is reached only by an indirect call, which
     // keeps the all-`Own` original, so a borrowing version of it would never be routed to.
-    let observing = funcs_observing_uniqueness(prog);
     let borrowers = prog
         .funcs
         .values()
-        .filter(|f| {
-            !observing.contains(&f.name)
-                && !f.takes_capture()
-                && func_has_borrowable_param(f, &owned_leaves, type_env)
-        })
+        .filter(|f| !f.takes_capture() && func_has_borrowable_param(f, &owned_leaves, type_env))
         .map(|f| f.name.clone())
         .collect();
     let mut versions = Versions {
@@ -383,9 +378,8 @@ struct Versions<'a> {
     /// The parameter leaves the inference found every version has to own.
     owned_leaves: &'a OwnedLeaves,
     /// The functions that get a version borrowing a parameter where a call reaches one: those taking
-    /// no capture, observing no uniqueness (`funcs_observing_uniqueness`), and left with a
-    /// borrowable parameter leaf by the inference. A call of any other function keeps the all-`Own`
-    /// original.
+    /// no capture and left with a borrowable parameter leaf by the inference. A call of any other
+    /// function keeps the all-`Own` original.
     borrowers: Set<FuncRef>,
     /// The name of each version a call has reached, and the versions yet to be rewritten.
     registry: CloneRegistry<BorrowKey>,
@@ -497,155 +491,6 @@ fn func_has_borrowable_param(
             .iter()
             .any(|unit| !owns_a_leaf_of_unit(&owned_leaves.0, &p.name, &p.ty, unit, type_env))
     })
-}
-
-/// Whether this program builds a `Std::FFI::Destructor`.
-///
-/// Releasing such an object runs the destructor function it holds, on the way out and before its
-/// references are released (`Generator::build_run_destructor`). A release sits in every body, so
-/// where the answer here is `true` every function can reach code decided at run time.
-///
-/// A `Destructor` value exists only where `Destructor::_make` built one, and the binding that
-/// operation writes has the type `(IOState, Destructor a)`, so walking the type expression of every
-/// binding finds it without expanding type definitions.
-fn builds_a_destructor(prog: &RcProgram) -> bool {
-    let mut found = false;
-    for func in prog.funcs.values() {
-        for p in func.params.iter().chain(func.capture.iter()) {
-            found |= mentions_a_destructor(&p.ty);
-        }
-        found |= mentions_a_destructor(&func.ret_ty);
-        for_each_node(&func.body, &mut |node| found |= binds_a_destructor(node));
-    }
-    for global in &prog.globals {
-        found |= mentions_a_destructor(&global.ty);
-        for_each_node(&global.init, &mut |node| found |= binds_a_destructor(node));
-    }
-    found
-}
-
-/// Whether the type expression `ty` mentions a `Destructor`.
-fn mentions_a_destructor(ty: &Arc<TypeNode>) -> bool {
-    if ty.is_destructor_object() {
-        return true;
-    }
-    match &ty.ty {
-        Type::TyVar(_) | Type::TyCon(_) => false,
-        Type::TyApp(fun, arg) => mentions_a_destructor(fun) || mentions_a_destructor(arg),
-        Type::AssocTy(_, args) => args.iter().any(mentions_a_destructor),
-    }
-}
-
-/// Whether one node binds a variable whose type mentions a `Destructor`.
-fn binds_a_destructor(node: &RcExprNode) -> bool {
-    match node.expr.as_ref() {
-        RcExpr::Let(x, rhs, _) => {
-            mentions_a_destructor(&x.ty)
-                || match rhs {
-                    RcRhs::Match(_, arms) => arms
-                        .iter()
-                        .filter_map(|arm| arm.binder.as_ref())
-                        .any(|payload| mentions_a_destructor(&payload.ty)),
-                    RcRhs::Var(..) | RcRhs::App(..) | RcRhs::Closure(..) | RcRhs::Builtin(..) => {
-                        false
-                    }
-                }
-        }
-        RcExpr::DestructureUnboxed(_, fields, _) => fields
-            .iter()
-            .any(|(_, field)| mentions_a_destructor(&field.ty)),
-        RcExpr::Retain(..) | RcExpr::Release(..) | RcExpr::Eval(..) | RcExpr::Ret(..) => false,
-    }
-}
-
-/// The functions whose body can reach an op that reports a reference count to the program
-/// (`BuiltinOp::observes_uniqueness`) — directly, or through a direct call to another such
-/// function.
-///
-/// Reaching one is over-approximated where the callee is not named: a body that can apply a function
-/// value without naming it — a call through a local holding a closure, or a builtin op that applies
-/// one of its operands (`BuiltinOp::applies_a_function_operand`) — is given an edge to every
-/// function a closure can carry, since which one it holds is decided at run time. A release runs a
-/// destructor function the same way, and sits in every body, so every function is given an edge to
-/// the closures a `Destructor` of a type this program mentions can carry.
-///
-/// Borrowing changes what such an op reports. A borrowed parameter's reference is disposed of by the
-/// caller after the call rather than by this function before the op runs, so the count the op reads
-/// is one higher than it was without borrowing, and a value that was unique reads as shared.
-/// `Debug::assert_unique` then halts a program that ran, and `Destructor::mutate_unique_io` copies a
-/// resource it did not need to. `Std::unsafe_is_unique` documents the opposite change — a value
-/// going from shared to unique as optimization removes a use — and not this one.
-///
-/// Only these functions are held back. A function that never reaches such an op computes the same
-/// result at either count, so borrowing is free to change it.
-fn funcs_observing_uniqueness(prog: &RcProgram) -> Set<FuncRef> {
-    let mut observing: Set<FuncRef> = Set::default();
-    let mut callees: Map<FuncRef, Vec<FuncRef>> = Map::default();
-    // The functions that call a closure without naming its function.
-    let mut calls_indirectly: Set<FuncRef> = Set::default();
-    for (owner, func) in &prog.funcs {
-        let mut cs = vec![];
-        for_each_node(&func.body, &mut |node| {
-            let RcExpr::Let(_, rhs, _) = node.expr.as_ref() else {
-                return;
-            };
-            match rhs {
-                RcRhs::Builtin(op, _) => {
-                    if op.observes_uniqueness() {
-                        observing.insert(owner.clone());
-                    }
-                    // An op that applies an operand reaches whichever function that operand holds,
-                    // exactly as a call through a local does.
-                    if op.applies_a_function_operand() {
-                        calls_indirectly.insert(owner.clone());
-                    }
-                }
-                RcRhs::App(callee, _) => {
-                    let target = FuncRef {
-                        name: callee.name.clone(),
-                    };
-                    // A callee the program does not define is a local holding a closure, and which
-                    // function it holds is decided at run time.
-                    if prog.funcs.contains_key(&target) {
-                        cs.push(target);
-                    } else {
-                        calls_indirectly.insert(owner.clone());
-                    }
-                }
-                RcRhs::Var(..) | RcRhs::Closure(..) | RcRhs::Match(..) => {}
-            }
-        });
-        callees.insert(owner.clone(), cs);
-    }
-    // A closure built anywhere, a global initializer included, is one an indirect call can arrive
-    // at. Missing one is missing an edge, which is what makes the gate let a version through.
-    let closure_targets = prog.closure_targets();
-    // An indirect call reaches whichever function the closure holds, so give it an edge to every
-    // function a closure can carry.
-    for fref in &calls_indirectly {
-        callees
-            .entry(fref.clone())
-            .or_default()
-            .extend(closure_targets.iter().cloned());
-    }
-    // A release runs the destructor function of a `Destructor` object it takes to a count of zero,
-    // and a release sits in every body, so every function reaches whatever that run reaches. It
-    // reaches more than the destructor function: that function returns an `IO` action, the release
-    // runs it, and the action can return another. Which functions those are is decided at run time
-    // and the chain has no bound, so the edge goes to every function a closure can carry.
-    //
-    // What keeps this from costing anything is the guard: a program that builds no `Destructor` has
-    // no such release, and gets no edge at all.
-    if builds_a_destructor(prog) {
-        for fref in prog.funcs.keys() {
-            callees
-                .entry(fref.clone())
-                .or_default()
-                .extend(closure_targets.iter().cloned());
-        }
-    }
-    // A caller of an observing function reaches the op.
-    callers_of(observing, &callees)
 }
 
 /// The ownership shape of a value of type `ty`, with `ownership_of` deciding each of its
@@ -918,6 +763,17 @@ impl<'a, 'v> RewriteCtx<'a, 'v> {
     /// The units of the first two kinds are lendable, and those of the third are not.
     /// `Versions::levelled_key` decides which lendable units the callee can borrow. A call in tail
     /// position (`in_tail`) lends no owned value, so no release is left after a tail call.
+    ///
+    /// Lending never turns a uniqueness check that answered unique into one that answers shared
+    /// (`Std::unsafe_is_unique`, whose answer the program reads). A count rises over what it was
+    /// without borrowing only where lending moves a release later: from the callee's last use of
+    /// an owned value to after the call. A borrowed value is lent with no release to move. An owned
+    /// value is lent only when its object is held after the call, by a reference the caller keeps
+    /// for the whole call, so the release after the call frees nothing. A check inside the callee
+    /// reads a reference the callee owns, distinct from the one the caller keeps, so the object's
+    /// count there is at least two with or without borrowing, and the check answers shared both
+    /// ways. The third kind has no such reference to keep its count at two, and lending it would
+    /// make a unique value read as shared.
     fn lendable(
         &self,
         callee: &FuncRef,

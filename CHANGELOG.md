@@ -7,6 +7,7 @@
 #### Language
 
 - #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
+- #1153, #1186: The constraints of a type signature and of an `impl` can now put a trait constraint on an associated type, as in `Item c : ToString`, equate two associated types, as in `Item c1 = Item c2`, and apply an associated type to another, as in `Item (Item c) = I64`.
 
 #### Tool
 
@@ -14,6 +15,7 @@
 - #1172, #1176: `fix test --show-output` also shows the output of the tests that pass, after all the tests have finished.
 - #1079, #1131, #1147, #1154: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
 - #1174: New build option `--trace-uniqueness`, for compiler development: the built program counts how often each operation that writes into a value found the value unique and wrote in place, or found it shared and copied it, and appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names. `tools/uniqueness_trace/compare.py` compares the counts of one program built at two optimization levels.
+- #1208, #1213: `fix clean` now runs the commands listed in `cleanup_commands` of the `[clean]` section of the project file. Use it to remove the files that `preliminary_commands` write outside `.fixlang`. As a result, `fix clean` can now run code written by the authors of the project: run it only on a project you trust.
 
 #### Std
 
@@ -23,6 +25,7 @@
 
 #### Language
 
+- #1214, #1215: "Runtime errors" in `Document.md` now states what a runtime error, such as reading an array outside its range or `undefined`, promises. Which error stops the program, and at which point, depends on the compiler's optimizations, and a pure computation may run before or after an IO action written around it. IO actions keep their order, and a program that runs to its end without an error never stops with one.
 - #1154: A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
 - #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
@@ -55,6 +58,7 @@
 - #1097, #1102: The type signature of a global value that uses type aliases now means the same as the one with the aliases expanded by hand. With `type Ignore a = I64;`, a use of `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it` no longer fails with an unresolved type variable such as `#1`, and the body of `g : Ignore a -> I64` can no longer name `a`. A program that relied on an alias in an equality on an opaque type, such as `Rebuild ?c (Konst b x) = Array x` with `type Konst a b = a;`, can now fail to compile, as it does with `Rebuild ?c b = Array x`.
 - #337, #1117: A global value can now return the opaque type of a trait member called at one of the value's type variables, as in `outer : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x; outer = |v| v.inner_iter;`, where `inner_iter` returns an opaque iterator. `fix check` accepted such a program, but building it stopped the compiler with `No matching OpaqueTyConResolution found for opaque tycon`.
 - #660, #1125: `FFI_EXPORT` of a value whose type holds an opaque type or an associated type, such as `f : [?a : ToString] I64 -> ?a`, is now reported as an error. Building such a program stopped the compiler with an internal error.
+- #1185, #1204: A trait member that returns an opaque type can now be implemented by an `impl` whose equality constraints introduce type variables that do not appear in the implemented type, such as `k` and `v` in `impl [i : Iterator, Item i = (k, v), k : ToString, v : ToString] Pairs i : Mk`. Calling such a member stopped the compiler with an internal error.
 
 #### Tool
 
@@ -78,6 +82,7 @@
 - #1129: In the language server, renaming a union now rewrites it in a pattern that writes it before a variant, as `U` in `U::v(n)`.
 - #1129: In the language server, renaming a trait started from an import item naming it now rewrites the trait where it is written as the namespace of its member, as `ToQ` in `ToQ::to_q`.
 - #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
+- #687, #1213: An empty command in `preliminary_commands`, as in `preliminary_commands = [[]]`, is now reported as an error of the project file. It used to stop the compiler with an internal error.
 
 ## [1.6.1] - 2026-11-13
 

@@ -174,17 +174,18 @@ namespace Array {
     mod : I64 -> (a -> a) -> Array a -> Array a;
     mod = |idx, fun, arr| (
         let idx = _check_range(idx, arr.@size);
-        let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
-        let elm = fun(elm);
-        parr._unsafe_plug_bounds_unchecked(elm)
-    );
-
-    // Optimized implementation of `_unsafe_act_bounds_unchecked` function specialized for `Identity` functor.
-    _unsafe_act_bounds_unchecked_identity : I64 -> (a -> Identity a) -> Array a -> Identity (Array a);
-    _unsafe_act_bounds_unchecked_identity = |idx, fun, arr| (
-        let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
-        let Identity { data : elm } = fun(elm);
-        Identity { data : parr._unsafe_plug_bounds_unchecked(elm) }
+        let (unique, arr) = arr._unsafe_is_storage_unique;
+        if unique {
+            // The array is unique here, so the punch does not clone. The uniqueness analysis sees the
+            // array unique on this branch and drops the checks of the punch and of the plug.
+            let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
+            parr._unsafe_plug_bounds_unchecked(fun(elm))
+        } else {
+            // The array is shared, and `fun` may be what shares it, by capturing it. Its reference
+            // is gone once `fun` returns, so the write is made after the call, where the array may
+            // have become unique.
+            arr.unsafe_set_bounds_unchecked(idx, fun(arr.unsafe_get_bounds_unchecked(idx)))
+        }
     );
 
     // Optimized implementation of `_unsafe_act_bounds_unchecked` function specialized for `Const r` functor.
@@ -193,14 +194,6 @@ namespace Array {
         let elm = arr.unsafe_get_bounds_unchecked(idx);
         let Const { data : res } = fun(elm);
         Const { data : res }
-    );
-
-    // Optimized implementation of `_unsafe_act_bounds_unchecked` function specialized for `Tuple2 x` functor.
-    _unsafe_act_bounds_unchecked_tuple2 : I64 -> (a -> (x, a)) -> Array a -> (x, Array a);
-    _unsafe_act_bounds_unchecked_tuple2 = |idx, fun, arr| (
-        let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
-        let (x, elm) = fun(elm);
-        (x, parr._unsafe_plug_bounds_unchecked(elm))
     );
 
     // Modifies an array by a functorial action. 
@@ -246,10 +239,10 @@ namespace Array {
     _unsafe_act_bounds_unchecked = |idx, fun, arr| (
         let (unique, arr) = arr._unsafe_is_storage_unique;
         if unique {
-            // The array is unique here, so this punch never clones; punching through the checking
-            // version says so to the optimizer, which then knows the punched array is unique and drops
-            // the check of the plug below. The plug has to be the checking one: `map` may run its
-            // function more than once, and each run must plug into a private array.
+            // The array is unique here, so the punch does not clone, and the uniqueness analysis drops
+            // its check. `map` may run its function more than once, and each run must plug into a
+            // private array: the plug's own check clones the punched array where a run finds it
+            // shared.
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             fun(elm).map(|elm| parr._unsafe_plug_bounds_unchecked(elm))
         } else {
@@ -2068,7 +2061,7 @@ namespace Iterator {
     //
     // * `iter1` - The first iterator to be compared.
     // * `iter2` - The second iterator to be compared.
-    is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter1 = a, Item iter2 = a, a : Eq] iter1 -> iter2 -> Bool;
+    is_equal : [iter1 : Iterator, iter2 : Iterator, Item iter2 = Item iter1, Item iter1 : Eq] iter1 -> iter2 -> Bool;
     is_equal = |iter1, iter2| (
         match iter1.advance {
             none() => match iter2.advance {
@@ -2479,7 +2472,7 @@ namespace Iterator {
     // # Parameters
     //
     // * `iter_iter` - The iterator of iterators.
-    flatten : [?out : Iterator, Item ?out = Item inner, input : Iterator, inner : Iterator, Item input = inner] input -> ?out;
+    flatten : [?out : Iterator, Item ?out = Item (Item input), input : Iterator, Item input : Iterator] input -> ?out;
     flatten = |iter| FlattenIterator { i2: iter, i1: none() };
 
     type FlatMapIterator i1 a i2 = FlattenIterator (MapIterator i1 a i2) i2;
@@ -2535,7 +2528,7 @@ namespace Iterator {
 
     type AppendIterator i1 i2 = unbox struct { iter1 : Option i1, iter2 : i2 };
 
-    impl [i1 : Iterator, i2 : Iterator, Item i1 = a, Item i2 = a] AppendIterator i1 i2 : Iterator {
+    impl [i1 : Iterator, i2 : Iterator, Item i1 = Item i2] AppendIterator i1 i2 : Iterator {
         type Item (AppendIterator i1 i2) = Item i2;
         advance = |AppendIterator { iter1 : iter1, iter2 : iter2 }| (
             match iter1 {
@@ -2568,7 +2561,7 @@ namespace Iterator {
     // ```fix
     // assert_eq(|_|"", [1, 2].to_iter.append([3, 4].to_iter).to_array, [1, 2, 3, 4])
     // ```
-    append : [?out : Iterator, Item ?out = a, input1 : Iterator, input2 : Iterator, Item input1 = a, Item input2 = a] input2 -> input1 -> ?out;
+    append : [?out : Iterator, Item ?out = Item input1, input1 : Iterator, input2 : Iterator, Item input2 = Item input1] input2 -> input1 -> ?out;
     append = |iter2, iter1| AppendIterator { iter1 : some(iter1), iter2 : iter2 };
 
     type IntersperseIterator i a = unbox struct { iter : i, sep : a, next_is_sep : Bool };
@@ -13694,7 +13687,7 @@ namespace Iterator {
 }
 
 // Writes each element with `write_text`, and calls `flush_if_full` after it.
-impl [it : Iterator, Item it = a, a : Format] Joined it : Format {
+impl [it : Iterator, Item it : Format] Joined it : Format {
     write_text = |joined, out| (
         let separator = joined.@_separator;
         loop_m((joined.@_elements, out, true), |(elements, out, first)|
