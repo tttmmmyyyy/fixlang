@@ -264,8 +264,9 @@ fn conditions_worth_testing(
     (conditions.len() <= ITERATIONS_EXPECTED * gained.len()).then_some(conditions)
 }
 
-/// The facts a test on entry may add to `known`, the facts the function is entered with now: every
-/// fact a range check demands of an index, which leaves out an equality `known` does not state.
+/// The facts a test on entry may add to `known`, the facts the function is entered with now, and
+/// `known`: every fact a range check demands of an index, which leaves out an equality `known` does
+/// not state.
 ///
 /// An `I64` equal to a size is demanded by no check. It serves a proof only by making the `I64`
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
@@ -277,6 +278,10 @@ fn conditions_worth_testing(
 /// test of it never holds.
 fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
     let mut facts = LeafFacts::every_candidate(&leaves.subjects());
+    // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
+    for (int, least) in facts.least.iter_mut() {
+        *least = known.least.get(int).copied().unwrap_or(0);
+    }
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
         *relations = if known_eq { EQ | LE } else { LT | LE };

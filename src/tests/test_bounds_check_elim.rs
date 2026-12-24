@@ -1717,3 +1717,28 @@ fn test_consecutive_checks_beside_a_type_holding_arrays_of_itself_compile() {
     "#;
     build_run_and_read_rc_ir(source, "max", "3", "reads of trees");
 }
+
+/// A loop that also reads the element before its counter, on the iterations where it needs it, is
+/// still split for the read at the counter. No test on entry proves the other check: the loop is
+/// entered with the counter at 0.
+#[test]
+fn test_loop_reading_before_its_counter_on_some_iterations_is_split() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = 11 - args.@size;
+            let arr = Array::from_map(10, |i| i % 3);
+            let sum = loop((0, 0), |(i, acc)|
+                if i >= n { break $ acc };
+                let x = arr.@(i);
+                continue $ (i + 1, if x == 1 { acc + arr.@(i - 1) } else { acc + x })
+            );
+            println(sum.to_string)
+        );
+    "#;
+    let what = "the loop reading before its counter on some iterations";
+    let dump = build_run_and_read_rc_ir(source, "max", "6", what);
+    assert_split(&dump, "Std::loop", "Std::I64", what);
+}
