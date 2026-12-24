@@ -28,7 +28,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    map_children, FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
+    for_each_node, map_children, FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram,
+    RcRhs, RcVar,
 };
 use crate::rc_ir::provenance::{
     analyze_program, leaf_is_unique, resolve, ProvenanceAnalysis, Uniqueness,
@@ -265,69 +266,25 @@ fn funcs_reaching_unique_check(prog: &RcProgram, type_env: &TypeEnv) -> Set<Func
     let mut callees: Map<FuncRef, Vec<FuncRef>> = Map::default();
     let mut reaches_unique_check: Set<FuncRef> = Set::default();
     for (fref, func) in &prog.funcs {
-        let mut cs = vec![];
-        let mut has_unique_check = false;
-        collect_callees_and_unique_check(
-            &func.body,
-            prog,
-            type_env,
-            &mut cs,
-            &mut has_unique_check,
-        );
-        if has_unique_check {
-            reaches_unique_check.insert(fref.clone());
-        }
-        callees.insert(fref.clone(), cs);
+        let mut callees_of_func = vec![];
+        for_each_node(&func.body, &mut |node| match node.expr.as_ref() {
+            RcExpr::Let(_, RcRhs::Builtin(op, args), _) => {
+                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                if op.unique_check_operand(&arg_tys, type_env).is_some() {
+                    reaches_unique_check.insert(fref.clone());
+                }
+            }
+            RcExpr::Let(_, RcRhs::App(callee, _), _) => {
+                let callee = FuncRef {
+                    name: callee.name.clone(),
+                };
+                if prog.funcs.contains_key(&callee) {
+                    callees_of_func.push(callee);
+                }
+            }
+            _ => {}
+        });
+        callees.insert(fref.clone(), callees_of_func);
     }
     callers_of(reaches_unique_check, &callees)
-}
-
-/// Collect a body's direct callees (functions of `prog`) and whether it performs a uniqueness check.
-fn collect_callees_and_unique_check(
-    node: &RcExprNode,
-    prog: &RcProgram,
-    type_env: &TypeEnv,
-    callees: &mut Vec<FuncRef>,
-    has_unique_check: &mut bool,
-) {
-    grow_stack(|| match node.expr.as_ref() {
-        RcExpr::Let(_, rhs, k) => {
-            match rhs {
-                RcRhs::Builtin(op, args) => {
-                    let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-                    if op.unique_check_operand(&arg_tys, type_env).is_some() {
-                        *has_unique_check = true;
-                    }
-                }
-                RcRhs::App(callee, _) => {
-                    let cref = FuncRef {
-                        name: callee.name.clone(),
-                    };
-                    if prog.funcs.contains_key(&cref) {
-                        callees.push(cref);
-                    }
-                }
-                RcRhs::Match(_, arms) => {
-                    for arm in arms {
-                        collect_callees_and_unique_check(
-                            &arm.body,
-                            prog,
-                            type_env,
-                            callees,
-                            has_unique_check,
-                        );
-                    }
-                }
-                RcRhs::Var(_) | RcRhs::Closure(..) => {}
-            }
-            collect_callees_and_unique_check(k, prog, type_env, callees, has_unique_check);
-        }
-        RcExpr::Retain(_, _, _, k)
-        | RcExpr::Release(_, _, _, k)
-        | RcExpr::DestructureUnboxed(_, _, k)
-        | RcExpr::Eval(_, k) => {
-            collect_callees_and_unique_check(k, prog, type_env, callees, has_unique_check)
-        }
-        RcExpr::Ret(_) => {}
-    })
 }
