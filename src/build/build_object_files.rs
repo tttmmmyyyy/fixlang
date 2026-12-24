@@ -108,8 +108,8 @@ fn lower_and_insert_rc(
         simplify(&mut prog, config);
         validate(&prog, "after simplify");
     }
-    // From here on, a range check that is left stands in for the checks dropped after it, so no later
-    // pass removes one or moves it later (`RcRhs::Builtin`).
+    // From here on, a range check that is left and a call stand in for the checks dropped after them,
+    // so no later pass removes one or moves it later (`RcRhs::Builtin`, `RcRhs::App`).
     if config.enable_bounds_check_elimination() {
         eliminate_bounds_checks(&mut prog, type_env);
         validate(&prog, "after eliminate_bounds_checks");

@@ -276,7 +276,7 @@ fn conditions_worth_testing(
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
 fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
-    let mut facts = LeafFacts::every_candidate(leaves);
+    let mut facts = LeafFacts::every_candidate(&leaves.subjects());
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
         *relations = if known_eq { EQ | LE } else { LT | LE };

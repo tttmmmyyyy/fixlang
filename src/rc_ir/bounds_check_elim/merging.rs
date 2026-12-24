@@ -30,8 +30,8 @@ use crate::fixstd::builtin::{
     IntLitOp, IntMulOp, IntNegOp, IntSubOp, MakeStructOp, MakeUnionOp, ShiftOp, StructGetOp,
     UnaryBitOp,
 };
-use crate::misc::{grow_stack, Map, Set};
-use crate::rc_ir::ast::{map_children, RangeBound, RcExpr, RcExprNode, RcRhs, RcVar};
+use crate::misc::{grow_stack, Map};
+use crate::rc_ir::ast::{RangeBound, RcExpr, RcExprNode, RcRhs, RcVar};
 use crate::rc_ir::rename::{copy_suffix, copy_tag};
 
 /// What the pass knows of a range check that is left in the program, at the place it stands.
@@ -49,39 +49,36 @@ pub(super) struct CheckLeft {
     pub(super) lower_bound: Option<i128>,
 }
 
-/// `node` with the checks among `left` merged where they can be. `left` holds the checks of each
-/// operation, in the order the operation makes them, under the variable bound to it.
-pub(super) fn merge_checks(
+/// The groups of checks among `left` to merge in `node`, each under the variable bound to the
+/// operation that makes the first check. `left` holds the checks of each operation, in the order the
+/// operation makes them, under the variable bound to it.
+pub(super) fn find_groups(
     node: &RcExprNode,
     left: &Map<FullName, Vec<CheckLeft>>,
     type_env: &TypeEnv,
-) -> RcExprNode {
+) -> Map<FullName, Group> {
     let mut finder = GroupFinder {
         left,
         type_env,
         open: None,
         groups: Map::default(),
-        merged: Set::default(),
     };
     finder.visit(node);
-    if finder.groups.is_empty() {
-        return node.clone();
-    }
-    finder.rewrite(node)
+    finder.groups
 }
 
 /// Checks to be merged: each checks an index that is the first one plus a constant, against one
 /// size.
-struct Group {
+pub(super) struct Group {
     /// The variable bound to the operation that makes the first check.
     first_op: FullName,
     /// The first check.
     first: CheckLeft,
     /// The index of each check less the first index, in the order the checks are made. Each is such
     /// that the index is non-negative unless the sum wraps around.
-    offsets: Vec<i64>,
+    pub(super) offsets: Vec<i64>,
     /// The variables bound to the operations that make the checks.
-    ops: Vec<FullName>,
+    pub(super) ops: Vec<FullName>,
 }
 
 impl Group {
@@ -131,8 +128,6 @@ struct GroupFinder<'a> {
     open: Option<Group>,
     /// The groups found, under the variable bound to the operation that makes the first check.
     groups: Map<FullName, Group>,
-    /// The variables bound to the operations whose checks are in a group found.
-    merged: Set<FullName>,
 }
 
 impl GroupFinder<'_> {
@@ -215,35 +210,14 @@ impl GroupFinder<'_> {
         if group.offsets.len() < 2 {
             return;
         }
-        self.merged.extend(group.ops.iter().cloned());
         self.groups.insert(group.first_op.clone(), group);
-    }
-
-    /// `node` with the checks of each group found made at once, before the first of them.
-    fn rewrite(&self, node: &RcExprNode) -> RcExprNode {
-        grow_stack(|| {
-            let node = map_children(node, |child| self.rewrite(child));
-            let RcExpr::Let(x, RcRhs::Builtin(op, args), k) = node.expr.as_ref() else {
-                return node;
-            };
-            if !self.merged.contains(&x.name) {
-                return node;
-            }
-            let unchecked = RcRhs::Builtin(op.assuming_in_range(), args.clone());
-            let unchecked = RcExpr::Let(x.clone(), unchecked, k.clone());
-            let unchecked = RcExprNode::new(unchecked, node.source.clone());
-            match self.groups.get(&x.name) {
-                Some(group) => check_before(x, op.as_ref(), args, &group.offsets, unchecked),
-                None => unchecked,
-            }
-        })
     }
 }
 
 /// `node` after a check of the index the operation `op` applied to `args` checks first, plus each of
 /// `offsets`, against the size `op` checks it against. The variables bound are named after `x`, the
 /// one bound to `op`.
-fn check_before(
+pub(super) fn check_before(
     x: &RcVar,
     op: &dyn BuiltinOp,
     args: &[RcVar],

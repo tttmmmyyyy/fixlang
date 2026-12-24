@@ -58,19 +58,17 @@
 //! once (`merging`).
 
 use self::facts::{Comparison, Facts, Origin, Outcome, Term, UpperBounds};
-use self::merging::{merge_checks, CheckLeft};
+use self::merging::{check_before, find_groups, CheckLeft, Group};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
-use crate::constants::{
-    BOOL_TRUE_TAG, MAX_ALLOCATION_BYTES, STD_NAME, U16_NAME, U32_NAME, U8_NAME,
-};
+use crate::constants::{BOOL_TRUE_TAG, MAX_ALLOCATION_BYTES};
 use crate::fixstd::builtin::{
-    ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp, ArrayGetSizeOp,
-    ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp, ConstantArrayLitOp,
-    IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, IntRemOp, IntSubOp,
-    MakeStructOp, ShiftOp, APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
+    integral_ty_range, ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp,
+    ArrayGetSizeOp, ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp,
+    ConstantArrayLitOp, IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
+    IntRemOp, IntSubOp, MakeStructOp, ShiftOp, APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
@@ -78,6 +76,7 @@ use crate::rc_ir::ast::{
     for_each_node, is_ret_of, map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck,
     RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
 };
+use num_bigint::BigInt;
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::mem;
@@ -130,11 +129,12 @@ struct CheckFindings {
 impl CheckFindings {
     /// `body` with the checks proven dropped, and those left merged where they can be.
     fn rewrite(&self, body: &RcExprNode, type_env: &TypeEnv) -> RcExprNode {
-        merge_checks(
-            &drop_proven_checks(body, &self.proven),
-            &self.left,
-            type_env,
-        )
+        let groups = find_groups(body, &self.left, type_env);
+        let mut dropped = self.proven.clone();
+        for group in groups.values() {
+            dropped.extend(group.ops.iter().cloned());
+        }
+        rewrite_checks(body, &dropped, &groups)
     }
 
     /// Add what `other` found of other bodies.
@@ -187,7 +187,7 @@ impl Analysis {
             .collect();
         let mut facts: Map<FuncRef, LeafFacts> = input_leaves
             .iter()
-            .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(leaves)))
+            .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(&leaves.subjects())))
             .collect();
         let result_leaves: Map<FuncRef, ResultLeaves> = prog
             .funcs
@@ -251,14 +251,12 @@ impl Analysis {
                         walk.returned = result_leaves.get(&func.name).map(ReturnedFacts::of);
                         walk.follow_func(func, known);
                         if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
-                            match returned.get_mut(&func.name) {
-                                Some(facts) => {
+                            returned
+                                .entry(func.name.clone())
+                                .and_modify(|facts| {
                                     facts.meet(&more);
-                                }
-                                None => {
-                                    returned.insert(func.name.clone(), more);
-                                }
-                            }
+                                })
+                                .or_insert(more);
                         }
                         walk
                     }
@@ -332,14 +330,12 @@ fn meet_all(
     more: impl IntoIterator<Item = (FuncRef, LeafFacts)>,
 ) {
     for (fref, more) in more {
-        match facts.get_mut(&fref) {
-            Some(facts) => {
+        facts
+            .entry(fref)
+            .and_modify(|facts| {
                 facts.meet(&more);
-            }
-            None => {
-                facts.insert(fref, more);
-            }
-        }
+            })
+            .or_insert(more);
     }
 }
 
@@ -358,31 +354,16 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
 /// unboxed structs. A leaf of its result has the position after the last parameter.
 type Leaf = (usize, FieldPath);
 
-/// The leaves of a function's inputs that facts are stated about.
-#[derive(Clone)]
-struct InputLeaves {
-    /// How many parameters the function has.
-    param_count: usize,
+/// Leaves that facts are stated about.
+#[derive(Clone, Default)]
+struct Leaves {
     /// The `I64` leaves.
     ints: Vec<Leaf>,
     /// The leaves holding an array.
     arrays: Vec<Leaf>,
 }
 
-impl InputLeaves {
-    /// The leaves of the parameters of `func`, which takes no capture.
-    fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
-        let mut leaves = InputLeaves {
-            param_count: func.params.len(),
-            ints: vec![],
-            arrays: vec![],
-        };
-        for (i, param) in func.params.iter().enumerate() {
-            leaves.collect_at(i, &param.ty, type_env);
-        }
-        leaves
-    }
-
+impl Leaves {
     /// Push the leaves at position `i` of a value of type `ty`.
     fn collect_at(&mut self, i: usize, ty: &Arc<TypeNode>, type_env: &TypeEnv) {
         let terms = InputTerms::default();
@@ -401,12 +382,43 @@ impl InputLeaves {
     }
 }
 
+/// The leaves of a function's inputs that facts are stated about.
+#[derive(Clone)]
+struct InputLeaves {
+    /// How many parameters the function has.
+    param_count: usize,
+    /// The leaves.
+    leaves: Leaves,
+}
+
+impl InputLeaves {
+    /// The leaves of the parameters of `func`, which takes no capture.
+    fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
+        let mut leaves = Leaves::default();
+        for (i, param) in func.params.iter().enumerate() {
+            leaves.collect_at(i, &param.ty, type_env);
+        }
+        InputLeaves {
+            param_count: func.params.len(),
+            leaves,
+        }
+    }
+
+    /// What facts about the inputs are stated of.
+    fn subjects(&self) -> Subjects<'_> {
+        Subjects {
+            ints: &self.leaves.ints,
+            compared: vec![(&self.leaves.ints, self.leaves.arrays.iter().collect())],
+        }
+    }
+}
+
 /// The leaves of a function's inputs and result that facts about the result are stated about.
 struct ResultLeaves {
     /// The leaves of the inputs.
-    inputs: InputLeaves,
+    inputs: Leaves,
     /// The leaves of the result, at the position after the last parameter.
-    result: InputLeaves,
+    result: Leaves,
 }
 
 impl ResultLeaves {
@@ -416,32 +428,28 @@ impl ResultLeaves {
         if func.takes_capture() {
             return None;
         }
-        let mut result = InputLeaves {
-            param_count: func.params.len(),
-            ints: vec![],
-            arrays: vec![],
-        };
+        let mut result = Leaves::default();
         result.collect_at(func.params.len(), &func.ret_ty, type_env);
         if result.ints.is_empty() && result.arrays.is_empty() {
             return None;
         }
         Some(ResultLeaves {
-            inputs: InputLeaves::of(func, type_env),
+            inputs: InputLeaves::of(func, type_env).leaves,
             result,
         })
     }
 
-    /// The pairs of an `I64` leaf and an array leaf, at least one of them of the result.
-    fn pairs(&self) -> impl Iterator<Item = (&Leaf, &Leaf)> {
-        let of_input = self.inputs.ints.iter().flat_map(|int| {
-            let arrays = self.result.arrays.iter();
-            arrays.map(move |array| (int, array))
-        });
-        let of_result = self.result.ints.iter().flat_map(|int| {
-            let arrays = self.inputs.arrays.iter().chain(&self.result.arrays);
-            arrays.map(move |array| (int, array))
-        });
-        of_input.chain(of_result)
+    /// What facts about the result are stated of. Of the inputs alone nothing is stated.
+    fn subjects(&self) -> Subjects<'_> {
+        let of_result: Vec<&Leaf> = self.result.arrays.iter().collect();
+        let of_either = self.inputs.arrays.iter().chain(&self.result.arrays);
+        Subjects {
+            ints: &self.result.ints,
+            compared: vec![
+                (&self.inputs.ints, of_result),
+                (&self.result.ints, of_either.collect()),
+            ],
+        }
     }
 
     /// The pairs of an array leaf of the result and one of the inputs.
@@ -451,6 +459,14 @@ impl ResultLeaves {
             arrays.map(move |given| (made, given))
         })
     }
+}
+
+/// The leaves a `LeafFacts` may state facts of.
+struct Subjects<'a> {
+    /// The `I64` leaves whose least value it may state.
+    ints: &'a [Leaf],
+    /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
+    compared: Vec<(&'a [Leaf], Vec<&'a Leaf>)>,
 }
 
 /// How the pass sees a value of a type.
@@ -486,7 +502,7 @@ impl ValueKind {
 /// of the array's capacity stops the program where they take more bytes than this.
 const MAX_SIZE_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 
-/// The relations an `I64` input leaf may bear to the size of an array input leaf, one bit each.
+/// The relations an `I64` leaf may bear to the size of an array leaf, one bit each.
 type Relations = u8;
 /// The `I64` equals the size.
 const EQ: Relations = 1;
@@ -524,29 +540,22 @@ struct LeafFacts {
     size_relations: Map<(Leaf, Leaf), Relations>,
 }
 
-/// The strongest statement of `LeafFacts::least` about each of `ints`.
-fn every_least(ints: &[Leaf]) -> Map<Leaf, i64> {
-    ints.iter()
-        .map(|int| (int.clone(), LARGEST_LEAST))
-        .collect()
-}
-
 impl LeafFacts {
-    /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
-    fn every_candidate(leaves: &InputLeaves) -> LeafFacts {
-        LeafFacts {
-            least: every_least(&leaves.ints),
-            size_relations: leaves
-                .ints
-                .iter()
-                .flat_map(|int| {
-                    leaves
-                        .arrays
-                        .iter()
-                        .map(move |array| ((int.clone(), array.clone()), EQ | LT | LE))
-                })
-                .collect(),
+    /// Every fact that can be stated of `subjects`, which is where the fixpoint starts.
+    fn every_candidate(subjects: &Subjects) -> LeafFacts {
+        let mut every = LeafFacts::none();
+        for int in subjects.ints {
+            every.least.insert(int.clone(), LARGEST_LEAST);
         }
+        for (ints, arrays) in &subjects.compared {
+            for int in *ints {
+                for array in arrays {
+                    let pair = (int.clone(), (*array).clone());
+                    every.size_relations.insert(pair, EQ | LT | LE);
+                }
+            }
+        }
+        every
     }
 
     /// No fact.
@@ -554,6 +563,64 @@ impl LeafFacts {
         LeafFacts {
             least: Map::default(),
             size_relations: Map::default(),
+        }
+    }
+
+    /// What `facts` establish of `subjects`, the leaves of the values whose shapes are `values`.
+    fn established(subjects: &Subjects, values: &[Shape], facts: &Facts) -> LeafFacts {
+        let mut established = LeafFacts::none();
+        let zero = Term::Const(0);
+        let from_zero = facts.upper_bounds(&zero);
+        for int in subjects.ints {
+            let term = int_term_at(values, int);
+            if let Some(least) = term.and_then(|term| least_of(&term, &from_zero)) {
+                established.least.insert(int.clone(), least);
+            }
+        }
+        for (ints, arrays) in &subjects.compared {
+            let sizes: Vec<(&Leaf, Term)> = arrays
+                .iter()
+                .filter_map(|array| Some((*array, Term::SizeOf(size_origin_at(values, array)?))))
+                .collect();
+            for int in *ints {
+                let Some(term) = int_term_at(values, int) else {
+                    continue;
+                };
+                let upper_bounds = facts.upper_bounds(&term);
+                for (array, size) in &sizes {
+                    let relations = relations_of(&term, &upper_bounds, size, facts);
+                    if relations != 0 {
+                        let pair = (int.clone(), (*array).clone());
+                        established.size_relations.insert(pair, relations);
+                    }
+                }
+            }
+        }
+        established
+    }
+
+    /// Add to `facts` what these state of the leaves of the values whose shapes are `values`.
+    fn add_to(&self, values: &[Shape], facts: &mut Facts) {
+        for (int, least) in &self.least {
+            if let Some(term) = int_term_at(values, int) {
+                facts.add_less_eq(Term::Const(*least), term);
+            }
+        }
+        for ((int, array), relations) in &self.size_relations {
+            let terms = int_term_at(values, int).zip(size_origin_at(values, array));
+            let Some((term, origin)) = terms else {
+                continue;
+            };
+            let size = Term::SizeOf(origin);
+            if relations & EQ != 0 {
+                facts.add_less_eq(size.clone(), term.clone());
+            }
+            if relations & LT != 0 {
+                facts.add_less(term.clone(), size.clone());
+            }
+            if relations & LE != 0 {
+                facts.add_less_eq(term, size);
+            }
         }
     }
 
@@ -591,13 +658,7 @@ impl ResultFacts {
     fn every_candidate(leaves: &ResultLeaves) -> ResultFacts {
         let cloned = |(a, b): (&Leaf, &Leaf)| (a.clone(), b.clone());
         ResultFacts {
-            leaves: LeafFacts {
-                least: every_least(&leaves.result.ints),
-                size_relations: leaves
-                    .pairs()
-                    .map(|pair| (cloned(pair), EQ | LT | LE))
-                    .collect(),
-            },
+            leaves: LeafFacts::every_candidate(&leaves.subjects()),
             same_sizes: leaves.array_pairs().map(cloned).collect(),
         }
     }
@@ -613,27 +674,6 @@ impl ResultFacts {
     /// What `facts` establish of a return where the inputs and then the result have the shapes
     /// `shapes`.
     fn established(leaves: &ResultLeaves, shapes: &[Shape], facts: &Facts) -> ResultFacts {
-        let mut established = LeafFacts::none();
-        let zero = Term::Const(0);
-        let from_zero = facts.upper_bounds(&zero);
-        for int in &leaves.result.ints {
-            let term = int_term_at(shapes, int);
-            if let Some(least) = term.and_then(|term| least_of(&term, &from_zero)) {
-                established.least.insert(int.clone(), least);
-            }
-        }
-        for (int, array) in leaves.pairs() {
-            let terms = int_term_at(shapes, int).zip(size_origin_at(shapes, array));
-            let Some((term, origin)) = terms else {
-                continue;
-            };
-            let size = Term::SizeOf(origin);
-            let relations = relations_of(&term, &facts.upper_bounds(&term), &size, facts);
-            if relations != 0 {
-                let pair = (int.clone(), array.clone());
-                established.size_relations.insert(pair, relations);
-            }
-        }
         let have_one_size = |made: &Leaf, given: &Leaf| {
             let made = size_origin_at(shapes, made);
             let given = size_origin_at(shapes, given);
@@ -643,7 +683,7 @@ impl ResultFacts {
             })
         };
         ResultFacts {
-            leaves: established,
+            leaves: LeafFacts::established(&leaves.subjects(), shapes, facts),
             same_sizes: leaves
                 .array_pairs()
                 .filter(|(made, given)| have_one_size(made, given))
@@ -655,27 +695,7 @@ impl ResultFacts {
     /// Add to `facts` what holds past a call where the arguments and then the result have the
     /// shapes `shapes`.
     fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
-        for (int, least) in &self.leaves.least {
-            if let Some(term) = int_term_at(shapes, int) {
-                facts.add_less_eq(Term::Const(*least), term);
-            }
-        }
-        for ((int, array), relations) in &self.leaves.size_relations {
-            let terms = int_term_at(shapes, int).zip(size_origin_at(shapes, array));
-            let Some((term, origin)) = terms else {
-                continue;
-            };
-            let size = Term::SizeOf(origin);
-            if relations & EQ != 0 {
-                facts.add_less_eq(size.clone(), term.clone());
-            }
-            if relations & LT != 0 {
-                facts.add_less(term.clone(), size.clone());
-            }
-            if relations & LE != 0 {
-                facts.add_less_eq(term, size);
-            }
-        }
+        self.leaves.add_to(shapes, facts);
         for (made, given) in &self.same_sizes {
             let origins = size_origin_at(shapes, made).zip(size_origin_at(shapes, given));
             let Some((made, given)) = origins else {
@@ -952,26 +972,16 @@ impl<'a> BodyWalk<'a> {
     fn enter(&mut self, func: &RcFunc, facts: Option<&LeafFacts>) -> Facts {
         let terms = facts.map_or_else(InputTerms::default, InputTerms::under);
         let mut entry = Facts::default();
+        let mut shapes = vec![];
         let inputs = func.params.iter().chain(func.capture.iter());
         for (i, var) in inputs.enumerate() {
             let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.program.type_env);
             self.add_size_limits(&var.ty, &shape, &mut entry);
-            self.shapes.insert(var.name.clone(), shape);
+            self.shapes.insert(var.name.clone(), shape.clone());
+            shapes.push(shape);
         }
-        let Some(facts) = facts else {
-            return entry;
-        };
-        for (leaf, least) in &facts.least {
-            entry.add_less_eq(Term::Const(*least), terms.of_int(leaf));
-        }
-        for ((int, array), relations) in &facts.size_relations {
-            let (int, size) = (terms.of_int(int), terms.of_size(array));
-            if relations & LT != 0 {
-                entry.add_less(int.clone(), size.clone());
-            }
-            if relations & LE != 0 {
-                entry.add_less_eq(int, size);
-            }
+        if let Some(facts) = facts {
+            facts.add_to(&shapes, &mut entry);
         }
         entry
     }
@@ -1515,36 +1525,7 @@ impl<'a> BodyWalk<'a> {
             leaves.param_count
         );
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
-        let int_terms: Vec<Option<Term>> = leaves
-            .ints
-            .iter()
-            .map(|leaf| int_term_at(&arg_shapes, leaf))
-            .collect();
-        let size_origins: Vec<Option<Origin>> = leaves
-            .arrays
-            .iter()
-            .map(|leaf| size_origin_at(&arg_shapes, leaf))
-            .collect();
-        let mut established = LeafFacts::none();
-        let zero = Term::Const(0);
-        let from_zero = facts.upper_bounds(&zero);
-        for (int, term) in leaves.ints.iter().zip(&int_terms) {
-            let Some(term) = term else { continue };
-            let upper_bounds = facts.upper_bounds(term);
-            if let Some(least) = least_of(term, &from_zero) {
-                established.least.insert(int.clone(), least);
-            }
-            for (array, origin) in leaves.arrays.iter().zip(&size_origins) {
-                let Some(origin) = origin else { continue };
-                let size = Term::SizeOf(origin.clone());
-                let relations = relations_of(term, &upper_bounds, &size, facts);
-                if relations != 0 {
-                    established
-                        .size_relations
-                        .insert((int.clone(), array.clone()), relations);
-                }
-            }
-        }
+        let established = LeafFacts::established(&leaves.subjects(), &arg_shapes, facts);
         meet_all(&mut self.observed, [(fref, established)]);
     }
 }
@@ -1564,35 +1545,35 @@ fn relations_of(term: &Term, upper_bounds: &UpperBounds, size: &Term, facts: &Fa
     relations
 }
 
-/// The shape at `leaf` of the inputs whose shapes are `inputs`, where the shapes reach that far.
-fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
-    let mut shape = &inputs[leaf.0];
+/// The shape at `leaf` of the values whose shapes are `values`, where the shapes reach that far.
+fn shape_at<'s>(values: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
+    let mut shape = &values[leaf.0];
     for i in &leaf.1 {
         match shape {
             Shape::Struct(fields) => shape = &fields[*i],
             Shape::Opaque => return None,
-            _ => unreachable!("the input leaf {:?} is not under unboxed structs", leaf),
+            _ => unreachable!("the leaf {:?} is not under unboxed structs", leaf),
         }
     }
     Some(shape)
 }
 
-/// The term of the `I64` at `leaf` of the inputs whose shapes are `inputs`, where the shapes say it.
-fn int_term_at(inputs: &[Shape], leaf: &Leaf) -> Option<Term> {
-    match shape_at(inputs, leaf)? {
+/// The term of the `I64` at `leaf` of the values whose shapes are `values`, where the shapes say it.
+fn int_term_at(values: &[Shape], leaf: &Leaf) -> Option<Term> {
+    match shape_at(values, leaf)? {
         Shape::Int(term) => Some(term.clone()),
         Shape::Opaque => None,
-        _ => unreachable!("the input leaf {:?} is not an `I64`", leaf),
+        _ => unreachable!("the leaf {:?} is not an `I64`", leaf),
     }
 }
 
-/// The origin whose arrays have the size of the array at `leaf` of the inputs whose shapes are
-/// `inputs`, where the shapes say it.
-fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
-    match shape_at(inputs, leaf)? {
+/// The origin whose arrays have the size of the array at `leaf` of the values whose shapes are
+/// `values`, where the shapes say it.
+fn size_origin_at(values: &[Shape], leaf: &Leaf) -> Option<Origin> {
+    match shape_at(values, leaf)? {
         Shape::Array(origin) => Some(origin.clone()),
         Shape::Opaque => None,
-        _ => unreachable!("the input leaf {:?} holds no array", leaf),
+        _ => unreachable!("the leaf {:?} holds no array", leaf),
     }
 }
 
@@ -1641,18 +1622,17 @@ fn constant_or(c: Option<i64>, otherwise: Term) -> Term {
     c.map_or(otherwise, Term::Const)
 }
 
-/// The largest value of `ty`, where it is an unsigned integer type narrower than `I64`.
+/// The largest value of the integral type `ty`, where it holds no negative number and no number too
+/// large for an `I64`.
 fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
-    let name = &ty.toplevel_tycon()?.name;
-    if !name.namespace.is(&[STD_NAME]) {
-        return None;
-    }
-    match name.name.as_str() {
-        U8_NAME => Some(u8::MAX as i64),
-        U16_NAME => Some(u16::MAX as i64),
-        U32_NAME => Some(u32::MAX as i64),
-        _ => None,
-    }
+    let name = &ty
+        .toplevel_tycon()
+        .expect("an integral type has a type constructor")
+        .name
+        .name;
+    let (min, max) = integral_ty_range(name);
+    let is_unsigned = min >= BigInt::from(0);
+    is_unsigned.then(|| i64::try_from(max).ok()).flatten()
 }
 
 /// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.
@@ -1665,22 +1645,27 @@ fn bool_arm_value(arms: &[MatchArm], i: usize) -> Option<bool> {
     }
 }
 
-/// `node` with the range checks of every operation bound to a variable in `proven` dropped.
-fn drop_proven_checks(node: &RcExprNode, proven: &Set<FullName>) -> RcExprNode {
+/// `node` with the range checks of every operation bound to a variable in `dropped` dropped, and
+/// the checks of each of `groups` made at once in front of the operation that makes the first.
+fn rewrite_checks(
+    node: &RcExprNode,
+    dropped: &Set<FullName>,
+    groups: &Map<FullName, Group>,
+) -> RcExprNode {
     grow_stack(|| {
-        let node = map_children(node, |child| drop_proven_checks(child, proven));
-        match node.expr.as_ref() {
-            RcExpr::Let(x, RcRhs::Builtin(op, args), k) if proven.contains(&x.name) => {
-                RcExprNode::new(
-                    RcExpr::Let(
-                        x.clone(),
-                        RcRhs::Builtin(op.assuming_in_range(), args.clone()),
-                        k.clone(),
-                    ),
-                    node.source.clone(),
-                )
-            }
-            _ => node,
+        let node = map_children(node, |child| rewrite_checks(child, dropped, groups));
+        let RcExpr::Let(x, RcRhs::Builtin(op, args), k) = node.expr.as_ref() else {
+            return node;
+        };
+        if !dropped.contains(&x.name) {
+            return node;
+        }
+        let unchecked = RcRhs::Builtin(op.assuming_in_range(), args.clone());
+        let unchecked = RcExpr::Let(x.clone(), unchecked, k.clone());
+        let unchecked = RcExprNode::new(unchecked, node.source.clone());
+        match groups.get(&x.name) {
+            Some(group) => check_before(x, op.as_ref(), args, &group.offsets, unchecked),
+            None => unchecked,
         }
     })
 }
