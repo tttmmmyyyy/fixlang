@@ -400,6 +400,10 @@ pub enum RcRhs {
     Var(RcVar),
     /// A closure call or a direct call of an uncurried function, with the callee as the first
     /// variable. Code generation dispatches on the callee type.
+    ///
+    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of a call in the place it
+    /// has, whether or not anything reads its result: checks later on the path may have been dropped
+    /// because the call never returns.
     App(RcVar, Vec<RcVar>),
     /// A closure value: a top-level function together with its captured variables. It lowers to an
     /// unboxed `{funptr, capture-object pointer}` pair; only the capture object is boxed (a null

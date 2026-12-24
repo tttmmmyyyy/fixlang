@@ -62,8 +62,12 @@ impl Outcome {
     }
 }
 
+/// A term that is no constant but 0, as `Facts` numbers it, so that a proof, which goes from term to
+/// term, handles no name.
+type TermId = usize;
+
 /// The number 0, which the terms that are constants are measured from.
-const ZERO: Term = Term::Const(0);
+const ZERO: TermId = 0;
 
 /// How many facts a proof may chain. A chain of facts that contradict each other, as those of code
 /// no execution reaches may, can go round a cycle for ever with a smaller bound each time. The value
@@ -74,11 +78,11 @@ const MAX_CHAIN: usize = 8;
 /// The sum of a term and a constant, as the machine computes it.
 struct Sum {
     /// The term added to.
-    base: Term,
+    base: TermId,
     /// The constant added to it.
     offset: i64,
     /// The value computed, which is `base + offset`, wrapping around where that is no `I64`.
-    value: Term,
+    value: TermId,
     /// Whether `value` is known to be `base + offset` without wrapping around, and the facts say so.
     is_exact: bool,
 }
@@ -86,7 +90,7 @@ struct Sum {
 /// A change `Facts` recorded, for `Facts::retract_to` to take back.
 enum Change {
     /// A fact was added with the term on its left.
-    AtMost(Term),
+    AtMost(TermId),
     /// A sum was added.
     Sum,
     /// The sum at this position was found to be exact.
@@ -105,12 +109,17 @@ enum Change {
 ///
 /// Facts that contradict each other hold only where no execution reaches, and every comparison
 /// follows from them. The fixpoint relies on that: it starts from candidates that may contradict
-/// each other, and a true candidate must survive the walks made under the false ones.
-#[derive(Default)]
+/// each other, and a true candidate must survive the walks made under the false ones. Once a
+/// contradiction is found, no fact is added and no chain is looked for until it is taken back.
 pub(super) struct Facts {
-    /// For each term `a`, the pairs `(b, c)` such that `a <= b + c`. The only constant among the
-    /// terms is `ZERO`.
-    at_most: Map<Term, Vec<(Term, i128)>>,
+    /// The terms seen so far, at their numbers. The only constant among them is `ZERO`.
+    terms: Vec<Term>,
+    /// The number of each term in `terms`.
+    ids: Map<Term, TermId>,
+    /// The numbers of the sizes among `terms`.
+    sizes: Vec<TermId>,
+    /// For each term `a`, at its number, the pairs `(b, c)` such that `a <= b + c`.
+    at_most: Vec<Vec<(TermId, i128)>>,
     /// The sums computed so far.
     sums: Vec<Sum>,
     /// Whether the facts were found to contradict each other.
@@ -119,15 +128,52 @@ pub(super) struct Facts {
     log: Vec<Change>,
 }
 
-/// `t` as a term that is no constant but `ZERO`, and what to add to it.
-fn split_constant(t: &Term) -> (&Term, i128) {
-    match t {
-        Term::Const(c) => (&ZERO, *c as i128),
-        _ => (t, 0),
+impl Default for Facts {
+    /// No fact.
+    fn default() -> Facts {
+        let mut facts = Facts {
+            terms: vec![],
+            ids: Map::default(),
+            sizes: vec![],
+            at_most: vec![],
+            sums: vec![],
+            is_contradictory: false,
+            log: vec![],
+        };
+        assert_eq!(facts.number(&Term::Const(0)).0, ZERO);
+        facts
     }
 }
 
 impl Facts {
+    /// The number of `t`, or of 0 where `t` is a constant, and the constant to add to it.
+    fn number(&mut self, t: &Term) -> (TermId, i128) {
+        if let Some(numbered) = self.number_of(t) {
+            return numbered;
+        }
+        let (t, constant) = match t {
+            Term::Const(c) => (Term::Const(0), *c as i128),
+            _ => (t.clone(), 0),
+        };
+        let id = self.terms.len();
+        if let Term::SizeOf(_) = t {
+            self.sizes.push(id);
+        }
+        self.ids.insert(t.clone(), id);
+        self.terms.push(t);
+        self.at_most.push(vec![]);
+        (id, constant)
+    }
+
+    /// What `number` answers for `t`, or `None` where `t` has no number yet, so that no fact is
+    /// stated about it.
+    fn number_of(&self, t: &Term) -> Option<(TermId, i128)> {
+        match t {
+            Term::Const(c) if !self.terms.is_empty() => Some((ZERO, *c as i128)),
+            _ => self.ids.get(t).map(|id| (*id, 0)),
+        }
+    }
+
     /// The point `retract_to` takes the facts back to.
     pub(super) fn mark(&self) -> usize {
         self.log.len()
@@ -140,7 +186,7 @@ impl Facts {
                 // Changes are taken back in the reverse of the order they were made, so the fact is
                 // the last one in the list it was added to.
                 Change::AtMost(a) => {
-                    self.at_most.get_mut(&a).unwrap().pop();
+                    self.at_most[a].pop();
                 }
                 Change::Sum => {
                     self.sums.pop();
@@ -153,7 +199,7 @@ impl Facts {
 
     /// Add that `t` is non-negative.
     pub(super) fn add_nonneg(&mut self, t: Term) {
-        self.add_at_most(&ZERO, &t, 0);
+        self.add_at_most(&Term::Const(0), &t, 0);
     }
 
     /// Add that `a < b`.
@@ -168,12 +214,19 @@ impl Facts {
 
     /// Add that `a <= b + c`.
     pub(super) fn add_at_most(&mut self, a: &Term, b: &Term, c: i64) {
-        self.record(a, b, c as i128);
+        let ((a, a_const), (b, b_const)) = (self.number(a), self.number(b));
+        self.record(a, b, c as i128 + b_const - a_const);
         self.find_exact_sums();
     }
 
-    /// Add that `value` is `base + offset`, wrapping around where that is no `I64`.
+    /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`
+    /// nor `value` is a constant.
     pub(super) fn add_sum(&mut self, base: Term, offset: i64, value: Term) {
+        let ((base, base_const), (value, value_const)) = (self.number(&base), self.number(&value));
+        assert!(
+            base_const == 0 && value_const == 0,
+            "a sum is stated of a constant"
+        );
         self.sums.push(Sum {
             base,
             offset,
@@ -186,98 +239,95 @@ impl Facts {
 
     /// The term `t` was computed from by adding a constant, where it was.
     pub(super) fn base_of_sum(&self, t: &Term) -> Option<&Term> {
-        let sum = self.sums.iter().find(|sum| sum.value == *t)?;
-        Some(&sum.base)
+        let id = self.ids.get(t)?;
+        let sum = self.sums.iter().find(|sum| sum.value == *id)?;
+        Some(&self.terms[sum.base])
     }
 
-    /// Record `a <= b + c`, unless a fact between the same terms says as much.
-    fn record(&mut self, a: &Term, b: &Term, c: i128) {
-        let ((a, a_const), (b, b_const)) = (split_constant(a), split_constant(b));
-        let c = c + b_const - a_const;
-        // A chain from `b` back to `a` that adds up to less than 0 with this fact says that `a` is
-        // less than itself.
-        let goes_round_below_zero = self
-            .upper_bounds(b)
-            .least_distance(a)
-            .is_some_and(|d| c + d < 0);
-        if goes_round_below_zero && !self.is_contradictory {
-            self.is_contradictory = true;
-            self.log.push(Change::Contradiction);
-        }
-        let facts = self.at_most.entry(a.clone()).or_default();
-        if a == b || facts.iter().any(|(b2, c2)| b2 == b && *c2 <= c) {
+    /// Record `a <= b + c`, unless the facts between the same terms say as much.
+    fn record(&mut self, a: TermId, b: TermId, c: i128) {
+        let is_known = |(b2, c2): &(TermId, i128)| *b2 == b && *c2 <= c;
+        if self.is_contradictory || self.at_most[a].iter().any(is_known) {
             return;
         }
-        facts.push((b.clone(), c));
-        self.log.push(Change::AtMost(a.clone()));
+        // A chain from `b` back to `a` that adds up to less than 0 with this fact says that `a` is
+        // less than itself.
+        let way_back = self.distances_from(b).get(&a).copied();
+        if way_back.is_some_and(|d| c + d < 0) {
+            self.is_contradictory = true;
+            self.log.push(Change::Contradiction);
+            return;
+        }
+        if a == b {
+            return;
+        }
+        self.at_most[a].push((b, c));
+        self.log.push(Change::AtMost(a));
     }
 
     /// Record what holds of each sum that the facts now show not to wrap around.
     fn find_exact_sums(&mut self) {
+        if self.is_contradictory || self.sums.iter().all(|sum| sum.is_exact) {
+            return;
+        }
+        let mut from_zero = self.distances_from(ZERO);
         let mut i = 0;
         while i < self.sums.len() {
             let sum = &self.sums[i];
-            if sum.is_exact || !self.stays_in_range(&sum.base, sum.offset) {
+            if sum.is_exact || !self.stays_in_range(sum.base, sum.offset, &from_zero) {
                 i += 1;
                 continue;
             }
-            let (base, value) = (sum.base.clone(), sum.value.clone());
-            let offset = sum.offset as i128;
+            let (base, value, offset) = (sum.base, sum.value, sum.offset as i128);
             self.sums[i].is_exact = true;
             self.log.push(Change::ExactSum(i));
-            self.record(&value, &base, offset);
-            self.record(&base, &value, -offset);
+            self.record(value, base, offset);
+            self.record(base, value, -offset);
             // The facts just recorded may show another sum not to wrap around.
+            from_zero = self.distances_from(ZERO);
             i = 0;
         }
     }
 
     /// Whether the facts show that `base + offset` is an `I64`.
-    fn stays_in_range(&self, base: &Term, offset: i64) -> bool {
+    ///
+    /// # Arguments
+    /// * `from_zero` — what `distances_from` answers for `ZERO`.
+    fn stays_in_range(&self, base: TermId, offset: i64, from_zero: &Map<TermId, i128>) -> bool {
         if offset < 0 {
             // Where `0 <= base + d`, `base` is at least `-d`.
-            return self
-                .upper_bounds(&ZERO)
-                .least_distance(base)
+            return from_zero
+                .get(&base)
                 .is_some_and(|d| -d + offset as i128 >= i64::MIN as i128);
+        }
+        if offset > 0 && self.at_most[base].is_empty() {
+            return false;
         }
         // Every term is an `I64`, so `base <= b + d` also says that `base` is at most the largest
         // `I64` plus `d`.
-        let distances = self.distances_from(base);
-        distances
-            .iter()
-            .map(|(b, d)| match b {
-                Term::Const(_) => *d,
-                _ => d + i64::MAX as i128,
-            })
-            .any(|upper_bound| upper_bound + offset as i128 <= i64::MAX as i128)
+        self.distances_from(base).iter().any(|(b, d)| {
+            let largest = if *b == ZERO { 0 } else { i64::MAX as i128 };
+            largest + d + offset as i128 <= i64::MAX as i128
+        })
     }
 
     /// For each term `b` that a chain of facts leads to from `a`, the least `c` for which such a
-    /// chain says `a <= b + c`. That a size is non-negative is a fact here, except where the chain
-    /// ends at a size no fact is stated about the left of. `a` is no constant but `ZERO`.
-    fn distances_from<'a>(&'a self, a: &'a Term) -> Map<&'a Term, i128> {
-        let mut distances: Map<&Term, i128> = Map::default();
+    /// chain says `a <= b + c`. That every size is non-negative is a fact here.
+    fn distances_from(&self, a: TermId) -> Map<TermId, i128> {
+        let mut distances: Map<TermId, i128> = Map::default();
         distances.insert(a, 0);
         let mut reached = vec![a];
         for _ in 0..MAX_CHAIN {
             let mut reached_next = vec![];
             for t in reached {
-                let d = distances[t];
-                let mut reach = |b: &'a Term, d: i128| {
-                    if distances.get(b).is_none_or(|known| d < *known) {
-                        distances.insert(b, d);
+                let d = distances[&t];
+                let sizes = if t == ZERO { &self.sizes[..] } else { &[] };
+                let above_zero = sizes.iter().map(|size| (*size, 0));
+                for (b, c) in self.at_most[t].iter().copied().chain(above_zero) {
+                    let through_t = d + c;
+                    if distances.get(&b).is_none_or(|known| through_t < *known) {
+                        distances.insert(b, through_t);
                         reached_next.push(b);
-                    }
-                };
-                for (b, c) in self.at_most.get(t).into_iter().flatten() {
-                    reach(b, d + c);
-                }
-                if *t == ZERO {
-                    for (size, facts) in &self.at_most {
-                        if matches!(size, Term::SizeOf(_)) && !facts.is_empty() {
-                            reach(size, d);
-                        }
                     }
                 }
             }
@@ -291,22 +341,26 @@ impl Facts {
 
     /// What the facts say `a` is at most.
     pub(super) fn upper_bounds<'a>(&'a self, a: &'a Term) -> UpperBounds<'a> {
-        let (from, constant) = split_constant(a);
         UpperBounds {
-            distances: self.distances_from(from),
-            constant,
-            is_contradictory: self.is_contradictory,
+            facts: self,
+            a,
+            distances: self
+                .number_of(a)
+                .filter(|_| !self.is_contradictory)
+                .map(|(id, constant)| (self.distances_from(id), constant)),
         }
     }
 
     /// The largest constant the facts show `t` to be no less than, where they show any.
     pub(super) fn lower_bound(&self, t: &Term) -> Option<i128> {
-        self.upper_bounds(&ZERO).least_distance(t).map(|d| -d)
+        self.upper_bounds(&Term::Const(0))
+            .least_distance(t)
+            .map(|d| -d)
     }
 
     /// Whether `t` is known to be non-negative.
     pub(super) fn is_nonneg(&self, t: &Term) -> bool {
-        self.is_less_eq(&ZERO, t)
+        self.is_less_eq(&Term::Const(0), t)
     }
 
     /// Whether `a < b` follows from the facts.
@@ -360,40 +414,38 @@ impl Facts {
 /// What the facts say one term, `a`, is at most (`Facts::upper_bounds`). Asking about many terms
 /// here costs one search of the facts.
 pub(super) struct UpperBounds<'a> {
-    /// What `Facts::distances_from` answers for `a` without its constant.
-    distances: Map<&'a Term, i128>,
-    /// The constant of `a`.
-    constant: i128,
-    /// Whether the facts contradict each other, so that every comparison follows from them.
-    is_contradictory: bool,
+    /// The facts.
+    facts: &'a Facts,
+    /// The term the bounds are of.
+    a: &'a Term,
+    /// What `Facts::distances_from` answers for the number of `a`, and the constant that goes with
+    /// the number. `None` where no fact is stated about `a`, and where the facts contradict each
+    /// other.
+    distances: Option<(Map<TermId, i128>, i128)>,
 }
 
 impl UpperBounds<'_> {
     /// The least `c` for which the facts show `a <= b + c`, where they show any.
     fn least_distance(&self, b: &Term) -> Option<i128> {
-        let (b, b_const) = split_constant(b);
-        // A size is non-negative, so where `a` is at most a constant, it is at most a size and that
-        // constant.
-        let through_zero = match b {
-            Term::SizeOf(_) => self.distances.get(&ZERO),
-            _ => None,
+        let Some((distances, constant)) = &self.distances else {
+            return (self.a == b).then_some(0);
         };
-        let least = self
-            .distances
-            .get(b)
-            .into_iter()
-            .chain(through_zero)
-            .min()?;
-        Some(least + self.constant - b_const)
+        let (id, b_const) = match (self.facts.number_of(b), b) {
+            (Some(numbered), _) => numbered,
+            // Nothing is known of this size but that it is non-negative.
+            (None, Term::SizeOf(_)) => (ZERO, 0),
+            (None, _) => return None,
+        };
+        Some(distances.get(&id)? + constant - b_const)
     }
 
     /// Whether `a < b` follows from the facts.
     pub(super) fn is_less(&self, b: &Term) -> bool {
-        self.is_contradictory || self.least_distance(b).is_some_and(|d| d <= -1)
+        self.facts.is_contradictory || self.least_distance(b).is_some_and(|d| d <= -1)
     }
 
     /// Whether `a <= b` follows from the facts.
     pub(super) fn is_less_eq(&self, b: &Term) -> bool {
-        self.is_contradictory || self.least_distance(b).is_some_and(|d| d <= 0)
+        self.facts.is_contradictory || self.least_distance(b).is_some_and(|d| d <= 0)
     }
 }

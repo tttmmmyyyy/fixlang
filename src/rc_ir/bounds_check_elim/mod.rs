@@ -4,7 +4,7 @@
 //! (`BuiltinOp::range_checks`). Where this pass proves `0 <= index < size` at the operation, it
 //! drops the check (`BuiltinOp::assuming_in_range`).
 //!
-//! The proof reads four kinds of fact about `I64` values:
+//! The proof reads six kinds of fact about `I64` values:
 //!
 //! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
 //!   comparison came out the way the arm says; in an arm of a `match` on its `bool_neg`, the other
@@ -14,26 +14,35 @@
 //! - **What an operation computes.** `i + 1` is one more than `i` where it does not wrap around, an
 //!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
 //! - **Facts about a function's inputs** that hold at every call of the function.
+//! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
+//!   non-negative, or how it compares with the size of an array among the inputs or in the result,
+//!   and that an array in it has the size of one among the inputs (`ResultFacts`).
+//! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
+//!   table written as an array literal is (`GlobalSizes`).
 //!
 //! Each is stated as `a <= b + c` for a constant `c`, and a comparison is proven by chaining such
 //! facts (`Facts`).
 //!
-//! The last kind is what reaches a loop. A loop is a function calling itself, with its counter and
+//! Facts about inputs are what reaches a loop. A loop is a function calling itself, with its counter and
 //! its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a function, with the
 //! counter `next`, the bound `end` and `arr` among its inputs. It is entered with `next = 0` and
 //! `end = arr.@size`, and it calls itself with `next + 1` and the same `end` and `arr`, under the
 //! guard `next < end`. So at every call, `next` is non-negative and `end` is the size of `arr`, and
 //! under the guard, `arr.@(next)` reads in range.
 //!
-//! The facts about inputs are found by an optimistic fixpoint. Every candidate fact is first taken
-//! to hold. Each body is walked under the facts of its function, and a fact that some call does not
-//! establish is dropped, until every body has been walked under the facts that are left. These hold
-//! at every call that runs, by induction over the calls of an execution: a call runs in a body that
-//! was entered with its own facts holding, and that call establishes the facts of its callee from
-//! those.
+//! The facts about inputs and results are found by an optimistic fixpoint. Every candidate fact is
+//! first taken to hold. Each body is walked under the facts of its function and of the results of
+//! the functions it calls, and a fact that some call or some return does not establish is dropped,
+//! until every body has been walked under the facts that are left. These hold at every call and
+//! every return that runs, by induction over the calls and returns of an execution in the order they
+//! happen: what a body does up to one of them depends on its own call and on the returns before.
+//!
+//! The sizes in global values are found by one run of that fixpoint that assumes none, and used by a
+//! second.
 //!
 //! Only a function the pass sees every call of has facts about its inputs: one the program reaches
-//! only by calling it by name, which nothing outside the program reaches.
+//! only by calling it by name, which nothing outside the program reaches. Every function that takes no
+//! capture has facts about its result.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
