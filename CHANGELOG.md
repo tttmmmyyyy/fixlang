@@ -6,7 +6,7 @@
 
 #### Tool
 
-- #35: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
+- #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
 
 ## [1.7.0] - 2026-12-25
 
