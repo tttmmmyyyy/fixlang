@@ -243,13 +243,7 @@ impl<'a> Lowerer<'a> {
             let func_ref = FuncRef {
                 name: sym.name.clone(),
             };
-            LoweredSymbol::Func(self.lower_lambda_as_function(
-                &expr,
-                func_ref,
-                vec![],
-                vec![],
-                sym.inline_into_callers,
-            ))
+            LoweredSymbol::Func(self.lower_lambda_as_function(&expr, func_ref, vec![], vec![]))
         } else {
             // A non-func symbol is a global value; lower its initializer.
             let init = self.lower_body(expr);
@@ -270,8 +264,7 @@ impl<'a> Lowerer<'a> {
         fold_bindings(bindings, Self::ret_node(v))
     }
 
-    /// Lower a lambda into a top-level function. `inline_into_callers` says whether the back end is
-    /// asked to inline every call of the function. The body is lowered under a fresh environment
+    /// Lower a lambda into a top-level function. The body is lowered under a fresh environment
     /// holding only the parameters, the projected captures and the remade ones.
     ///
     /// # Arguments
@@ -287,7 +280,6 @@ impl<'a> Lowerer<'a> {
         func_ref: FuncRef,
         captures: Vec<(FullName, RcVar)>,
         remade: Vec<(FullName, Arc<TypeNode>)>,
-        inline_into_callers: bool,
     ) -> RcFunc {
         let lam_ty = lam.type_.clone().unwrap();
         let (params, body) = lam.destructure_lam();
@@ -360,18 +352,15 @@ impl<'a> Lowerer<'a> {
 
         self.scope = saved_scope;
 
-        RcFunc {
-            inline_into_callers,
-            ..RcFunc::new(
-                func_ref,
-                lam_ty.clone(),
-                param_vars,
-                capture,
-                lam_ty.get_lambda_dst(),
-                body_expr,
-                lam.source.clone(),
-            )
-        }
+        RcFunc::new(
+            func_ref,
+            lam_ty.clone(),
+            param_vars,
+            capture,
+            lam_ty.get_lambda_dst(),
+            body_expr,
+            lam.source.clone(),
+        )
     }
 
     // --- expressions (A-normalization: lower to an atom, appending bindings) ---
@@ -607,8 +596,7 @@ impl<'a> Lowerer<'a> {
         let func_ref = self.fresh_closure_ref();
         // A lambda still written in place is reached through the closure that holds it, so its
         // callers are not known here.
-        let rc_func =
-            self.lower_lambda_as_function(expr, func_ref.clone(), captures, remade, false);
+        let rc_func = self.lower_lambda_as_function(expr, func_ref.clone(), captures, remade);
         let previous = self.funcs.insert(func_ref.clone(), rc_func);
         assert!(
             previous.is_none(),

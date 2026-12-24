@@ -82,10 +82,6 @@ pub struct Symbol {
     /// failed, which `instantiate_symbols` reports as an error, so that no such symbol reaches code
     /// generation.
     pub expr: Option<Arc<ExprNode>>,
-    /// Whether the back end is asked to inline every call of this global. Everything that builds a
-    /// symbol leaves it `false`, so no request reaches the back end; the field and the path that
-    /// carries it to code generation are here for a pass that decides to make one.
-    pub inline_into_callers: bool,
 }
 
 /// A global value required at a type, whose symbol `instantiate_symbols` has yet to build.
@@ -1847,7 +1843,6 @@ impl Program {
                 generic_name: request.generic_name,
                 ty: request.ty,
                 expr,
-                inline_into_callers: false,
             };
             self.symbols.insert(sym.name.clone(), sym);
         }

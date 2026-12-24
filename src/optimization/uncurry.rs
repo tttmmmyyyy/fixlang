@@ -170,7 +170,6 @@ fn uncurried_funcs_of(sym_name: &FullName, sym: &Symbol) -> Vec<(usize, Symbol)>
                 generic_name,
                 ty,
                 expr: Some(expr),
-                inline_into_callers: false,
             },
         ));
     }
