@@ -54,6 +54,19 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// its literal there instead.
     fn name(&self) -> String;
 
+    /// Whether this op does nothing but compute its result: it has no effect and never stops the
+    /// program. A check a build makes only because an option asks for it
+    /// (`--check-integer-operations`) does not count here, since which of two errors stops the program
+    /// is left to the compiler. Releasing an operand may run code of the program all the same
+    /// (`TypeNode::release_may_run_code`).
+    ///
+    /// Bounds-check elimination makes checks across such an op and evaluates it a second time, so an op
+    /// that answers true wrongly changes what a program does. An op that answers false wrongly is
+    /// optimized less.
+    fn only_computes(&self) -> bool {
+        false
+    }
+
     /// Whether holding this op's result in several places costs no more than holding it in one,
     /// so that the optimizer may put a copy of the op wherever the value is named.
     ///

@@ -1107,6 +1107,10 @@ impl BuiltinOp for IntLitOp {
         format!("int({})", self.val)
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![]
     }
@@ -1166,6 +1170,10 @@ impl BuiltinOp for FloatLitOp {
 
     fn name(&self) -> String {
         format!("float({})", self.val)
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1551,6 +1559,10 @@ impl BuiltinOp for CastIntegralOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.from_name]
     }
@@ -1649,6 +1661,10 @@ impl BuiltinOp for CastFloatOp {
 
     fn name(&self) -> String {
         format!("cast_float({})", self.from_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1752,6 +1768,10 @@ impl BuiltinOp for CastIntToFloatOp {
             self.is_signed,
             self.from_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2195,6 +2215,10 @@ impl BuiltinOp for ShiftOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.value_name, &mut self.amount_name]
     }
@@ -2326,6 +2350,10 @@ impl BuiltinOp for BitwiseOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2493,6 +2521,10 @@ impl BuiltinOp for UnaryBitOp {
             self.operation.function_name(),
             self.operand_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -3103,6 +3135,10 @@ impl BuiltinOp for ArrayUnsafeGetBoundsUncheckedOp {
             self.idx_name.to_string(),
             self.arr_name.to_string(),
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -5643,6 +5679,10 @@ impl BuiltinOp for ArrayGetSizeOp {
         format!("array_size({})", self.arr_name.to_string())
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.arr_name]
     }
@@ -5867,6 +5907,10 @@ impl BuiltinOp for StructGetOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.var_name]
     }
@@ -6018,6 +6062,10 @@ impl BuiltinOp for MakeStructOp {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -7507,6 +7555,10 @@ impl BuiltinOp for MakeUnionOp {
             self.field_idx,
             self.field_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -10334,6 +10386,10 @@ impl BuiltinOp for IntEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10478,6 +10534,10 @@ impl BuiltinOp for FloatEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10577,6 +10637,10 @@ impl BuiltinOp for IntLessThanOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10651,6 +10715,10 @@ impl BuiltinOp for FloatLessThanOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -10754,6 +10822,10 @@ impl BuiltinOp for IntLessThanOrEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10832,6 +10904,10 @@ impl BuiltinOp for FloatLessThanOrEqOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11204,6 +11280,10 @@ impl BuiltinOp for IntAddOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11269,6 +11349,10 @@ impl BuiltinOp for FloatAddOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11351,6 +11435,10 @@ impl BuiltinOp for IntSubOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11416,6 +11504,10 @@ impl BuiltinOp for FloatSubOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11498,6 +11590,10 @@ impl BuiltinOp for IntMulOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11563,6 +11659,10 @@ impl BuiltinOp for FloatMulOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11868,6 +11968,10 @@ impl BuiltinOp for IntNegOp {
         format!("int_neg({})", self.rhs_name.to_string())
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.rhs_name]
     }
@@ -11926,6 +12030,10 @@ impl BuiltinOp for FloatNegOp {
 
     fn name(&self) -> String {
         format!("float_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -12002,6 +12110,10 @@ impl BuiltinOp for BoolNegOp {
 
     fn name(&self) -> String {
         format!("bool_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
