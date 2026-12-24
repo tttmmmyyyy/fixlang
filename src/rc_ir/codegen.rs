@@ -467,7 +467,8 @@ impl<'c, 'm> Generator<'c, 'm> {
     }
 
     /// Emit a debug local variable for the binding of `var` to `obj`, when the debug information
-    /// describes local variables and `var` carries a debug name. A debugger can then inspect the value under that name.
+    /// describes local variables and `var` carries a debug name. A debugger can then inspect the
+    /// value under that name.
     fn emit_debug_local_variable(&mut self, var: &RcVar, obj: &Object<'c>) {
         if self.config.describes_local_variables() {
             if let Some(name) = &var.debug_name {

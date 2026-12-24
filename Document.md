@@ -2580,7 +2580,7 @@ Fix can build a program into WebAssembly, which runs in a web browser and in [No
 fix build --target wasm32-unknown-emscripten
 ```
 
-The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`. The program runs in Chrome 112, Firefox 121, Safari 18.2, Node 20, and later versions of them.
+The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`. The built program runs in Chrome 112, Firefox 121, Safari 18.2 and Node 20, or later versions.
 
 `fix build` writes a `.wasm` file and the files that run it. Choose them with the `--wasm-output` option or the `wasm_output` field of the project file:
 

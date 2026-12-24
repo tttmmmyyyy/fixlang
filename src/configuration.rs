@@ -121,9 +121,9 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
 /// Options every build for WebAssembly hands LLVM's option parser, after
 /// `LLVM_OPTIONS_OF_EVERY_BUILD`.
 ///
-/// `-fast-isel=false` has `-O none` select instructions as the other levels do. The selector LLVM
-/// uses at its lowest level by default, FastISel, compiles every call of the WebAssembly target as
-/// an ordinary call, and a tail recursion then overflows the stack.
+/// `-fast-isel=false` makes `-O none` select instructions the way the other levels do. FastISel, the
+/// selector LLVM uses by default at its lowest level, compiles every tail call for WebAssembly as an
+/// ordinary call, and a deep tail recursion then overflows the stack.
 const LLVM_OPTIONS_OF_WASM_BUILD: [&str; 1] = ["-fast-isel=false"];
 
 /// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
@@ -1187,12 +1187,12 @@ impl Configuration {
 
     /// Whether the debug information tells a debugger about the local variables of the program.
     ///
-    /// On WebAssembly it does where no pass runs over the generated code, as at the level
-    /// `set_debug_info` chooses. The passes turn the stack slot of a variable into the values the
-    /// variable takes, and LLVM 22 and 23 place the record of such a value behind the tail call it
-    /// precedes. The function then leaves by the tail call without giving its stack slots back, so
-    /// a deep tail recursion overruns the stack and overwrites other memory. LLVM 24 no longer does
-    /// this, since it takes the tail call for the end of its block (`RET_CALL_RESULTS` in
+    /// On WebAssembly it does so only where no LLVM pass runs over the generated code, as at the
+    /// level `set_debug_info` chooses. The passes turn the stack slot of a variable into records of
+    /// the values the variable takes, and LLVM 22 and 23 move such a record from before a tail call
+    /// to behind it. The function then leaves by the tail call without giving its stack slots back,
+    /// so a deep tail recursion overruns the stack and overwrites other memory. LLVM 24 is free of
+    /// this, since it treats the tail call as the end of its block (`RET_CALL_RESULTS` in
     /// `WebAssemblyInstrCall.td`).
     pub fn describes_local_variables(&self) -> bool {
         self.debug_info
@@ -1377,8 +1377,8 @@ impl Configuration {
         self.backtrace && OS == "macos"
     }
 
-    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, the ones the
-    /// target adds, then `llvm_args`.
+    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, those specific to
+    /// the target, then `llvm_args`.
     pub fn llvm_options(&self) -> Vec<String> {
         let target_options: &[&str] = match self.target {
             BuildTarget::Host => &[],

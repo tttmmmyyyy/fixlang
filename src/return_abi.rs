@@ -62,8 +62,8 @@ const CCC: u32 = 0;
 /// and a call to such a function at `CodeGenOpt::None` reloads the caller's frame before restoring
 /// the stack pointer, reading the wrong addresses (LLVM 17 through 22). And the convention has to be
 /// uniform, since a tail call between two conventions becomes an ordinary call in both directions.
-/// WebAssembly keeps the C convention as well: its backend does not implement `tailcc`, and no number
-/// of arguments keeps a call from being a jump.
+/// WebAssembly keeps the C convention as well: its backend does not implement `tailcc`, and a tail
+/// call there is a jump whatever the number of its arguments.
 pub fn lambda_calling_convention_of_target(triple: &str) -> u32 {
     match architecture_of_target(triple) {
         Architecture::X86_64 => TAILCC,

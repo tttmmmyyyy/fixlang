@@ -18,11 +18,11 @@ use inkwell::values::{
     Operand, PhiValue,
 };
 
-/// Gives every block of `module` that branches unconditionally to a block that only returns a `ret`
-/// of its own.
+/// Where a block of `module` branches unconditionally to a block that does nothing but return,
+/// replaces the branch with a `ret`. A block that nothing branches to any more is deleted.
 ///
-/// `module` holds no unreachable block. Such a block may read a value defined in any other block,
-/// also in one that is deleted here.
+/// `module` must hold no unreachable block: such a block may read a value defined in any other
+/// block, including one that is deleted here.
 ///
 /// # Examples
 /// ```text
@@ -43,8 +43,8 @@ pub(super) fn duplicate_returns(module: &Module) {
     }
 }
 
-/// `duplicate_returns` for one function. A block given a `ret` may be left with nothing else, and
-/// is then a block that only returns for the ones that branch to it.
+/// `duplicate_returns` for one function. A block whose jump becomes a `ret` may itself do nothing
+/// but return from then on, and the blocks that jump to it are then treated the same way.
 fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Builder<'c>) {
     let mut predecessors = predecessors_of_blocks(function);
     let mut returning_blocks: Vec<BasicBlock<'c>> = function
@@ -94,7 +94,7 @@ fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Buil
 
 /// A block that branches to another one.
 struct Predecessor<'c> {
-    /// The block the branch ends.
+    /// The block that ends with the branch.
     block: BasicBlock<'c>,
     /// Whether the branch is unconditional.
     jumps: bool,
@@ -126,9 +126,9 @@ fn predecessors_of_blocks<'c>(
     predecessors
 }
 
-/// The `ret` of `block` if the block only returns: beside the `ret` it holds phi nodes, and marks of
-/// where the life of a stack slot ends, which a `ret` elsewhere does without, since returning ends
-/// the life of every slot.
+/// The `ret` of `block`, if the block does nothing but return. Beside the `ret`, such a block may
+/// hold phi nodes and calls of `llvm.lifetime.end`. A copy of the `ret` can leave those calls out,
+/// since returning ends the lifetime of every stack slot.
 fn return_of_block_that_only_returns(block: BasicBlock) -> Option<InstructionValue> {
     let ret = block.get_terminator()?;
     let only_returns = ret.get_opcode() == InstructionOpcode::Return
@@ -168,7 +168,11 @@ fn phi_of_block<'c>(value: BasicValueEnum<'c>, block: BasicBlock<'c>) -> Option<
         .then(|| PhiValue::try_from(instruction).unwrap())
 }
 
-/// What `value`, as `block` reads it, is on the edge coming from the block `from`.
+/// The value that `value`, read in `block`, has when control comes from the block `from`.
+///
+/// # Examples
+/// For `%r = phi i64 [%a, %then], [%b, %else]` in `block`, `%r` coming from `then` is `%a`. A value
+/// that is no phi node of `block` is itself.
 fn value_on_edge<'c>(
     value: BasicValueEnum<'c>,
     block: BasicBlock<'c>,
@@ -197,8 +201,9 @@ fn build_return<'c>(
     ret.set_debug_location(original.get_debug_location());
 }
 
-/// Rebuilds the phi nodes of `block`, which only returns by `ret`, for the edges of `remaining`
-/// alone. The phi node `ret` returns is the only one with a reader.
+/// Leaves `block` with phi nodes for the edges from `remaining` alone. `block` does nothing but
+/// return by `ret`, so only the phi node that `ret` returns has a reader. That one is rebuilt, and
+/// the others are erased.
 fn restrict_phis_to_edges<'c>(
     block: BasicBlock<'c>,
     ret: InstructionValue<'c>,
@@ -247,8 +252,8 @@ mod tests {
     use inkwell::context::Context;
     use inkwell::memory_buffer::MemoryBuffer;
 
-    /// The definitions of the module `ir` holds after `duplicate_returns`, one instruction or label
-    /// to an element. The module is verified on the way.
+    /// Runs `duplicate_returns` on the module `ir` and returns the lines of its function
+    /// definitions, without comments and indentation. Fails the test if the result is not valid IR.
     fn definitions_after_duplicating(ir: &str) -> Vec<String> {
         let context = Context::create();
         let buffer = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "test_ir");
@@ -269,9 +274,9 @@ mod tests {
             .collect()
     }
 
-    /// Each block that jumps to the shared `ret` returns the value it handed to the phi node, also
-    /// through a block between them that holds a phi node alone, and the blocks left without a
-    /// predecessor are gone.
+    /// Each block that jumps to the shared `ret` returns the value it gave the phi node. This also
+    /// holds through a block in between that has only a phi node. The blocks left without a
+    /// predecessor are deleted.
     #[test]
     fn test_a_return_goes_into_every_block_that_jumps_to_it() {
         let ir = r#"
@@ -359,7 +364,7 @@ mod tests {
         );
     }
 
-    /// A shared `ret` behind the end of the life of a stack slot is duplicated without the mark.
+    /// A shared `ret` that follows a call of `llvm.lifetime.end` is duplicated without the call.
     #[test]
     fn test_a_return_is_duplicated_past_the_end_of_a_stack_slot() {
         let ir = r#"
