@@ -60,10 +60,9 @@ files = ["main.fix"]
 # target = "wasm32-unknown-emscripten"
 
 ## What "fix build" writes beside the ".wasm" file for a WebAssembly target.
-## One of "js" (default; runs in Node or a web page, with a file system kept in memory),
+## One of "js" (default; runs in Node or a web page, without the files of the machine),
 ## "node" (runs in Node alone, with the files of the machine) and
 ## "html" (the JavaScript of "js", and an HTML page that runs it).
-## A build for this machine ignores it.
 ## Overwritten by the command line argument.
 # wasm_output = "js"
 

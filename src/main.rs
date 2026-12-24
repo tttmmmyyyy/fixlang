@@ -243,17 +243,13 @@ fn run_cli() {
         ))
         .possible_value(PossibleValue::new(WasmOutput::Js.to_str()).help(
             "Write the JavaScript that runs the program in Node or in a web page that loads it, \
-             with a file system kept in memory. The default.",
+             without the files of the machine. The default.",
         ))
-        .possible_value(PossibleValue::new(WasmOutput::Html.to_str()).help(
-            "Write the JavaScript of `js`, and an HTML page that runs it when a web browser opens \
-             the page.",
-        ))
-        .help(
-            "What `fix build` writes beside the `.wasm` file for a WebAssembly target. `-o` names \
-             the file of this kind, and the others are named after it without its extension. \
-             `fix run` and `fix test` run the program in Node, as `node` builds it.",
-        );
+        .possible_value(
+            PossibleValue::new(WasmOutput::Html.to_str())
+                .help("Write the JavaScript of `js`, and an HTML page that runs it."),
+        )
+        .help("What `fix build` writes beside the `.wasm` file for a WebAssembly target.");
     let output_file = Arg::new("output-file")
         .long("output")
         .short('o')

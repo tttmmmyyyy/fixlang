@@ -2681,54 +2681,30 @@ setarch $(uname -m) -R ./a.out
 
 ## WebAssembly（Experimental）
 
-Fixは、ターゲット`wasm32-unknown-emscripten`向けに、プログラムをWebAssemblyにビルドできます。このターゲットのプログラムは、Webブラウザと[Node](https://nodejs.org/)で動きます。ターゲットは、`--target`コンパイラオプションまたはプロジェクトファイルの`target`フィールドで指定します。
+Fixのプログラムは、WebAssemblyにビルドして、Webブラウザや[Node](https://nodejs.org/)で動かせます。`--target`コンパイラオプションまたはプロジェクトファイルの`target`フィールドで、ターゲット`wasm32-unknown-emscripten`を指定してください。
 
 ```
 fix build --target wasm32-unknown-emscripten
 ```
 
-```toml
-[build]
-target = "wasm32-unknown-emscripten"
-```
+ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。`emcc`がPATHにある状態にしてください。
 
-ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。emsdkでインストールし、`emsdk_env.sh`を読み込んで、`emcc`がPATHにある状態にしてください。
+`fix build`は、`.wasm`ファイルと、それを実行するためのファイルを書き出します。どのファイルを書き出すかは、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選びます。
 
-```
-git clone https://github.com/emscripten-core/emsdk.git
-cd emsdk
-./emsdk install latest
-./emsdk activate latest
-source ./emsdk_env.sh
-```
+- `js`（既定）: Nodeでも、読み込んだWebページでも動くJavaScriptです。プログラムからマシンのファイルは見えません。
+- `node`: Nodeだけで動くJavaScriptです。プログラムはマシンのファイルを読み書きできます。標準入力を読むプログラムでも、これを選んでください。
+- `html`: `js`のJavaScriptと、それを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。
 
-`fix build`は、プログラムを収めた`.wasm`ファイルと、その隣に、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選んだファイルを書き出します。
+たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。これらは同じディレクトリに置いてください。
 
-- `js`（既定）: プログラムをNodeで実行するJavaScriptです。このJavaScriptを読み込むWebページでも動きます。プログラムから見えるファイルシステムは、Emscriptenがメモリ上に用意するもので、プログラムの開始時には空です。
-- `node`: プログラムをNodeで実行するJavaScriptです。プログラムは、マシンのファイルを読み書きできます。Webブラウザでは動きません。
-- `html`: `js`のJavaScriptと、Webブラウザで開くとそれを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。ローカルのファイルとして開いたページでは、Webブラウザが`.wasm`ファイルの読み込みを拒みます。
+`fix run`と`fix test`は、`node`の形でビルドしたプログラムをNodeで実行します。
 
-コンパイラを実行しているマシン向けのビルドは、`wasm_output`フィールドを無視します。そのため、普段はネイティブ向けにビルドするプロジェクトでも、`--target`を付けたビルドのために`wasm_output`を書いておけます。`--wasm-output`オプションをこのマシン向けのビルドに指定すると、エラーになります。
+WebAssembly向けのプログラムには、次の制限があります。
 
-`-o`は、選んだ種類のファイルの名前を、そのまま指定します。ほかのファイルには、その名前から拡張子を除いた名前が付きます。たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。JavaScriptは、自身と同じディレクトリから`.wasm`ファイルを読み込むので、これらのファイルは同じディレクトリに置いてください。
-
-JavaScriptは、CommonJSのスクリプトです。`package.json`に`"type": "module"`と書いたプロジェクトでは、Nodeが`.js`ファイルをESモジュールとして読みます。その場合は、`-o app.cjs`のように、拡張子を`.cjs`にしてください。
-
-`fix run`と`fix test`は、`node`と同じ形でプログラムをビルドし、`node`コマンドで実行します。`node`はPATHにある必要があります。プログラムからは、ネイティブのプログラムと同じく、マシンのファイル、`fix`プロセスの環境変数、プログラムに渡した引数が見えます。
-
-Nodeで実行したプログラムは、どの種類でビルドしたものでも、Nodeプロセスの環境変数を受け取ります。
-
-標準入力を読むプログラムをNodeで実行するときは、種類を`node`にしてビルドしてください。`js`のJavaScriptは、標準入力をテキストとしてプログラムに渡します。また、まだデータの届いていないパイプから読むと失敗します。
-
-WebAssembly向けのプログラムでは、次の設定を使えません。これらを指定したビルドは失敗します: `threaded`、オブジェクトファイルのリンク（`objects`）、Emscriptenが提供していないライブラリのリンク（`static_links`、`dynamic_links`）、`preliminary_commands`、出力を動的ライブラリにすること（`output_type`）。Emscriptenはライブラリ`c`、`dl`、`m`、`pthread`、`rt`を提供しており、これらはネイティブ向けのビルドと同じようにリンクされます。`backtrace`、`sanitize`、`memcheck`は、警告を出して無視します。ネイティブ向けに書いたプロジェクトを、そのままWebAssembly向けにもビルドできるようにするためです。
-
-WebAssembly向けのプログラムのメモリは、プログラムが確保するにつれて、2 GiBまで増えます。それより多くを確保しようとしたプログラムは、エラーで止まります。プログラムのスタックは8 MiBです。
-
-WebAssembly向けのプログラムでは、`Std::Debug::consumed_time_while_io`と`Std::Debug::consumed_time_while_lazy`は、経過した時間を測ります。プログラムが自分の使ったCPU時間を知る手段がないためです。
-
-WebAssembly向けにビルドしたプログラムでは、末尾呼び出しもスタックを消費することがあります。そのため、1000万回の`loop_m`のように反復の多いループでは、スタックが足りなくなることがあります。そのようなプログラムは`-O max`でビルドしてください。ほとんどのループはスタックを消費しなくなります。ただし、互いに呼び合う関数では、`-O max`でもスタックが足りなくなることがあります。長い繰り返しは`loop`や`loop_m`で書いてください。
-
-`Std::FFI`のCの型の幅は、ターゲットに従います。WebAssembly向けのプログラムでは、`CLong`、`CUnsignedLong`、`CSizeT`は32ビットです。
+- スレッドと、独自のCのコードを含むライブラリは使えません。
+- 使えるメモリは2 GiBまでです。
+- 末尾呼び出しがスタックを消費することがあります。繰り返しの多いプログラムは`-O max`でビルドし、繰り返しは`loop`や`loop_m`で書いてください。互いに呼び合う関数では、`-O max`でもスタックが足りなくなることがあります。
+- Cの`long`と`size_t`は32ビットです。どのターゲットでも動くように、`FFI_CALL`と`FFI_EXPORT`では`CLong`と`CSizeT`を使って書いてください。
 
 ## `eval`構文
 

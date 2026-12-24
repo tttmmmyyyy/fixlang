@@ -2574,54 +2574,30 @@ setarch $(uname -m) -R ./a.out
 
 ## WebAssembly (Experimental)
 
-Fix builds a program into WebAssembly for the target `wasm32-unknown-emscripten`, which runs in a web browser and in [Node](https://nodejs.org/). Name the target with the `--target` compiler option or the `target` field of the project file:
+Fix can build a program into WebAssembly, which runs in a web browser and in [Node](https://nodejs.org/). Give the target `wasm32-unknown-emscripten` with the `--target` compiler option or the `target` field of the project file:
 
 ```
 fix build --target wasm32-unknown-emscripten
 ```
 
-```toml
-[build]
-target = "wasm32-unknown-emscripten"
-```
+The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`.
 
-The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later. Install it with emsdk, and load `emsdk_env.sh` so that `emcc` is on the `PATH`:
+`fix build` writes a `.wasm` file and the files that run it. Choose them with the `--wasm-output` option or the `wasm_output` field of the project file:
 
-```
-git clone https://github.com/emscripten-core/emsdk.git
-cd emsdk
-./emsdk install latest
-./emsdk activate latest
-source ./emsdk_env.sh
-```
+- `js` (the default): JavaScript that runs in Node or in a web page that loads it. The program cannot see the files of the machine.
+- `node`: JavaScript that runs in Node alone. The program can read and write the files of the machine. Choose this for a program that reads the standard input as well.
+- `html`: the JavaScript of `js`, and an HTML page that runs it. Open the page through a web server, such as the one `python3 -m http.server` starts.
 
-`fix build` writes a `.wasm` file holding the program, and beside it the files the `--wasm-output` option or the `wasm_output` field of the project file chooses:
+For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep them in the same directory.
 
-- `js` (the default): JavaScript that runs the program in Node or in a web page that loads it. The program sees a file system that Emscripten keeps in memory, which is empty when the program starts.
-- `node`: JavaScript that runs the program in Node, where the program reads and writes the files of the machine. It does not run in a web browser.
-- `html`: the JavaScript of `js`, and an HTML page that runs it when a web browser opens the page. Open the page through a web server, such as the one `python3 -m http.server` starts, because a web browser refuses to load the `.wasm` file for a page opened as a local file.
+`fix run` and `fix test` run the program in Node, as `node` builds it.
 
-A build for the machine the compiler runs on ignores the `wasm_output` field, so a project built natively can keep it for the builds given `--target`. Giving the `--wasm-output` option to such a build is an error.
+A program built for WebAssembly has these limits:
 
-`-o` names the file of the chosen kind as it is given, and the other files are named after it without its extension. For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep the files side by side, because the JavaScript loads the `.wasm` file from the directory it is in.
-
-The JavaScript is a CommonJS script. In a project whose `package.json` has `"type": "module"`, Node reads a `.js` file as an ES module, so give the file the extension `.cjs`, as in `-o app.cjs`.
-
-`fix run` and `fix test` build the program as `node` builds it, and run it with the `node` command, which has to be on the `PATH`. The program sees the files of the machine, the environment variables of the `fix` process, and the arguments given to it, as a native program does.
-
-A program run in Node gets the environment variables of the Node process, whichever kind it was built as.
-
-To run in Node a program that reads the standard input, build the kind `node`. The JavaScript of `js` hands the program an input that is text, and reading a pipe that has nothing to give yet fails.
-
-A program built for WebAssembly cannot use these settings, and a build that names one of them fails: `threaded`, linking object files (`objects`), linking a library that Emscripten does not provide (`static_links`, `dynamic_links`), `preliminary_commands`, and a dynamic library as the output (`output_type`). Emscripten provides the libraries `c`, `dl`, `m`, `pthread` and `rt`, and a build links them as a native build does. A build drops `backtrace`, `sanitize` and `memcheck` with a warning, so that a project written for a native build also builds for WebAssembly.
-
-The memory of a program built for WebAssembly grows as the program allocates, up to 2 GiB. A program that allocates more than its memory can hold stops with an error. The stack of the program has 8 MiB.
-
-`Std::Debug::consumed_time_while_io` and `Std::Debug::consumed_time_while_lazy` measure the time that passes in a program built for WebAssembly, because it cannot read the processor time it uses.
-
-A tail call in a program built for WebAssembly may take stack, so a loop that runs many times, such as a `loop_m` of ten million iterations, may run out of stack. Build such a program with `-O max`, which turns most of these loops into ones that take no stack. Functions that call each other in turn may run out of stack at `-O max` as well, so write a long repetition with `loop` or `loop_m`.
-
-The C types of `Std::FFI` follow the target: `CLong`, `CUnsignedLong` and `CSizeT` are 32 bits wide in a program built for WebAssembly.
+- It cannot use threads, or libraries that bring their own C code.
+- It can use up to 2 GiB of memory.
+- A tail call may take stack. Build a program that repeats many times with `-O max`, and write the repetition with `loop` or `loop_m`, since functions that call each other in turn may run out of stack even then.
+- `long` and `size_t` of C are 32 bits wide. Write them as `CLong` and `CSizeT` in `FFI_CALL` and `FFI_EXPORT`, so that the program works on every target.
 
 ## `eval` syntax
 
