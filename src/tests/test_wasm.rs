@@ -535,6 +535,95 @@ main = (
     }
 }
 
+/// A tail call runs in constant stack when the function it calls takes more arguments than the one
+/// that makes it, however many they are.
+#[test]
+fn test_a_tail_call_passing_more_arguments_runs_in_constant_stack() {
+    let dir = project_with_main(
+        r#"module Main;
+
+few : I64 -> I64 -> I64 -> I64;
+few = |k, n, a| (
+    if n <= 0 { a };
+    many(k, n - k, a, n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7, n + 8)
+);
+
+many : I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64;
+many = |k, n, a, b, c, d, e, f, g, h, i, j| (
+    let sum = (a + b + 2 * c + 3 * d + 4 * e + 5 * f + 6 * g + 7 * h + 8 * i + 9 * j) % 1000003;
+    if n <= 0 { sum };
+    few(k, n - k, sum)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    println(few(k, 1000000 * k, 0).to_string)
+);
+"#,
+    );
+    // What `few` and `many` compute, in a loop.
+    let mut sum = 0i64;
+    let mut n = 1000000i64;
+    while n > 0 {
+        let weighted: i64 = (1..=8).map(|i| (i + 1) * (n + i)).sum();
+        sum = (sum + n + weighted) % 1000003;
+        n -= 2;
+    }
+    for level in ["none", "max"] {
+        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
+        assert_success(&output, &format!("fix run -O {}", level));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{}\n", sum),
+            "at -O {}",
+            level
+        );
+    }
+}
+
+/// Two functions calling each other in tail position run in constant stack when each takes a wide
+/// value in place, through the buffer its result is written to (`Generator::in_out_param_index`).
+#[test]
+fn test_mutual_tail_calls_with_a_wide_argument_run_in_constant_stack() {
+    let dir = project_with_main(
+        r#"module Main;
+
+type Wide = unbox struct { a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64 };
+
+rotate : I64 -> Wide -> Wide;
+rotate = |n, w| Wide {
+    a : w.@b, b : w.@c, c : w.@d, d : w.@e, e : w.@f, f : w.@g, g : w.@h, h : w.@a + n
+};
+
+even : I64 -> I64 -> Wide -> Wide;
+even = |k, n, w| if n <= 0 { w } else { odd(k, n - k, rotate(1, w)) };
+
+odd : I64 -> I64 -> Wide -> Wide;
+odd = |k, n, w| if n <= 0 { w } else { even(k, n - k, rotate(2, w)) };
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    let w = even(k, 1000000 * k, Wide { a : 0, b : 1, c : 2, d : 3, e : 4, f : 5, g : 6, h : 7 });
+    println([w.@a, w.@b, w.@c, w.@d, w.@e, w.@f, w.@g, w.@h].to_string)
+);
+"#,
+    );
+    for level in ["none", "max"] {
+        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
+        assert_success(&output, &format!("fix run -O {}", level));
+        // A million steps rotate the eight fields 125000 times around, adding 1 to every other one
+        // and 2 to the rest each time.
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "[125000, 250001, 125002, 250003, 125004, 250005, 125006, 250007]\n",
+            "at -O {}",
+            level
+        );
+    }
+}
+
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
 /// ES modules.
 #[test]
