@@ -1689,19 +1689,23 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 ///
 /// `cancel` deletes a retain only where releases un-bump it on every path. A retain that one path
 /// consumes and another path releases stays, and the path that releases it pays for a retain and a
-/// release that do nothing. Sinking follows each path from the retain on its own, past the nodes
-/// that neither consume the object the retain acts on nor release it, a match with no such node in
-/// its arms included. Then:
+/// release that do nothing. Sinking follows each path from the retain on its own, up to the first
+/// node that consumes or releases the object the retain acts on:
 ///
 /// - a release that un-bumps the retain is deleted, and the retain with it;
-/// - a node that consumes the object gets a copy of the retain right before it;
-/// - at a match some of whose arms hold such a node, the retain goes into every arm, and an arm
+/// - a node that consumes the object, or a release that may drop another reference than the one the
+///   retain added, gets a copy of the retain right before it;
+/// - at a match with such a node in some of its arms, the retain goes into every arm, and an arm
 ///   without one gets its copy at its head;
-/// - where no path holds such a node, the retain stays where it was.
+/// - where no path meets such a node, the retain stays where it was.
+///
+/// A `Ret` does not count as such a node, even where it returns the object: the reference it hands
+/// on is there wherever above it the retain stands.
 ///
 /// A retain therefore moves past a node only on the way to one that consumes or releases the
-/// object. Nothing behind a call in tail position does either, so no retain lands there, which
-/// would make the call an ordinary one and let a deep tail recursion overflow the stack.
+/// object. Nothing behind a call in tail position does either, so no retain lands behind such a
+/// call. A retain there would make the call an ordinary one, and a deep tail recursion would
+/// overflow the stack.
 ///
 /// A retain moves only where it bumps one reference of one object, so a release un-bumps either all
 /// of it or none of it. What consumes, what un-bumps and which object a reference belongs to are
@@ -1783,10 +1787,11 @@ impl RetainSinker<'_> {
         self.sink(&retain, k).unwrap_or(rewritten)
     }
 
-    /// Sink a retain into `node`, which follows it on the path it is moving down. The answer is
-    /// `node` with the retain placed or deleted on each of its paths, or `None` where no path
-    /// through `node` consumes or releases the retain's object, so that nothing calls for moving the
-    /// retain into it.
+    /// Sink a retain into `node`, which follows it on the path it is moving down.
+    ///
+    /// # Returns
+    /// `node` with the retain placed or deleted on each of its paths, or `None` where the retain has
+    /// no reason to move into `node`: no path through it consumes or releases the retain's object.
     fn sink(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
         grow_stack(|| self.sink_inner(r, node))
     }
@@ -1841,8 +1846,8 @@ impl RetainSinker<'_> {
         }
     }
 
-    /// `node` with the retain sunk into its continuation, where every path through `node` goes on, or
-    /// `None` where `sink` answers `None` for the continuation.
+    /// `node` with the retain sunk into its continuation, where every path through `node` goes on.
+    /// `None` means what it means for `sink`.
     fn sink_past(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
         let sunk = self.sink(r, continuation_of(node))?;
         Some(map_continuation(node, |_| sunk))

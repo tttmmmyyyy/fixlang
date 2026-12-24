@@ -149,6 +149,8 @@ mod borrow_tail_call_tests {
 
             main : IO ();
             main = (
+                // The program name is the only argument, so `n` is 3000000, which the compiler
+                // cannot know.
                 let n = 3000000 * (*IO::get_args).@size;
                 assert_eq(|_|"one call", count(n, num(1)).as_num, 328126);;
                 assert_eq(|_|"a match of calls", count_by_parity(n, num(1)).as_num, 499998);;
