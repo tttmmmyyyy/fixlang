@@ -21,9 +21,9 @@
 //! under the guard, `arr.@(next)` reads in range.
 //!
 //! The facts about inputs are found by an optimistic fixpoint. Every candidate fact is first taken
-//! to hold. Each round walks every body under the facts of the round before and drops a fact that
-//! some call does not establish, until a round drops none. The facts that remain hold at every call
-//! that runs, by induction over the calls of an execution: a call runs in a body that was entered
+//! to hold. Each body is walked under the facts of its function, and a fact that some call does not
+//! establish is dropped, until every body has been walked under the facts that are left. These hold
+//! at every call that runs, by induction over the calls of an execution: a call runs in a body that was entered
 //! with its own facts holding, and that call establishes the facts of its callee from those.
 //!
 //! Only a function the pass sees every call of has facts about its inputs: one the program reaches
@@ -104,25 +104,57 @@ impl Analysis {
             .iter()
             .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
             .collect();
-        let proven = loop {
-            let (observed, proven) = BodyWalk::run(prog, type_env, &input_leaves, &facts);
-            let mut changed = false;
-            for (fref, current) in facts.iter_mut() {
-                // A function no call reaches keeps the facts it has. No execution enters it, so the
-                // facts it starts from are never put to the test, and keeping them keeps the facts
-                // of every function shrinking from round to round, which is what ends the fixpoint.
-                if let Some(observed) = observed.get(fref) {
-                    changed |= current.meet(observed);
-                }
+        // What the calls seen so far establish, starting from those of the global initializers.
+        let mut observed = Map::default();
+        let mut proven = Set::default();
+        for g in &prog.globals {
+            let walk = BodyWalk::over_init(&g.init, type_env, &input_leaves);
+            meet_all(&mut observed, walk.observed);
+            proven.extend(walk.proven);
+        }
+        let mut proven_in: Map<&FuncRef, Set<FullName>> = Map::default();
+        let mut to_walk: Vec<&FuncRef> = prog.funcs.keys().collect();
+        while !to_walk.is_empty() {
+            for fref in to_walk {
+                let func = &prog.funcs[fref];
+                let walk = BodyWalk::over_func(func, type_env, &input_leaves, facts.get(fref));
+                meet_all(&mut observed, walk.observed);
+                proven_in.insert(fref, walk.proven);
             }
-            if !changed {
-                break proven;
-            }
-        };
+            // A walk depends on nothing but the body and the facts it is entered with, so only a
+            // function that lost a fact is walked again. A function no call reaches keeps the facts
+            // it has: no execution enters it, so they are never put to the test.
+            to_walk = facts
+                .iter_mut()
+                .filter_map(|(fref, current)| {
+                    let lost_a_fact = current.meet(observed.get(fref)?);
+                    lost_a_fact.then(|| prog.funcs.get_key_value(fref).unwrap().0)
+                })
+                .collect();
+        }
+        proven.extend(proven_in.into_values().flatten());
         Analysis {
             input_leaves,
             facts,
             proven,
+        }
+    }
+}
+
+/// Keep of the facts of each function in `facts` those `more` also states, where `more` has facts of
+/// the function, and add the facts of the functions `facts` has none of.
+fn meet_all(
+    facts: &mut Map<FuncRef, InputFacts>,
+    more: impl IntoIterator<Item = (FuncRef, InputFacts)>,
+) {
+    for (fref, more) in more {
+        match facts.get_mut(&fref) {
+            Some(facts) => {
+                facts.meet(&more);
+            }
+            None => {
+                facts.insert(fref, more);
+            }
         }
     }
 }
@@ -397,16 +429,14 @@ fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
     }
 }
 
-/// A walk over bodies under facts about their inputs, which follows the shape of each variable and
-/// records what the calls establish. A round of the fixpoint is such a walk over every body, under
-/// the input facts of the round before.
+/// A walk over a body under facts about its inputs, which follows the shape of each variable and
+/// records what the calls establish.
 struct BodyWalk<'a> {
     /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
     /// The input leaves of each function whose calls the walk records.
     input_leaves: &'a Map<FuncRef, InputLeaves>,
-    /// The shape of each variable bound so far. Local names are unique across the program, so one
-    /// map serves every body.
+    /// The shape of each variable bound so far.
     shapes: Map<FullName, Shape>,
     /// The facts established by every call seen so far of each function among `input_leaves`.
     observed: Map<FuncRef, InputFacts>,
@@ -417,52 +447,29 @@ struct BodyWalk<'a> {
 }
 
 impl<'a> BodyWalk<'a> {
-    /// Walk every body of `prog`, and return what the calls established about the inputs of each
-    /// function they reach, with the variables bound to an operation whose every range check is
-    /// proven.
-    fn run(
-        prog: &RcProgram,
-        type_env: &'a TypeEnv,
-        input_leaves: &'a Map<FuncRef, InputLeaves>,
-        facts: &Map<FuncRef, InputFacts>,
-    ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut walk = BodyWalk::new(type_env, input_leaves);
-        for (fref, func) in &prog.funcs {
-            let mut entry = walk.enter(func, facts.get(fref));
-            walk.follow(&func.body, &mut entry);
-        }
-        for g in &prog.globals {
-            walk.follow(&g.init, &mut Facts::default());
-        }
-        (walk.observed, walk.proven)
-    }
-
-    /// Walk the body of `func` alone, entered with `facts`, and return what its calls established
-    /// about the inputs of each function among `input_leaves`, with the variables of the body bound
-    /// to an operation whose every range check is proven.
-    fn run_func(
+    /// The walk of the body of `func`, entered with `facts`, or with nothing known of its inputs
+    /// where `facts` is `None`.
+    fn over_func(
         func: &RcFunc,
         type_env: &'a TypeEnv,
         input_leaves: &'a Map<FuncRef, InputLeaves>,
-        facts: &InputFacts,
-    ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
+        facts: Option<&InputFacts>,
+    ) -> BodyWalk<'a> {
         let mut walk = BodyWalk::new(type_env, input_leaves);
-        let mut entry = walk.enter(func, Some(facts));
+        let mut entry = walk.enter(func, facts);
         walk.follow(&func.body, &mut entry);
-        (walk.observed, walk.proven)
+        walk
     }
 
-    /// The terms of the indices the range checks of `func` check, where it is entered with `facts`.
-    fn indices_checked_in(
-        func: &RcFunc,
+    /// The walk of `init`, the initializer of a global.
+    fn over_init(
+        init: &RcExprNode,
         type_env: &'a TypeEnv,
         input_leaves: &'a Map<FuncRef, InputLeaves>,
-        facts: &InputFacts,
-    ) -> Set<Term> {
+    ) -> BodyWalk<'a> {
         let mut walk = BodyWalk::new(type_env, input_leaves);
-        let mut entry = walk.enter(func, Some(facts));
-        walk.follow(&func.body, &mut entry);
-        walk.checked_indices
+        walk.follow(init, &mut Facts::default());
+        walk
     }
 
     /// A walk that has followed nothing yet.
@@ -857,14 +864,7 @@ impl<'a> BodyWalk<'a> {
                 }
             }
         }
-        match self.observed.get_mut(&fref) {
-            Some(observed) => {
-                observed.meet(&established);
-            }
-            None => {
-                self.observed.insert(fref, established);
-            }
-        }
+        meet_all(&mut self.observed, [(fref, established)]);
     }
 }
 

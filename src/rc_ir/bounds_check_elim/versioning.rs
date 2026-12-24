@@ -233,7 +233,7 @@ fn conditions_worth_testing(
         return None;
     }
     let itself = leaves_of_itself_alone(func, leaves);
-    let checked = BodyWalk::indices_checked_in(func, type_env, &itself, known);
+    let checked = BodyWalk::over_func(func, type_env, &itself, Some(known)).checked_indices;
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -290,8 +290,8 @@ fn kept_across_calls_of_itself(
     let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let (observed, _) = BodyWalk::run_func(func, type_env, &itself, &facts);
-        if !facts.meet(&observed[&func.name]) {
+        let walk = BodyWalk::over_func(func, type_env, &itself, Some(&facts));
+        if !facts.meet(&walk.observed[&func.name]) {
             return facts;
         }
     }
@@ -305,7 +305,8 @@ fn proven_in(
     facts: &InputFacts,
     type_env: &TypeEnv,
 ) -> Set<FullName> {
-    BodyWalk::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
+    let itself = leaves_of_itself_alone(func, leaves);
+    BodyWalk::over_func(func, type_env, &itself, Some(facts)).proven
 }
 
 /// The variables of the body of the loop `func` bound to an operation whose every range check is
