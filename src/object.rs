@@ -2038,6 +2038,45 @@ pub fn build_capacity_check<'c, 'm>(
     );
 }
 
+/// The size an array of `size` elements of type `elem_ty` has once `count` more, which its capacity
+/// has room for, are appended to it.
+///
+/// Elements of no size take no memory, so nothing bounds how many an array of them holds, and its
+/// size can pass the largest `I64`. The program is stopped there, which is what makes it an
+/// invariant that an array's size is non-negative. Elements that take memory run out of it first.
+///
+/// # Arguments
+/// * `count` — non-negative.
+pub fn build_grown_array_size<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    elem_ty: &Arc<TypeNode>,
+    size: IntValue<'c>,
+    count: IntValue<'c>,
+) -> IntValue<'c> {
+    let grown = gc
+        .builder()
+        .build_int_add(size, count, "grown_size")
+        .unwrap();
+    let elem_stride = make_array_storage_ty(elem_ty.clone())
+        .get_object_type(&vec![], gc.type_env())
+        .element_buffer_layout(gc)
+        .elem_stride;
+    if elem_stride == 0 && gc.config.runtime_check() {
+        let wrapped = gc
+            .builder()
+            .build_int_compare(IntPredicate::SLT, grown, size, "is_size_overflow")
+            .unwrap();
+        build_abort_if(
+            gc,
+            wrapped,
+            RUNTIME_ARRAY_SIZE_OVERFLOW,
+            &[grown.into()],
+            "size_overflow",
+        );
+    }
+    grown
+}
+
 /// Emit a call to the runtime function `func_name` with `args` for the case that `cond` holds, and
 /// leave the builder at the block reached when it does not.
 ///

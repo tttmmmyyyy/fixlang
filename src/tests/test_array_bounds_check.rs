@@ -255,6 +255,39 @@ pub fn test_capacity_of_a_zero_sized_element_is_allocatable() {
     test_source(&source, config);
 }
 
+/// Assert that the program evaluating `grown`, an array of units, stops because its size passes the
+/// largest `I64`.
+fn assert_array_of_units_grows_too_large(grown: &str) {
+    let source = format!(
+        r#"
+            module Main;
+
+            main : IO ();
+            main = println(({}).@size.to_string);
+        "#,
+        grown
+    );
+    test_source_fail(
+        &source,
+        runtime_checked_config(),
+        "Array size or capacity exceeds the address space",
+    );
+}
+
+/// Elements of no size take no memory, so an array can hold as many as the largest `I64`. Pushing one
+/// more stops the program.
+#[test]
+pub fn test_push_back_past_the_largest_size_stops() {
+    assert_array_of_units_grows_too_large("Array::fill(9223372036854775807, ()).push_back(())");
+}
+
+/// Appending two arrays of elements of no size whose sizes add up past the largest `I64` stops the
+/// program.
+#[test]
+pub fn test_append_past_the_largest_size_stops() {
+    assert_array_of_units_grows_too_large("Array::fill(9223372036854775807, ()).append([()])");
+}
+
 /// A capacity reaches the check through the `_unsafe_` primitives as well, which take one the caller
 /// promises is in range. Read as the byte count it asks for, a negative capacity of an eight-byte
 /// element exceeds the address space.

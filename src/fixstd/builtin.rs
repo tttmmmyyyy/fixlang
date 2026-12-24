@@ -40,9 +40,9 @@ use crate::misc::{make_map, Map, Set};
 use crate::object::{
     alloc_array_storage, build_abort_if, build_array_storage_alloc_offset,
     build_array_storage_is_aligned, build_array_value, build_capacity_check, build_elems_bytes,
-    build_gep_array_elem, build_gep_within_allocation, create_obj, get_array_storage,
-    get_array_storage_buf, read_alloc_offset, union_tag_value, write_alloc_offset, CapacityCheck,
-    ElementBufferLayout, ObjectFieldType,
+    build_gep_array_elem, build_gep_within_allocation, build_grown_array_size, create_obj,
+    get_array_storage, get_array_storage_buf, read_alloc_offset, union_tag_value,
+    write_alloc_offset, CapacityCheck, ElementBufferLayout, ObjectFieldType,
 };
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
@@ -3396,7 +3396,8 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
             value,
             self.assumed_state,
         );
-        let new_size = gc.builder().build_int_add(size, count, "new_size").unwrap();
+        let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
+        let new_size = build_grown_array_size(gc, &elem_ty, size, count);
         array.insert_field(gc, ARRAY_SIZE_IDX, new_size)
     }
 
@@ -3960,7 +3961,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
             src_len,
             src_buf,
             dst_write,
-            elem_ty,
+            elem_ty.clone(),
             None,
             self.assumed_state,
         );
@@ -3969,10 +3970,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
 
         // Grow `dst`'s length by the number of appended elements.
         gc.builder().position_at_end(end_bb);
-        let new_dst_len = gc
-            .builder()
-            .build_int_add(dst_len, src_len, "append_new_dst_len")
-            .unwrap();
+        let new_dst_len = build_grown_array_size(gc, &elem_ty, dst_len, src_len);
         dst.insert_field(gc, ARRAY_SIZE_IDX, new_dst_len)
     }
 
@@ -4129,16 +4127,13 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
             n,
             src_read,
             dst_write,
-            elem_ty,
+            elem_ty.clone(),
             None,
             self.assumed_state,
         );
 
         // Grow `dst`'s length by the number of copied elements.
-        let new_dst_len = gc
-            .builder()
-            .build_int_add(dst_len, n, "copy_new_dst_len")
-            .unwrap();
+        let new_dst_len = build_grown_array_size(gc, &elem_ty, dst_len, n);
         dst.insert_field(gc, ARRAY_SIZE_IDX, new_dst_len)
     }
 

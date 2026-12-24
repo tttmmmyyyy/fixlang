@@ -84,6 +84,10 @@
 - #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
 - #687, #1213: An empty command in `preliminary_commands`, as in `preliminary_commands = [[]]`, is now reported as an error of the project file. It used to stop the compiler with an internal error.
 
+#### Std
+
+- #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.
+
 ## [1.6.1] - 2026-11-13
 
 ### Changed
