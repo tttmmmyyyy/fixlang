@@ -50,8 +50,9 @@ use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    for_each_node, is_value_used, map_children, map_continuation, FieldPath, FuncRef, Ownership,
-    OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar, VarPath,
+    continuation_of, for_each_node, is_value_used, map_children, map_continuation, FieldPath,
+    FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState,
+    RcVar, VarPath,
 };
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::ownership::{
@@ -1810,13 +1811,13 @@ impl RetainSinker<'_> {
                 if un_bumped.names(&r.object) {
                     return Some(r.placed_before(node));
                 }
-                self.sink_past(r, node, k)
+                self.sink_past(r, node)
             }
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) => {
                 let sunk: Vec<Option<RcExprNode>> =
                     arms.iter().map(|arm| self.sink(r, &arm.body)).collect();
                 if sunk.iter().all(Option::is_none) {
-                    return self.sink_past(r, node, k);
+                    return self.sink_past(r, node);
                 }
                 let arms = arms
                     .iter()
@@ -1833,22 +1834,17 @@ impl RetainSinker<'_> {
             RcExpr::Let(x, rhs, _) if consumes(self.model.rhs_consumed_objects(rhs, &x.ty)) => {
                 Some(r.placed_before(node))
             }
-            RcExpr::Let(_, _, k)
-            | RcExpr::DestructureUnboxed(_, _, k)
-            | RcExpr::Retain(_, _, _, k)
-            | RcExpr::Eval(_, k) => self.sink_past(r, node, k),
+            RcExpr::Let(..)
+            | RcExpr::DestructureUnboxed(..)
+            | RcExpr::Retain(..)
+            | RcExpr::Eval(..) => self.sink_past(r, node),
         }
     }
 
-    /// `node` with the retain sunk into its continuation `k`, where every path through `node` goes
-    /// on.
-    fn sink_past(
-        &self,
-        r: &SinkingRetain,
-        node: &RcExprNode,
-        k: &RcExprNode,
-    ) -> Option<RcExprNode> {
-        let sunk = self.sink(r, k)?;
+    /// `node` with the retain sunk into its continuation, where every path through `node` goes on, or
+    /// `None` where `sink` answers `None` for the continuation.
+    fn sink_past(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
+        let sunk = self.sink(r, continuation_of(node))?;
         Some(map_continuation(node, |_| sunk))
     }
 }
