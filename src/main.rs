@@ -67,7 +67,7 @@ use commands::{
 };
 use configuration::{
     BuildConfigType, Configuration, DeprecationMode, FixOptimizationLevel, LinkType,
-    OutputFileType, Sanitizer, SubCommand,
+    OutputFileType, Sanitizer, SubCommand, WasmOutput,
 };
 use constants::{
     DEFAULT_COMPILATION_UNIT_SIZE_STR, DEFAULT_REGISTRY, DOT_FIXLANG, OPTIMIZATION_LEVEL_BASIC,
@@ -82,6 +82,7 @@ use mimalloc::MiMalloc;
 use misc::{disable_colored_no_tty, spawn_compiler_thread, warn_msg};
 use project_fs::check_dot_fixlang_is_not_symlink;
 use std::{fs, path::PathBuf, process};
+use target_triple::{BuildTarget, WASM32_EMSCRIPTEN_TRIPLE};
 
 /// The allocator the compiler process itself runs on. A program the compiler builds allocates
 /// through the Fix runtime instead.
@@ -217,13 +218,38 @@ fn run_cli() {
         .long("sanitize")
         .takes_value(true)
         .possible_value(
-            PossibleValue::new("none").help("Build the program as it is built for use."),
+            PossibleValue::new(Sanitizer::None.to_str())
+                .help("Build the program as it is built for use."),
         )
-        .possible_value(PossibleValue::new("thread").help(
+        .possible_value(PossibleValue::new(Sanitizer::Thread.to_str()).help(
             "Instrument the program with ThreadSanitizer, which reports data races at run time. \
              The instrumented program runs several times slower and uses much more memory.",
         ))
         .help("Sanitizer to instrument the built program with.");
+    let target = Arg::new("target")
+        .long("target")
+        .takes_value(true)
+        .possible_value(
+            PossibleValue::new(WASM32_EMSCRIPTEN_TRIPLE)
+                .help("WebAssembly linked by Emscripten, which runs in a web browser and in Node."),
+        )
+        .help("Target triple to build the program for. Leave it unset to build for this machine.");
+    let wasm_output = Arg::new("wasm-output")
+        .long("wasm-output")
+        .takes_value(true)
+        .possible_value(PossibleValue::new(WasmOutput::Node.to_str()).help(
+            "Write the JavaScript that runs the program in Node, with the files of the machine. \
+             It runs in Node alone.",
+        ))
+        .possible_value(PossibleValue::new(WasmOutput::Js.to_str()).help(
+            "Write the JavaScript that runs the program in Node or in a web page that loads it, \
+             without the files of the machine. The default.",
+        ))
+        .possible_value(
+            PossibleValue::new(WasmOutput::Html.to_str())
+                .help("Write the JavaScript of `js`, and an HTML page that runs it."),
+        )
+        .help("What `fix build` writes beside the `.wasm` file for a WebAssembly target.");
     let output_file = Arg::new("output-file")
         .long("output")
         .short('o')
@@ -232,8 +258,8 @@ fn run_cli() {
     let output_type = Arg::new("output-file-type")
         .long("output-type")
         .takes_value(true)
-        .possible_value(PossibleValue::new("exe").help("Builds an executable file."))
-        .possible_value(PossibleValue::new("dylib").help("Builds a dynamic library."))
+        .possible_value(PossibleValue::new(OutputFileType::Executable.to_str()).help("Builds an executable file."))
+        .possible_value(PossibleValue::new(OutputFileType::DynamicLibrary.to_str()).help("Builds a dynamic library."))
         // The option carries no default value, so that an invocation that gives it explicitly is
         // told apart from one that leaves the kind to the project file.
         .help("The kind of file the build produces. An executable file, unless this option or the project file asks for a dynamic library.");
@@ -348,6 +374,8 @@ fn run_cli() {
         .arg(object_file.clone())
         .arg(output_file.clone())
         .arg(output_type.clone())
+        .arg(target.clone())
+        .arg(wasm_output.clone())
         .arg(static_link_library.clone())
         .arg(dynamic_link_library.clone())
         .arg(library_paths.clone())
@@ -381,6 +409,8 @@ fn run_cli() {
         app.arg(source_file.clone())
             .arg(object_file.clone())
             .arg(output_file.clone())
+            .arg(target.clone())
+            .arg(wasm_output.clone())
             .arg(static_link_library.clone())
             .arg(dynamic_link_library.clone())
             .arg(library_paths.clone())
@@ -765,6 +795,24 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             config.threaded = true;
         }
 
+        // Set `target`.
+        if let Some(target) = args.value_of("target") {
+            config.set_target(BuildTarget::from_triple(target)?);
+        }
+
+        // Set `wasm_output`. The option is an instruction for this build, so one that has no effect
+        // is reported, while the setting of a project file waits for a build for WebAssembly.
+        if let Some(wasm_output) = args.value_of("wasm-output") {
+            if config.target() == BuildTarget::Host {
+                return Err(Errors::from_msg(format!(
+                    "`--wasm-output` is given to a build for this machine.\n\
+                     HINT: Add `--target {}` to build for WebAssembly.",
+                    WASM32_EMSCRIPTEN_TRIPLE
+                )));
+            }
+            config.wasm_output = Some(WasmOutput::from_str(wasm_output)?);
+        }
+
         // Set `sanitizer`.
         if let Some(sanitizer) = args.value_of("sanitize") {
             panic_if_err(config.set_sanitizer(panic_if_err(Sanitizer::from_str(sanitizer))));
@@ -783,7 +831,9 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         }
 
         // Set `output_file_path`.
-        config.out_file_path = read_output_file_option(args).or(config.out_file_path.clone());
+        if let Some(path) = read_output_file_option(args) {
+            config.set_out_file_path(path)?;
+        }
 
         // Set `output_file_type`. The `--output-type` argument is declared on the subcommand that
         // produces the output file alone, and reading an argument a subcommand does not declare
@@ -928,8 +978,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));
-
-        panic_if_err(config.run_preliminary_commands());
+        panic_if_err(config.finish_settings());
         config
     }
 

@@ -13,7 +13,7 @@ use crate::{
     },
     generator::{enum_attribute_kind_id, Generator},
     misc::function_name,
-    target_triple::build_target_triple,
+    target_triple::BuildTarget,
     tests::test_util::{
         assert_source_prints, compile_c_object, emitted_llvm_ir, fix_command,
         run_source_assert_failed, standalone_generator, test_source, test_source_fail,
@@ -212,13 +212,11 @@ pub fn test_narrow_integer_extension_attribute_follows_the_host_abi() {
     // `-O none` compiles the program as several modules, and the wrappers are spread over them.
     let ir = emitted_llvm_ir(&work_dir, EmittedIr::BeforeOptimization);
 
-    let host_triple = build_target_triple();
-    let (signext, zeroext) =
-        if c_abi_extends_narrow_integers(&host_triple.as_str().to_string_lossy()) {
-            (" signext", " zeroext")
-        } else {
-            ("", "")
-        };
+    let (signext, zeroext) = if c_abi_extends_narrow_integers(&BuildTarget::Host.to_string()) {
+        (" signext", " zeroext")
+    } else {
+        ("", "")
+    };
     for expected in [
         // Where the ABI extends, an exported function extends its narrow arguments and result, by
         // sign or by zero according to the Fix type.
@@ -366,8 +364,8 @@ pub fn test_ffi_export_reads_a_narrow_argument() {
 
 /// The answer agrees with the declaration clang 22 writes for `int8_t f(uint16_t)` on each triple:
 /// `signext` and `zeroext` where it is listed as extending, and no attribute elsewhere. The triples
-/// cover each spelling LLVM gives the two architectures and each operating system that changes the
-/// answer.
+/// cover each spelling LLVM gives x86-64 and AArch64, each operating system that changes the answer,
+/// and WebAssembly.
 #[test]
 pub fn test_c_abi_extends_narrow_integers_under_each_spelling() {
     for (triple, extends) in [
@@ -390,61 +388,67 @@ pub fn test_c_abi_extends_narrow_integers_under_each_spelling() {
         ("aarch64-unknown-freebsd", false),
         ("aarch64-pc-windows-msvc", false),
         ("aarch64", false),
+        ("wasm32-unknown-emscripten", true),
+        ("wasm32-unknown-unknown", true),
     ] {
         assert_eq!(c_abi_extends_narrow_integers(triple), extends, "{}", triple);
     }
 }
 
 /// `CNumericTypes::of_target` agrees with what clang 22 predefines on each triple:
-/// `__CHAR_UNSIGNED__` where plain `char` is listed as unsigned, and `__SIZEOF_LONG__` as the width
-/// of `long`. The triples cover each spelling LLVM gives the architectures with an unsigned `char`,
-/// each operating system that changes either answer, and architectures with a signed `char` beyond
-/// the two the compiler knows the ABI of.
+/// `__CHAR_UNSIGNED__` where plain `char` is listed as unsigned, `__SIZEOF_LONG__` as the width of
+/// `long`, and `__SIZEOF_SIZE_T__` as the width of `size_t`. The triples cover each spelling LLVM
+/// gives the architectures with an unsigned `char`, each operating system that changes an answer,
+/// WebAssembly with either width of pointers, and architectures with a signed `char` beyond the
+/// ones the compiler knows the ABI of.
 #[test]
 pub fn test_c_numeric_types_follow_clang_on_each_target() {
-    for (triple, char_is_signed, long_bits) in [
-        ("x86_64-unknown-linux-gnu", true, 64),
-        ("x86_64-unknown-freebsd", true, 64),
-        ("x86_64-apple-darwin", true, 64),
-        ("x86_64-pc-windows-msvc", true, 32),
-        ("x86_64-w64-mingw32", true, 32),
-        ("x86_64-pc-cygwin", true, 64),
-        ("x86_64-unknown-uefi", true, 32),
-        ("x86_64-pc-windows-cygnus1", true, 64),
-        ("x86_64-pc-uefi1", true, 32),
-        ("aarch64-unknown-linux-gnu", false, 64),
-        ("arm64-unknown-linux-gnu", false, 64),
-        ("aarch64_lfi-unknown-linux-gnu", false, 64),
-        ("aarch64_be-unknown-linux-gnu", false, 64),
-        ("aarch64_be-apple-darwin", true, 64),
-        ("aarch64-unknown-freebsd", false, 64),
-        ("aarch64-linux-android", false, 64),
-        ("aarch64-unknown-none", false, 64),
-        ("arm64-apple-darwin23.0.0", true, 64),
-        ("aarch64-apple-ios", true, 64),
-        ("aarch64-pc-windows-msvc", true, 32),
-        ("aarch64-pc-windows-cygnus", true, 32),
-        ("arm64ec-pc-windows-msvc", true, 32),
-        ("powerpc64-unknown-linux-gnu", false, 64),
-        ("ppc64-unknown-linux-gnu", false, 64),
-        ("ppu-unknown-linux-gnu", false, 64),
-        ("powerpc64-ibm-aix", false, 64),
-        ("powerpc64-unknown-freebsd", false, 64),
-        ("powerpc64le-unknown-linux-gnu", false, 64),
-        ("ppc64le-unknown-linux-gnu", false, 64),
-        ("riscv64-unknown-linux-gnu", false, 64),
-        ("s390x-unknown-linux-gnu", false, 64),
-        ("systemz-unknown-linux", false, 64),
-        ("loongarch64-unknown-linux-gnu", true, 64),
-        ("sparcv9-unknown-linux-gnu", true, 64),
-        ("mips64el-unknown-linux-gnuabi64", true, 64),
-        ("wasm64-unknown-unknown", true, 64),
+    for (triple, char_is_signed, long_bits, size_t_bits) in [
+        ("x86_64-unknown-linux-gnu", true, 64, 64),
+        ("x86_64-unknown-freebsd", true, 64, 64),
+        ("x86_64-apple-darwin", true, 64, 64),
+        ("x86_64-pc-windows-msvc", true, 32, 64),
+        ("x86_64-w64-mingw32", true, 32, 64),
+        ("x86_64-pc-cygwin", true, 64, 64),
+        ("x86_64-unknown-uefi", true, 32, 64),
+        ("x86_64-pc-windows-cygnus1", true, 64, 64),
+        ("x86_64-pc-uefi1", true, 32, 64),
+        ("aarch64-unknown-linux-gnu", false, 64, 64),
+        ("arm64-unknown-linux-gnu", false, 64, 64),
+        ("aarch64_lfi-unknown-linux-gnu", false, 64, 64),
+        ("aarch64_be-unknown-linux-gnu", false, 64, 64),
+        ("aarch64_be-apple-darwin", true, 64, 64),
+        ("aarch64-unknown-freebsd", false, 64, 64),
+        ("aarch64-linux-android", false, 64, 64),
+        ("aarch64-unknown-none", false, 64, 64),
+        ("arm64-apple-darwin23.0.0", true, 64, 64),
+        ("aarch64-apple-ios", true, 64, 64),
+        ("aarch64-pc-windows-msvc", true, 32, 64),
+        ("aarch64-pc-windows-cygnus", true, 32, 64),
+        ("arm64ec-pc-windows-msvc", true, 32, 64),
+        ("powerpc64-unknown-linux-gnu", false, 64, 64),
+        ("ppc64-unknown-linux-gnu", false, 64, 64),
+        ("ppu-unknown-linux-gnu", false, 64, 64),
+        ("powerpc64-ibm-aix", false, 64, 64),
+        ("powerpc64-unknown-freebsd", false, 64, 64),
+        ("powerpc64le-unknown-linux-gnu", false, 64, 64),
+        ("ppc64le-unknown-linux-gnu", false, 64, 64),
+        ("riscv64-unknown-linux-gnu", false, 64, 64),
+        ("s390x-unknown-linux-gnu", false, 64, 64),
+        ("systemz-unknown-linux", false, 64, 64),
+        ("loongarch64-unknown-linux-gnu", true, 64, 64),
+        ("sparcv9-unknown-linux-gnu", true, 64, 64),
+        ("mips64el-unknown-linux-gnuabi64", true, 64, 64),
+        ("wasm32-unknown-emscripten", true, 32, 32),
+        ("wasm32-unknown-unknown", true, 32, 32),
+        ("wasm32-wasip1", true, 32, 32),
+        ("wasm64-unknown-unknown", true, 64, 64),
     ] {
         let types = CNumericTypes::of_target(triple);
         assert_eq!(
-            (types.char_is_signed, types.long_bits),
-            (char_is_signed, long_bits),
-            "the sign of plain `char` and the width of `long` on {}",
+            (types.char_is_signed, types.long_bits, types.size_t_bits),
+            (char_is_signed, long_bits, size_t_bits),
+            "the sign of plain `char` and the widths of `long` and `size_t` on {}",
             triple
         );
     }

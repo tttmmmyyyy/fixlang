@@ -143,4 +143,5 @@ mod test_util;
 mod test_valgrind_suppression;
 mod test_value_splitting;
 mod test_version_report;
+mod test_wasm;
 mod test_wide_return_tail_call;

@@ -1137,11 +1137,12 @@ impl ObjectType {
         }
     }
 
-    /// The size of this object in bytes: a constant, except for an object that ends in an element
-    /// buffer, whose size takes a capacity the program computes at run time.
+    /// The size of this object in bytes, as an `i64`: a constant, except for an object that ends in
+    /// an element buffer, whose size takes a capacity the program computes at run time.
     ///
     /// The capacity is taken as one whose byte count fits in the address space;
-    /// `build_capacity_check` is what establishes that.
+    /// `build_capacity_check` is what establishes that. The count is computed in 64 bits whatever
+    /// the width of a pointer, and `build_size_t` converts it where the C allocator takes it.
     ///
     /// # Arguments
     /// * `array_capacity` - the number of elements the trailing element buffer is to hold, for an
@@ -1156,23 +1157,20 @@ impl ObjectType {
             // The size is the header -- the fields laid out ahead of the element buffer -- plus the
             // bytes the elements take.
             let layout = self.element_buffer_layout(gc);
-            let ptr_int_ty = gc.context.ptr_sized_int_type(&gc.target_data, None);
-            let cap = gc
-                .builder()
-                .build_int_cast(array_capacity, ptr_int_ty, "cap_as_ptr_int_ty")
-                .unwrap();
+            let i64_ty = gc.context.i64_type();
+            assert_eq!(array_capacity.get_type(), i64_ty, "a capacity is an `i64`");
             let elems_size = gc
                 .builder()
                 .build_int_mul(
-                    ptr_int_ty.const_int(layout.elem_stride, false),
-                    cap,
+                    i64_ty.const_int(layout.elem_stride, false),
+                    array_capacity,
                     "elems_size",
                 )
                 .unwrap();
             return gc
                 .builder()
                 .build_int_add(
-                    ptr_int_ty.const_int(layout.header_size, false),
+                    i64_ty.const_int(layout.header_size, false),
                     elems_size,
                     "size_with_elems",
                 )
@@ -1861,16 +1859,18 @@ pub fn build_array_value<'c, 'm>(
 ///
 /// We bypass inkwell's `build_malloc` / `build_array_malloc` because they declare `@malloc` with an
 /// i32 size parameter and truncate the size, which breaks allocations >= 4 GiB. Instead we call our
-/// own `@malloc(i64)` declaration registered in `runtime.rs`.
+/// own `@malloc(size_t)` declaration registered in `runtime.rs`, with the size converted by
+/// `build_size_t`.
 ///
 /// The result is used without a test for null, so an allocation the system cannot supply ends the
 /// program with SIGSEGV. That failure is deterministic because `create_obj` initializes the control
 /// block before it hands the object on: the first access to a block that was never allocated is
 /// within the header, at a fixed low address, and no capacity or index the program computed reaches
 /// it. Deferring that initialization would put a value the program chose into the faulting address
-/// and turn this into a wild write.
+/// and turn this into a wild write. On WebAssembly, where address 0 is memory the program can
+/// write, the link makes `malloc` abort the program instead of answering null (`wasm_link_flags`).
 fn build_malloc<'c, 'm>(
-    gc: &Generator<'c, 'm>,
+    gc: &mut Generator<'c, 'm>,
     sizeof: IntValue<'c>,
     name: &str,
 ) -> PointerValue<'c> {
@@ -1878,12 +1878,31 @@ fn build_malloc<'c, 'm>(
         .module
         .get_function(RUNTIME_MALLOC)
         .expect("malloc is not declared");
+    let sizeof = build_size_t(gc, sizeof);
     gc.builder()
         .build_call(malloc_fn, &[sizeof.into()], name)
         .unwrap()
         .try_as_basic_value()
         .unwrap_basic()
         .into_pointer_value()
+}
+
+/// `bytes`, a byte count of an allocation, as a `size_t` (`Generator::size_t_type`) to hand to the C
+/// allocator.
+///
+/// A byte count is computed in 64 bits, and the conversion keeps its low bits. An allocation's byte
+/// count is within the target's address space, since `build_capacity_check` bounds the capacity it
+/// comes from by that space, so the low bits are the whole count.
+pub fn build_size_t<'c, 'm>(gc: &mut Generator<'c, 'm>, bytes: IntValue<'c>) -> IntValue<'c> {
+    assert_eq!(
+        bytes.get_type(),
+        gc.context.i64_type(),
+        "a byte count is an `i64`"
+    );
+    let size_t_ty = gc.size_t_type();
+    gc.builder()
+        .build_int_cast_sign_flag(bytes, size_t_ty, false, "size_t")
+        .unwrap()
 }
 
 /// The number of bytes one element of `elem_ty` occupies in an element buffer.
@@ -1983,17 +2002,16 @@ pub fn build_array_storage_is_aligned<'c, 'm>(
 }
 
 /// Emit the check `capacity_check` asks for: the program aborts unless an `#ArrayStorage` holding
-/// `cap` elements of `elem_ty` fits in the address space.
+/// `cap` elements of `elem_ty` takes at most `BuildTarget::max_allocation_bytes`.
 ///
 /// Left unchecked, a capacity whose byte count wraps around asks `malloc` for a small block, gets
 /// one, and leaves an object claiming a capacity its block has no room for; the first write past the
 /// block corrupts the heap. The elements must therefore leave room for the header in front of them
 /// and for the padding that puts the element buffer on `ARRAY_BUF_ALIGNMENT`.
 ///
-/// The bound is the widest capacity whose byte count cannot wrap, and a constant, so the whole check
-/// is one unsigned comparison. A byte count within the bound that the system cannot supply is a
-/// separate matter: `malloc` answers null and the program faults on the store that initializes the
-/// object.
+/// The bound is the widest capacity whose byte count is within that limit, and a constant, so the
+/// whole check is one unsigned comparison. Such a byte count cannot wrap. One within the bound that
+/// the system cannot supply is a separate matter, which `build_malloc` describes.
 ///
 /// Every allocation given a capacity nothing has checked runs this, which is what makes it an
 /// invariant that an array's capacity field is within the bound. `capacity_check` says whether this
@@ -2016,10 +2034,10 @@ pub fn build_capacity_check<'c, 'm>(
     if layout.elem_stride == 0 {
         return;
     }
-    // The bound below is the widest byte count of a 64-bit address space, so it bounds a capacity
-    // of that width.
+    // The bound below comes from a byte count of 64 bits, so it bounds a capacity of that width.
     assert_eq!(cap.get_type().get_bit_width(), 64);
-    let max_cap = (u64::MAX - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
+    let max_bytes = gc.config.target().max_allocation_bytes();
+    let max_cap = (max_bytes - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
     let is_capacity_overflow = gc
         .builder()
         .build_int_compare(

@@ -9,7 +9,7 @@ use crate::constants::{
 };
 use crate::elaboration::typecheckcache::SharedTypeCheckCache;
 use crate::env_vars;
-use crate::error::{panic_if_err, panic_with_msg, Error, Errors};
+use crate::error::{panic_if_err, Error, Errors};
 use crate::ffi::CNumericTypes;
 use crate::hash::HashSource;
 use crate::metafiles::project_file::{ProjectFile, ProjectName, ProjectOrigin};
@@ -20,14 +20,14 @@ use crate::misc::{
 use crate::parse::parser::parse_renamed_source_file;
 use crate::parse::sourcefile::{SourceFile, Span};
 use crate::project_command::ProjectCommand;
-use crate::target_triple::build_target_triple;
+use crate::target_triple::BuildTarget;
 use crate::test_build::TestBuild;
 use build_time::build_time_utc;
 use inkwell::OptimizationLevel;
 use std::fmt;
 use std::iter;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::{
     env::{
         self,
@@ -118,8 +118,38 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
     "-spec-exec-max-speculation-cost=0",
 ];
 
+/// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
+/// `emcc` accepts as `-l` options.
+const EMSCRIPTEN_LIBRARIES: [&str; 5] = ["c", "dl", "m", "pthread", "rt"];
+
+/// The command that runs a program built for WebAssembly: Node, found on the `PATH`.
+const NODE: &str = "node";
+
+/// Checks that `NODE` runs, once per run of the compiler, so that a missing Node is reported by
+/// name rather than as a program that failed to start.
+fn check_node() -> Result<(), Errors> {
+    static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            Command::new(NODE)
+                .arg("--version")
+                .output()
+                .map(|_| ())
+                .map_err(|e| {
+                    format!(
+                        "Failed to run `{}`: {}.\n\
+                         HINT: A program built for WebAssembly runs in Node. Install Node so that \
+                         `{}` is on the `PATH`.",
+                        NODE, e, NODE
+                    )
+                })
+        })
+        .clone()
+        .map_err(Errors::from_msg)
+}
+
 /// How a linked library is bound to the program.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LinkType {
     /// The library is copied into the output at link time.
     Static,
@@ -150,7 +180,7 @@ impl OutputFileType {
     }
 
     /// The name this kind is written under in a project file and on the command line.
-    pub fn to_str(&self) -> &str {
+    pub fn to_str(&self) -> &'static str {
         match self {
             OutputFileType::Executable => "exe",
             OutputFileType::DynamicLibrary => "dylib",
@@ -178,6 +208,75 @@ impl OutputFileType {
                 }
             }
         }
+    }
+}
+
+/// What a build for a WebAssembly target writes beside the `.wasm` file the code is in.
+///
+/// Each kind gives the program the file system of the place it runs in. Node has the files of the
+/// machine, while a web browser has none: there, the program sees a file system Emscripten keeps in
+/// memory, empty at the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WasmOutput {
+    /// The JavaScript that runs the program in Node, with the files of the machine. It runs in Node
+    /// alone. `fix run` and `fix test` build this kind.
+    Node,
+    /// The JavaScript that loads the `.wasm` file and runs the program, in Node or in a web page
+    /// that loads it, with a file system kept in memory.
+    Js,
+    /// The JavaScript, and an HTML page that runs it when a web browser opens the page.
+    Html,
+}
+
+impl WasmOutput {
+    /// Reads the kind a `wasm_output` setting or a `--wasm-output` option names.
+    pub fn from_str(name: &str) -> Result<Self, Errors> {
+        match name {
+            "node" => Ok(WasmOutput::Node),
+            "js" => Ok(WasmOutput::Js),
+            "html" => Ok(WasmOutput::Html),
+            _ => Err(Errors::from_msg(format!(
+                "Unknown kind of WebAssembly output: `{}`. It is one of `node`, `js` and `html`.",
+                name
+            ))),
+        }
+    }
+
+    /// The name this kind is written under in a project file and on the command line.
+    pub fn to_str(&self) -> &'static str {
+        match self {
+            WasmOutput::Node => "node",
+            WasmOutput::Js => "js",
+            WasmOutput::Html => "html",
+        }
+    }
+
+    /// The extension the file the settings name usually has, which its content calls for.
+    pub fn extension(&self) -> &'static str {
+        match self {
+            WasmOutput::Node | WasmOutput::Js => "js",
+            WasmOutput::Html => "html",
+        }
+    }
+
+    /// What a build of this kind calls the file it writes when the settings name no path for it.
+    pub fn default_file_name(&self) -> String {
+        format!("a.out.{}", self.extension())
+    }
+
+    /// The files a build of this kind writes, given the path of the one the settings name. The
+    /// others are named after that file without its extension, as emcc names them.
+    ///
+    /// # Examples
+    /// For `out/prog.html`, `Html` writes `out/prog.html`, `out/prog.js` and `out/prog.wasm`; for
+    /// `prog`, `Js` writes `prog` and `prog.wasm`.
+    pub fn files(&self, out_path: &Path) -> Vec<PathBuf> {
+        let mut files = vec![out_path.to_path_buf()];
+        if *self == WasmOutput::Html {
+            files.push(out_path.with_extension("js"));
+        }
+        files.push(out_path.with_extension("wasm"));
+        files
     }
 }
 
@@ -216,13 +315,9 @@ pub enum Sanitizer {
 }
 
 impl fmt::Display for Sanitizer {
-    /// Writes the name a `sanitize` setting spells this sanitizer with, which `Sanitizer::from_str`
-    /// reads back.
+    /// Writes the name `Sanitizer::to_str` gives.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Sanitizer::None => write!(f, "none"),
-            Sanitizer::Thread => write!(f, "thread"),
-        }
+        write!(f, "{}", self.to_str())
     }
 }
 
@@ -246,6 +341,15 @@ impl Sanitizer {
         match self {
             Sanitizer::None => true,
             Sanitizer::Thread => platform_thread_sanitizer_supported(),
+        }
+    }
+
+    /// The name a `sanitize` setting spells this sanitizer with, which `Sanitizer::from_str` reads
+    /// back.
+    pub fn to_str(&self) -> &'static str {
+        match self {
+            Sanitizer::None => "none",
+            Sanitizer::Thread => "thread",
         }
     }
 
@@ -546,8 +650,8 @@ pub struct Configuration {
     pub compilation_directory: PathBuf,
     /// Whether the build also writes the LLVM IR of each module it generates.
     pub emit_llvm: bool,
-    /// Where the build writes what it produces. `None` leaves the name to the build, which forms
-    /// it from the kind of file it produces.
+    /// Where the build writes what it produces, a path that names a file (`set_out_file_path`).
+    /// `None` leaves the name to the build, which forms it from the kind of file it produces.
     pub out_file_path: Option<PathBuf>,
     /// The kind of file the build produces, an executable or a dynamic library. It reaches the
     /// generated code as well: a dynamic library is compiled with position-independent
@@ -556,8 +660,6 @@ pub struct Configuration {
     /// Whether the program is built to run several threads, which makes its reference counting
     /// safe to share between them at the cost of speed.
     pub threaded: bool,
-    /// The macros the runtime's C sources are compiled with, each of which turns on a part of it.
-    pub runtime_c_macro: Vec<String>,
     /// Whether the build reports what it is doing as it goes, and how long each of its steps took.
     pub verbose: bool,
     /// The average number of entries — the top-level functions and the global values whose code is
@@ -579,6 +681,13 @@ pub struct Configuration {
     /// program that is built, so the project being built decides it, as it does the optimization
     /// level.
     pub sanitizer: Sanitizer,
+    /// The target the program is built for. `set_target` sets it, together with the C numeric
+    /// types that follow from it.
+    target: BuildTarget,
+    /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
+    /// `WasmOutput::Js`. A build for the host does not read it, so that a project file can keep the
+    /// kind for the builds that name a WebAssembly target on the command line.
+    pub wasm_output: Option<WasmOutput>,
     /// The C numeric types of the target, which the `Std::FFI` type aliases such as `CChar` are
     /// defined from.
     pub c_numeric_types: CNumericTypes,
@@ -784,16 +893,15 @@ impl Configuration {
             out_file_path: None,
             output_file_type: OutputFileType::Executable,
             threaded: false,
-            runtime_c_macro: vec![],
             verbose: false,
             cu_size: DEFAULT_COMPILATION_UNIT_SIZE,
             max_split_scalars: MAX_SPLIT_SCALARS,
             valgrind_tool: ValgrindTool::None,
             sanitizer: Sanitizer::None,
             library_search_paths: vec![],
-            c_numeric_types: CNumericTypes::of_target(
-                &build_target_triple().as_str().to_string_lossy(),
-            ),
+            target: BuildTarget::Host,
+            wasm_output: None,
+            c_numeric_types: CNumericTypes::of_target(&BuildTarget::Host.to_string()),
             host_cpu: HostCpu::of_this_machine(),
             disable_cpu_features_regex: vec![],
             llvm_args: vec![],
@@ -914,13 +1022,6 @@ impl Configuration {
         self
     }
 
-    /// Links the program against a dynamic library, named as the linker's `-l` takes it: `abc` for
-    /// `libabc.so`.
-    pub fn add_dynamic_library(&mut self, name: &str) {
-        self.linked_libraries
-            .push((name.to_string(), LinkType::Dynamic));
-    }
-
     /// Take on a user-authored source file that no project supplies: a path passed via `--file`,
     /// or a file pushed by a unit-test entry point. It is compiled, and it is the user's own, so
     /// it lands in `extra_source_files` and in `root_source_files` alike.
@@ -985,33 +1086,87 @@ impl Configuration {
                 }
             }
             Some(out_file_path) => {
-                let file_name = out_file_path.file_name();
-                if file_name.is_none() {
-                    panic_with_msg(&format!(
-                        "Invalid output file path: `{}`",
-                        out_file_path.to_str().unwrap()
-                    ))
-                } else {
-                    let file_name = file_name.unwrap().to_str().unwrap();
-                    let ir_file_name = file_name.to_string()
-                        + "_"
-                        + unit_name
-                        + if optimized { "_optimized.ll" } else { ".ll" };
-                    let mut ir_path = out_file_path.clone();
-                    ir_path.set_file_name(ir_file_name);
-                    ir_path
-                }
+                let file_name = out_file_path
+                    .file_name()
+                    .expect("`set_out_file_path` accepts a path that names a file")
+                    .to_str()
+                    .unwrap();
+                let ir_file_name = file_name.to_string()
+                    + "_"
+                    + unit_name
+                    + if optimized { "_optimized.ll" } else { ".ll" };
+                let mut ir_path = out_file_path.clone();
+                ir_path.set_file_name(ir_file_name);
+                ir_path
             }
         }
     }
 
-    /// Where the build writes what it produces: the path the settings name, or the default name of
-    /// the kind of file being produced.
+    /// Names `path` as where the build writes what it produces.
+    ///
+    /// The build names the files it writes beside the output, such as the LLVM IR and the files of
+    /// a WebAssembly program, after the file name of `path`, so a path that ends in no file name
+    /// (`..`, `/`) is an error.
+    pub fn set_out_file_path(&mut self, path: PathBuf) -> Result<(), Errors> {
+        if path.file_name().is_none() {
+            return Err(Errors::from_msg(format!(
+                "The output file path `{}` does not name a file.",
+                path.display()
+            )));
+        }
+        self.out_file_path = Some(path);
+        Ok(())
+    }
+
+    /// Where the build writes what it produces: the path the settings name, or
+    /// `default_output_file_name`.
     pub fn get_output_file_path(&self) -> PathBuf {
         match &self.out_file_path {
-            None => PathBuf::from(self.output_file_type.default_file_name()),
+            None => PathBuf::from(self.default_output_file_name()),
             Some(out_file_path) => out_file_path.clone(),
         }
+    }
+
+    /// The name of the file the build writes when the settings name no path for it: the default
+    /// name of the kind of file being produced.
+    pub fn default_output_file_name(&self) -> String {
+        match self.target {
+            BuildTarget::Host => self.output_file_type.default_file_name().to_string(),
+            BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
+        }
+    }
+
+    /// What a build for a WebAssembly target writes: the kind the settings name, or
+    /// `WasmOutput::Js`.
+    pub fn wasm_output(&self) -> WasmOutput {
+        self.wasm_output.unwrap_or(WasmOutput::Js)
+    }
+
+    /// The files a build writes, given the path of the one `get_output_file_path` names: that file
+    /// alone for the host, and with it the files `WasmOutput::files` adds for WebAssembly.
+    pub fn output_files(&self, out_path: &Path) -> Vec<PathBuf> {
+        match self.target {
+            BuildTarget::Host => vec![out_path.to_path_buf()],
+            BuildTarget::Wasm32Emscripten => self.wasm_output().files(out_path),
+        }
+    }
+
+    /// Checks that the files a build writes at `out_path` (`output_files`) are different files. A
+    /// path that ends in the extension of a file written beside it, such as `app.wasm`, names both.
+    pub fn check_output_files_are_distinct(&self, out_path: &Path) -> Result<(), Errors> {
+        let files = self.output_files(out_path);
+        let (named, beside) = files.split_first().expect("a build writes a file");
+        if beside.contains(named) {
+            let name = Path::new(named.file_name().unwrap_or(named.as_os_str()));
+            return Err(Errors::from_msg(format!(
+                "The output file `{}` has the name of another file the build writes beside it.\n\
+                 HINT: Name the output file `{}`.",
+                name.display(),
+                name.with_extension(self.wasm_output().extension())
+                    .display()
+            )));
+        }
+        Ok(())
     }
 
     /// Generates the debug information a debugger reads, and takes the optimization level down to
@@ -1174,14 +1329,30 @@ impl Configuration {
         self.runs_from(FixOptimizationLevel::Max)
     }
 
-    /// Build the program so that it prints a backtrace when it aborts: define the runtime's
-    /// `BACKTRACE` macro, and on Linux link the backtrace library it then calls into.
+    /// Build the program so that it prints a backtrace when it aborts. The runtime is then compiled
+    /// with the `BACKTRACE` macro (`runtime_c_macros`), and on Linux the program is linked against
+    /// the backtrace library the runtime calls into (`libraries_to_link`).
     pub fn set_backtrace(&mut self) {
         self.backtrace = true;
-        self.runtime_c_macro.push("BACKTRACE".to_string());
-        if OS == "linux" {
-            self.add_dynamic_library("backtrace");
+    }
+
+    /// The macros the runtime's C source is compiled with, each of which turns on a part of it.
+    pub fn runtime_c_macros(&self) -> Vec<&'static str> {
+        if self.backtrace {
+            vec!["BACKTRACE"]
+        } else {
+            vec![]
         }
+    }
+
+    /// The libraries the program is linked against, each with the way it is linked:
+    /// `linked_libraries`, and on Linux the `libbacktrace` the runtime prints a backtrace with.
+    pub fn libraries_to_link(&self) -> Vec<(String, LinkType)> {
+        let mut libraries = self.linked_libraries.clone();
+        if self.backtrace && OS == "linux" {
+            libraries.push(("backtrace".to_string(), LinkType::Dynamic));
+        }
+        libraries
     }
 
     /// Whether the generated code must keep its frame pointers. macOS's `backtrace()` walks them, so
@@ -1230,6 +1401,7 @@ impl Configuration {
         let Configuration {
             // What the compiler makes the program out of. Each is pushed below, into the hash of
             // every cache that has to tell it apart.
+            target,
             c_numeric_types,
             fix_opt_level,
             debug_info,
@@ -1280,16 +1452,13 @@ impl Configuration {
             num_worker_thread: _,
             type_check_store: _,
 
-            // The macros the runtime is compiled with. The runtime is C the compiler carries, so
-            // it has object files and a key of its own.
-            runtime_c_macro,
-
             // The link step, which runs once the object files are made, and where its result goes.
             object_files: _,
             linked_libraries: _,
             library_search_paths: _,
             ld_flags: _,
             out_file_path: _,
+            wasm_output: _,
 
             // What the build writes beside the object files, and what it reports as it goes. A dump
             // is written as the code is generated, so a build asked for one is keyed as any other
@@ -1312,6 +1481,11 @@ impl Configuration {
         // them as data, so they reach the elaborated program and the code generated from it alike.
         elaboration.push_text(&c_numeric_types.to_string());
         object_generation.push_text(&c_numeric_types.to_string());
+
+        // The target decides the instructions the code is generated as, and the C compiler and the
+        // libc the runtime is compiled against.
+        object_generation.push_text(&target.to_string());
+        runtime_object.push_text(&target.to_string());
 
         object_generation.push_text(&fix_opt_level.to_string());
         object_generation.push_text(&debug_info.to_string());
@@ -1374,11 +1548,9 @@ impl Configuration {
         // Which value the entry point of the program runs, which the generated sources decide.
         object_generation.push_text(&self.entry_io_value_name().to_string());
 
-        // Each macro turns on a part of the runtime, and they are passed to the C compiler as they
-        // are written.
-        runtime_object.push_list(runtime_c_macro);
-        // A build printing a backtrace compiles the runtime keeping the frame pointers a backtrace
-        // is walked along, where the platform walks them (`no_elim_frame_pointers`).
+        // A build printing a backtrace compiles the runtime with the macro that turns the printing
+        // on (`runtime_c_macros`), keeping the frame pointers a backtrace is walked along where the
+        // platform walks them (`no_elim_frame_pointers`).
         runtime_object.push_text(&backtrace.to_string());
 
         // The build of the compiler. Code generation is the compiler's own work, so a differently
@@ -1442,19 +1614,27 @@ impl Configuration {
         self.emit_symbols || self.emit_rc_ir.is_some() || self.emit_llvm
     }
 
-    /// The CPU model the generated code is compiled for: the host's, or under valgrind the
-    /// architecture's baseline (`ValgrindCpu`).
+    /// The CPU model the generated code is compiled for. For the host it is the host's CPU, or
+    /// under valgrind the architecture's baseline (`ValgrindCpu`). Any other target has the model
+    /// `BuildTarget::cpu_name` gives.
     pub fn target_cpu_name(&self) -> String {
+        if let Some(name) = self.target.cpu_name() {
+            return name.to_string();
+        }
         match self.valgrind_cpu() {
             Some(valgrind_cpu) => valgrind_cpu.name.to_string(),
             None => self.host_cpu.name.clone(),
         }
     }
 
-    /// The CPU features the generated code is compiled for: the ones the host supports, minus the
-    /// ones `disable_cpu_features_regex` turns off. Under valgrind, only those valgrind decodes
-    /// (`ValgrindCpu`) are kept.
+    /// The CPU features the generated code is compiled for. For the host they are the ones the
+    /// host supports, minus the ones `disable_cpu_features_regex` turns off, and under valgrind only
+    /// those valgrind decodes (`ValgrindCpu`) are kept. Any other target has the features
+    /// `BuildTarget::cpu_features` gives.
     pub fn target_cpu_features(&self) -> String {
+        if let Some(features) = self.target.cpu_features() {
+            return features.to_string();
+        }
         let mut features = CpuFeatures::parse(&self.host_cpu.features);
         if let Some(valgrind_cpu) = self.valgrind_cpu() {
             features.keep_enabled_only(valgrind_cpu.decodable_features);
@@ -1531,6 +1711,91 @@ impl Configuration {
         Ok(self)
     }
 
+    /// Builds the program for `target`, with the C numeric types of that target.
+    pub fn set_target(&mut self, target: BuildTarget) {
+        self.target = target;
+        self.c_numeric_types = CNumericTypes::of_target(&target.to_string());
+    }
+
+    /// The target the program is built for.
+    pub fn target(&self) -> BuildTarget {
+        self.target
+    }
+
+    /// Completes the settings once every source of them has been read: checks them against the
+    /// target (`fit_settings_to_target`), then runs the preliminary commands, whose output the
+    /// builds read. A preliminary command of a build the target rejects does not run.
+    pub fn finish_settings(&mut self) -> Result<(), Errors> {
+        self.fit_settings_to_target()?;
+        self.run_preliminary_commands()
+    }
+
+    /// Checks the settings against the target.
+    ///
+    /// A target other than the host runs the program somewhere the host's facilities are missing.
+    /// A setting that decides what the program does there is an error, since a program built
+    /// without it would do something other than what was asked. A setting that only helps to
+    /// examine the program is dropped with a warning, so that a project written for the host builds
+    /// for the target as it stands.
+    fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
+        if self.target == BuildTarget::Host {
+            return Ok(());
+        }
+        let mut unsupported = vec![];
+        if self.threaded {
+            unsupported.push("`threaded`".to_string());
+        }
+        if !self.object_files.is_empty() {
+            unsupported.push("object files to link (`objects`)".to_string());
+        }
+        let missing_libraries: Vec<String> = self
+            .linked_libraries
+            .iter()
+            .filter(|(name, _)| !EMSCRIPTEN_LIBRARIES.contains(&name.as_str()))
+            .map(|(name, _)| format!("`{}`", name))
+            .collect();
+        if !missing_libraries.is_empty() {
+            unsupported.push(format!(
+                "libraries Emscripten does not provide (`static_links`, `dynamic_links`): {}",
+                missing_libraries.join(", ")
+            ));
+        }
+        if !self.preliminary_commands.is_empty() {
+            unsupported.push("`preliminary_commands`".to_string());
+        }
+        if self.output_file_type == OutputFileType::DynamicLibrary {
+            unsupported.push("a dynamic library as the output file (`output_type`)".to_string());
+        }
+        if !unsupported.is_empty() {
+            return Err(Errors::from_msg(format!(
+                "The target `{}` does not support these settings, which the build asks for: {}.",
+                self.target,
+                unsupported.join(", ")
+            )));
+        }
+        let mut dropped = vec![];
+        if self.backtrace {
+            self.backtrace = false;
+            dropped.push("`backtrace`");
+        }
+        if self.sanitizer != Sanitizer::None {
+            self.sanitizer = Sanitizer::None;
+            dropped.push("`sanitize`");
+        }
+        if self.valgrind_tool != ValgrindTool::None {
+            self.valgrind_tool = ValgrindTool::None;
+            dropped.push("`memcheck`");
+        }
+        if !dropped.is_empty() {
+            warn_msg(&format!(
+                "The target `{}` does not support these settings, so the build ignores them: {}.",
+                self.target,
+                dropped.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether the settings this configuration carries can be met together.
     ///
     /// An instrumented program brings its own runtime, which lays out memory the way the sanitizer
@@ -1569,11 +1834,21 @@ impl Configuration {
             com.arg(ARCH).arg("-R").arg(exec_path);
             return Ok(com);
         }
-        Ok(Command::new(exec_path))
+        match self.target {
+            BuildTarget::Host => Ok(Command::new(exec_path)),
+            BuildTarget::Wasm32Emscripten => {
+                // The JavaScript emcc writes runs the program in Node, which loads the `.wasm` file
+                // from beside it.
+                check_node()?;
+                let mut com = Command::new(NODE);
+                com.arg(exec_path);
+                Ok(com)
+            }
+        }
     }
 
     /// Runs the preliminary commands the project files list, in the order they were registered.
-    pub fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
+    fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
         for command in &self.preliminary_commands {
             self.ld_flags.extend(command.run_reading_ld_flags()?);
         }
@@ -1639,13 +1914,16 @@ impl UserSourceFiles {
 #[cfg(test)]
 mod tests {
     use super::{
-        Configuration, FixOptimizationLevel, GeneratedSources, OutputFileType, Sanitizer,
+        Configuration, FixOptimizationLevel, GeneratedSources, LinkType, OutputFileType, Sanitizer,
         SubCommand, ValgrindTool,
     };
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
+    use crate::project_command::ProjectCommand;
+    use crate::target_triple::BuildTarget;
     use crate::test_build::TestBuild;
+    use std::path::PathBuf;
 
     /// The hash `hash` gives a build configuration to which `edit` has been applied.
     ///
@@ -1722,6 +2000,12 @@ mod tests {
     #[test]
     fn test_object_generation_hash_separates_code_generation_settings() {
         let settings: Vec<(&str, Box<dyn FnOnce(&mut Configuration)>)> = vec![
+            (
+                "target",
+                Box::new(|config: &mut Configuration| {
+                    config.target = BuildTarget::Wasm32Emscripten
+                }),
+            ),
             (
                 "output_file_type",
                 Box::new(|config: &mut Configuration| {
@@ -1863,9 +2147,9 @@ mod tests {
             "the compilation of the runtime",
             vec![
                 (
-                    "runtime_c_macro",
+                    "target",
                     Box::new(|config: &mut Configuration| {
-                        config.runtime_c_macro.push("BACKTRACE".to_string())
+                        config.target = BuildTarget::Wasm32Emscripten
                     }),
                 ),
                 (
@@ -1987,5 +2271,111 @@ mod tests {
             "the subcommand leaves the generated code alone: what a build of `fix test` changes in \
              it is the entry point, which `generated_sources` gives."
         );
+    }
+
+    /// A setting that decides what the program does is an error on a target that cannot carry it
+    /// out, and the error names each such setting, and each library the target does not provide.
+    #[test]
+    fn test_a_setting_the_target_cannot_carry_out_is_an_error() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config.threaded = true;
+        config
+            .linked_libraries
+            .push(("m".to_string(), LinkType::Dynamic));
+        config
+            .linked_libraries
+            .push(("gmp".to_string(), LinkType::Static));
+
+        let message = config
+            .fit_settings_to_target()
+            .expect_err("a threaded build linking gmp cannot target wasm")
+            .to_string();
+        assert!(
+            message.contains("`threaded`") && message.contains("`gmp`") && !message.contains("`m`"),
+            "the error names each setting the target cannot carry out, and gmp alone of the \
+             libraries: {}",
+            message
+        );
+    }
+
+    /// A library Emscripten provides is linked on WebAssembly as it is on the host.
+    #[test]
+    fn test_a_library_emscripten_provides_is_linked_on_wasm() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config
+            .linked_libraries
+            .push(("m".to_string(), LinkType::Dynamic));
+
+        config
+            .fit_settings_to_target()
+            .expect("Emscripten provides libm");
+        assert_eq!(
+            config.libraries_to_link(),
+            vec![("m".to_string(), LinkType::Dynamic)]
+        );
+    }
+
+    /// A setting that only helps to examine the program is dropped on a target that lacks it, so
+    /// that the build goes on.
+    #[test]
+    fn test_a_setting_for_examining_the_program_is_dropped_on_a_target_lacking_it() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config.set_backtrace();
+        config.sanitizer = Sanitizer::Thread;
+        config.valgrind_tool = ValgrindTool::MemCheck;
+
+        config
+            .fit_settings_to_target()
+            .expect("settings for examining the program leave the build possible");
+        assert!(!config.backtrace);
+        assert!(config.sanitizer == Sanitizer::None);
+        assert!(config.valgrind_tool == ValgrindTool::None);
+        assert!(
+            config.libraries_to_link().is_empty(),
+            "the library the backtrace is printed with goes with the backtrace"
+        );
+    }
+
+    /// Linking object files, running preliminary commands and building a dynamic library are each
+    /// an error on a target that cannot carry them out, and the error names each such setting.
+    #[test]
+    fn test_objects_preliminary_commands_and_a_dynamic_library_are_errors_on_the_target() {
+        let mut config = Configuration::develop_mode();
+        config.set_target(BuildTarget::Wasm32Emscripten);
+        config.object_files.push(PathBuf::from("lib.o"));
+        config.preliminary_commands.push(ProjectCommand::new(
+            PathBuf::from("/"),
+            serde_json::from_str("[\"true\"]").unwrap(),
+        ));
+        config.output_file_type = OutputFileType::DynamicLibrary;
+
+        let message = config
+            .fit_settings_to_target()
+            .expect_err("these settings cannot be carried out on wasm")
+            .to_string();
+        for setting in ["`objects`", "`preliminary_commands`", "`output_type`"] {
+            assert!(
+                message.contains(setting),
+                "the error names {}: {}",
+                setting,
+                message
+            );
+        }
+    }
+
+    /// The host keeps every setting, so a build for this machine is unchanged.
+    #[test]
+    fn test_the_host_keeps_every_setting() {
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        config.set_backtrace();
+
+        config
+            .fit_settings_to_target()
+            .expect("the host carries out every setting");
+        assert!(config.threaded && config.backtrace);
     }
 }

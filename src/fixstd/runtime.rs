@@ -51,14 +51,14 @@ pub const RUNTIME_SCHED_YIELD: &str = "sched_yield";
 pub const RUNTIME_GET_ARGC: &str = "fixruntime_get_argc";
 /// The runtime function giving the command line argument at an index, as a C string.
 pub const RUNTIME_GET_ARGV: &str = "fixruntime_get_argv";
-/// libc `malloc`, declared here with a 64-bit size parameter.
+/// libc `malloc`, declared here with a `size_t` size parameter (`Generator::size_t_type`).
 ///
 /// inkwell's `build_malloc` / `build_array_malloc` wrap LLVM's `CallInst::CreateMalloc`, which
 /// declares `malloc` with an i32 size parameter and truncates the size before the call, breaking
-/// allocations of 4 GiB and more.
+/// allocations of 4 GiB and more on a target with 64-bit pointers.
 pub const RUNTIME_MALLOC: &str = "malloc";
 
-/// `realloc`, declared with an i64 size parameter for the same reason as
+/// `realloc`, declared with a `size_t` size parameter for the same reason as
 /// `RUNTIME_MALLOC`: it resizes a single malloc block in place when it can, so
 /// growing a uniquely owned array's capacity avoids copying its elements.
 pub const RUNTIME_REALLOC: &str = "realloc";
@@ -155,8 +155,14 @@ pub fn build_runtime<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) {
     }
     build_get_argc_function(gc, mode);
     build_get_argv_function(gc, mode);
-    declare_allocator_function(gc, mode, RUNTIME_MALLOC, &[i64_ty.into()]);
-    declare_allocator_function(gc, mode, RUNTIME_REALLOC, &[ptr_ty.into(), i64_ty.into()]);
+    let size_t_ty = gc.size_t_type();
+    declare_allocator_function(gc, mode, RUNTIME_MALLOC, &[size_t_ty.into()]);
+    declare_allocator_function(
+        gc,
+        mode,
+        RUNTIME_REALLOC,
+        &[ptr_ty.into(), size_t_ty.into()],
+    );
     if gc.config.trace_uniqueness {
         let fn_ty = gc
             .context
@@ -455,30 +461,12 @@ fn build_get_argv_function<'c, 'm>(gc: &mut Generator<'c, 'm>, mode: BuildMode) 
         .build_load(MemoryRegion::Data, ptr_ty, argv_gv_ptr, "argv")
         .into_pointer_value();
 
-    // Get argv[idx].
-    // First, offset argv by idx * size_of_pointer.
-    let ptr_int_ty = gc.context.ptr_sized_int_type(&gc.target_data, None);
-    let argv_int = gc
-        .builder()
-        .build_ptr_to_int(argv_ptr, ptr_int_ty, "argv_int")
-        .unwrap();
-    let idx = gc
-        .builder()
-        .build_int_z_extend(idx, ptr_int_ty, "idx")
-        .unwrap();
-    let ptr_size = gc.ptr_size();
-    let offset = gc
-        .builder()
-        .build_int_mul(idx, ptr_int_ty.const_int(ptr_size, false), "offset")
-        .unwrap();
-    let elem_int = gc
-        .builder()
-        .build_int_add(argv_int, offset, "elem_int")
-        .unwrap();
-    let elem_ptr = gc
-        .builder()
-        .build_int_to_ptr(elem_int, ptr_ty, "elem_ptr")
-        .unwrap();
+    // The address of argv[idx], an element of the array of pointers argv points to.
+    let elem_ptr = unsafe {
+        gc.builder()
+            .build_in_bounds_gep(ptr_ty, argv_ptr, &[idx], "elem_ptr")
+            .unwrap()
+    };
 
     // Then, load argv[idx] to get the pointer to the argument string.
     let arg_ptr = gc
