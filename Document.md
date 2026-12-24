@@ -2619,7 +2619,7 @@ The memory of a program built for WebAssembly grows as the program allocates, up
 
 `Std::Debug::consumed_time_while_io` and `Std::Debug::consumed_time_while_lazy` measure the time that passes in a program built for WebAssembly, because it cannot read the processor time it uses.
 
-At `-O none` and `-O basic`, a tail call in a program built for WebAssembly takes stack, so a loop that runs many times, such as a `loop_m` of ten million iterations, may run out of stack. Build such a program with `-O max`.
+A tail call in a program built for WebAssembly may take stack, so a loop that runs many times, such as a `loop_m` of ten million iterations, may run out of stack. Build such a program with `-O max`, which turns most of these loops into ones that take no stack. Functions that call each other in turn may run out of stack at `-O max` as well, so write a long repetition with `loop` or `loop_m`.
 
 The C types of `Std::FFI` follow the target: `CLong`, `CUnsignedLong` and `CSizeT` are 32 bits wide in a program built for WebAssembly.
 
