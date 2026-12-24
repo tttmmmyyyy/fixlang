@@ -8474,7 +8474,66 @@ impl BuiltinOp for UndefinedInternalOp {
     }
 }
 
-// `_undefined_internal` built-in function
+/// Stops the program past a call that never returns, which tells the back end that nothing after
+/// the call runs. It takes what the call would have returned, and stands where a value of the type
+/// it is generated at is expected.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AfterNeverReturningOp {
+    /// The variable bound to the call that never returns.
+    returned_name: FullName,
+}
+
+impl AfterNeverReturningOp {
+    /// The operation after the call `returned_name` is bound to.
+    pub fn new(returned_name: FullName) -> AfterNeverReturningOp {
+        AfterNeverReturningOp { returned_name }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for AfterNeverReturningOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
+        // A panic keeps the program defined even if the call does return, where `unreachable` would
+        // be undefined behavior.
+        gc.panic("Internal error: a call that never returns has returned.");
+        Object::poison(ty.clone(), gc)
+    }
+
+    fn name(&self) -> String {
+        format!("after_never_returning({})", self.returned_name.to_string())
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.returned_name]
+    }
+
+    fn result_prov(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> Provenance {
+        // The value never exists, so its leaves have no source (see `UndefinedInternalOp`).
+        Provenance::uniform_bottom(result_ty, type_env)
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::bottom(result_ty, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The built-in function `Std::_undefined_internal`, which stops the program with a message given
+/// as null-terminated bytes.
+/// Type: Array U8 -> a
 pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const UNDEFINED_ARG_NAME: &str = "msg";

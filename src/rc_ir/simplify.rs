@@ -37,10 +37,9 @@ use crate::ast::types::TypeNode;
 use crate::configuration::Configuration;
 use crate::fixstd::builtin::{MakeStructOp, MakeUnionOp, StructGetOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
-use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    continuation_of, count_value_uses, for_each_node, map_children, map_continuation, MatchArm,
-    RcExpr, RcExprNode, RcProgram, RcRhs, RcVar,
+    continuation_of, count_value_uses, for_each_node, is_ret_of, map_children, map_continuation,
+    tail_match, MatchArm, RcExpr, RcExprNode, RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::rename::{clone_fresh, copy_suffix, copy_tag, substitute_expr};
 use std::sync::Arc;
@@ -455,11 +454,6 @@ fn size_after_replacing_tails(
     })
 }
 
-/// Whether `node` is exactly `ret name`.
-fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
-    matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
-}
-
 /// Replace the union construction at `node`'s tail — `let r = make_union(operand); ret r` — with
 /// `f(variant, operand)`. Where a `match` stands in that tail position, the walk continues into its
 /// arms and replaces the tail of each. `size_after_replacing_tails` walks the same shapes and has
@@ -518,16 +512,6 @@ fn replace_tail_union_of_match(
         ..r.clone()
     };
     tail_match(new_r, scrut, new_arms, &node.source)
-}
-
-/// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
-/// position.
-fn tail_match(x: RcVar, scrut: &RcVar, arms: Vec<MatchArm>, source: &Option<Span>) -> RcExprNode {
-    let ret = RcExprNode::new(RcExpr::Ret(x.clone()), source.clone());
-    RcExprNode::new(
-        RcExpr::Let(x, RcRhs::Match(scrut.clone(), arms), ret),
-        source.clone(),
-    )
 }
 
 /// Replace the terminal `ret r` of `node` with `f(r)`, threading through the continuation chain. A

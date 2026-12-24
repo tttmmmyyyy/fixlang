@@ -39,6 +39,7 @@
 //! before (`versioning`). The fixpoint, run again over the split program, proves the checks of the
 //! first.
 
+use self::facts::{Comparison, Facts, Origin, Outcome, Term};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -56,10 +57,15 @@ use crate::rc_ir::ast::{
 use std::mem;
 use std::sync::Arc;
 
+mod facts;
+mod stopping;
 mod versioning;
 
 /// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
 /// whose checks a test on entry would let it prove (`versioning`).
+///
+/// `prog` must be generated with its range checks: the pass relies on an index out of range
+/// stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let mut analysis = Analysis::of(prog, type_env);
     let expected = versioning::version_loops(prog, type_env, &analysis);
@@ -109,7 +115,7 @@ impl Analysis {
             .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
             .collect();
         let proven = loop {
-            let (observed, proven) = Round::run(prog, type_env, &input_leaves, &facts);
+            let (observed, proven) = BodyWalk::run(prog, type_env, &input_leaves, &facts);
             let mut changed = false;
             for (fref, current) in facts.iter_mut() {
                 // A function no call reaches keeps the facts it has. No execution enters it, so the
@@ -301,27 +307,6 @@ impl InputFacts {
     }
 }
 
-/// Where a value comes from: a leaf of the inputs of the function it is read in, or the local
-/// variable that binds it.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Origin {
-    /// A leaf of the inputs of the function the value is read in.
-    Input(Leaf),
-    /// The local variable that binds the value.
-    Local(FullName),
-}
-
-/// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Term {
-    /// A literal.
-    Const(i64),
-    /// The size of the arrays from this origin, which all have one size (see `Shape::Array`).
-    SizeOf(Origin),
-    /// The value from this origin, known only through the facts stated about it.
-    Value(Origin),
-}
-
 /// What the pass knows of a value, shaped like the value.
 #[derive(Clone)]
 enum Shape {
@@ -329,178 +314,13 @@ enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` holding the outcome of comparing two `I64`s, `lhs` with `rhs`, where `true_when`
-    /// is true, and the negation of that outcome where it is false.
-    Comparison {
-        lhs: Term,
-        comparison: Comparison,
-        rhs: Term,
-        true_when: bool,
-    },
+    /// A `Bool` that is true exactly where the comparison has this outcome.
+    Comparison(Outcome),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
     /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
     /// the variable it is read out into takes the shape of a variable nothing is known of.
     Opaque,
-}
-
-/// A comparison of two `I64`s.
-#[derive(Clone, Copy)]
-enum Comparison {
-    /// `a < b`.
-    Less,
-    /// `a <= b`.
-    LessEq,
-    /// `a == b`.
-    Equal,
-}
-
-/// A fact as `Facts` recorded it, for `Facts::retract_to` to take back.
-enum Fact {
-    /// That the term is non-negative.
-    NonNeg(Term),
-    /// A `less` fact with the term on its left.
-    Less(Term),
-    /// A `less_eq` fact with the term on its left.
-    LessEq(Term),
-}
-
-/// The facts known at a point of a body, about the terms of the values in scope there. A walk adds
-/// facts on its way down a body, and takes back what an arm of a `match` added when it leaves the
-/// arm (`mark`, `retract_to`).
-#[derive(Default)]
-struct Facts {
-    /// The terms known to be non-negative, beside those that are by their form.
-    nonneg: Set<Term>,
-    /// For each term, the terms it is known to be less than.
-    less: Map<Term, Vec<Term>>,
-    /// For each term, the terms it is known to be at most.
-    less_eq: Map<Term, Vec<Term>>,
-    /// The facts in the order they were added.
-    log: Vec<Fact>,
-}
-
-impl Facts {
-    /// The point `retract_to` takes the facts back to.
-    fn mark(&self) -> usize {
-        self.log.len()
-    }
-
-    /// Take back every fact added since `mark`.
-    fn retract_to(&mut self, mark: usize) {
-        while self.log.len() > mark {
-            match self.log.pop().unwrap() {
-                Fact::NonNeg(t) => {
-                    self.nonneg.remove(&t);
-                }
-                // Facts are taken back in the reverse of the order they were added, so the fact is
-                // the last one in the list it was added to.
-                Fact::Less(a) => {
-                    self.less.get_mut(&a).unwrap().pop();
-                }
-                Fact::LessEq(a) => {
-                    self.less_eq.get_mut(&a).unwrap().pop();
-                }
-            }
-        }
-    }
-
-    /// Add that `t` is non-negative.
-    fn add_nonneg(&mut self, t: Term) {
-        if !self.is_nonneg(&t) {
-            self.nonneg.insert(t.clone());
-            self.log.push(Fact::NonNeg(t));
-        }
-    }
-
-    /// Add that `a < b`.
-    fn add_less(&mut self, a: Term, b: Term) {
-        if matches!(a, Term::Const(c) if c >= -1) {
-            self.add_nonneg(b.clone());
-        }
-        self.less.entry(a.clone()).or_default().push(b);
-        self.log.push(Fact::Less(a));
-    }
-
-    /// Add that `a <= b`.
-    fn add_less_eq(&mut self, a: Term, b: Term) {
-        if matches!(a, Term::Const(c) if c >= 0) {
-            self.add_nonneg(b.clone());
-        }
-        self.less_eq.entry(a.clone()).or_default().push(b);
-        self.log.push(Fact::LessEq(a));
-    }
-
-    /// Whether `t` is known to be non-negative, by its form or by the facts.
-    fn is_nonneg(&self, t: &Term) -> bool {
-        match t {
-            Term::Const(c) => *c >= 0,
-            Term::SizeOf(_) => true,
-            Term::Value(_) => self.nonneg.contains(t),
-        }
-    }
-
-    /// The terms `a` is known to be less than.
-    fn less_than(&self, a: &Term) -> &[Term] {
-        self.less.get(a).map_or(&[], Vec::as_slice)
-    }
-
-    /// The terms `a` is known to be at most.
-    fn at_most(&self, a: &Term) -> &[Term] {
-        self.less_eq.get(a).map_or(&[], Vec::as_slice)
-    }
-
-    /// Whether `a < b` follows from the facts, directly or through one term in between.
-    fn is_less(&self, a: &Term, b: &Term) -> bool {
-        if let Term::Const(x) = a {
-            match b {
-                Term::Const(y) => return x < y,
-                _ if *x < 0 && self.is_nonneg(b) => return true,
-                _ => {}
-            }
-        }
-        self.less_than(a)
-            .iter()
-            .any(|y| y == b || self.at_most(y).contains(b))
-            || self
-                .at_most(a)
-                .iter()
-                .any(|y| self.less_than(y).contains(b))
-    }
-
-    /// Whether `a <= b` follows from the facts.
-    fn is_less_eq(&self, a: &Term, b: &Term) -> bool {
-        a == b
-            || self.at_most(a).contains(b)
-            || self.is_less(a, b)
-            || match (a, b) {
-                (Term::Const(x), Term::Const(y)) => x <= y,
-                (Term::Const(x), _) => *x <= 0 && self.is_nonneg(b),
-                _ => false,
-            }
-    }
-
-    /// Add what holds where comparing `a` with `b` by `comparison` gave `outcome`.
-    fn assume(&mut self, a: &Term, comparison: Comparison, b: &Term, outcome: bool) {
-        match (comparison, outcome) {
-            (Comparison::Less, true) => self.add_less(a.clone(), b.clone()),
-            (Comparison::Less, false) => self.add_less_eq(b.clone(), a.clone()),
-            (Comparison::LessEq, true) => self.add_less_eq(a.clone(), b.clone()),
-            (Comparison::LessEq, false) => self.add_less(b.clone(), a.clone()),
-            (Comparison::Equal, true) => {
-                self.add_less_eq(a.clone(), b.clone());
-                self.add_less_eq(b.clone(), a.clone());
-            }
-            (Comparison::Equal, false) => {
-                if self.is_less_eq(a, b) {
-                    self.add_less(a.clone(), b.clone());
-                }
-                if self.is_less_eq(b, a) {
-                    self.add_less(b.clone(), a.clone());
-                }
-            }
-        }
-    }
 }
 
 /// The shape of the input leaf `leaf`, where the value there has type `ty` and the function is
@@ -600,11 +420,13 @@ fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
     }
 }
 
-/// One round of the fixpoint: a walk over every body under the input facts of the round before.
-struct Round<'a> {
+/// A walk over bodies under facts about their inputs, which follows the shape of each variable and
+/// records what the calls establish. A round of the fixpoint is such a walk over every body, under
+/// the input facts of the round before.
+struct BodyWalk<'a> {
     /// The types the pass reads a value's `ValueKind` and a struct's field types from.
     type_env: &'a TypeEnv,
-    /// The input leaves of each function whose every call the pass sees.
+    /// The input leaves of each function whose calls the walk records.
     input_leaves: &'a Map<FuncRef, InputLeaves>,
     /// The shape of each variable bound so far. Local names are unique across the program, so one
     /// map serves every body.
@@ -617,7 +439,7 @@ struct Round<'a> {
     checked_indices: Set<Term>,
 }
 
-impl<'a> Round<'a> {
+impl<'a> BodyWalk<'a> {
     /// Walk every body of `prog`, and return what the calls established about the inputs of each
     /// function they reach, with the variables bound to an operation whose every range check is
     /// proven.
@@ -627,15 +449,15 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &Map<FuncRef, InputFacts>,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut round = Round::new(type_env, input_leaves);
+        let mut walk = BodyWalk::new(type_env, input_leaves);
         for (fref, func) in &prog.funcs {
-            let mut entry = round.enter(func, facts.get(fref));
-            round.walk(&func.body, &mut entry);
+            let mut entry = walk.enter(func, facts.get(fref));
+            walk.follow(&func.body, &mut entry);
         }
         for g in &prog.globals {
-            round.walk(&g.init, &mut Facts::default());
+            walk.follow(&g.init, &mut Facts::default());
         }
-        (round.observed, round.proven)
+        (walk.observed, walk.proven)
     }
 
     /// Walk the body of `func` alone, entered with `facts`, and return what its calls established
@@ -647,10 +469,10 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &InputFacts,
     ) -> (Map<FuncRef, InputFacts>, Set<FullName>) {
-        let mut round = Round::new(type_env, input_leaves);
-        let mut entry = round.enter(func, Some(facts));
-        round.walk(&func.body, &mut entry);
-        (round.observed, round.proven)
+        let mut walk = BodyWalk::new(type_env, input_leaves);
+        let mut entry = walk.enter(func, Some(facts));
+        walk.follow(&func.body, &mut entry);
+        (walk.observed, walk.proven)
     }
 
     /// The terms of the indices the range checks of `func` check, where it is entered with `facts`.
@@ -660,15 +482,15 @@ impl<'a> Round<'a> {
         input_leaves: &'a Map<FuncRef, InputLeaves>,
         facts: &InputFacts,
     ) -> Set<Term> {
-        let mut round = Round::new(type_env, input_leaves);
-        let mut entry = round.enter(func, Some(facts));
-        round.walk(&func.body, &mut entry);
-        round.checked_indices
+        let mut walk = BodyWalk::new(type_env, input_leaves);
+        let mut entry = walk.enter(func, Some(facts));
+        walk.follow(&func.body, &mut entry);
+        walk.checked_indices
     }
 
-    /// A round that has walked nothing yet.
-    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> Round<'a> {
-        Round {
+    /// A walk that has followed nothing yet.
+    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> BodyWalk<'a> {
+        BodyWalk {
             type_env,
             input_leaves,
             shapes: Map::default(),
@@ -740,37 +562,56 @@ impl<'a> Round<'a> {
 
     /// Walk `node` under `facts`, binding the shape of every variable it binds and adding to `facts`
     /// what holds past each binding.
-    fn walk(&mut self, node: &RcExprNode, facts: &mut Facts) {
-        grow_stack(|| self.walk_chain(node, facts))
+    fn follow(&mut self, node: &RcExprNode, facts: &mut Facts) {
+        grow_stack(|| self.follow_chain(node, facts))
     }
 
     /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
-    fn walk_chain(&mut self, mut node: &RcExprNode, facts: &mut Facts) {
-        loop {
-            match node.expr.as_ref() {
-                RcExpr::Let(x, rhs, k) => {
-                    self.bind(x, rhs, facts);
-                    node = k;
-                }
-                RcExpr::DestructureUnboxed(container, fields, k) => {
-                    let shape = self.shape_of(container);
-                    for (i, field) in fields {
-                        let field_shape = match &shape {
-                            Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
-                                shapes[*i].clone()
-                            }
-                            _ => self.unknown_shape(field),
-                        };
-                        self.shapes.insert(field.name.clone(), field_shape);
-                    }
-                    node = k;
-                }
-                RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) | RcExpr::Eval(_, k) => {
-                    node = k;
-                }
-                RcExpr::Ret(_) => return,
-            }
+    fn follow_chain(&mut self, node: &RcExprNode, facts: &mut Facts) {
+        let mut next = Some(node);
+        while let Some(node) = next {
+            next = self.step(node, facts);
         }
+    }
+
+    /// Bind the shape of every variable the head of `node` binds, adding to `facts` what holds past
+    /// it, and return its continuation, or `None` where `node` is a `Ret`.
+    fn step<'n>(&mut self, node: &'n RcExprNode, facts: &mut Facts) -> Option<&'n RcExprNode> {
+        match node.expr.as_ref() {
+            RcExpr::Let(x, rhs, k) => {
+                self.bind(x, rhs, facts);
+                Some(k)
+            }
+            RcExpr::DestructureUnboxed(container, fields, k) => {
+                let shape = self.shape_of(container);
+                for (i, field) in fields {
+                    let field_shape = match &shape {
+                        Shape::Struct(shapes) if !matches!(shapes[*i], Shape::Opaque) => {
+                            shapes[*i].clone()
+                        }
+                        // A punched array is a struct whose shape is that of an array.
+                        Shape::Struct(_) | Shape::Opaque | Shape::Array(_) => {
+                            self.unknown_shape(field)
+                        }
+                        Shape::Int(_) | Shape::Comparison(_) => {
+                            unreachable!("`{}` is not a struct", container.name.to_string())
+                        }
+                    };
+                    self.shapes.insert(field.name.clone(), field_shape);
+                }
+                Some(k)
+            }
+            RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) | RcExpr::Eval(_, k) => {
+                Some(k)
+            }
+            RcExpr::Ret(_) => None,
+        }
+    }
+
+    /// Bind `x` to the shape of a value nothing is known of.
+    fn bind_unknown(&mut self, x: &RcVar) {
+        let shape = self.unknown_shape(x);
+        self.shapes.insert(x.name.clone(), shape);
     }
 
     /// Bind `x` to the shape of `rhs`, adding to `facts` what holds once `rhs` is evaluated.
@@ -784,7 +625,7 @@ impl<'a> Round<'a> {
             RcRhs::Closure(..) => self.unknown_shape(x),
             RcRhs::Builtin(op, args) => self.bind_builtin(x, op.as_ref(), args, facts),
             RcRhs::Match(scrutinee, arms) => {
-                self.walk_arms(scrutinee, arms, facts);
+                self.follow_arms(scrutinee, arms, facts);
                 self.unknown_shape(x)
             }
         };
@@ -793,29 +634,45 @@ impl<'a> Round<'a> {
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them.
-    fn walk_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
+    fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
+        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
+            walk.follow(&arm.body, facts);
+            true
+        });
+    }
+
+    /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
+    /// first `false` are not visited.
+    ///
+    /// `visit` is called with the payload of the arm bound, and with `facts` extended by what the
+    /// variant of the arm says. `facts` is left as it was found.
+    fn all_arms(
+        &mut self,
+        scrutinee: &RcVar,
+        arms: &[MatchArm],
+        facts: &mut Facts,
+        visit: &mut impl FnMut(&mut BodyWalk<'a>, &MatchArm, &mut Facts) -> bool,
+    ) -> bool {
         let guard = match self.shape_of(scrutinee) {
-            Shape::Comparison {
-                lhs,
-                comparison,
-                rhs,
-                true_when,
-            } => Some((lhs, comparison, rhs, true_when)),
+            Shape::Comparison(outcome) => Some(outcome),
             _ => None,
         };
-        for (i, arm) in arms.iter().enumerate() {
+        arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
-            if let Some((a, comparison, b, true_when)) = &guard {
-                if let Some(outcome) = bool_arm_outcome(arms, i) {
-                    facts.assume(a, *comparison, b, outcome == *true_when);
-                }
+            if let (Some(outcome), Some(value)) = (&guard, bool_arm_value(arms, i)) {
+                facts.assume(&outcome.negated_unless(value));
             }
-            if let Some(binder) = &arm.binder {
-                let shape = self.unknown_shape(binder);
-                self.shapes.insert(binder.name.clone(), shape);
-            }
-            self.walk(&arm.body, facts);
+            self.bind_payload(arm);
+            let answer = visit(self, arm, facts);
             facts.retract_to(mark);
+            answer
+        })
+    }
+
+    /// Bind the payload `arm` takes to the shape of a value nothing is known of.
+    fn bind_payload(&mut self, arm: &MatchArm) {
+        if let Some(binder) = &arm.binder {
+            self.bind_unknown(binder);
         }
     }
 
@@ -884,28 +741,17 @@ impl<'a> Round<'a> {
         };
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
-                return Shape::Comparison {
+                return Shape::Comparison(Outcome {
                     lhs: self.term_of(&args[0]),
                     comparison,
                     rhs: self.term_of(&args[1]),
-                    true_when: true,
-                };
+                    gives: true,
+                });
             }
         }
         if op.is::<BoolNegOp>() {
-            if let Shape::Comparison {
-                lhs,
-                comparison,
-                rhs,
-                true_when,
-            } = self.shape_of(&args[0])
-            {
-                return Shape::Comparison {
-                    lhs,
-                    comparison,
-                    rhs,
-                    true_when: !true_when,
-                };
+            if let Shape::Comparison(outcome) = self.shape_of(&args[0]) {
+                return Shape::Comparison(outcome.negated_unless(false));
             }
         }
         if op.is::<IntAddOp>() && x.ty.is_i64() {
@@ -916,7 +762,7 @@ impl<'a> Round<'a> {
             };
             let sum = Term::Value(Origin::Local(x.name.clone()));
             if let Some(counter) = counter {
-                self.add_successor_facts(&counter, &sum, facts);
+                facts.add_successor(counter, sum.clone());
             }
             return Shape::Int(sum);
         }
@@ -931,26 +777,12 @@ impl<'a> Round<'a> {
         let field_tys = ty.field_types(self.type_env);
         let mut fields = match shape {
             Shape::Struct(fields) => fields,
-            _ => vec![Shape::Opaque; field_tys.len()],
+            Shape::Opaque => vec![Shape::Opaque; field_tys.len()],
+            _ => unreachable!("a value of type `{}` is not a struct", ty.to_string()),
         };
         let field = mem::replace(&mut fields[i], Shape::Opaque);
         fields[i] = self.place_at(field, &field_tys[i], below, placed);
         Shape::Struct(fields)
-    }
-
-    /// Add what holds of `succ = counter + 1`. Where `counter < b`, `succ <= b`; and since `b` is an
-    /// `I64`, `counter + 1` then does not wrap, so `succ` is non-negative where `counter` is.
-    fn add_successor_facts(&self, counter: &Term, succ: &Term, facts: &mut Facts) {
-        let bounds = facts.less_than(counter).to_vec();
-        if bounds.is_empty() {
-            return;
-        }
-        if facts.is_nonneg(counter) {
-            facts.add_nonneg(succ.clone());
-        }
-        for b in bounds {
-            facts.add_less_eq(succ.clone(), b);
-        }
     }
 
     /// The term of the size `check` checks its index against.
@@ -967,8 +799,18 @@ impl<'a> Round<'a> {
         facts.is_nonneg(&index) && facts.is_less(&index, &self.bound_term(check, args))
     }
 
+    /// Whether `facts` prove that `check` fails, stopping the program.
+    fn is_out_of_range(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> bool {
+        let index = self.term_of(&args[check.index_arg]);
+        let bound = self.bound_term(check, args);
+        // The check compares its operands as unsigned, where a negative bound is a large number
+        // that an index can be below. So only a non-negative bound lets the check be shown to fail.
+        facts.is_nonneg(&bound)
+            && (facts.is_less(&index, &Term::Const(0)) || facts.is_less_eq(&bound, &index))
+    }
+
     /// Record what a call of `callee` with `args` establishes about the callee's inputs, where the
-    /// callee is a function whose every call the pass sees.
+    /// callee is a function whose calls the walk records.
     fn observe_call(&mut self, callee: &RcVar, args: &[RcVar], facts: &Facts) {
         let fref = FuncRef {
             name: callee.name.clone(),
@@ -980,18 +822,12 @@ impl<'a> Round<'a> {
         let int_terms: Vec<Option<Term>> = leaves
             .ints
             .iter()
-            .map(|leaf| match shape_at(&arg_shapes, leaf) {
-                Some(Shape::Int(term)) => Some(term.clone()),
-                _ => None,
-            })
+            .map(|leaf| int_term_at(&arg_shapes, leaf))
             .collect();
         let size_origins: Vec<Option<Origin>> = leaves
             .arrays
             .iter()
-            .map(|leaf| match shape_at(&arg_shapes, leaf) {
-                Some(Shape::Array(origin)) => Some(origin.clone()),
-                _ => None,
-            })
+            .map(|leaf| size_origin_at(&arg_shapes, leaf))
             .collect();
         let mut established = InputFacts {
             nonneg: Set::default(),
@@ -1039,14 +875,34 @@ fn shape_at<'s>(inputs: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
     for i in &leaf.1 {
         match shape {
             Shape::Struct(fields) => shape = &fields[*i],
-            _ => return None,
+            Shape::Opaque => return None,
+            _ => unreachable!("the input leaf {:?} is not under unboxed structs", leaf),
         }
     }
     Some(shape)
 }
 
+/// The term of the `I64` at `leaf` of the inputs whose shapes are `inputs`, where the shapes say it.
+fn int_term_at(inputs: &[Shape], leaf: &Leaf) -> Option<Term> {
+    match shape_at(inputs, leaf)? {
+        Shape::Int(term) => Some(term.clone()),
+        Shape::Opaque => None,
+        _ => unreachable!("the input leaf {:?} is not an `I64`", leaf),
+    }
+}
+
+/// The origin whose arrays have the size of the array at `leaf` of the inputs whose shapes are
+/// `inputs`, where the shapes say it.
+fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
+    match shape_at(inputs, leaf)? {
+        Shape::Array(origin) => Some(origin.clone()),
+        Shape::Opaque => None,
+        _ => unreachable!("the input leaf {:?} holds no array", leaf),
+    }
+}
+
 /// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.
-fn bool_arm_outcome(arms: &[MatchArm], i: usize) -> Option<bool> {
+fn bool_arm_value(arms: &[MatchArm], i: usize) -> Option<bool> {
     match arms[i].tag {
         Some(tag) => Some(tag == BOOL_TRUE_TAG),
         // A catch-all arm beside one variant arm takes the other variant.

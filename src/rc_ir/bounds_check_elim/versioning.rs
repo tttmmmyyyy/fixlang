@@ -18,9 +18,9 @@
 //! - the slow version, a copy of `f` calling itself, entered where it did not.
 //!
 //! The test is a branch: whichever way it goes, the version called computes what `f` computed, so
-//! the program does what it did. Which checks of the fast version are dropped
-//! is decided by the fixpoint run again over the versioned program, which sees the fast version
-//! entered only under the test and from itself.
+//! the program does what it did. Which checks of the fast version are dropped is decided by the
+//! fixpoint run again over the versioned program, which sees the fast version entered only under the
+//! test and from itself.
 //!
 //! # Which loops, and which relations
 //!
@@ -30,8 +30,16 @@
 //! bound to stop at a check, and it is the rare one. The back end is told so
 //! (`RcFunc::rarely_called`), and keeps the slow version out of its callers. A check reached only
 //! in an arm the data decides can leave the test failing on a run that completes, and that run
-//! takes the slow version all the same. The function that tests is a handful of comparisons, and
-//! is inlined into every caller, so the test sits in front of the loop it guards.
+//! takes the slow version all the same. The function that tests is inlined into every caller, so
+//! the test sits in front of the loop it guards.
+//!
+//! For some loops it is proven that a run failing the test never returns once it goes into its
+//! first iteration (`stopping`). There, `f` evaluates the guard of the loop first, and returns
+//! where the guard leaves the loop at once. Otherwise it tests, and stops the program past the
+//! call of the slow version (`AfterNeverReturningOp`). The back end then knows that only the fast
+//! version returns to the callers of `f`, and optimizes the code after the loop for it alone. The
+//! calls the slow version makes of itself must not be followed by such a stop: they would no
+//! longer be tail calls, and would use up the stack.
 //!
 //! Only a loop that calls nothing but itself is split. A loop that calls another function spends
 //! its iterations mostly in the callee, so the checks the fast version drops weigh little against
@@ -43,19 +51,22 @@
 //! only the lower half, which the back end removes on its own: it merges the check with the loop's
 //! guard into one unsigned comparison, or tests the range once before the loop.
 
-use super::{Analysis, InputFacts, InputLeaves, InputTerms, Leaf, Relations, Round, EQ, LE, LT};
+use super::facts::Comparison;
+use super::stopping::{guard_of_loop_stopping_unless, Guard};
+use super::{Analysis, BodyWalk, InputFacts, InputLeaves, InputTerms, Leaf, Relations, EQ, LE, LT};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_FALSE_TAG, BOOL_TRUE_TAG};
 use crate::fixstd::builtin::{
-    make_bool_ty, make_i64_ty, ArrayGetSizeOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
+    make_bool_ty, make_i64_ty, AfterNeverReturningOp, ArrayGetSizeOp, IntLessThanOp,
+    IntLessThanOrEqOp, IntLitOp,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    for_each_node, map_children, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
-    RcVar,
+    for_each_node, map_children, tail_match, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc,
+    RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
 use std::sync::Arc;
@@ -73,13 +84,40 @@ const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Condition {
+pub(super) enum Condition {
     /// The `I64` leaf is non-negative.
     NonNeg(Leaf),
     /// The `I64` leaf is below the size of the array leaf.
     Below(Leaf, Leaf),
     /// The `I64` leaf is at most the size of the array leaf.
     AtMost(Leaf, Leaf),
+}
+
+/// An `I64` a condition compares, read where the loop is entered.
+pub(super) enum Operand<'a> {
+    /// Zero.
+    Zero,
+    /// The `I64` leaf.
+    Int(&'a Leaf),
+    /// The size of the array leaf.
+    SizeOf(&'a Leaf),
+}
+
+impl Condition {
+    /// The comparison that is true exactly where this condition holds, with its operands.
+    pub(super) fn comparison(&self) -> (Operand<'_>, Comparison, Operand<'_>) {
+        match self {
+            Condition::NonNeg(int) => (Operand::Zero, Comparison::LessEq, Operand::Int(int)),
+            Condition::Below(int, array) => {
+                (Operand::Int(int), Comparison::Less, Operand::SizeOf(array))
+            }
+            Condition::AtMost(int, array) => (
+                Operand::Int(int),
+                Comparison::LessEq,
+                Operand::SizeOf(array),
+            ),
+        }
+    }
 }
 
 /// Version every loop of `prog` that has a relation among its inputs worth testing on entry, and
@@ -111,7 +149,7 @@ pub(super) fn version_loops(
                 fast,
                 slow,
                 fast_renaming,
-            } = split(func, &conditions, type_env);
+            } = split(func, &conditions, &analysis.facts[fref], type_env);
             expected.extend(gained.iter().map(|name| fast_renaming[name].clone()));
             for version in [&fast, &slow] {
                 assert!(
@@ -192,7 +230,7 @@ fn conditions_worth_testing(
         return None;
     }
     let itself = leaves_of_itself_alone(func, leaves);
-    let checked = Round::indices_checked_in(func, type_env, &itself, known);
+    let checked = BodyWalk::indices_checked_in(func, type_env, &itself, known);
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -249,7 +287,7 @@ fn kept_across_calls_of_itself(
     let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let (observed, _) = Round::run_func(func, type_env, &itself, &facts);
+        let (observed, _) = BodyWalk::run_func(func, type_env, &itself, &facts);
         if !facts.meet(&observed[&func.name]) {
             return facts;
         }
@@ -264,7 +302,7 @@ fn proven_in(
     facts: &InputFacts,
     type_env: &TypeEnv,
 ) -> Set<FullName> {
-    Round::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
+    BodyWalk::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -361,8 +399,8 @@ struct Split {
 }
 
 /// Split `func` into the function that tests `conditions` on entry and the fast and the slow
-/// version it calls.
-fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
+/// version it calls. `known` holds of the inputs of `func` at every call of it.
+fn split(func: &RcFunc, conditions: &[Condition], known: &InputFacts, type_env: &TypeEnv) -> Split {
     // The test reads the parameters alone and passes them on alone.
     assert!(
         !func.takes_capture(),
@@ -375,8 +413,9 @@ fn split(func: &RcFunc, conditions: &[Condition], type_env: &TypeEnv) -> Split {
         rarely_called: true,
         ..slow
     };
+    let guard = guard_of_loop_stopping_unless(conditions, func, known, type_env);
     let dispatch = RcFunc {
-        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name),
+        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name, guard),
         inline_into_callers: true,
         ..func.clone()
     };
@@ -457,11 +496,26 @@ impl<'a> EntryTest<'a> {
 
     /// The body: it computes each condition, and calls `fast` where every one holds and `slow`
     /// where one does not, with the inputs of the loop.
-    fn build(mut self, conditions: &[Condition], fast: &FuncRef, slow: &FuncRef) -> RcExprNode {
+    ///
+    /// # Arguments
+    /// * `guard` — the guard of the loop, given where a call that fails a condition never returns
+    ///   once the guard goes on. The body then evaluates the guard first. Where the guard leaves
+    ///   the loop, it does what the loop does there; where the guard goes on, it does the above,
+    ///   and stops the program past the call of `slow`.
+    fn build(
+        mut self,
+        conditions: &[Condition],
+        fast: &FuncRef,
+        slow: &FuncRef,
+        guard: Option<Guard>,
+    ) -> RcExprNode {
         let tests: Vec<RcVar> = conditions.iter().map(|c| self.test(c)).collect();
         let mut body = self.call(fast);
         for test in tests.iter().rev() {
-            let slow_call = self.call(slow);
+            let slow_call = match guard {
+                Some(_) => self.call_never_returning(slow),
+                None => self.call(slow),
+            };
             let result = self.mint("versioned", self.func.ret_ty.clone());
             let payload_tys = test.ty.field_types(self.type_env);
             let arms = vec![
@@ -476,11 +530,7 @@ impl<'a> EntryTest<'a> {
                     body: slow_call,
                 },
             ];
-            body = RcExprNode::without_source(RcExpr::Let(
-                result.clone(),
-                RcRhs::Match(test.clone(), arms),
-                RcExprNode::without_source(RcExpr::Ret(result)),
-            ));
+            body = tail_match(result, test, arms, &None);
         }
         for binding in self.prelude.into_iter().rev() {
             body = match binding {
@@ -490,43 +540,51 @@ impl<'a> EntryTest<'a> {
                 }
             };
         }
-        body
+        match guard {
+            Some(guard) => guard.replace_going_on_arm(&self.func.body, body),
+            None => body,
+        }
     }
 
     /// `let r = callee(inputs); ret r`.
     fn call(&mut self, callee: &FuncRef) -> RcExprNode {
-        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         let result = self.mint("versioned", self.func.ret_ty.clone());
+        self.call_then(callee, result.clone(), ret(result))
+    }
+
+    /// `let r = callee(inputs); let u = after_never_returning(r); ret u`, for a call that never
+    /// returns.
+    fn call_never_returning(&mut self, callee: &FuncRef) -> RcExprNode {
+        let result = self.mint("versioned", self.func.ret_ty.clone());
+        let never = self.mint("never", self.func.ret_ty.clone());
+        let op = AfterNeverReturningOp::new(result.name.clone());
+        let past_the_call = RcExprNode::without_source(RcExpr::Let(
+            never.clone(),
+            RcRhs::Builtin(Box::new(op), vec![result.clone()]),
+            ret(never),
+        ));
+        self.call_then(callee, result, past_the_call)
+    }
+
+    /// `let result = callee(inputs); k`.
+    fn call_then(&self, callee: &FuncRef, result: RcVar, k: RcExprNode) -> RcExprNode {
+        let callee_var = RcVar::without_source(callee.name.clone(), self.func.fn_ty.clone());
         RcExprNode::without_source(RcExpr::Let(
-            result.clone(),
+            result,
             RcRhs::App(callee_var, self.func.params.clone()),
-            RcExprNode::without_source(RcExpr::Ret(result)),
+            k,
         ))
     }
 
     /// A `Bool` variable holding whether `condition` holds, bound in the prelude.
     fn test(&mut self, condition: &Condition) -> RcVar {
-        let (lhs, rhs, op): (RcVar, RcVar, Box<dyn BuiltinOp>) = match condition {
-            Condition::NonNeg(int) => {
-                let zero = self.mint("zero", make_i64_ty());
-                self.prelude.push(Binding::Let(
-                    zero.clone(),
-                    RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
-                ));
-                let int = self.leaf_var(int);
-                let op = IntLessThanOrEqOp::new(zero.name.clone(), int.name.clone());
-                (zero, int, Box::new(op))
-            }
-            Condition::Below(int, array) => {
-                let (int, size) = (self.leaf_var(int), self.size_var(array));
-                let op = IntLessThanOp::new(int.name.clone(), size.name.clone());
-                (int, size, Box::new(op))
-            }
-            Condition::AtMost(int, array) => {
-                let (int, size) = (self.leaf_var(int), self.size_var(array));
-                let op = IntLessThanOrEqOp::new(int.name.clone(), size.name.clone());
-                (int, size, Box::new(op))
-            }
+        let (lhs, comparison, rhs) = condition.comparison();
+        let (lhs, rhs) = (self.operand_var(lhs), self.operand_var(rhs));
+        let (lhs_name, rhs_name) = (lhs.name.clone(), rhs.name.clone());
+        let op: Box<dyn BuiltinOp> = match comparison {
+            Comparison::Less => Box::new(IntLessThanOp::new(lhs_name, rhs_name)),
+            Comparison::LessEq => Box::new(IntLessThanOrEqOp::new(lhs_name, rhs_name)),
+            Comparison::Equal => unreachable!("no condition is an equality"),
         };
         let test = self.mint("holds", make_bool_ty());
         self.prelude.push(Binding::Let(
@@ -534,6 +592,22 @@ impl<'a> EntryTest<'a> {
             RcRhs::Builtin(op, vec![lhs, rhs]),
         ));
         test
+    }
+
+    /// The variable holding `operand`, bound in the prelude.
+    fn operand_var(&mut self, operand: Operand) -> RcVar {
+        match operand {
+            Operand::Zero => {
+                let zero = self.mint("zero", make_i64_ty());
+                self.prelude.push(Binding::Let(
+                    zero.clone(),
+                    RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
+                ));
+                zero
+            }
+            Operand::Int(int) => self.leaf_var(int),
+            Operand::SizeOf(array) => self.size_var(array),
+        }
     }
 
     /// The variable holding the size of the array at `leaf` of the inputs, read in the prelude
@@ -597,4 +671,9 @@ impl<'a> EntryTest<'a> {
         ));
         RcVar::without_source(name, ty)
     }
+}
+
+/// `ret x`.
+fn ret(x: RcVar) -> RcExprNode {
+    RcExprNode::without_source(RcExpr::Ret(x))
 }
