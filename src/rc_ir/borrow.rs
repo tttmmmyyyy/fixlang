@@ -1054,12 +1054,7 @@ fn prepend_rc(units: Vec<(RcVar, FieldPath)>, is_release: bool, k: RcExprNode) -
 /// that every later pass sees reference counting at unit granularity. A path that already names a
 /// single unit is unchanged; a whole-value retain on a fully-unboxed value (a no-op) disappears.
 pub fn split_rc_units(prog: &mut RcProgram, type_env: &TypeEnv) {
-    for func in prog.funcs.values_mut() {
-        func.body = split_body(&func.body, type_env);
-    }
-    for g in &mut prog.globals {
-        g.init = split_body(&g.init, type_env);
-    }
+    prog.rewrite_bodies(|body| split_body(body, type_env));
 }
 
 /// Rebuild a body with every `Retain`/`Release` in it replaced by one node per reference-counting

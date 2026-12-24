@@ -101,6 +101,17 @@ impl RcProgram {
             .chain(self.globals.iter().map(|g| &g.init))
     }
 
+    /// Replace the body of every function and the initializer of every global value by what `rewrite`
+    /// makes of it.
+    pub fn rewrite_bodies(&mut self, mut rewrite: impl FnMut(&RcExprNode) -> RcExprNode) {
+        for func in self.funcs.values_mut() {
+            func.body = rewrite(&func.body);
+        }
+        for global in &mut self.globals {
+            global.init = rewrite(&global.init);
+        }
+    }
+
     /// The functions a closure value can carry: each function some body of the program, a
     /// function's or a global initializer's, builds a closure of. An indirect call reaches one of
     /// them.

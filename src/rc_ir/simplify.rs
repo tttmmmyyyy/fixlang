@@ -46,12 +46,7 @@ use std::sync::Arc;
 
 /// Simplify every function body and global initializer of `prog` to a fixpoint.
 pub fn simplify(prog: &mut RcProgram, config: &Configuration) {
-    for func in prog.funcs.values_mut() {
-        func.body = simplify_to_fixpoint(&func.body, config);
-    }
-    for g in &mut prog.globals {
-        g.init = simplify_to_fixpoint(&g.init, config);
-    }
+    prog.rewrite_bodies(|body| simplify_to_fixpoint(body, config));
 }
 
 /// Apply the rewrites over a body until a pass makes no change. A pass that fired a rewrite leaves
