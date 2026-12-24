@@ -35,7 +35,8 @@ use crate::ast::types::TypeNode;
 use crate::fixstd::builtin::{CaptureProjectOp, NoStorageValueOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+    for_each_node, returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcVar,
 };
 use crate::rc_ir::ownership::{names_every_field, rc_units};
 use std::sync::Arc;
@@ -119,8 +120,8 @@ fn capture_layouts(prog: &RcProgram, stage: &str) -> Map<FuncRef, Vec<Arc<TypeNo
     let mut out = Map::default();
     for func in prog.funcs.values() {
         let mut layout: Option<Vec<Arc<TypeNode>>> = None;
-        for_each_rhs(&func.body, &mut |rhs| {
-            let RcRhs::Builtin(op, _) = rhs else {
+        for_each_node(&func.body, &mut |node| {
+            let RcExpr::Let(_, RcRhs::Builtin(op, _), _) = node.expr.as_ref() else {
                 return;
             };
             let Some(proj) = op.as_any().downcast_ref::<CaptureProjectOp>() else {
@@ -174,26 +175,6 @@ fn check_capture_projection(
             );
         }
     }
-}
-
-/// Apply `f` to every right-hand side of an expression, arms of a match included.
-fn for_each_rhs(node: &RcExprNode, f: &mut impl FnMut(&RcRhs)) {
-    grow_stack(|| match node.expr.as_ref() {
-        RcExpr::Let(_, rhs, k) => {
-            f(rhs);
-            if let RcRhs::Match(_, arms) = rhs {
-                for arm in arms {
-                    for_each_rhs(&arm.body, f);
-                }
-            }
-            for_each_rhs(k, f);
-        }
-        RcExpr::Retain(_, _, _, k)
-        | RcExpr::Release(_, _, _, k)
-        | RcExpr::Eval(_, k)
-        | RcExpr::DestructureUnboxed(_, _, k) => for_each_rhs(k, f),
-        RcExpr::Ret(_) => {}
-    })
 }
 
 /// The state of the structural check over one function body or global initializer.
