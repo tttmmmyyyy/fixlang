@@ -440,6 +440,68 @@ sum_and_count = |n| (
     assert_eq!(String::from_utf8_lossy(&output.stdout), "32004000 8000\n");
 }
 
+/// A tail recursion a million calls deep finishes at every optimization level. The recursion goes
+/// through three functions calling one another, through a function read out of a struct with a
+/// result returned as a value and with one written through a pointer, and through the `bind` of
+/// `IO`. The step it recurses by comes from the command line, so no pass can work out the recursion
+/// while it compiles.
+#[test]
+fn test_a_tail_recursion_runs_in_constant_stack_at_every_level() {
+    let dir = project_with_main(
+        r#"module Main;
+
+is_multiple : I64 -> I64 -> Bool;
+is_multiple = |k, n| if n <= 0 { true } else { leaves_one(k, n - k) };
+
+leaves_two : I64 -> I64 -> Bool;
+leaves_two = |k, n| if n <= 0 { false } else { is_multiple(k, n - k) };
+
+leaves_one : I64 -> I64 -> Bool;
+leaves_one = |k, n| if n <= 0 { false } else { leaves_two(k, n - k) };
+
+type Counter a = box struct { f : Counter a -> Counter a -> I64 -> a };
+
+count : Counter a -> Counter a -> I64 -> a;
+count = |a, b, n| (a.@f)(a, b, n);
+
+count_down_by : I64 -> (I64 -> a) -> Counter a;
+count_down_by = |k, finish| Counter { f : |me, other, n|
+    if n <= 0 { finish(n) } else { count(other, me, n - k) }
+};
+
+count_in_io : I64 -> I64 -> I64 -> IO I64;
+count_in_io = |k, n, acc| (
+    if n <= 0 { pure(acc) };
+    let _ = *pure(0);
+    count_in_io(k, n - k, acc + 1)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    let n = 1000000 * k;
+    println(is_multiple(k, n - k).to_string);;
+    let narrow = count_down_by(k, |n| n + 7);
+    println(count(narrow, narrow, n).to_string);;
+    let wide = count_down_by(k, |n| (n, 1.5, "wide"));
+    let (a, b, c) = count(wide, wide, n);
+    println(a.to_string + " " + b.to_string + " " + c);;
+    println((*count_in_io(k, n, 0)).to_string)
+);
+"#,
+    );
+    for level in ["none", "basic", "max", "experimental"] {
+        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
+        assert_success(&output, &format!("fix run -O {}", level));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "true\n7\n0 1.5 wide\n1000000\n",
+            "at -O {}",
+            level
+        );
+    }
+}
+
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
 /// ES modules.
 #[test]

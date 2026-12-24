@@ -118,6 +118,14 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
     "-spec-exec-max-speculation-cost=0",
 ];
 
+/// Options every build for WebAssembly hands LLVM's option parser, after
+/// `LLVM_OPTIONS_OF_EVERY_BUILD`.
+///
+/// `-fast-isel=false` has `-O none` select instructions as the other levels do. The selector LLVM
+/// uses at its lowest level by default, FastISel, compiles every call of the WebAssembly target as
+/// an ordinary call, and a tail recursion then overflows the stack.
+const LLVM_OPTIONS_OF_WASM_BUILD: [&str; 1] = ["-fast-isel=false"];
+
 /// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
 /// `emcc` accepts as `-l` options.
 const EMSCRIPTEN_LIBRARIES: [&str; 5] = ["c", "dl", "m", "pthread", "rt"];
@@ -1352,10 +1360,16 @@ impl Configuration {
         self.backtrace && OS == "macos"
     }
 
-    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, then `llvm_args`.
+    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, the ones the
+    /// target adds, then `llvm_args`.
     pub fn llvm_options(&self) -> Vec<String> {
+        let target_options: &[&str] = match self.target {
+            BuildTarget::Host => &[],
+            BuildTarget::Wasm32Emscripten => &LLVM_OPTIONS_OF_WASM_BUILD,
+        };
         LLVM_OPTIONS_OF_EVERY_BUILD
             .iter()
+            .chain(target_options)
             .map(|option| option.to_string())
             .chain(self.llvm_args.iter().cloned())
             .collect()

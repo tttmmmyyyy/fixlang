@@ -2687,9 +2687,7 @@ Fixのプログラムは、WebAssemblyにビルドして、Webブラウザや[No
 fix build --target wasm32-unknown-emscripten
 ```
 
-**WebAssembly向けのビルドは、末尾呼び出しの最適化にまだ対応していません。** ネイティブのプログラムなら一定のスタックで動く深い末尾再帰が、WebAssembly向けのプログラムでは、どの最適化レベルでもスタックオーバーフローを起こすことがあります。対応するまでは、`-O max`でビルドし、長い繰り返しは`loop`や`loop_m`で書いてください。スタックオーバーフローが起こりにくくなります。
-
-ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。`emcc`がPATHにある状態にしてください。
+ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。`emcc`がPATHにある状態にしてください。ビルドしたプログラムは、Chrome 112、Firefox 121、Safari 18.2、Node 20以降で動きます。
 
 `fix build`は、`.wasm`ファイルと、それを実行するためのファイルを書き出します。どのファイルを書き出すかは、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選びます。
 
