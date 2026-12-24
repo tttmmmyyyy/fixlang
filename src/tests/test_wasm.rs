@@ -69,6 +69,23 @@ fn assert_success(output: &Output, what: &str) {
     );
 }
 
+/// Fails the test unless `fix run <options> -O <level>`, run in `dir` for the WebAssembly target,
+/// succeeds and prints `expected` at each of `levels`.
+fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], expected: &str) {
+    for level in levels {
+        let args = [&["run"], options, &["-O", level]].concat();
+        let command = format!("fix {}", args.join(" "));
+        let output = fix_for_wasm(dir, &args, "");
+        assert_success(&output, &command);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{}",
+            command
+        );
+    }
+}
+
 /// The standard output of the JavaScript at `js`, run by Node in `dir`.
 fn node_stdout(dir: &Path, js: &str) -> String {
     let output = Command::new("node")
@@ -490,16 +507,12 @@ main = (
 );
 "#,
     );
-    for level in ["none", "basic", "max", "experimental"] {
-        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
-        assert_success(&output, &format!("fix run -O {}", level));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            "true\n7\n0 1.5 wide\n1000000\n",
-            "at -O {}",
-            level
-        );
-    }
+    assert_run_prints_at_levels(
+        dir.path(),
+        &[],
+        &["none", "basic", "max", "experimental"],
+        "true\n7\n0 1.5 wide\n1000000\n",
+    );
 }
 
 /// A tail recursion runs in constant stack in a build with debug information too. The program
@@ -523,16 +536,12 @@ main = (
 );
 "#,
     );
-    for level in ["none", "basic", "max", "experimental"] {
-        let output = fix_for_wasm(dir.path(), &["run", "-g", "-O", level], "");
-        assert_success(&output, &format!("fix run -g -O {}", level));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            "1000000\n",
-            "at -O {}",
-            level
-        );
-    }
+    assert_run_prints_at_levels(
+        dir.path(),
+        &["-g"],
+        &["none", "basic", "max", "experimental"],
+        "1000000\n",
+    );
 }
 
 /// A tail call runs in constant stack when the function it calls takes more arguments than the one
@@ -570,16 +579,7 @@ main = (
         sum = (sum + n + weighted) % 1000003;
         n -= 2;
     }
-    for level in ["none", "max"] {
-        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
-        assert_success(&output, &format!("fix run -O {}", level));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!("{}\n", sum),
-            "at -O {}",
-            level
-        );
-    }
+    assert_run_prints_at_levels(dir.path(), &[], &["none", "max"], &format!("{}\n", sum));
 }
 
 /// Two functions calling each other in tail position run in constant stack when each takes a wide
@@ -610,18 +610,14 @@ main = (
 );
 "#,
     );
-    for level in ["none", "max"] {
-        let output = fix_for_wasm(dir.path(), &["run", "-O", level], "");
-        assert_success(&output, &format!("fix run -O {}", level));
-        // A million steps rotate the eight fields 125000 times around, adding 1 to every other one
-        // and 2 to the rest each time.
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            "[125000, 250001, 125002, 250003, 125004, 250005, 125006, 250007]\n",
-            "at -O {}",
-            level
-        );
-    }
+    // A million steps rotate the eight fields 125000 times around, adding 1 to every other one
+    // and 2 to the rest each time.
+    assert_run_prints_at_levels(
+        dir.path(),
+        &[],
+        &["none", "max"],
+        "[125000, 250001, 125002, 250003, 125004, 250005, 125006, 250007]\n",
+    );
 }
 
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as

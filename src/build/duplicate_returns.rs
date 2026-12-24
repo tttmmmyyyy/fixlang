@@ -54,9 +54,15 @@ fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Buil
     while let Some(block) = returning_blocks.pop() {
         let ret = return_of_block_that_only_returns(block)
             .expect("a block that only returns stays one until it is visited");
-        let (jumping, remaining): (Vec<Predecessor>, Vec<Predecessor>) = predecessors
-            .remove(&block)
-            .unwrap_or_default()
+        let Some(predecessors_of_block) = predecessors.remove(&block) else {
+            assert_eq!(
+                Some(block),
+                function.get_first_basic_block(),
+                "only the entry block has no predecessor in a function without unreachable blocks"
+            );
+            continue;
+        };
+        let (jumping, remaining): (Vec<Predecessor>, Vec<Predecessor>) = predecessors_of_block
             .into_iter()
             .partition(|predecessor| predecessor.jumps);
         if jumping.is_empty() {
@@ -74,8 +80,11 @@ fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Buil
             }
         }
         if remaining.is_empty() {
-            // SAFETY: Nothing branches to the block any more, and no other block reads a value it
-            // defines, since it has no successor and every other block is reachable.
+            // Beside its phi nodes the block defines no value, and `erase_phis_but` checks that no
+            // other block reads one of those.
+            ret.erase_from_basic_block();
+            erase_phis_but(block, None);
+            // SAFETY: Nothing branches to the block any more, and it defines no value.
             unsafe { block.delete() }.unwrap();
         } else {
             keep_edges_from(block, ret, &remaining, builder);
@@ -213,7 +222,8 @@ fn keep_edges_from<'c>(
     }
 }
 
-/// Erases the phi nodes of `block` other than `kept`. None of them has a reader.
+/// Erases the phi nodes of `block` other than `kept`. None of them has a reader: `block` has no
+/// successor, and every block of the function is reachable.
 fn erase_phis_but<'c>(block: BasicBlock<'c>, kept: Option<InstructionValue<'c>>) {
     let phis: Vec<InstructionValue<'c>> = block
         .get_instructions()
@@ -222,6 +232,11 @@ fn erase_phis_but<'c>(block: BasicBlock<'c>, kept: Option<InstructionValue<'c>>)
         })
         .collect();
     for phi in phis {
+        assert!(
+            phi.get_first_use().is_none(),
+            "a phi node to be erased still has a reader: {}",
+            phi
+        );
         phi.erase_from_basic_block();
     }
 }
