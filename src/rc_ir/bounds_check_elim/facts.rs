@@ -14,7 +14,7 @@ pub(super) enum Origin {
     Input(Leaf),
     /// The variable that binds the value, or a struct holding it, and the path to the value through
     /// unboxed structs.
-    Bound(FullName, FieldPath),
+    Variable(FullName, FieldPath),
 }
 
 /// An `I64` value, as facts are stated about it. Two values with equal terms are equal.

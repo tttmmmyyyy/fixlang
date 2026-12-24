@@ -122,7 +122,7 @@ impl ResultLeaves {
 
 /// The leaves a `LeafFacts` may state facts of.
 pub(super) struct Subjects<'a> {
-    /// The `I64` leaves whose least value it may state.
+    /// The `I64` leaves whose lower bound it may state.
     ints: &'a [Leaf],
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
     compared: Vec<(&'a [Leaf], Vec<&'a Leaf>)>,
@@ -142,15 +142,15 @@ pub(super) const LE: Relations = 4;
 
 /// The largest number an `I64` leaf is stated to be no smaller than. A loop that counts from 1 and
 /// reads the element before its counter needs the 1.
-const LARGEST_LEAST: i64 = 1;
+const MAX_LOWER_BOUND: i64 = 1;
 
-/// The larger of 0 and `LARGEST_LEAST` that `term` is known to be no smaller than, where it is
+/// The larger of 0 and `MAX_LOWER_BOUND` that `term` is known to be no smaller than, where it is
 /// known to be non-negative. `from_zero` are the upper bounds of 0.
-fn least_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
-    // `least <= term` is `0 <= term - least`.
-    [LARGEST_LEAST, 0]
+fn lower_bound_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
+    // `lower_bound <= term` is `0 <= term - lower_bound`.
+    [MAX_LOWER_BOUND, 0]
         .into_iter()
-        .find(|least| from_zero.is_at_most(term, -least))
+        .find(|lower_bound| from_zero.is_at_most(term, -lower_bound))
 }
 
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
@@ -158,8 +158,8 @@ fn least_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
 #[derive(Clone)]
 pub(super) struct LeafFacts {
     /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
-    /// `LARGEST_LEAST` where it is no smaller than that.
-    pub(super) least: Map<Leaf, i64>,
+    /// `MAX_LOWER_BOUND` where it is no smaller than that.
+    pub(super) lower_bounds: Map<Leaf, i64>,
     /// The relations each `I64` leaf bears to the size of each array leaf, keyed by the two leaves.
     /// A pair absent from the map bears none.
     pub(super) size_relations: Map<(Leaf, Leaf), Relations>,
@@ -170,7 +170,7 @@ impl LeafFacts {
     pub(super) fn every_candidate(subjects: &Subjects) -> LeafFacts {
         let mut every = LeafFacts::none();
         for int in subjects.ints {
-            every.least.insert(int.clone(), LARGEST_LEAST);
+            every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
         }
         for (ints, arrays) in &subjects.compared {
             for int in *ints {
@@ -186,7 +186,7 @@ impl LeafFacts {
     /// No fact.
     fn none() -> LeafFacts {
         LeafFacts {
-            least: Map::default(),
+            lower_bounds: Map::default(),
             size_relations: Map::default(),
         }
     }
@@ -198,8 +198,8 @@ impl LeafFacts {
         let from_zero = facts.upper_bounds(&zero);
         for int in subjects.ints {
             let term = int_term_at(shapes, int);
-            if let Some(least) = term.and_then(|term| least_of(&term, &from_zero)) {
-                established.least.insert(int.clone(), least);
+            if let Some(lower_bound) = term.and_then(|term| lower_bound_of(&term, &from_zero)) {
+                established.lower_bounds.insert(int.clone(), lower_bound);
             }
         }
         for (ints, arrays) in &subjects.compared {
@@ -226,9 +226,9 @@ impl LeafFacts {
 
     /// Add to `facts` what these state of the leaves of the values whose shapes are `shapes`.
     pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
-        for (int, least) in &self.least {
+        for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                facts.add_less_eq(&Term::Const(*least), &term);
+                facts.add_less_eq(&Term::Const(*lower_bound), &term);
             }
         }
         for ((int, array), relations) in &self.size_relations {
@@ -251,11 +251,16 @@ impl LeafFacts {
 
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
     pub(super) fn meet(&mut self, other: &LeafFacts) -> bool {
-        let before = (self.least.clone(), self.size_relations.clone());
-        self.least = self
-            .least
+        let before = (self.lower_bounds.clone(), self.size_relations.clone());
+        self.lower_bounds = self
+            .lower_bounds
             .iter()
-            .filter_map(|(leaf, least)| Some((leaf.clone(), *least.min(other.least.get(leaf)?))))
+            .filter_map(|(leaf, lower_bound)| {
+                Some((
+                    leaf.clone(),
+                    *lower_bound.min(other.lower_bounds.get(leaf)?),
+                ))
+            })
             .collect();
         self.size_relations = self
             .size_relations
@@ -265,7 +270,7 @@ impl LeafFacts {
                 (kept != 0).then(|| (pair.clone(), kept))
             })
             .collect();
-        before.0 != self.least || before.1 != self.size_relations
+        before.0 != self.lower_bounds || before.1 != self.size_relations
     }
 }
 
@@ -273,7 +278,7 @@ impl LeafFacts {
 #[derive(Clone)]
 pub(super) struct ResultFacts {
     /// What holds of the leaves of the result, and between them and the leaves of the inputs.
-    leaves: LeafFacts,
+    leaf_facts: LeafFacts,
     /// The pairs of an array leaf of the result and one of the inputs whose arrays have one size.
     same_sizes: Set<(Leaf, Leaf)>,
 }
@@ -283,7 +288,7 @@ impl ResultFacts {
     pub(super) fn every_candidate(leaves: &ResultLeaves) -> ResultFacts {
         let cloned = |(a, b): (&Leaf, &Leaf)| (a.clone(), b.clone());
         ResultFacts {
-            leaves: LeafFacts::every_candidate(&leaves.subjects()),
+            leaf_facts: LeafFacts::every_candidate(&leaves.subjects()),
             same_sizes: leaves.array_pairs().map(cloned).collect(),
         }
     }
@@ -293,7 +298,7 @@ impl ResultFacts {
         let count = self.same_sizes.len();
         self.same_sizes
             .retain(|pair| other.same_sizes.contains(pair));
-        self.leaves.meet(&other.leaves) || self.same_sizes.len() != count
+        self.leaf_facts.meet(&other.leaf_facts) || self.same_sizes.len() != count
     }
 
     /// What `facts` establish of a return where the inputs and then the result have the shapes
@@ -308,7 +313,7 @@ impl ResultFacts {
             origins.is_some_and(|(a, b)| facts.is_equal(&Term::SizeOf(a), &Term::SizeOf(b)))
         };
         ResultFacts {
-            leaves: LeafFacts::established(&leaves.subjects(), shapes, facts),
+            leaf_facts: LeafFacts::established(&leaves.subjects(), shapes, facts),
             same_sizes: leaves
                 .array_pairs()
                 .filter(|(result_array, input_array)| have_one_size(result_array, input_array))
@@ -320,7 +325,7 @@ impl ResultFacts {
     /// Add to `facts` what holds past a call where the arguments and then the result have the
     /// shapes `shapes`.
     pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
-        self.leaves.add_to(shapes, facts);
+        self.leaf_facts.add_to(shapes, facts);
         for (result_array, input_array) in &self.same_sizes {
             let origins =
                 size_origin_at(shapes, result_array).zip(size_origin_at(shapes, input_array));

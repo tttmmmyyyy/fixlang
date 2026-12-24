@@ -222,7 +222,7 @@ fn substitute_inputs(term: &Term, inputs: &[Shape]) -> Option<Term> {
         Term::Const(_) => Some(term.clone()),
         Term::SizeOf(Origin::Input(leaf)) => size_origin_at(inputs, leaf).map(Term::SizeOf),
         Term::Value(Origin::Input(leaf)) => int_term_at(inputs, leaf),
-        Term::SizeOf(Origin::Bound(..)) | Term::Value(Origin::Bound(..)) => None,
+        Term::SizeOf(Origin::Variable(..)) | Term::Value(Origin::Variable(..)) => None,
     }
 }
 

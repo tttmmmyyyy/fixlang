@@ -221,11 +221,11 @@ fn conditions_worth_testing(
     analysis: &Analysis,
     type_env: &TypeEnv,
 ) -> Option<Vec<Condition>> {
-    let known = &analysis.facts[&func.name];
+    let known = &analysis.input_facts[&func.name];
     let start = facts_a_test_may_add(leaves, known);
     let program = analysis.program_facts(type_env);
     let kept = kept_across_calls_of_itself(func, leaves, start, program);
-    let gained: Set<FullName> = checks_given(func, leaves, &kept, program)
+    let gained: Set<FullName> = checks_entered_with(func, leaves, &kept, program)
         .proven
         .difference(&analysis.checks.proven)
         .cloned()
@@ -234,7 +234,9 @@ fn conditions_worth_testing(
         return None;
     }
     let proves_gained = |conditions: &[Condition]| {
-        gained.is_subset(&checks_under(func, leaves, known, conditions, program).proven)
+        gained.is_subset(
+            &checks_kept_under_conditions(func, leaves, known, conditions, program).proven,
+        )
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
@@ -279,8 +281,8 @@ fn conditions_worth_testing(
 fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
     let mut facts = LeafFacts::every_candidate(&leaves.subjects());
     // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
-    for (int, least) in facts.least.iter_mut() {
-        *least = known.least.get(int).copied().unwrap_or(0);
+    for (int, lower_bound) in facts.lower_bounds.iter_mut() {
+        *lower_bound = known.lower_bounds.get(int).copied().unwrap_or(0);
     }
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
@@ -301,14 +303,14 @@ fn kept_across_calls_of_itself(
     let mut facts = start;
     loop {
         let walk = BodyWalk::over_func(func, program, &itself, Some(&facts));
-        if !facts.meet(&walk.observed[&func.name]) {
+        if !facts.meet(&walk.observed_calls[&func.name]) {
             return facts;
         }
     }
 }
 
 /// What is found of the range checks of `func` where it is entered with `facts`.
-fn checks_given(
+fn checks_entered_with(
     func: &RcFunc,
     leaves: &InputLeaves,
     facts: &LeafFacts,
@@ -321,7 +323,7 @@ fn checks_given(
 /// What is found of the range checks of the loop `func` that holds at every call of the loop by
 /// itself, and at the call that enters it, where it is entered with `known` and `conditions` holding
 /// of its inputs.
-fn checks_under(
+fn checks_kept_under_conditions(
     func: &RcFunc,
     leaves: &InputLeaves,
     known: &LeafFacts,
@@ -330,7 +332,7 @@ fn checks_under(
 ) -> CheckFindings {
     let entry = with_conditions(known, conditions);
     let kept = kept_across_calls_of_itself(func, leaves, entry, program);
-    checks_given(func, leaves, &kept, program)
+    checks_entered_with(func, leaves, &kept, program)
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -341,8 +343,12 @@ fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, I
 
 /// The facts of `facts` a test can state, as conditions, in order.
 fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
-    let mut conditions: Vec<Condition> =
-        facts.least.keys().cloned().map(Condition::NonNeg).collect();
+    let mut conditions: Vec<Condition> = facts
+        .lower_bounds
+        .keys()
+        .cloned()
+        .map(Condition::NonNeg)
+        .collect();
     for ((int, array), relations) in &facts.size_relations {
         if relations & LT != 0 {
             conditions.push(Condition::Below(int.clone(), array.clone()));
@@ -364,7 +370,7 @@ impl LeafFacts {
                 .is_some_and(|relations| relations & bit != 0)
         };
         match condition {
-            Condition::NonNeg(int) => self.least.contains_key(int),
+            Condition::NonNeg(int) => self.lower_bounds.contains_key(int),
             Condition::Below(int, array) => has_relation(int, array, LT),
             Condition::AtMost(int, array) => has_relation(int, array, LE),
         }
@@ -377,7 +383,7 @@ fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
     for condition in conditions {
         let (pair, relations) = match condition {
             Condition::NonNeg(int) => {
-                facts.least.entry(int.clone()).or_insert(0);
+                facts.lower_bounds.entry(int.clone()).or_insert(0);
                 continue;
             }
             // Below a size is also at most it, which `Facts` reads from the relation `LE` alone.
@@ -439,13 +445,15 @@ fn split(
         "the loop `{}` versioned takes a capture",
         func.name.name.to_string()
     );
-    let known = &analysis.facts[&func.name];
+    let known = &analysis.input_facts[&func.name];
     let with_checks_rewritten = |checks: &CheckFindings| RcFunc {
         body: checks.rewrite(&func.body, type_env),
         ..func.clone()
     };
     let program = analysis.program_facts(type_env);
-    let fast = with_checks_rewritten(&checks_under(func, leaves, known, conditions, program));
+    let fast = with_checks_rewritten(&checks_kept_under_conditions(
+        func, leaves, known, conditions, program,
+    ));
     let fast = copy_calling_itself(&fast, "F");
     let as_before = with_checks_rewritten(&analysis.checks);
     let slow = RcFunc {

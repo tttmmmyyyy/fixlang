@@ -31,7 +31,7 @@ use crate::rc_ir::rename::{copy_suffix, copy_tag};
 
 /// What the pass knows of a range check that is left in the program, at the place it stands.
 #[derive(Clone)]
-pub(super) struct CheckLeft {
+pub(super) struct RemainingCheck {
     /// The term the index was computed from by adding constants, or `None` where the index is a
     /// constant.
     pub(super) base: Option<Term>,
@@ -44,16 +44,16 @@ pub(super) struct CheckLeft {
     pub(super) lower_bound: Option<i128>,
 }
 
-/// The groups of checks among `left` to merge in `node`, each under the variable bound to the
-/// operation that makes the first check. `left` holds the checks of each operation, in the order the
+/// The groups of checks among `remaining` to merge in `node`, each under the variable bound to the
+/// operation that makes the first check. `remaining` holds the checks of each operation, in the order the
 /// operation makes them, under the variable bound to it.
 pub(super) fn find_groups(
     node: &RcExprNode,
-    left: &Map<FullName, Vec<CheckLeft>>,
+    remaining: &Map<FullName, Vec<RemainingCheck>>,
     type_env: &TypeEnv,
-) -> Map<FullName, Group> {
+) -> Map<FullName, CheckGroup> {
     let mut finder = GroupFinder {
-        left,
+        remaining,
         type_env,
         open: None,
         groups: Map::default(),
@@ -64,11 +64,11 @@ pub(super) fn find_groups(
 
 /// Checks to be merged: each checks an index that is the first one plus a constant, against one
 /// size.
-pub(super) struct Group {
+pub(super) struct CheckGroup {
     /// The variable bound to the operation that makes the first check.
     first_op: FullName,
     /// The first check.
-    first: CheckLeft,
+    first: RemainingCheck,
     /// The index of each check less the first index, in the order the checks are made. Each is such
     /// that the index is non-negative unless the sum wraps around.
     pub(super) offsets: Vec<i64>,
@@ -76,10 +76,10 @@ pub(super) struct Group {
     pub(super) ops: Vec<FullName>,
 }
 
-impl Group {
+impl CheckGroup {
     /// The group of the checks `checks` of the operation bound to `x`, where they are such a group.
-    fn of(x: &RcVar, checks: &[CheckLeft]) -> Option<Group> {
-        let mut group = Group {
+    fn of(x: &RcVar, checks: &[RemainingCheck]) -> Option<CheckGroup> {
+        let mut group = CheckGroup {
             first_op: x.name.clone(),
             first: checks[0].clone(),
             offsets: vec![],
@@ -90,7 +90,7 @@ impl Group {
 
     /// Add the checks `checks` of the operation bound to `x`, where every one of them belongs.
     /// Returns whether they were added.
-    fn join(&mut self, x: &RcVar, checks: &[CheckLeft]) -> bool {
+    fn join(&mut self, x: &RcVar, checks: &[RemainingCheck]) -> bool {
         let Some(offsets) = checks
             .iter()
             .map(|check| self.offset_of(check))
@@ -104,7 +104,7 @@ impl Group {
     }
 
     /// The index of `check` less the first index, where `check` belongs to the group.
-    fn offset_of(&self, check: &CheckLeft) -> Option<i64> {
+    fn offset_of(&self, check: &RemainingCheck) -> Option<i64> {
         if check.base != self.first.base || check.size != self.first.size {
             return None;
         }
@@ -116,13 +116,13 @@ impl Group {
 
 /// A walk that finds the groups of checks to merge.
 struct GroupFinder<'a> {
-    /// The checks left of each operation that makes one.
-    left: &'a Map<FullName, Vec<CheckLeft>>,
+    /// The remaining checks of each operation that makes one.
+    remaining: &'a Map<FullName, Vec<RemainingCheck>>,
     type_env: &'a TypeEnv,
     /// The group the next check may join.
-    open: Option<Group>,
+    open: Option<CheckGroup>,
     /// The groups found, under the variable bound to the operation that makes the first check.
-    groups: Map<FullName, Group>,
+    groups: Map<FullName, CheckGroup>,
 }
 
 impl GroupFinder<'_> {
@@ -137,11 +137,11 @@ impl GroupFinder<'_> {
                         k
                     }
                     RcExpr::DestructureUnboxed(container, _, k) => {
-                        self.read([container]);
+                        self.visit_read([container]);
                         k
                     }
                     RcExpr::Eval(x, k) => {
-                        self.read([x]);
+                        self.visit_read([x]);
                         k
                     }
                     RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) => {
@@ -158,10 +158,10 @@ impl GroupFinder<'_> {
     fn visit_binding(&mut self, x: &RcVar, rhs: &RcRhs) {
         match rhs {
             RcRhs::Var(y) => {
-                self.read([y]);
+                self.visit_read([y]);
             }
             RcRhs::Closure(_, captures) => {
-                self.read(captures);
+                self.visit_read(captures);
             }
             RcRhs::App(..) => self.close(),
             RcRhs::Match(_, arms) => {
@@ -171,13 +171,13 @@ impl GroupFinder<'_> {
                 }
             }
             RcRhs::Builtin(op, args) => {
-                if self.read(args) || !only_computes_past_its_checks(op.as_ref()) {
+                if self.visit_read(args) || !only_computes_past_its_checks(op.as_ref()) {
                     self.close();
-                } else if let Some(checks) = self.left.get(&x.name) {
+                } else if let Some(checks) = self.remaining.get(&x.name) {
                     let joined = self.open.as_mut().is_some_and(|open| open.join(x, checks));
                     if !joined {
                         self.close();
-                        self.open = Group::of(x, checks);
+                        self.open = CheckGroup::of(x, checks);
                     }
                 }
             }
@@ -187,7 +187,7 @@ impl GroupFinder<'_> {
     /// Take a read of `vars` into account. Returns whether it may run code of the program, over
     /// which no check is moved: the first read of a global value runs its initializer, and a value
     /// read for the last time is released.
-    fn read<'v>(&mut self, vars: impl IntoIterator<Item = &'v RcVar>) -> bool {
+    fn visit_read<'v>(&mut self, vars: impl IntoIterator<Item = &'v RcVar>) -> bool {
         let may_run_code = vars
             .into_iter()
             .any(|var| !var.name.is_local() || var.ty.release_may_run_code(self.type_env));
@@ -212,7 +212,7 @@ impl GroupFinder<'_> {
 /// `node` after a check of the index the operation `op` applied to `args` checks first, plus each of
 /// `offsets`, against the size `op` checks it against. The variables bound are named after `x`, the
 /// one bound to `op`.
-pub(super) fn check_before(
+pub(super) fn prepend_check(
     x: &RcVar,
     op: &dyn BuiltinOp,
     args: &[RcVar],

@@ -3,7 +3,7 @@
 
 use super::facts::{Comparison, Facts, Origin, Outcome, Term};
 use super::leaf_facts::{InputLeaves, LeafFacts, ResultFacts, ResultLeaves};
-use super::merging::CheckLeft;
+use super::merging::RemainingCheck;
 use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind};
 use super::{meet_all, CheckFindings, ProgramFacts};
 use crate::ast::builtin_op::BuiltinOp;
@@ -29,14 +29,14 @@ use std::sync::Arc;
 
 /// The largest size of an array whose elements take memory: each takes a byte at least, and the check
 /// of the array's capacity stops the program where they take more bytes than this.
-const MAX_SIZE_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
+const MAX_ELEMENTS_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 
 /// What the returns of a function establish, as a walk of its body meets them.
 pub(super) struct ReturnedFacts<'a> {
     /// The leaves the facts are stated about.
     leaves: &'a ResultLeaves,
     /// The parameters of the function.
-    params: Vec<Shape>,
+    param_shapes: Vec<Shape>,
     /// What every return seen so far establishes, or `None` where none has been seen.
     pub(super) facts: Option<ResultFacts>,
 }
@@ -51,7 +51,7 @@ pub(super) struct BodyWalk<'a> {
     /// The shape of each variable bound so far.
     shapes: Map<FullName, Shape>,
     /// The facts established by every call seen so far of each function among `input_leaves`.
-    pub(super) observed: Map<FuncRef, LeafFacts>,
+    pub(super) observed_calls: Map<FuncRef, LeafFacts>,
     /// What was found of the range checks seen so far.
     pub(super) checks: CheckFindings,
     /// The terms of the indices the range checks seen so far check.
@@ -98,7 +98,7 @@ impl<'a> BodyWalk<'a> {
             program,
             input_leaves,
             shapes: Map::default(),
-            observed: Map::default(),
+            observed_calls: Map::default(),
             checks: CheckFindings::default(),
             checked_indices: Set::default(),
             returned: None,
@@ -117,7 +117,7 @@ impl<'a> BodyWalk<'a> {
         let mut entry = self.enter(func, facts);
         self.returned = result_leaves.map(|leaves| ReturnedFacts {
             leaves,
-            params: func
+            param_shapes: func
                 .params
                 .iter()
                 .map(|param| self.shapes[&param.name].clone())
@@ -153,7 +153,7 @@ impl<'a> BodyWalk<'a> {
                     && !occupies_no_storage(&ty.collect_type_arguments()[0], self.program.type_env)
                 {
                     let size = Term::SizeOf(origin.clone());
-                    facts.add_less_eq(&size, &Term::Const(MAX_SIZE_IN_MEMORY));
+                    facts.add_less_eq(&size, &Term::Const(MAX_ELEMENTS_IN_MEMORY));
                 }
             }
             Shape::Struct(shapes) => {
@@ -176,7 +176,7 @@ impl<'a> BodyWalk<'a> {
     /// The shape of `var` where nothing is known of how it was made.
     fn unknown_shape(&self, var: &RcVar) -> Shape {
         let shape_of_leaf = |path: &FieldPath, kind| {
-            let origin = Origin::Bound(var.name.clone(), path.clone());
+            let origin = Origin::Variable(var.name.clone(), path.clone());
             match kind {
                 LeafKind::Int => Shape::Int(Term::Value(origin)),
                 LeafKind::Array => Shape::Array(origin),
@@ -217,7 +217,7 @@ impl<'a> BodyWalk<'a> {
                     RcExpr::Ret(x) => return self.observe_return(x, facts),
                     // The function returns what the arm taken evaluates to, under what the arm says.
                     RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
-                        self.read_globals([scrutinee], facts);
+                        self.add_global_sizes([scrutinee], facts);
                         self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
                             walk.follow_to_returns(&arm.body, facts);
                             true
@@ -236,12 +236,12 @@ impl<'a> BodyWalk<'a> {
 
     /// Record what a return of `x` establishes, where the walk is to record it.
     fn observe_return(&mut self, x: &RcVar, facts: &mut Facts) {
-        self.read_globals([x], facts);
+        self.add_global_sizes([x], facts);
         let result = self.shape_of(x);
         let Some(returned) = &mut self.returned else {
             return;
         };
-        let mut shapes = returned.params.clone();
+        let mut shapes = returned.param_shapes.clone();
         shapes.push(result);
         let established = ResultFacts::established(returned.leaves, &shapes, facts);
         match &mut returned.facts {
@@ -253,7 +253,7 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Add to `facts` how large the arrays are in the global values among `vars`.
-    fn read_globals<'v>(&self, vars: impl IntoIterator<Item = &'v RcVar>, facts: &mut Facts) {
+    fn add_global_sizes<'v>(&self, vars: impl IntoIterator<Item = &'v RcVar>, facts: &mut Facts) {
         for var in vars {
             for (path, size) in self
                 .program
@@ -262,7 +262,7 @@ impl<'a> BodyWalk<'a> {
                 .into_iter()
                 .flatten()
             {
-                let origin = Origin::Bound(var.name.clone(), path.clone());
+                let origin = Origin::Variable(var.name.clone(), path.clone());
                 facts.add_less_eq(&Term::Const(*size), &Term::SizeOf(origin));
             }
         }
@@ -274,7 +274,7 @@ impl<'a> BodyWalk<'a> {
         let mut node = node;
         loop {
             if let RcExpr::Ret(x) = node.expr.as_ref() {
-                self.read_globals([x], facts);
+                self.add_global_sizes([x], facts);
                 return self.shape_of(x);
             }
             node = self
@@ -296,7 +296,7 @@ impl<'a> BodyWalk<'a> {
                 Some(k)
             }
             RcExpr::DestructureUnboxed(container, fields, k) => {
-                self.read_globals([container], facts);
+                self.add_global_sizes([container], facts);
                 let shape = self.shape_of(container);
                 for (i, field) in fields {
                     let field_shape = match &shape {
@@ -332,21 +332,21 @@ impl<'a> BodyWalk<'a> {
     fn bind(&mut self, x: &RcVar, rhs: &RcRhs, facts: &mut Facts) {
         let shape = match rhs {
             RcRhs::Var(y) => {
-                self.read_globals([y], facts);
+                self.add_global_sizes([y], facts);
                 self.shape_of(y)
             }
             RcRhs::App(callee, args) => {
-                self.read_globals(args, facts);
+                self.add_global_sizes(args, facts);
                 self.observe_call(callee, args, facts);
                 self.bind_result(x, callee, args, facts)
             }
             RcRhs::Closure(..) => self.unknown_shape(x),
             RcRhs::Builtin(op, args) => {
-                self.read_globals(args, facts);
+                self.add_global_sizes(args, facts);
                 self.bind_builtin(x, op.as_ref(), args, facts)
             }
             RcRhs::Match(scrutinee, arms) => {
-                self.read_globals([scrutinee], facts);
+                self.add_global_sizes([scrutinee], facts);
                 self.follow_arms(scrutinee, arms, facts)
             }
         };
@@ -439,11 +439,11 @@ impl<'a> BodyWalk<'a> {
             {
                 self.checks.proven.insert(x.name.clone());
             } else {
-                let left = checks
+                let remaining = checks
                     .iter()
-                    .map(|check| self.check_left(check, args, facts));
-                let left = left.collect();
-                self.checks.left.insert(x.name.clone(), left);
+                    .map(|check| self.remaining_check(check, args, facts));
+                let remaining = remaining.collect();
+                self.checks.remaining.insert(x.name.clone(), remaining);
             }
             for check in &checks {
                 let index = self.term_of(&args[check.index_arg]);
@@ -477,7 +477,7 @@ impl<'a> BodyWalk<'a> {
             return self.shape_of(&args[0]);
         }
         if let Some(count) = count_of_elements_made(op, args) {
-            let origin = Origin::Bound(x.name.clone(), vec![]);
+            let origin = Origin::Variable(x.name.clone(), vec![]);
             facts.add_equal(&Term::SizeOf(origin.clone()), &Term::Const(count));
             return Shape::Array(origin);
         }
@@ -532,7 +532,7 @@ impl<'a> BodyWalk<'a> {
     /// The shape of the array `x` made by appending copies of a value to an array
     /// (`ArrayAppendValueCapacityUncheckedOp`), adding to `facts` what holds of its size.
     fn bind_append(&self, x: &RcVar, args: &[RcVar], facts: &mut Facts) -> Shape {
-        let origin = Origin::Bound(x.name.clone(), vec![]);
+        let origin = Origin::Variable(x.name.clone(), vec![]);
         let made_size = Term::SizeOf(origin.clone());
         let shape = Shape::Array(origin);
         self.add_size_limits(&x.ty, &shape, facts);
@@ -549,7 +549,7 @@ impl<'a> BodyWalk<'a> {
     /// The term of the `I64` that `op` computes from `args` and binds to `x`, adding to `facts` what
     /// holds of it.
     fn bind_arithmetic(&self, x: &RcVar, op: &dyn Any, args: &[RcVar], facts: &mut Facts) -> Term {
-        let result = Term::Value(Origin::Bound(x.name.clone(), vec![]));
+        let result = Term::Value(Origin::Variable(x.name.clone(), vec![]));
         if op.is::<CastIntegralOp>() {
             // An unsigned integer narrower than an `I64` keeps its value.
             if let Some(max) = max_of_narrow_unsigned(&args[0].ty) {
@@ -641,10 +641,10 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// What `facts` say of `check`, which is left in the program.
-    fn check_left(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> CheckLeft {
+    fn remaining_check(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> RemainingCheck {
         let index = self.term_of(&args[check.index_arg]);
         let (base, offset) = facts.split_offset(&index);
-        CheckLeft {
+        RemainingCheck {
             base,
             offset,
             size: self.bound_term(check, args),
@@ -693,7 +693,7 @@ impl<'a> BodyWalk<'a> {
         );
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
         let established = LeafFacts::established(&leaves.subjects(), &arg_shapes, facts);
-        meet_all(&mut self.observed, [(fref, established)]);
+        meet_all(&mut self.observed_calls, [(fref, established)]);
     }
 }
 

@@ -58,7 +58,7 @@
 //! once (`merging`).
 
 use self::leaf_facts::{InputLeaves, LeafFacts, ResultFacts, ResultLeaves};
-use self::merging::{check_before, find_groups, CheckLeft, Group};
+use self::merging::{find_groups, prepend_check, CheckGroup, RemainingCheck};
 use self::walk::BodyWalk;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -98,7 +98,7 @@ struct Analysis {
     /// The input leaves of each function whose every call the pass sees.
     input_leaves: Map<FuncRef, InputLeaves>,
     /// What holds of the inputs of each of those functions at every call of it.
-    facts: Map<FuncRef, LeafFacts>,
+    input_facts: Map<FuncRef, LeafFacts>,
     /// What holds of the result of each function at every return of it.
     results: Map<FuncRef, ResultFacts>,
     /// How large the arrays in the global values are.
@@ -114,13 +114,13 @@ struct CheckFindings {
     proven: Set<FullName>,
     /// The checks of each other operation that makes any, in the order it makes them, under the
     /// variable bound to it.
-    left: Map<FullName, Vec<CheckLeft>>,
+    remaining: Map<FullName, Vec<RemainingCheck>>,
 }
 
 impl CheckFindings {
     /// `body` with the checks proven dropped, and those left merged where they can be.
     fn rewrite(&self, body: &RcExprNode, type_env: &TypeEnv) -> RcExprNode {
-        let groups = find_groups(body, &self.left, type_env);
+        let groups = find_groups(body, &self.remaining, type_env);
         let mut dropped = self.proven.clone();
         for group in groups.values() {
             dropped.extend(group.ops.iter().cloned());
@@ -131,7 +131,7 @@ impl CheckFindings {
     /// Add what `other` found of other bodies.
     fn extend(&mut self, other: CheckFindings) {
         self.proven.extend(other.proven);
-        self.left.extend(other.left);
+        self.remaining.extend(other.remaining);
     }
 }
 
@@ -155,16 +155,16 @@ impl Analysis {
     fn of(prog: &RcProgram, type_env: &TypeEnv) -> Analysis {
         // The sizes the first fixpoint finds are found without assuming any, so the second can take
         // them as given.
-        let (analysis, sizes) = Analysis::given_sizes(prog, type_env, GlobalSizes::default());
+        let (analysis, sizes) = Analysis::run_fixpoint(prog, type_env, GlobalSizes::default());
         if sizes.is_empty() {
             return analysis;
         }
-        Analysis::given_sizes(prog, type_env, sizes).0
+        Analysis::run_fixpoint(prog, type_env, sizes).0
     }
 
     /// Run the fixpoint over `prog`, taking `global_sizes` as given. Returns with it the sizes of
     /// the arrays in the global values that it finds.
-    fn given_sizes(
+    fn run_fixpoint(
         prog: &RcProgram,
         type_env: &TypeEnv,
         global_sizes: GlobalSizes,
@@ -176,7 +176,7 @@ impl Analysis {
                 (fref, leaves)
             })
             .collect();
-        let mut facts: Map<FuncRef, LeafFacts> = input_leaves
+        let mut input_facts: Map<FuncRef, LeafFacts> = input_leaves
             .iter()
             .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(&leaves.subjects())))
             .collect();
@@ -208,7 +208,7 @@ impl Analysis {
         let callers = callers_in(&bodies);
 
         // What the calls and the returns seen so far establish.
-        let mut observed: Map<FuncRef, LeafFacts> = Map::default();
+        let mut observed_calls: Map<FuncRef, LeafFacts> = Map::default();
         let mut returned: Map<FuncRef, ResultFacts> = Map::default();
         let mut checks_in = vec![CheckFindings::default(); bodies.len()];
         let mut found_sizes = GlobalSizes::default();
@@ -232,7 +232,7 @@ impl Analysis {
                         walk
                     }
                     Body::Func(func) => {
-                        let known = facts.get(&func.name);
+                        let known = input_facts.get(&func.name);
                         let mut walk = BodyWalk::new(program, &input_leaves);
                         walk.follow_func(func, known, result_leaves.get(&func.name));
                         if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
@@ -246,7 +246,7 @@ impl Analysis {
                         walk
                     }
                 };
-                meet_all(&mut observed, walk.observed);
+                meet_all(&mut observed_calls, walk.observed_calls);
                 checks_in[i] = walk.checks;
             }
             // A walk depends on nothing but the body, the facts it is entered with, and the results
@@ -255,8 +255,8 @@ impl Analysis {
             // call reaches keeps the facts it has: no execution enters it, so they are never put to
             // the test. So does the result of a function no walk sees return: no execution goes on
             // past a call of it.
-            for (fref, current) in facts.iter_mut() {
-                if observed.get(fref).is_some_and(|o| current.meet(o)) {
+            for (fref, current) in input_facts.iter_mut() {
+                if observed_calls.get(fref).is_some_and(|o| current.meet(o)) {
                     to_walk.insert(body_of[fref]);
                 }
             }
@@ -272,7 +272,7 @@ impl Analysis {
         }
         let analysis = Analysis {
             input_leaves,
-            facts,
+            input_facts,
             results,
             global_sizes,
             checks,
@@ -353,7 +353,7 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
 fn rewrite_checks(
     node: &RcExprNode,
     dropped: &Set<FullName>,
-    groups: &Map<FullName, Group>,
+    groups: &Map<FullName, CheckGroup>,
 ) -> RcExprNode {
     grow_stack(|| {
         let node = map_children(node, |child| rewrite_checks(child, dropped, groups));
@@ -367,7 +367,7 @@ fn rewrite_checks(
         let unchecked = RcExpr::Let(x.clone(), unchecked, k.clone());
         let unchecked = RcExprNode::new(unchecked, node.source.clone());
         match groups.get(&x.name) {
-            Some(group) => check_before(x, op.as_ref(), args, &group.offsets, unchecked),
+            Some(group) => prepend_check(x, op.as_ref(), args, &group.offsets, unchecked),
             None => unchecked,
         }
     })
