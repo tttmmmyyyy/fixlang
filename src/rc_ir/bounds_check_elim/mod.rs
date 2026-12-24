@@ -344,18 +344,16 @@ fn input_shape(
     match ValueKind::of(ty, type_env) {
         ValueKind::Int => Shape::Int(terms.of_int(leaf)),
         ValueKind::Array => Shape::Array(terms.origin_of_array(leaf)),
-        ValueKind::Struct => Shape::Struct(
-            ty.field_types(type_env)
-                .iter()
-                .enumerate()
-                .map(|(i, field_ty)| {
-                    leaf.1.push(i);
-                    let shape = input_shape(field_ty, leaf, terms, type_env);
-                    leaf.1.pop();
-                    shape
-                })
-                .collect(),
-        ),
+        ValueKind::Struct => {
+            // A punched field holds no value, so nothing is known of it.
+            let mut fields = vec![Shape::Opaque; ty.field_types(type_env).len()];
+            for (i, field_ty) in ty.unpunched_field_types(type_env) {
+                leaf.1.push(i);
+                fields[i] = input_shape(&field_ty, leaf, terms, type_env);
+                leaf.1.pop();
+            }
+            Shape::Struct(fields)
+        }
         ValueKind::Other => Shape::Opaque,
     }
 }

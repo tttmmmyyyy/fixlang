@@ -641,32 +641,24 @@ impl<'a> EntryTest<'a> {
         if let Some(var) = self.leaf_vars.get(leaf) {
             return var.clone();
         }
-        let var = match leaf.1.split_last() {
-            None => self.func.params[leaf.0].clone(),
-            Some((&i, above)) => {
-                let container = self.leaf_var(&(leaf.0, above.to_vec()));
-                let fields: Vec<(usize, RcVar)> = container
-                    .ty
-                    .field_types(self.type_env)
-                    .iter()
-                    .enumerate()
-                    .map(|(j, ty)| (j, self.mint("field", ty.clone())))
-                    .collect();
-                for (j, field) in &fields {
-                    let mut path = above.to_vec();
-                    path.push(*j);
-                    self.leaf_vars.insert((leaf.0, path), field.clone());
-                }
-                self.prelude.push(PendingBinding::DestructureUnboxed(
-                    container,
-                    fields.clone(),
-                    None,
-                ));
-                fields[i].1.clone()
-            }
+        let Some((_, above)) = leaf.1.split_last() else {
+            return self.func.params[leaf.0].clone();
         };
-        self.leaf_vars.insert(leaf.clone(), var.clone());
-        var
+        let container = self.leaf_var(&(leaf.0, above.to_vec()));
+        let fields: Vec<(usize, RcVar)> = container
+            .ty
+            .unpunched_field_types(self.type_env)
+            .into_iter()
+            .map(|(i, ty)| (i, self.mint("field", ty)))
+            .collect();
+        for (i, field) in &fields {
+            let mut path = above.to_vec();
+            path.push(*i);
+            self.leaf_vars.insert((leaf.0, path), field.clone());
+        }
+        self.prelude
+            .push(PendingBinding::DestructureUnboxed(container, fields, None));
+        self.leaf_vars[leaf].clone()
     }
 
     /// A fresh variable of type `ty`, named after the first parameter of the loop, whose name no
