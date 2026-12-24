@@ -1646,27 +1646,34 @@ fn test_checks_made_at_once_fail_where_the_largest_index_wraps_around() {
     );
 }
 
-/// A check is not made before an effect that comes before it: the program writes out its message,
-/// and then stops at the read after it. The first read tells that `i` is non-negative, without which
-/// no check would be merged with another.
+/// A check is not made before an operation or a call in front of it that ends the program: the
+/// program exits as it asks to, though a read after that would be out of range.
 #[test]
-fn test_check_is_not_made_before_an_effect_in_front_of_it() {
-    let source = r#"
-        module Main;
+fn test_check_is_not_made_before_the_program_exits() {
+    for (exiting, printed) in [("exit(0)", ""), ("count_down_and_exit(i)", "1")] {
+        let source = r#"
+            module Main;
 
-        main : IO () = (
-            let args = *get_args;
-            let arr = Array::from_map(3 * args.@size, |i| i);
-            let i = arr.@(1);
-            eval arr.@(i);
-            eval arr.@(i + 1);
-            eprintln("reached the effect");;
-            eval arr.@(i + 2);
-            pure()
-        );
-    "#;
-    for message in ["reached the effect", "Index out of range: index=3, size=3"] {
-        test_source_fail(source, runtime_checked_config(), message);
+            count_down_and_exit : I64 -> IO ();
+            count_down_and_exit = |n| (
+                if n <= 0 { exit(0) };
+                println(n.to_string);;
+                count_down_and_exit(n - 1)
+            );
+
+            main : IO () = (
+                let args = *get_args;
+                let i = args.@size;
+                let arr = Array::from_map(2 * i, |k| k);
+                eval arr.@(i);
+                {exiting};;
+                eval arr.@(i + 1);
+                pure()
+            );
+        "#
+        .replace("{exiting}", exiting);
+        let what = format!("a read after `{}`", exiting);
+        build_run_and_read_rc_ir(&source, "max", printed, &what);
     }
 }
 
@@ -1741,4 +1748,113 @@ fn test_loop_reading_before_its_counter_on_some_iterations_is_split() {
     let what = "the loop reading before its counter on some iterations";
     let dump = build_run_and_read_rc_ir(source, "max", "6", what);
     assert_split(&dump, "Std::loop", "Std::I64", what);
+}
+
+/// Checks that cannot be made by comparing one index are each made: of an index into another array,
+/// of an index that is no constant away from the first, and of one that may be negative where the
+/// first is not. The first check passes in every case, and the check after it stops the program.
+#[test]
+fn test_check_not_implied_by_the_largest_index_still_stops() {
+    for (read, message) in [
+        ("short.@(i + 1)", "index=2, size=2"),
+        ("arr.@(j)", "index=12, size=10"),
+        ("arr.@(i - 2)", "index=-1, size=10"),
+        ("arr.swap(i + 1, j)", "index=12, size=10"),
+    ] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let i = args.@size;
+                let arr = Array::from_map(10 * i, |k| k + 3);
+                let short = Array::from_map(2 * i, |k| k);
+                let j = arr.@(9);
+                eval arr.@(i);
+                eval {read};
+                pure()
+            );
+        "#
+        .replace("{read}", read);
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            &format!("Index out of range: {}", message),
+        );
+    }
+}
+
+/// A check made only in an arm of an `if` is not made where the other arm is taken: the program
+/// runs to its end, though the index the arm would read at is past the end of the array.
+#[test]
+fn test_check_in_an_arm_not_taken_does_not_stop() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let i = args.@size;
+            let arr = Array::from_map(2 * i, |k| k + 5);
+            let first = arr.@(0);
+            let x = arr.@(i);
+            let y = if first == 0 { arr.@(i + 1) } else { 100 };
+            println((x + y).to_string)
+        );
+    "#;
+    build_run_and_read_rc_ir(source, "max", "106", "a read in an arm not taken");
+}
+
+/// A read guarded by its index being below the size stops where the index is a negative number,
+/// which a conversion to an `I64` gives of a signed integer and of a `U64` too large for an `I64`.
+#[test]
+fn test_read_at_a_converted_integer_that_is_negative_stops() {
+    for ty in ["I8", "I32", "U64"] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let at = (0 - args.@size).to_{ty};
+                let at = at.to_I64;
+                let table = Array::from_map(256, |i| i * 2);
+                let x = if at < table.@size { table.@(at) } else { 0 };
+                println(x.to_string)
+            );
+        "#
+        .replace("{ty}", ty);
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            "Index out of range: index=-1, size=256",
+        );
+    }
+}
+
+/// A global table a function made shorter than the array it was given stops the read past its end:
+/// the size of a global value is taken from what holds of the function's result at every return.
+#[test]
+fn test_global_table_shortened_by_a_function_stops() {
+    let source = r#"
+        module Main;
+
+        shorten : I64 -> Array I64 -> Array I64;
+        shorten = |n, arr| if n <= 0 { arr } else { shorten(n - 1, arr.pop_back) };
+
+        table : Array I64;
+        table = shorten(1, Array::from_map(256, |i| i * 2));
+
+        main : IO () = (
+            let bytes = Array::from_map(3, |i| [1_U8, 0_U8, 255_U8].@(i));
+            let sum = loop((0, 0), |(i, acc)|
+                if i >= bytes.@size { break $ acc };
+                continue $ (i + 1, acc + table.@(bytes.@(i).to_I64))
+            );
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=255, size=255",
+    );
 }
