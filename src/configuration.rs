@@ -711,7 +711,7 @@ pub struct Configuration {
     /// writes them. They reach settings the C API leaves out — among them the boundary a loop's
     /// code starts on, which moves how fast the CPU runs it. LLVM ignores an option it does not
     /// know, so a build that gives one has to check that the setting was made. LLVM reads them after
-    /// `LLVM_OPTIONS_OF_EVERY_BUILD`, so they override those.
+    /// the options the compiler gives by itself (`llvm_options`), so they override those.
     pub llvm_args: Vec<String>,
     /// The subcommand of the `fix` command this configuration was assembled for, which decides
     /// what the build produces and how the entry point is implemented.
