@@ -1735,20 +1735,28 @@ impl TypeNode {
     }
 
     /// Whether releasing a value of this type may run code of the program, as the release of the
-    /// last reference to a `Std::FFI::Destructor` does. Every boxed value and every closure is taken
-    /// to hold such an object, so what is left is numbers, arrays of them, arrays of such arrays,
-    /// and the unboxed structs and unions made of those.
+    /// last reference to a `Std::FFI::Destructor` does. `false` is answered for a type that holds
+    /// nothing but fully unboxed values and arrays of them, nested arrays included, and `true` for
+    /// every other type.
     ///
     /// Like `is_fully_unboxed`, this walks the fields of unboxed types, and it ends for the same
-    /// reason.
+    /// reason. A type may reach itself through an array, so the walk does not go on into the fields
+    /// of an element.
     pub fn release_may_run_code(&self, type_env: &TypeEnv) -> bool {
+        if self.is_array() {
+            let element = &self.collect_type_arguments()[0];
+            return if element.is_array() {
+                element.release_may_run_code(type_env)
+            } else {
+                !element.is_fully_unboxed(type_env)
+            };
+        }
         if self.is_box(type_env) || self.is_arrow() {
             return true;
         }
         if self.is_func() {
             return false;
         }
-        // The one field type of an array is that of its elements.
         self.unpunched_field_types(type_env)
             .iter()
             .any(|(_, field_ty)| field_ty.release_may_run_code(type_env))

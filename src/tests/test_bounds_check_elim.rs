@@ -1695,3 +1695,25 @@ fn test_check_is_not_made_before_a_destructor_in_front_of_it() {
     "#;
     build_run_and_read_rc_ir(source, "max", "destroyed 200", "writes running destructors");
 }
+
+/// Code checking consecutive indices of an array whose elements hold arrays of their own type
+/// compiles: the walk over the type that decides whether to merge the checks ends.
+#[test]
+fn test_consecutive_checks_beside_a_type_holding_arrays_of_itself_compile() {
+    let source = r#"
+        module Main;
+
+        type Tree = unbox struct { value : I64, children : Array Tree };
+
+        main : IO () = (
+            let args = *get_args;
+            let idx = Array::from_map(3 * args.@size, |i| i);
+            let i = idx.@(1) - args.@size;
+            let trees = Array::from_map(3, |i| Tree { value : i, children : [] });
+            eval idx.@(i);
+            let sum = trees.@(i).@value + trees.@(i + 1).@value + trees.@(i + 2).@value;
+            println(sum.to_string)
+        );
+    "#;
+    build_run_and_read_rc_ir(source, "max", "3", "reads of trees");
+}
