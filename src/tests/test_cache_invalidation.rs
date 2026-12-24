@@ -580,6 +580,60 @@ main : IO () = println((scale(1), scale(10_U8)).to_string);
         ]);
     }
 
+    /// Editing the bound a loop of another module is called with, where the loop is compiled apart
+    /// from the call. The bound decides whether the loop reads its array with a range check, though
+    /// nothing written in the module of the loop changes. The loop calls another function, which
+    /// keeps it in one version whatever the bound, and is too large for the unit of the call to take
+    /// a copy of it (`IMPORTED_FUNCTION_NODE_LIMIT`).
+    #[test]
+    fn the_bound_an_imported_loop_is_called_with() {
+        let main = |bound: &str| {
+            format!(
+                r#"module Main;
+
+import Lib;
+
+main : IO () = (
+    let args = *get_args;
+    let arr = Array::from_map(args.@size + 3, |i| i);
+    println(sum_below(0, {}, arr, 0).to_string)
+);
+"#,
+                bound
+            )
+        };
+        let lib = format!(
+            r#"module Lib;
+
+add_steps : I64 -> I64 -> I64;
+add_steps = |k, x| if k <= 0 {{ x }} else {{ add_steps(k - 1, x + k) }};
+
+sum_below : I64 -> I64 -> Array I64 -> I64 -> I64;
+sum_below = |i, n, arr, acc| (
+    if i >= n {{ acc }};
+{}    sum_below(i + 1, n, arr, add_steps(i, acc) + arr.@(i))
+);
+"#,
+            "    let acc = acc + 1 - 1;\n".repeat(60)
+        );
+        let version = |bound: &str, outcome: Outcome| {
+            Version::of(&main_and_lib(&main(bound), lib.clone()), outcome).built_with(&[
+                "-O",
+                "max",
+                "--cu-size",
+                "1",
+            ])
+        };
+        assert_every_version_builds_as_from_nothing(vec![
+            version("arr.@size", Outcome::Prints("16")),
+            version(
+                "arr.@size + 1",
+                Outcome::Aborts("Index out of range: index=4, size=4"),
+            ),
+            version("arr.@size", Outcome::Prints("16")),
+        ]);
+    }
+
     /// Editing the type of a value of an imported module, leaving its body and the body using it
     /// as they are.
     #[test]
