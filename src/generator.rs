@@ -56,7 +56,7 @@ use crate::return_abi::{
     lambda_calling_convention_of_target, return_registers_of_target, returns_through_out_pointer,
     ReturnRegisters,
 };
-use crate::target_triple::target_is_darwin;
+use crate::target_triple::{pointer_bits_of_target, target_is_darwin};
 use crate::tbaa::{MemoryRegion, TbaaTags};
 use crate::uniqueness_trace::{TracedAnswer, UniquenessCheck};
 use inkwell::builder::Builder;
@@ -65,6 +65,7 @@ use inkwell::llvm_sys::core::LLVMBuildFreeze;
 use inkwell::llvm_sys::debuginfo::LLVMMetadataReplaceAllUsesWith;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
+use inkwell::types::IntType;
 use inkwell::types::StructType;
 use inkwell::values::ArrayValue;
 use inkwell::values::AsValueRef;
@@ -1122,14 +1123,31 @@ impl<'c, 'm> Generator<'c, 'm> {
         self.target_data.get_abi_alignment(ty) as u64
     }
 
-    /// The number of bytes a pointer occupies on the target. Fix supports 64-bit targets, so this
-    /// asserts the size is 8. `CNumericTypes::of_target` gives the widths of `size_t` and `long` on
-    /// such targets alone, and has to learn the other data models before this assertion is lifted.
+    /// The number of bytes a pointer occupies on the target. It agrees with
+    /// `pointer_bits_of_target`, which gives `CNumericTypes::of_target` the width of `size_t`
+    /// before any module exists.
     pub fn ptr_size(&mut self) -> u64 {
         let ptr_ty = self.context.ptr_type(AddressSpace::from(0));
-        let ptr_size = self.target_data.get_bit_size(&ptr_ty) / 8;
-        assert_eq!(ptr_size, 8);
-        ptr_size
+        let ptr_bits = self.target_data.get_bit_size(&ptr_ty);
+        let triple = self
+            .module
+            .get_triple()
+            .as_str()
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(
+            ptr_bits as usize,
+            pointer_bits_of_target(&triple),
+            "the data layout and `pointer_bits_of_target` disagree on the width of a pointer on {}",
+            triple
+        );
+        ptr_bits / 8
+    }
+
+    /// The C type `size_t` of the target, an unsigned integer as wide as a pointer, which the C
+    /// allocator takes its sizes in.
+    pub fn size_t_type(&self) -> IntType<'c> {
+        self.context.ptr_sized_int_type(&self.target_data, None)
     }
 
     /// An empty LLVM module called `name`, carrying the triple and data layout of `target_machine`

@@ -1,22 +1,33 @@
 use crate::build::build_object_files::build_object_files;
-use crate::configuration::{Configuration, LinkType, OutputFileType, Sanitizer};
+use crate::configuration::{
+    Configuration, FixOptimizationLevel, LinkType, OutputFileType, Sanitizer, WasmOutput,
+};
 use crate::constants::INTERMEDIATE_PATH;
 use crate::elaboration::elaborate_via_config;
 use crate::error::Errors;
 use crate::misc::info_msg;
 use crate::project_fs::remove_inside_dot_fixlang;
+use crate::target_triple::BuildTarget;
 use rand::{thread_rng, Rng};
+use semver::Version;
 use std::env::consts::OS;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// The C compiler a build drives, prepared with the flags the configuration calls for.
 ///
-/// A sanitized build goes through clang. The instrumentation the code generator inserts calls into
-/// the sanitizer runtime, which ships with clang, and clang is what knows where to find it and how
-/// to link it. Every other build goes through gcc.
+/// A build for WebAssembly goes through emcc, which compiles against Emscripten's C library and
+/// links the program with the JavaScript that runs it. A sanitized build goes through clang. The
+/// instrumentation the code generator inserts calls into the sanitizer runtime, which ships with
+/// clang, and clang is what knows where to find it and how to link it. Every other build goes
+/// through gcc.
 fn c_compiler_command(config: &Configuration) -> Result<Command, Errors> {
+    if config.target() == BuildTarget::Wasm32Emscripten {
+        check_emcc_version()?;
+        return Ok(Command::new(EMCC));
+    }
     match config.sanitizer {
         Sanitizer::None => Ok(Command::new("gcc")),
         Sanitizer::Thread => {
@@ -25,6 +36,62 @@ fn c_compiler_command(config: &Configuration) -> Result<Command, Errors> {
             Ok(com)
         }
     }
+}
+
+/// The command of Emscripten's C compiler, which a build for WebAssembly finds on the `PATH`.
+const EMCC: &str = "emcc";
+
+/// The oldest Emscripten release the compiler is tested with. The object files the compiler writes
+/// come from its own LLVM, and Emscripten's linker reads them, so a release older than the one
+/// tested may lack what those files use.
+const MIN_EMCC_VERSION: Version = Version::new(7, 0, 5);
+
+/// Checks that `emcc` runs and is at least `MIN_EMCC_VERSION`, once per run of the compiler.
+fn check_emcc_version() -> Result<(), Errors> {
+    static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            let install_hint = format!(
+                "HINT: Install Emscripten {} or later with emsdk, and run `emsdk_env.sh` so that \
+                 `{}` is on the `PATH`.",
+                MIN_EMCC_VERSION, EMCC
+            );
+            let output = Command::new(EMCC)
+                .arg("--version")
+                .output()
+                .map_err(|e| format!("Failed to run `{}`: {}.\n{}", EMCC, e, install_hint))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "`{} --version` failed with {}:\n{}\n{}",
+                    EMCC,
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim_end(),
+                    install_hint
+                ));
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let version = text
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .find_map(|word| Version::parse(word).ok())
+                .ok_or_else(|| {
+                    format!(
+                        "Failed to read the version of `{}` from `{} --version`, which printed: {}",
+                        EMCC, EMCC, text
+                    )
+                })?;
+            if version < MIN_EMCC_VERSION {
+                return Err(format!(
+                    "`{}` is Emscripten {}, older than {}, which a build for WebAssembly needs.\n{}",
+                    EMCC, version, MIN_EMCC_VERSION, install_hint
+                ));
+            }
+            Ok(())
+        })
+        .clone()
+        .map_err(Errors::from_msg)
 }
 
 /// The clang a sanitized build is compiled and linked by.
@@ -139,7 +206,7 @@ fn build_runtime_object(config: &Configuration) -> Result<PathBuf, Errors> {
         .arg(compiled_name)
         .arg("-c")
         .arg(RUNTIME_SOURCE_PATH);
-    for m in &config.runtime_c_macro {
+    for m in config.runtime_c_macros() {
         com.arg(format!("-D{}", m));
     }
     if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
@@ -179,6 +246,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     assert!(config.subcommand.build_binary());
 
     let out_path = config.get_output_file_path();
+    config.check_output_files_are_distinct(&out_path)?;
 
     let mut program = elaborate_via_config(&config)?;
     if let Some(generated_sources) = &config.generated_sources {
@@ -200,8 +268,10 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     }
     let mut libs_opts = vec![];
     let mut has_warned_on_mac = false;
-    for (lib_name, link_type) in &config.linked_libraries {
-        if OS != "macos" {
+    for (lib_name, link_type) in &config.libraries_to_link() {
+        if config.target() == BuildTarget::Wasm32Emscripten {
+            // A library Emscripten provides is a static archive whatever the link type names.
+        } else if OS != "macos" {
             match link_type {
                 LinkType::Static => libs_opts.push("-Wl,-Bstatic".to_string()),
                 LinkType::Dynamic => libs_opts.push("-Wl,-Bdynamic".to_string()),
@@ -223,15 +293,22 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
 
     let mut com = c_compiler_command(&config)?;
     com.arg("-Wno-unused-command-line-argument");
-    if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
-        com.arg("-shared");
-    } else {
-        com.arg("-no-pie");
-    }
-    if OS == "macos" {
-        com.arg("-Wl,-dead_strip");
-    } else {
-        com.arg("-Wl,--gc-sections");
+    match config.target() {
+        BuildTarget::Host => {
+            if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
+                com.arg("-shared");
+            } else {
+                com.arg("-no-pie");
+            }
+            if OS == "macos" {
+                com.arg("-Wl,-dead_strip");
+            } else {
+                com.arg("-Wl,--gc-sections");
+            }
+        }
+        BuildTarget::Wasm32Emscripten => {
+            com.args(wasm_link_flags(config));
+        }
     }
     com.arg("-o").arg(file_operand(&out_path));
 
@@ -245,6 +322,60 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     run_c_compiler(&mut com, "link the output file")?;
 
     Ok(())
+}
+
+/// The flags emcc links a program for WebAssembly with, beside the object files and the output
+/// path.
+fn wasm_link_flags(config: &Configuration) -> Vec<String> {
+    let wasm_output = config.wasm_output();
+    let mut flags = vec![
+        // The optimization of the JavaScript and of the `.wasm` file the link writes. Below
+        // `-O1`, the JavaScript also checks how the program uses the runtime, which helps to debug
+        // it.
+        match config.fix_opt_level() {
+            FixOptimizationLevel::None => "-O0",
+            FixOptimizationLevel::Basic => "-O1",
+            FixOptimizationLevel::Max | FixOptimizationLevel::Experimental => "-O2",
+        }
+        .to_string(),
+        // What is written beside the `.wasm` file, named by its format, so that `-o` names the file
+        // as it is given whatever its extension.
+        format!(
+            "--oformat={}",
+            match wasm_output {
+                WasmOutput::Node | WasmOutput::Js => "js",
+                WasmOutput::Html => "html",
+            }
+        ),
+        // Run by Node, the program has the environment variables of the Node process, as a native
+        // program has those of its process. In a web browser, it has the values Emscripten gives.
+        "-sNODE_HOST_ENV=1".to_string(),
+        // The memory grows as the program allocates, as a native process's does. Without this, the
+        // program has the 16 MiB it starts with.
+        "-sALLOW_MEMORY_GROWTH=1".to_string(),
+        // The stack a native program usually has for its main thread. Without this, the program has
+        // 64 KiB.
+        "-sSTACK_SIZE=8MB".to_string(),
+        // An allocation the memory cannot supply aborts the program. Address 0 is memory a program
+        // for WebAssembly can write, so the null `malloc` answers otherwise would not fault.
+        "-sABORTING_MALLOC=1".to_string(),
+        // The program ends when `main` returns, flushing standard output and handing Node the exit
+        // status, as a native program does.
+        "-sEXIT_RUNTIME=1".to_string(),
+    ];
+    if config.debug_info {
+        // Without this, the link drops the debug information the object files carry.
+        flags.push("-g".to_string());
+    }
+    if wasm_output == WasmOutput::Node {
+        // The program reads and writes the files of the machine through Node.
+        flags.push("-sNODERAWFS=1".to_string());
+        // Without this, emcc gives a program that opens no file a standard output that writes whole
+        // lines of text: it adds a newline to an unfinished line and replaces bytes that are not
+        // UTF-8.
+        flags.push("-sFORCE_FILESYSTEM=1".to_string());
+    }
+    flags
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ use crate::{
         simplify::simplify,
         unique_check_elim, validate,
     },
-    target_triple::build_target_triple,
+    target_triple::BuildTarget,
     tbaa::MemoryRegion,
     tool::stopwatch::StopWatch,
 };
@@ -636,17 +636,22 @@ fn set_llvm_options(args: &[String]) {
     }
 }
 
-/// The LLVM target machine to compile for: the CPU `Configuration::target_cpu_name` and
-/// `Configuration::target_cpu_features` give, generating code at `opt_level`. A dynamic library is
-/// compiled position-independent.
+/// The LLVM target machine to compile for: the target `Configuration::target` names, with the CPU
+/// `Configuration::target_cpu_name` and `Configuration::target_cpu_features` give, generating code
+/// at `opt_level`. A dynamic library is compiled position-independent.
 pub(crate) fn get_target_machine(
     opt_level: OptimizationLevel,
     config: &Configuration,
 ) -> TargetMachine {
-    Target::initialize_native(&InitializationConfig::default())
-        .unwrap_or_else(|e| panic_with_msg(&format!("failed to initialize native: {}", e)));
+    match config.target() {
+        BuildTarget::Host => Target::initialize_native(&InitializationConfig::default())
+            .unwrap_or_else(|e| panic_with_msg(&format!("failed to initialize native: {}", e))),
+        BuildTarget::Wasm32Emscripten => {
+            Target::initialize_webassembly(&InitializationConfig::default())
+        }
+    }
     set_llvm_options(&config.llvm_options());
-    let triple = build_target_triple();
+    let triple = config.target().triple();
     let target = Target::from_triple(&triple)
         .unwrap_or_else(|e| panic_with_msg(&format!("failed to create target: {}", e)));
     let reloc_mode = if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {

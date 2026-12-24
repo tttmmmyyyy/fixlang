@@ -85,6 +85,7 @@
         - [Accessing elements of Fix's array from C](#accessing-elements-of-fixs-array-from-c)
     - [Multithreading](#multithreading)
         - [Checking for data races](#checking-for-data-races)
+    - [WebAssembly (Experimental)](#webassembly-experimental)
     - [`eval` syntax](#eval-syntax)
     - [Runtime errors](#runtime-errors)
     - [Substitute Pattern](#substitute-pattern)
@@ -2363,24 +2364,24 @@ Take the number of bytes to copy as an argument, and pass `sizeof(struct pair)` 
 type Pair = box struct { a : I64, b : F64 };
 
 // Fills the `struct pair` that `dst` points to.
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // Reads the `struct pair` that `src` points to.
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Managing External Resources in Fix
@@ -2570,6 +2571,34 @@ follows on Linux, where ThreadSanitizer requires address space layout randomizat
 ```
 setarch $(uname -m) -R ./a.out
 ```
+
+## WebAssembly (Experimental)
+
+Fix can build a program into WebAssembly, which runs in a web browser and in [Node](https://nodejs.org/). Give the target `wasm32-unknown-emscripten` with the `--target` compiler option or the `target` field of the project file:
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+**Tail call optimization is not supported yet for WebAssembly.** A deep tail recursion that runs in constant stack in a native program may overflow the stack in a program built for WebAssembly, at any optimization level. Until it is supported, build with `-O max` and write a long repetition with `loop` or `loop_m`, which makes an overflow less likely.
+
+The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`.
+
+`fix build` writes a `.wasm` file and the files that run it. Choose them with the `--wasm-output` option or the `wasm_output` field of the project file:
+
+- `js` (the default): JavaScript that runs in Node or in a web page that loads it. The program cannot see the files of the machine.
+- `node`: JavaScript that runs in Node alone. The program can read and write the files of the machine. Choose this for a program that reads the standard input as well.
+- `html`: the JavaScript of `js`, and an HTML page that runs it. Open the page through a web server, such as the one `python3 -m http.server` starts.
+
+For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep them in the same directory.
+
+`fix run` and `fix test` run the program in Node, as `node` builds it.
+
+A program built for WebAssembly has these limits:
+
+- It cannot use threads, or libraries that bring their own C code.
+- It can use up to 2 GiB of memory.
+- `long` and `size_t` of C are 32 bits wide. Write them as `CLong` and `CSizeT` in `FFI_CALL` and `FFI_EXPORT`, so that the program works on every target.
 
 ## `eval` syntax
 
@@ -3007,6 +3036,20 @@ The following table shows how each setting is handled.
             <td>Merge</td>
             <td>Affects</td>
             <td>Commands to be executed before compilation</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>Target triple to build the program for. Unset builds it for the machine the compiler runs on. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>What <code>fix build</code> writes beside the <code>.wasm</code> file for a WebAssembly target: <code>node</code>, <code>js</code> or <code>html</code>. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
         </tr>
         <tr>
             <td>threaded</td>

@@ -85,6 +85,7 @@
         - [CからFixの配列の要素にアクセスする](#cからfixの配列の要素にアクセスする)
     - [マルチスレッド](#マルチスレッド)
         - [データ競合の検査](#データ競合の検査)
+    - [WebAssembly（Experimental）](#webassemblyexperimental)
     - [`eval`構文](#eval構文)
     - [実行時エラー](#実行時エラー)
     - [身代わりパターン](#身代わりパターン)
@@ -2469,24 +2470,24 @@ FFI_EXPORT[x, f]; // int f(int);
 type Pair = box struct { a : I64, b : F64 };
 
 // `dst`が指す`struct pair`を埋めます。
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // `src`が指す`struct pair`を読みます。
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Fixで外部リソースを管理する
@@ -2677,6 +2678,34 @@ Fixの関数の呼び出しは、始まってから終わるまで同じスレ�
 ```
 setarch $(uname -m) -R ./a.out
 ```
+
+## WebAssembly（Experimental）
+
+Fixのプログラムは、WebAssemblyにビルドして、Webブラウザや[Node](https://nodejs.org/)で動かせます。`--target`コンパイラオプションまたはプロジェクトファイルの`target`フィールドで、ターゲット`wasm32-unknown-emscripten`を指定してください。
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+**WebAssembly向けのビルドは、末尾呼び出しの最適化にまだ対応していません。** ネイティブのプログラムなら一定のスタックで動く深い末尾再帰が、WebAssembly向けのプログラムでは、どの最適化レベルでもスタックオーバーフローを起こすことがあります。対応するまでは、`-O max`でビルドし、長い繰り返しは`loop`や`loop_m`で書いてください。スタックオーバーフローが起こりにくくなります。
+
+ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。`emcc`がPATHにある状態にしてください。
+
+`fix build`は、`.wasm`ファイルと、それを実行するためのファイルを書き出します。どのファイルを書き出すかは、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選びます。
+
+- `js`（既定）: Nodeでも、読み込んだWebページでも動くJavaScriptです。プログラムからマシンのファイルは見えません。
+- `node`: Nodeだけで動くJavaScriptです。プログラムはマシンのファイルを読み書きできます。標準入力を読むプログラムでも、これを選んでください。
+- `html`: `js`のJavaScriptと、それを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。
+
+たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。これらは同じディレクトリに置いてください。
+
+`fix run`と`fix test`は、`node`の形でビルドしたプログラムをNodeで実行します。
+
+WebAssembly向けのプログラムには、次の制限があります。
+
+- スレッドと、独自のCのコードを含むライブラリは使えません。
+- 使えるメモリは2 GiBまでです。
+- Cの`long`と`size_t`は32ビットです。どのターゲットでも動くように、`FFI_CALL`と`FFI_EXPORT`では`CLong`と`CSizeT`を使って書いてください。
 
 ## `eval`構文
 
@@ -3114,6 +3143,20 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
             <td>マージ</td>
             <td>影響する</td>
             <td>コンパイル前に実行するコマンド</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>プログラムをビルドする対象のターゲットトリプル。指定しなければ、コンパイラを実行しているマシン向けにビルドします。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>WebAssembly向けのビルドで、<code>fix build</code>が<code>.wasm</code>ファイルの隣に書き出すもの: <code>node</code>、<code>js</code>、<code>html</code>のいずれか。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
         </tr>
         <tr>
             <td>threaded</td>

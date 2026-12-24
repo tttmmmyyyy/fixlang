@@ -40,7 +40,7 @@ use crate::misc::{make_map, Map, Set};
 use crate::object::{
     alloc_array_storage, build_abort_if, build_array_storage_alloc_offset,
     build_array_storage_is_aligned, build_array_value, build_capacity_check, build_elems_bytes,
-    build_gep_array_elem, build_gep_within_allocation, create_obj, get_array_storage,
+    build_gep_array_elem, build_gep_within_allocation, build_size_t, create_obj, get_array_storage,
     get_array_storage_buf, read_alloc_offset, union_tag_value, write_alloc_offset, CapacityCheck,
     ElementBufferLayout, ObjectFieldType,
 };
@@ -3630,6 +3630,7 @@ fn build_grow_array_storage_body<'c, 'm>(
         .module
         .get_function(RUNTIME_REALLOC)
         .expect("realloc is not declared");
+    let alloc_size = build_size_t(gc, alloc_size);
     let new_base = gc
         .builder()
         .build_call(

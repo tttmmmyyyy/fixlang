@@ -9,8 +9,10 @@
 //! running, which is how these tests read off what a run built.
 
 use crate::configuration::OutputFileType;
+use crate::constants::RUN_PATH;
 use crate::tests::test_util::{
-    assert_failed, assert_succeeded, run_fix, run_kept_test, setup_case_projects,
+    assert_failed, assert_failed_with, assert_succeeded, run_fix, run_kept_test,
+    setup_case_projects,
 };
 use std::fs;
 use std::path::Path;
@@ -271,4 +273,72 @@ fn test_an_output_file_named_like_an_options_file_is_written() {
         "`fix build -o @prog` should write the file `@prog`.",
     );
     assert!(run_program(&project_dir.join("@prog")).contains(PROGRAM_OUTPUT));
+}
+
+/// An output path that ends in no file name is an error naming the path, for every command that
+/// takes one: the files a build writes beside the output are named after the output's file name.
+#[test]
+fn test_an_output_path_naming_no_file_is_an_error() {
+    let (_temp_dir, project_dir) = setup_case_projects(CASES, "plain_program");
+    for command in ["build", "run", "test"] {
+        let output = run_fix(&project_dir, &[command, "-O", "none", "-o", ".."]);
+        assert_failed_with(
+            &output,
+            "The output file path `..` does not name a file.",
+            &format!("`fix {} -o ..` should report the path.", command),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "`fix {} -o ..` should report an error, not panic.\nstderr: {}",
+            command,
+            stderr,
+        );
+    }
+}
+
+/// The LLVM IR `--emit-llvm` writes beside the executable stays after `fix run` and `fix test`,
+/// and a run that writes nothing else leaves `.fixlang/run` empty.
+#[test]
+fn test_the_llvm_ir_of_a_run_stays() {
+    let (_temp_dir, project_dir) = setup_case_projects(CASES, "named_output");
+    let run_dir = project_dir.join(RUN_PATH);
+    let count_ir_files = || {
+        fs::read_dir(&run_dir)
+            .unwrap()
+            .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
+            .map(|file| file.unwrap().path())
+            .inspect(|path| {
+                assert_eq!(
+                    path.extension().and_then(|extension| extension.to_str()),
+                    Some("ll"),
+                    "the run should leave LLVM IR alone in \"{}\", and it left \"{}\".",
+                    run_dir.display(),
+                    path.display(),
+                )
+            })
+            .count()
+    };
+
+    assert_succeeded(
+        &run_fix(&project_dir, &["run", "-O", "none"]),
+        "`fix run` should succeed.",
+    );
+    assert_eq!(fs::read_dir(&run_dir).unwrap().count(), 0);
+
+    let mut kept = 0;
+    for command in ["run", "test"] {
+        assert_succeeded(
+            &run_fix(&project_dir, &[command, "-O", "none", "--emit-llvm"]),
+            &format!("`fix {} --emit-llvm` should succeed.", command),
+        );
+        let count = count_ir_files();
+        assert!(
+            count > kept,
+            "`fix {} --emit-llvm` should leave its LLVM IR in \"{}\".",
+            command,
+            run_dir.display(),
+        );
+        kept = count;
+    }
 }

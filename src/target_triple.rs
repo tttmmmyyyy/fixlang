@@ -7,13 +7,89 @@
 //! It keeps each part's spelling, so the names below are the spellings LLVM's `Triple` parses into
 //! one architecture or one operating system.
 
+use crate::error::Errors;
 use inkwell::targets::{TargetMachine, TargetTriple};
+use std::fmt;
 
-/// The target triple the compiler builds for: the default triple of the LLVM it links, which names
-/// the machine the compiler runs on. The code the compiler generates and the C numeric types the
-/// program is checked against both follow this triple.
-pub fn build_target_triple() -> TargetTriple {
-    TargetMachine::get_default_triple()
+/// The triple of WebAssembly linked by Emscripten, which runs in a web browser and in Node.
+pub const WASM32_EMSCRIPTEN_TRIPLE: &str = "wasm32-unknown-emscripten";
+
+/// A target the compiler can build a program for. The code the compiler generates and the C
+/// numeric types the program is checked against both follow its triple.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BuildTarget {
+    /// The machine the compiler runs on, named by the default triple of the LLVM it links.
+    #[default]
+    Host,
+    /// WebAssembly linked by Emscripten (`WASM32_EMSCRIPTEN_TRIPLE`).
+    Wasm32Emscripten,
+}
+
+impl BuildTarget {
+    /// The target a triple written by the user names. It accepts `WASM32_EMSCRIPTEN_TRIPLE` alone,
+    /// spelled exactly; a build that names no triple has the host as its target.
+    pub fn from_triple(triple: &str) -> Result<BuildTarget, Errors> {
+        if triple == WASM32_EMSCRIPTEN_TRIPLE {
+            Ok(BuildTarget::Wasm32Emscripten)
+        } else {
+            Err(Errors::from_msg(format!(
+                "The target `{}` is not supported.\n\
+                 HINT: The supported target is `{}`. Leave the target unset to build for this \
+                 machine.",
+                triple, WASM32_EMSCRIPTEN_TRIPLE
+            )))
+        }
+    }
+
+    /// The CPU model the code for this target is generated for, or `None` for the host, whose
+    /// model is read from the machine (`HostCpu`).
+    pub fn cpu_name(&self) -> Option<&'static str> {
+        match self {
+            BuildTarget::Host => None,
+            BuildTarget::Wasm32Emscripten => Some("generic"),
+        }
+    }
+
+    /// The features, in the form LLVM reads, the code for this target is generated with, or `None`
+    /// for the host, whose features are read from the machine (`HostCpu`).
+    pub fn cpu_features(&self) -> Option<&'static str> {
+        match self {
+            BuildTarget::Host => None,
+            BuildTarget::Wasm32Emscripten => Some(""),
+        }
+    }
+
+    /// The most bytes one allocation may ask the target's `malloc` for: the widest byte count for
+    /// which a `malloc` that cannot supply it is sure to end the program (`build_malloc`).
+    pub fn max_allocation_bytes(&self) -> u64 {
+        match self {
+            // A null answer ends the program whatever the byte count was, so every byte count that
+            // does not wrap is within the bound.
+            BuildTarget::Host => u64::MAX,
+            // The `malloc` of Emscripten aborts the program when the memory cannot grow, and answers
+            // null, where the program goes on running, when the end of the memory in use plus the
+            // request passes 4 GiB. The memory grows to 2 GiB, so a request that `malloc` rounds up
+            // to less than 2 GiB never passes it. The 128 KiB below 2 GiB are room for that rounding,
+            // which is to 64 KiB, and the memory has no more to supply: the program's stack and data
+            // take part of it.
+            BuildTarget::Wasm32Emscripten => (2 << 30) - (128 << 10),
+        }
+    }
+
+    /// The triple of this target.
+    pub fn triple(&self) -> TargetTriple {
+        match self {
+            BuildTarget::Host => TargetMachine::get_default_triple(),
+            BuildTarget::Wasm32Emscripten => TargetTriple::create(WASM32_EMSCRIPTEN_TRIPLE),
+        }
+    }
+}
+
+impl fmt::Display for BuildTarget {
+    /// The triple of the target.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.triple().as_str().to_string_lossy())
+    }
 }
 
 /// The architectures whose ABI the compiler knows.
@@ -24,6 +100,8 @@ pub enum Architecture {
     /// 64-bit ARM, which LLVM names `aarch64`, `arm64`, or a variant of either: `aarch64_lfi`,
     /// `arm64e` or `arm64ec`.
     AArch64,
+    /// WebAssembly with 32-bit pointers, which LLVM names `wasm32`.
+    Wasm32,
     /// Any other architecture.
     Other,
 }
@@ -37,7 +115,17 @@ pub fn architecture_of_target(triple: &str) -> Architecture {
     match normalized_part(triple, 0).as_str() {
         "x86_64" | "amd64" | "x86_64h" => Architecture::X86_64,
         "aarch64" | "aarch64_lfi" | "arm64" | "arm64e" | "arm64ec" => Architecture::AArch64,
+        "wasm32" => Architecture::Wasm32,
         _ => Architecture::Other,
+    }
+}
+
+/// The width of a pointer in bits on a target triple: 32 on `Wasm32`, and 64 on every other target
+/// Fix builds for.
+pub fn pointer_bits_of_target(triple: &str) -> usize {
+    match architecture_of_target(triple) {
+        Architecture::Wasm32 => 32,
+        Architecture::X86_64 | Architecture::AArch64 | Architecture::Other => 64,
     }
 }
 
