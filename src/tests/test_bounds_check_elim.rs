@@ -1529,3 +1529,123 @@ fn test_negative_index_returned_by_a_loop_stops() {
         "Index out of range: index=-1, size=6",
     );
 }
+
+/// The program writing `count` groups of three elements into an array of `size` elements, each at
+/// the indices `{first}`, `{second}` and `{third}`, which are computed from `i`. `i` is `start` for
+/// the first group and grows by 3.
+fn source_writing_three_at_a_time(indices: [&str; 3], start: i64, count: i64, size: i64) -> String {
+    let [first, second, third] = indices;
+    format!(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let one = args.@size;
+            let count = {count} * one;
+            let arr = loop((Array::fill({size} * one, 0), {start} * one, 1), |(arr, i, k)|
+                if k > count {{ break $ arr }};
+                let arr = arr.set({first}, k).set({second}, k * 10).set({third}, k * 100);
+                continue $ (arr, i + 3, k + 1)
+            );
+            println(arr.to_string)
+        );
+    "#
+    )
+}
+
+/// Three writes at consecutive indices nothing bounds are checked at once: the index of the first
+/// is not known to be non-negative, so it is checked by itself, and the two after it, which are not
+/// negative once it has passed, are checked together.
+#[test]
+fn test_writes_at_consecutive_indices_are_checked_at_once() {
+    let dump = build_run_and_read_rc_ir(
+        &source_writing_three_at_a_time(["i", "i + 1", "i + 2"], 1, 2, 8),
+        "max",
+        "[0, 1, 10, 100, 2, 20, 200, 0]",
+        "a loop writing three elements at a time",
+    );
+    let bodies: Vec<String> = dump
+        .split("\n\n")
+        .filter(|body| body.contains("= array_check_ranges[0, 1]("))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(bodies.len(), 1, "one loop checks two indices at once");
+    let unchecked = bodies[0].matches("= array_set[in_range]").count();
+    let checked = bodies[0].matches("= array_set").count() - unchecked;
+    assert_eq!(
+        (unchecked, checked),
+        (2, 1),
+        "the loop writes twice without a check, and once with one:\n{}",
+        bodies[0]
+    );
+}
+
+/// Checks made at once stop the program at the index that the first of them to fail names, whether
+/// the indices grow or shrink, and at a negative index.
+#[test]
+fn test_checks_made_at_once_name_the_first_index_out_of_range() {
+    let growing = ["i", "i + 1", "i + 2"];
+    let shrinking = ["i + 2", "i + 1", "i"];
+    for (indices, start, size, index) in [
+        (growing, 0, 5, 5),
+        (growing, 0, 4, 4),
+        (growing, 0, 3, 3),
+        (shrinking, 0, 5, 5),
+        (shrinking, 0, 4, 5),
+        (growing, -1, 9, -1),
+        (shrinking, -1, 9, -1),
+    ] {
+        test_source_fail(
+            &source_writing_three_at_a_time(indices, start, 2, size),
+            runtime_checked_config(),
+            &format!("Index out of range: index={}, size={}", index, size),
+        );
+    }
+}
+
+/// Checks made at once find an index out of range where computing the largest wraps around: only an
+/// array whose elements take no memory is large enough for the indices before it to pass.
+#[test]
+fn test_checks_made_at_once_fail_where_the_largest_index_wraps_around() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let max = 9223372036854775806 + args.@size;
+            let arr = Array::fill(max, ());
+            let i = max - args.@size;
+            if i < 0 { println("negative") };
+            let (a, b, c) = (arr.@(i), arr.@(i + 1), arr.@(i + 2));
+            println([a, b, c].@size.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=9223372036854775807, size=9223372036854775807",
+    );
+}
+
+/// A check is not made before an effect that comes before it: the program writes out its message,
+/// and then stops at the second read.
+#[test]
+fn test_check_is_not_made_before_an_effect_in_front_of_it() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(3 * args.@size, |i| i);
+            let i = arr.@(2);
+            eval arr.@(i);
+            eprintln("reached the effect");;
+            eval arr.@(i + 1);
+            pure()
+        );
+    "#;
+    for message in ["reached the effect", "Index out of range: index=3, size=3"] {
+        test_source_fail(source, runtime_checked_config(), message);
+    }
+}

@@ -53,8 +53,12 @@
 //! A loop whose checks would be proven if its inputs bore relations nothing outside it states is
 //! split into a version entered where a test of those relations holds and a version that runs as
 //! before (`versioning`). The checks the relations prove are dropped from the first alone.
+//!
+//! Of the checks left, those of indices a constant apart that are made one after another are made at
+//! once (`merging`).
 
 use self::facts::{Comparison, Facts, Origin, Outcome, Term, UpperBounds};
+use self::merging::{merge_checks, CheckLeft};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -80,18 +84,20 @@ use std::mem;
 use std::sync::Arc;
 
 mod facts;
+mod merging;
 mod stopping;
 mod versioning;
 
 /// Drop every range check of `prog` whose index the pass proves in range, after splitting the loops
-/// whose checks a test on entry would let it prove (`versioning`).
+/// whose checks a test on entry would let it prove (`versioning`), and merge checks among those left
+/// (`merging`).
 ///
 /// `prog` must be generated with its range checks: the pass relies on an index out of range
 /// stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let analysis = Analysis::of(prog, type_env);
     let split = versioning::split_loops(prog, type_env, &analysis);
-    prog.rewrite_bodies(|body| drop_proven_checks(body, &analysis.proven));
+    prog.rewrite_bodies(|body| analysis.checks.rewrite(body));
     for func in split {
         prog.funcs.insert(func.name.clone(), func);
     }
@@ -107,8 +113,31 @@ struct Analysis {
     results: Map<FuncRef, ResultFacts>,
     /// How large the arrays in the global values are.
     global_sizes: GlobalSizes,
+    /// What is known of the range checks of the program.
+    checks: CheckFindings,
+}
+
+/// What walks find of the range checks in the bodies they walk.
+#[derive(Clone, Default)]
+struct CheckFindings {
     /// The variables bound to an operation whose every range check is proven.
     proven: Set<FullName>,
+    /// The checks of each other operation that makes any, in the order it makes them, under the
+    /// variable bound to it.
+    left: Map<FullName, Vec<CheckLeft>>,
+}
+
+impl CheckFindings {
+    /// `body` with the checks proven dropped, and those left merged where they can be.
+    fn rewrite(&self, body: &RcExprNode) -> RcExprNode {
+        merge_checks(&drop_proven_checks(body, &self.proven), &self.left)
+    }
+
+    /// Add what `other` found of other bodies.
+    fn extend(&mut self, other: CheckFindings) {
+        self.proven.extend(other.proven);
+        self.left.extend(other.left);
+    }
 }
 
 /// For each global value, the paths to the arrays in it known not to be empty, each with a size the
@@ -191,7 +220,7 @@ impl Analysis {
         // What the calls and the returns seen so far establish.
         let mut observed: Map<FuncRef, LeafFacts> = Map::default();
         let mut returned: Map<FuncRef, ResultFacts> = Map::default();
-        let mut proven_in: Vec<Set<FullName>> = vec![Set::default(); bodies.len()];
+        let mut checks_in = vec![CheckFindings::default(); bodies.len()];
         let mut found_sizes = GlobalSizes::default();
         let mut to_walk: BTreeSet<usize> = (0..bodies.len()).collect();
         while !to_walk.is_empty() {
@@ -231,7 +260,7 @@ impl Analysis {
                     }
                 };
                 meet_all(&mut observed, walk.observed);
-                proven_in[i] = walk.proven;
+                checks_in[i] = walk.checks;
             }
             // A walk depends on nothing but the body, the facts it is entered with, and the results
             // of the functions it calls, so only a function that lost a fact about its inputs and
@@ -250,12 +279,16 @@ impl Analysis {
                 }
             }
         }
+        let mut checks = CheckFindings::default();
+        for found in checks_in {
+            checks.extend(found);
+        }
         let analysis = Analysis {
             input_leaves,
             facts,
             results,
             global_sizes,
-            proven: proven_in.into_iter().flatten().collect(),
+            checks,
         };
         (analysis, found_sizes)
     }
@@ -818,8 +851,8 @@ struct BodyWalk<'a> {
     shapes: Map<FullName, Shape>,
     /// The facts established by every call seen so far of each function among `input_leaves`.
     observed: Map<FuncRef, LeafFacts>,
-    /// The variables bound to an operation whose every range check is proven.
-    proven: Set<FullName>,
+    /// What was found of the range checks seen so far.
+    checks: CheckFindings,
     /// The terms of the indices the range checks seen so far check.
     checked_indices: Set<Term>,
     /// What the returns seen so far establish, where the walk is to record it.
@@ -862,7 +895,7 @@ impl<'a> BodyWalk<'a> {
             input_leaves,
             shapes: Map::default(),
             observed: Map::default(),
-            proven: Set::default(),
+            checks: CheckFindings::default(),
             checked_indices: Set::default(),
             returned: None,
         }
@@ -1179,7 +1212,7 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// The shape of the value `op` computes from `args`, adding to `facts` what holds once it is
-    /// computed. Records `x` as proven where every range check of `op` is.
+    /// computed. Records what is found of the range checks of `op`.
     fn bind_builtin(
         &mut self,
         x: &RcVar,
@@ -1194,7 +1227,13 @@ impl<'a> BodyWalk<'a> {
                 .iter()
                 .all(|check| self.is_in_range(check, args, facts))
             {
-                self.proven.insert(x.name.clone());
+                self.checks.proven.insert(x.name.clone());
+            } else {
+                let left = checks
+                    .iter()
+                    .map(|check| self.check_left(check, args, facts));
+                let left = left.collect();
+                self.checks.left.insert(x.name.clone(), left);
             }
             for check in &checks {
                 let index = self.term_of(&args[check.index_arg]);
@@ -1390,6 +1429,18 @@ impl<'a> BodyWalk<'a> {
         match check.bound {
             RangeBound::Value(i) => self.term_of(&args[i]),
             RangeBound::SizeOf(i) => Term::SizeOf(self.size_origin_of(&args[i])),
+        }
+    }
+
+    /// What `facts` say of `check`, which is left in the program.
+    fn check_left(&self, check: &RangeCheck, args: &[RcVar], facts: &Facts) -> CheckLeft {
+        let index = self.term_of(&args[check.index_arg]);
+        let (base, offset) = facts.split_offset(&index);
+        CheckLeft {
+            base,
+            offset,
+            size: self.bound_term(check, args),
+            lower_bound: facts.lower_bound(&index),
         }
     }
 

@@ -62,7 +62,7 @@
 use super::facts::Comparison;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
 use super::{
-    drop_proven_checks, Analysis, BodyWalk, InputLeaves, InputTerms, Leaf, LeafFacts, ProgramFacts,
+    Analysis, BodyWalk, CheckFindings, InputLeaves, InputTerms, Leaf, LeafFacts, ProgramFacts,
     Relations, EQ, LE, LT,
 };
 use crate::ast::builtin_op::BuiltinOp;
@@ -225,15 +225,16 @@ fn conditions_worth_testing(
     let start = facts_a_test_may_add(leaves, known);
     let program = analysis.program_facts(type_env);
     let kept = kept_across_calls_of_itself(func, leaves, start, program);
-    let gained: Set<FullName> = proven_in(func, leaves, &kept, program)
-        .difference(&analysis.proven)
+    let gained: Set<FullName> = checks_given(func, leaves, &kept, program)
+        .proven
+        .difference(&analysis.checks.proven)
         .cloned()
         .collect();
     if gained.is_empty() {
         return None;
     }
     let proves_gained = |conditions: &[Condition]| {
-        gained.is_subset(&proven_under(func, leaves, known, conditions, program))
+        gained.is_subset(&checks_under(func, leaves, known, conditions, program).proven)
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
@@ -301,31 +302,30 @@ fn kept_across_calls_of_itself(
     }
 }
 
-/// The variables of the body of `func` bound to an operation whose every range check is proven,
-/// where `func` is entered with `facts`.
-fn proven_in(
+/// What is found of the range checks of `func` where it is entered with `facts`.
+fn checks_given(
     func: &RcFunc,
     leaves: &InputLeaves,
     facts: &LeafFacts,
     program: ProgramFacts,
-) -> Set<FullName> {
+) -> CheckFindings {
     let itself = leaves_of_itself_alone(func, leaves);
-    BodyWalk::over_func(func, program, &itself, Some(facts)).proven
+    BodyWalk::over_func(func, program, &itself, Some(facts)).checks
 }
 
-/// The variables of the body of the loop `func` bound to an operation whose every range check is
-/// proven at every call of the loop by itself, and at the call that enters it, where it is entered
-/// with `known` and `conditions` holding of its inputs.
-fn proven_under(
+/// What is found of the range checks of the loop `func` that holds at every call of the loop by
+/// itself, and at the call that enters it, where it is entered with `known` and `conditions` holding
+/// of its inputs.
+fn checks_under(
     func: &RcFunc,
     leaves: &InputLeaves,
     known: &LeafFacts,
     conditions: &[Condition],
     program: ProgramFacts,
-) -> Set<FullName> {
+) -> CheckFindings {
     let entry = with_conditions(known, conditions);
     let kept = kept_across_calls_of_itself(func, leaves, entry, program);
-    proven_in(func, leaves, &kept, program)
+    checks_given(func, leaves, &kept, program)
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -439,14 +439,14 @@ fn split(
         func.name.name.to_string()
     );
     let known = &analysis.facts[&func.name];
-    let without_checks = |proven: &Set<FullName>| RcFunc {
-        body: drop_proven_checks(&func.body, proven),
+    let without_checks = |checks: &CheckFindings| RcFunc {
+        body: checks.rewrite(&func.body),
         ..func.clone()
     };
     let program = analysis.program_facts(type_env);
-    let fast = without_checks(&proven_under(func, leaves, known, conditions, program));
+    let fast = without_checks(&checks_under(func, leaves, known, conditions, program));
     let fast = copy_calling_itself(&fast, "F");
-    let as_before = without_checks(&analysis.proven);
+    let as_before = without_checks(&analysis.checks);
     let slow = RcFunc {
         rarely_called: true,
         ..copy_calling_itself(&as_before, "S")

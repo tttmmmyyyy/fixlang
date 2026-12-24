@@ -326,6 +326,7 @@ pub struct UniqueCheckOperand {
 
 /// An index a builtin operation checks against a size. The check compares the two without sign, so
 /// against a non-negative size it stops the program where the index falls outside `[0, size)`.
+#[derive(Clone, Copy)]
 pub struct RangeCheck {
     /// The position, among the operation's arguments, of the operand holding the index.
     pub index_arg: usize,
@@ -334,6 +335,7 @@ pub struct RangeCheck {
 }
 
 /// The size a `RangeCheck` checks its index against.
+#[derive(Clone, Copy)]
 pub enum RangeBound {
     /// The `I64` held by the operand at this position, which may be negative.
     Value(usize),
@@ -414,7 +416,8 @@ pub enum RcRhs {
     /// names it embeds rewritten to the variables of the argument list.
     ///
     /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that
-    /// declares a range check (`BuiltinOp::range_checks`) in the place it has, whether or not
+    /// declares a range check (`BuiltinOp::range_checks`) or is an `ArrayCheckRangesOp` in the place
+    /// it has, whether or not
     /// anything reads its result: checks later on the path were dropped because this one stops the
     /// program first.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),

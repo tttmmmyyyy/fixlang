@@ -5455,6 +5455,79 @@ impl BuiltinOp for ArrayCheckRangeOp {
     }
 }
 
+/// The check of several indices against one size, each being the index held by `idx_name` plus a
+/// constant. It stops the program where one falls outside `[0, size)`, naming the first that does,
+/// and evaluates to the index held by `idx_name`.
+///
+/// The index held by `idx_name` is non-negative, and so is each of the others unless its sum wraps
+/// around. So all of them are in range exactly where the largest is, which is all that is compared
+/// where none is out of range. A largest index whose sum wraps around is negative, and compares as
+/// out of range.
+///
+/// It takes the place of checks that a build with runtime checks makes one after another
+/// (`bounds_check_elim::merging`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArrayCheckRangesOp {
+    /// The local binding holding the index the others are computed from.
+    idx_name: FullName,
+    /// The local binding holding the size the indices are checked against.
+    size_name: FullName,
+    /// What to add to the index for each index to check, in the order they are checked.
+    offsets: Vec<i64>,
+}
+
+impl ArrayCheckRangesOp {
+    /// The check of the index bound to `idx_name` plus each of `offsets`, 0 among them, against the
+    /// size bound to `size_name`.
+    pub fn new(idx_name: FullName, size_name: FullName, offsets: Vec<i64>) -> ArrayCheckRangesOp {
+        assert!(
+            offsets.contains(&0),
+            "the index the others are computed from is not among those checked"
+        );
+        ArrayCheckRangesOp {
+            idx_name,
+            size_name,
+            offsets,
+        }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for ArrayCheckRangesOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
+        let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
+        let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
+        ObjectFieldType::panic_if_any_out_of_range(gc, size, idx, &self.offsets);
+        gc.get_scoped_obj(&self.idx_name)
+    }
+
+    fn name(&self) -> String {
+        format!(
+            "array_check_ranges{:?}({}, {})",
+            self.offsets,
+            self.idx_name.to_string(),
+            self.size_name.to_string()
+        )
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.idx_name, &mut self.size_name]
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::fresh_holding(result_ty, arg_tys, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// Evaluates to `idx`, panicking first where it falls outside `[0, size)`. The check is emitted
 /// only where the build enables runtime checks, and is dropped where bounds-check elimination
 /// proves the index in range.

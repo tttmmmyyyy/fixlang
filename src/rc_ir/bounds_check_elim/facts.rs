@@ -244,6 +244,23 @@ impl Facts {
         Some(&self.terms[sum.base])
     }
 
+    /// The term `t` was computed from by adding constants, and what was added, wrapping around as the
+    /// sums did. Where `t` is a constant, there is no such term, and the constant is what was added.
+    pub(super) fn split_offset(&self, t: &Term) -> (Option<Term>, i64) {
+        if let Term::Const(c) = t {
+            return (None, *c);
+        }
+        let Some(mut id) = self.ids.get(t).copied() else {
+            return (Some(t.clone()), 0);
+        };
+        let mut offset = 0i64;
+        while let Some(sum) = self.sums.iter().find(|sum| sum.value == id) {
+            offset = offset.wrapping_add(sum.offset);
+            id = sum.base;
+        }
+        (Some(self.terms[id].clone()), offset)
+    }
+
     /// Record `a <= b + c`, unless the facts between the same terms say as much.
     fn record(&mut self, a: TermId, b: TermId, c: i128) {
         let is_known = |(b2, c2): &(TermId, i128)| *b2 == b && *c2 <= c;
