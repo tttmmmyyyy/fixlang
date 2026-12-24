@@ -1,5 +1,6 @@
-//! Tail recursion across the versions borrow-ification routes between: a tail call must stay a
-//! tail call whichever version it is routed to, so these loops must run in constant stack.
+//! Tail recursion through the passes that move reference counting: a tail call must stay a tail
+//! call whichever version borrow-ification routes it to, and wherever a retain is moved, so these
+//! loops must run in constant stack.
 
 #[cfg(test)]
 mod borrow_tail_call_tests {
@@ -95,6 +96,64 @@ mod borrow_tail_call_tests {
                 let n = 30000000;
                 assert_eq(|_|"loop over a borrowed struct", spin(n, 0, ring, a), 165000001);;
                 assert_eq(|_|"the borrowed struct survives", ring.@even.@(0) + ring.@odd.@(0), 11);;
+                pure()
+            );
+        "#;
+        let mut config = Configuration::develop_mode();
+        config.set_valgrind(ValgrindTool::None);
+        test_source(source, config);
+    }
+
+    /// Deep tail recursion out of match arms that leave a union alone, where another arm of the same
+    /// match passes the union on. The arm passing it on takes a retain, and in the others the retain
+    /// must stay before the tail call, whether the call is the arm's own or sits in a match in tail
+    /// position.
+    ///
+    /// The depth makes this a stack test, so Valgrind is switched off to keep it fast.
+    #[test]
+    pub fn test_tail_call_in_an_arm_beside_one_consuming_the_scrutinee() {
+        let source = r#"
+            module Main;
+
+            type U = union { num : I64, str : String };
+
+            // The arm for `num(y)` leaves `u` alone and ends in a tail call.
+            count : I64 -> U -> U;
+            count = |n, u| (
+                if n <= 0 { u };
+                match u {
+                    num(x) => match u {
+                        num(y) => count(n - 1, num((x + y) % 1000003)),
+                        str(_) => count(n - 1, u)
+                    },
+                    str(_) => u
+                }
+            );
+
+            // The arm for `num(y)` ends in a match whose arms leave `u` alone.
+            count_by_parity : I64 -> U -> U;
+            count_by_parity = |n, u| (
+                if n <= 0 { u };
+                match u {
+                    num(x) => match u {
+                        num(y) => if n % 2 == 0 {
+                            count_by_parity(n - 1, num((x + y) % 1000003))
+                        } else {
+                            count_by_parity(n - 1, num((x + 3) % 1000003))
+                        },
+                        str(_) => count_by_parity(n - 1, u)
+                    },
+                    str(_) => u
+                }
+            );
+
+            main : IO ();
+            main = (
+                // The program name is the only argument, so `n` is 3000000, which the compiler
+                // cannot know.
+                let n = 3000000 * (*IO::get_args).@size;
+                assert_eq(|_|"one call", count(n, num(1)).as_num, 328126);;
+                assert_eq(|_|"a match of calls", count_by_parity(n, num(1)).as_num, 499998);;
                 pure()
             );
         "#;
