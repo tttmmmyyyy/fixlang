@@ -4648,7 +4648,7 @@ impl BuiltinOp for ArraySetOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_SET_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -5066,7 +5066,7 @@ impl BuiltinOp for ArrayPunchOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_PUNCH_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -5108,7 +5108,12 @@ impl BuiltinOp for ArrayPunchOp {
     ) -> ExtShape {
         // The result is `(punched array, element)`, and the punched array is uniquely owned either
         // way (see `result_prov`).
-        punched_out_locality(result_ty, type_env, 0, PUNCH_RESULT_ARRAY_FIELD)
+        punched_out_locality(
+            result_ty,
+            type_env,
+            ARRAY_PUNCH_ARRAY_ARG,
+            PUNCH_RESULT_ARRAY_FIELD,
+        )
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -5260,7 +5265,12 @@ impl BuiltinOp for PunchedArrayPlugOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(1, vec![PUNCHED_ARRAY_ARRAY_IDX as usize], arg_tys, type_env)
+        unique_check_on_boxed_leaf(
+            PLUG_PUNCHED_ARG,
+            vec![PUNCHED_ARRAY_ARRAY_IDX as usize],
+            arg_tys,
+            type_env,
+        )
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
