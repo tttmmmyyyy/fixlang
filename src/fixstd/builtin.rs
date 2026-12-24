@@ -8730,6 +8730,13 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         Box::new(c)
     }
 
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![IS_UNIQUE_VALUE_FIELD],
+            operand: IS_UNIQUE_VALUE_ARG,
+        }]
+    }
+
     fn result_prov(
         &self,
         result_ty: &Arc<TypeNode>,

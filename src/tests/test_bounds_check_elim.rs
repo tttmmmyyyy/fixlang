@@ -372,6 +372,30 @@ fn test_mod_over_the_arrays_own_range_is_unchecked() {
     );
 }
 
+/// A fold whose body puts a shorter array in place of the one it threads in one arm, and keeps the
+/// array in the other, stops at the write past the shorter one's end: the array after the `if` has
+/// the size of neither arm's array on every run.
+#[test]
+fn test_write_after_an_if_that_changes_the_size_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::fill(6, 1);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr| (
+                let arr = if i == 2 { Array::fill(3, 0) } else { arr };
+                arr.set(i, i)
+            ));
+            println(arr.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=3, size=3",
+    );
+}
+
 /// The bodies of the versions of the loop `loop_fn` that return `result_ty`, where `version_suffix`
 /// is `"#verF"` for the fast versions and `"#verS"` for the slow ones.
 fn version_bodies(dump: &str, loop_fn: &str, version_suffix: &str, result_ty: &str) -> Vec<String> {

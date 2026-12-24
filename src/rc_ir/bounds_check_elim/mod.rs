@@ -30,9 +30,10 @@
 //! only by calling it by name, which nothing outside the program reaches.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
-//! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`: `set`, `swap`, `punch`,
-//! `plug`), so a fact about the size of one holds of every array in such a chain, including the
-//! arrays a loop threads through its calls.
+//! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
+//! declare, among others), and a `match` whose every arm gives an array of one size gives an array
+//! of that size. So a fact about the size of one holds of every array in such a chain, including
+//! the arrays a loop threads through its calls.
 //!
 //! A loop whose checks would be proven if its inputs bore relations nothing outside it states is
 //! split into a version entered where a test of those relations holds and a version that runs as
@@ -292,6 +293,24 @@ enum Shape {
     Opaque,
 }
 
+impl Shape {
+    /// What this shape and `other`, a shape of a value of the same type, both say of the value.
+    fn in_common_with(self, other: Shape) -> Shape {
+        match (self, other) {
+            (Shape::Int(a), Shape::Int(b)) if a == b => Shape::Int(a),
+            (Shape::Array(a), Shape::Array(b)) if a == b => Shape::Array(a),
+            (Shape::Comparison(a), Shape::Comparison(b)) if a == b => Shape::Comparison(a),
+            (Shape::Struct(a), Shape::Struct(b)) => Shape::Struct(
+                a.into_iter()
+                    .zip(b)
+                    .map(|(a, b)| a.in_common_with(b))
+                    .collect(),
+            ),
+            _ => Shape::Opaque,
+        }
+    }
+}
+
 /// The shape of the input leaf `leaf`, where the value there has type `ty` and the function is
 /// entered with the facts that `terms` is built from.
 fn input_shape(
@@ -530,16 +549,22 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Walk `node` under `facts`, binding the shape of every variable it binds and adding to `facts`
-    /// what holds past each binding.
-    fn follow(&mut self, node: &RcExprNode, facts: &mut Facts) {
+    /// what holds past each binding. Returns the shape of the value `node` evaluates to.
+    fn follow(&mut self, node: &RcExprNode, facts: &mut Facts) -> Shape {
         grow_stack(|| self.follow_chain(node, facts))
     }
 
-    /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it.
-    fn follow_chain(&mut self, node: &RcExprNode, facts: &mut Facts) {
-        let mut next = Some(node);
-        while let Some(node) = next {
-            next = self.step(node, facts);
+    /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it, and
+    /// return the shape of the variable it returns.
+    fn follow_chain(&mut self, node: &RcExprNode, facts: &mut Facts) -> Shape {
+        let mut node = node;
+        loop {
+            if let RcExpr::Ret(x) = node.expr.as_ref() {
+                return self.shape_of(x);
+            }
+            node = self
+                .step(node, facts)
+                .expect("every node but a `Ret` has a continuation");
         }
     }
 
@@ -593,21 +618,28 @@ impl<'a> BodyWalk<'a> {
             }
             RcRhs::Closure(..) => self.unknown_shape(x),
             RcRhs::Builtin(op, args) => self.bind_builtin(x, op.as_ref(), args, facts),
-            RcRhs::Match(scrutinee, arms) => {
-                self.follow_arms(scrutinee, arms, facts);
-                self.unknown_shape(x)
-            }
+            RcRhs::Match(scrutinee, arms) => match self.follow_arms(scrutinee, arms, facts) {
+                Shape::Opaque => self.unknown_shape(x),
+                shape => shape,
+            },
         };
         self.shapes.insert(x.name.clone(), shape);
     }
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
-    /// leaving `facts` as it found them.
-    fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) {
+    /// leaving `facts` as it found them. Returns what the shapes of the values the arms evaluate to
+    /// have in common, which is the shape of the value of the `match` whichever arm is taken.
+    fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) -> Shape {
+        let mut common: Option<Shape> = None;
         self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
-            walk.follow(&arm.body, facts);
+            let shape = walk.follow(&arm.body, facts);
+            common = Some(match common.take() {
+                Some(common) => common.in_common_with(shape),
+                None => shape,
+            });
             true
         });
+        common.unwrap_or(Shape::Opaque)
     }
 
     /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
