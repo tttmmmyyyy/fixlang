@@ -87,7 +87,7 @@ fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Buil
             // SAFETY: Nothing branches to the block any more, and it defines no value.
             unsafe { block.delete() }.unwrap();
         } else {
-            keep_edges_from(block, ret, &remaining, builder);
+            restrict_phis_to_edges(block, ret, &remaining, builder);
         }
     }
 }
@@ -199,7 +199,7 @@ fn build_return<'c>(
 
 /// Rebuilds the phi nodes of `block`, which only returns by `ret`, for the edges of `remaining`
 /// alone. The phi node `ret` returns is the only one with a reader.
-fn keep_edges_from<'c>(
+fn restrict_phis_to_edges<'c>(
     block: BasicBlock<'c>,
     ret: InstructionValue<'c>,
     remaining: &[Predecessor<'c>],

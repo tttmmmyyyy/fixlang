@@ -467,14 +467,14 @@ fn test_a_tail_recursion_runs_in_constant_stack_at_every_level() {
     let dir = project_with_main(
         r#"module Main;
 
-is_multiple : I64 -> I64 -> Bool;
-is_multiple = |k, n| if n <= 0 { true } else { leaves_one(k, n - k) };
-
-leaves_two : I64 -> I64 -> Bool;
-leaves_two = |k, n| if n <= 0 { false } else { is_multiple(k, n - k) };
+is_multiple_of_three : I64 -> I64 -> Bool;
+is_multiple_of_three = |k, n| if n <= 0 { true } else { leaves_two(k, n - k) };
 
 leaves_one : I64 -> I64 -> Bool;
-leaves_one = |k, n| if n <= 0 { false } else { leaves_two(k, n - k) };
+leaves_one = |k, n| if n <= 0 { false } else { is_multiple_of_three(k, n - k) };
+
+leaves_two : I64 -> I64 -> Bool;
+leaves_two = |k, n| if n <= 0 { false } else { leaves_one(k, n - k) };
 
 type Counter a = box struct { f : Counter a -> Counter a -> I64 -> a };
 
@@ -497,7 +497,7 @@ main : IO ();
 main = (
     let k = (*IO::get_args).@size;
     let n = 1000000 * k;
-    println(is_multiple(k, n - k).to_string);;
+    println(is_multiple_of_three(k, n - k).to_string);;
     let narrow = count_down_by(k, |n| n + 7);
     println(count(narrow, narrow, n).to_string);;
     let wide = count_down_by(k, |n| (n, 1.5, "wide"));
