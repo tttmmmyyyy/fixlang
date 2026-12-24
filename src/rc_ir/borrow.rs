@@ -542,8 +542,8 @@ fn ownership_shape(
 
 // --- tail-call recognition ---
 
-/// The variables bound to an `App` or `Match` in tail position. No reference counting may be put
-/// behind such a call, which would turn it into a non-tail one.
+/// The variables bound to an `App` or `Match` in tail position. Such a call must not be turned into
+/// a non-tail one by an after-call release.
 fn tail_result_vars(body: &RcExprNode) -> Set<FullName> {
     let mut out = Set::default();
     mark_tail(body, true, &mut out);
@@ -1684,21 +1684,23 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 
 // --- retain sinking ---
 
-/// Move each retain `cancel` left in place down every forward path to where that path needs the
-/// reference it adds.
+/// Move each retain `cancel` left in place down to where a path needs the reference it adds.
 ///
 /// `cancel` deletes a retain only where releases un-bump it on every path. A retain that one path
 /// consumes and another path releases stays, and the path that releases it pays for a retain and a
-/// release that do nothing. Sinking follows each path from the retain on its own. It passes the
-/// nodes that neither consume the object the retain acts on nor release it, and a match none of
-/// whose arms does either; it goes into the arms of any other match. Then, on each path:
+/// release that do nothing. Sinking follows each path from the retain on its own, past the nodes
+/// that neither consume the object the retain acts on nor release it, a match with no such node in
+/// its arms included. Then:
 ///
 /// - a release that un-bumps the retain is deleted, and the retain with it;
 /// - a node that consumes the object gets a copy of the retain right before it;
-/// - a `Ret` the path reaches, ending a match arm or the body, gets a copy right before it;
-/// - a call or a match in tail position gets a copy right before it, unless an arm of the match
-///   consumes or releases the object. A copy behind it would keep a tail call from being compiled as
-///   a jump, and a deep tail recursion would overflow the stack.
+/// - at a match some of whose arms hold such a node, the retain goes into every arm, and an arm
+///   without one gets its copy at its head;
+/// - where no path holds such a node, the retain stays where it was.
+///
+/// A retain therefore moves past a node only on the way to one that consumes or releases the
+/// object. Nothing behind a call in tail position does either, so no retain lands there, which
+/// would make the call an ordinary one and let a deep tail recursion overflow the stack.
 ///
 /// A retain moves only where it bumps one reference of one object, so a release un-bumps either all
 /// of it or none of it. What consumes, what un-bumps and which object a reference belongs to are
@@ -1728,14 +1730,8 @@ pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
                 owned_units: &owned_units,
                 type_env,
             },
-            tail: tail_result_vars(body),
         };
-        let rewritten = sinker.rewrite(body);
-        assert!(
-            sinker.tail.is_subset(&tail_result_vars(&rewritten)),
-            "sinking the retains took a call or a match out of tail position"
-        );
-        rewritten
+        sinker.rewrite(body)
     });
     sunk.retains_sunk = true;
     sunk
@@ -1745,8 +1741,6 @@ pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
 struct RetainSinker<'a> {
     /// What the body's nodes act on.
     model: BodyModel<'a>,
-    /// The bindings of the body's calls and matches in tail position. No retain may sink behind one.
-    tail: Set<FullName>,
 }
 
 /// A retain on its way down: the retain node, and the object it bumps one reference of.
@@ -1758,28 +1752,10 @@ struct SinkingRetain<'n> {
 }
 
 impl SinkingRetain<'_> {
-    /// A copy of the retain placed right before `node`, which is where a path that has not
-    /// un-bumped it needs the reference.
-    ///
-    /// # Arguments
-    /// * `met_object` — whether the path met a node that consumes or releases the retain's
-    ///   object; it becomes `Sunk::met_object`.
-    fn placed_before(&self, node: &RcExprNode, met_object: bool) -> Sunk {
-        Sunk {
-            node: map_continuation(self.retain, |_| node.clone()),
-            met_object,
-        }
+    /// `node` with a copy of the retain right before it.
+    fn placed_before(&self, node: &RcExprNode) -> RcExprNode {
+        map_continuation(self.retain, |_| node.clone())
     }
-}
-
-/// A node after a retain has sunk into it.
-struct Sunk {
-    /// The node, with the retain placed or deleted on each of its paths.
-    node: RcExprNode,
-    /// Whether some path through the node met a node that consumes or releases the retain's object.
-    /// Where none did, every copy of the retain stands before a `Ret`, or before a call or a match
-    /// in tail position.
-    met_object: bool,
 }
 
 impl RetainSinker<'_> {
@@ -1803,90 +1779,76 @@ impl RetainSinker<'_> {
             retain: &rewritten,
             object: object.clone(),
         };
-        self.sink(&retain, k).node
+        self.sink(&retain, k).unwrap_or(rewritten)
     }
 
-    /// Sink a retain into `node`, which follows it on the path it is moving down.
-    fn sink(&self, r: &SinkingRetain, node: &RcExprNode) -> Sunk {
+    /// Sink a retain into `node`, which follows it on the path it is moving down. The answer is
+    /// `node` with the retain placed or deleted on each of its paths, or `None` where no path
+    /// through `node` consumes or releases the retain's object, so that nothing calls for moving the
+    /// retain into it.
+    fn sink(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
         grow_stack(|| self.sink_inner(r, node))
     }
 
     /// One node of a retain's way down.
-    fn sink_inner(&self, r: &SinkingRetain, node: &RcExprNode) -> Sunk {
+    fn sink_inner(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
         let consumes = |objects: Vec<VarPath>| objects.contains(&r.object);
         match node.expr.as_ref() {
-            RcExpr::Ret(_) => r.placed_before(node, false),
+            RcExpr::Ret(_) => None,
             RcExpr::Release(v, path, _, k) => {
                 // A release whose object is path-dependent is a drop of the other objects it may
                 // be.
                 if consumes(self.model.other_objects(v, path)) {
-                    return r.placed_before(node, true);
+                    return Some(r.placed_before(node));
                 }
                 let un_bumped = self.model.acted_references(v, path);
                 if un_bumped.sole_object() == Some(&r.object) {
-                    return Sunk {
-                        node: k.clone(),
-                        met_object: true,
-                    };
+                    return Some(k.clone());
                 }
                 // A release reaching more than the retain bumped un-bumps a reference something
                 // else added.
                 if un_bumped.names(&r.object) {
-                    return r.placed_before(node, true);
+                    return Some(r.placed_before(node));
                 }
-                self.sink_past(r, node)
+                self.sink_past(r, node, k)
             }
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) => {
-                let sunk: Vec<Sunk> = arms.iter().map(|arm| self.sink(r, &arm.body)).collect();
-                if !sunk.iter().any(|arm| arm.met_object) {
-                    return self.sink_past_unless_tail(r, x, node);
+                let sunk: Vec<Option<RcExprNode>> =
+                    arms.iter().map(|arm| self.sink(r, &arm.body)).collect();
+                if sunk.iter().all(Option::is_none) {
+                    return self.sink_past(r, node, k);
                 }
                 let arms = arms
                     .iter()
                     .zip(sunk)
-                    .map(|(arm, sunk)| arm.with_body(sunk.node))
+                    .map(|(arm, sunk)| {
+                        arm.with_body(sunk.unwrap_or_else(|| r.placed_before(&arm.body)))
+                    })
                     .collect();
-                Sunk {
-                    node: RcExprNode::new(
-                        RcExpr::Let(x.clone(), RcRhs::Match(scrutinee.clone(), arms), k.clone()),
-                        node.source.clone(),
-                    ),
-                    met_object: true,
-                }
+                Some(RcExprNode::new(
+                    RcExpr::Let(x.clone(), RcRhs::Match(scrutinee.clone(), arms), k.clone()),
+                    node.source.clone(),
+                ))
             }
             RcExpr::Let(x, rhs, _) if consumes(self.model.rhs_consumed_objects(rhs, &x.ty)) => {
-                r.placed_before(node, true)
+                Some(r.placed_before(node))
             }
-            RcExpr::Let(x, _, _) => self.sink_past_unless_tail(r, x, node),
-            RcExpr::DestructureUnboxed(..) | RcExpr::Retain(..) | RcExpr::Eval(..) => {
-                self.sink_past(r, node)
-            }
+            RcExpr::Let(_, _, k)
+            | RcExpr::DestructureUnboxed(_, _, k)
+            | RcExpr::Retain(_, _, _, k)
+            | RcExpr::Eval(_, k) => self.sink_past(r, node, k),
         }
     }
 
-    /// `node`, which binds `x`, with the retain sunk into its continuation, or placed right before
-    /// `node` when it is a call or a match in tail position.
-    fn sink_past_unless_tail(&self, r: &SinkingRetain, x: &RcVar, node: &RcExprNode) -> Sunk {
-        if self.tail.contains(&x.name) {
-            r.placed_before(node, false)
-        } else {
-            self.sink_past(r, node)
-        }
-    }
-
-    /// `node` with the retain sunk into its continuation, where every path through `node` goes on.
-    /// `node` is no `Ret`, which has no continuation.
-    fn sink_past(&self, r: &SinkingRetain, node: &RcExprNode) -> Sunk {
-        assert!(
-            !matches!(node.expr.as_ref(), RcExpr::Ret(_)),
-            "a retain sinks past a `Ret`"
-        );
-        let mut met_object = false;
-        let node = map_continuation(node, |k| {
-            let sunk = self.sink(r, k);
-            met_object = sunk.met_object;
-            sunk.node
-        });
-        Sunk { node, met_object }
+    /// `node` with the retain sunk into its continuation `k`, where every path through `node` goes
+    /// on.
+    fn sink_past(
+        &self,
+        r: &SinkingRetain,
+        node: &RcExprNode,
+        k: &RcExprNode,
+    ) -> Option<RcExprNode> {
+        let sunk = self.sink(r, k)?;
+        Some(map_continuation(node, |_| sunk))
     }
 }

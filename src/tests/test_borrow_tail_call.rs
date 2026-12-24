@@ -1,5 +1,6 @@
-//! Tail recursion across the versions borrow-ification routes between: a tail call must stay a
-//! tail call whichever version it is routed to, so these loops must run in constant stack.
+//! Tail recursion through the passes that move reference counting: a tail call must stay a tail
+//! call whichever version borrow-ification routes it to, and wherever a retain is moved, so these
+//! loops must run in constant stack.
 
 #[cfg(test)]
 mod borrow_tail_call_tests {
@@ -102,6 +103,7 @@ mod borrow_tail_call_tests {
         config.set_valgrind(ValgrindTool::None);
         test_source(source, config);
     }
+
     /// Deep tail recursion out of match arms that leave a union alone, where another arm of the same
     /// match passes the union on. The arm passing it on takes a retain, and in the others the retain
     /// must stay before the tail call, whether the call is the arm's own or sits in a match in tail
