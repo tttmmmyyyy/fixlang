@@ -757,6 +757,8 @@ fn optimize_instrument_and_verify<'c>(
         run_passes_or_panic(module, passes, target_machine);
     }
     if config.target() == BuildTarget::Wasm32Emscripten {
+        // `duplicate_returns` takes a module without unreachable blocks.
+        run_passes_or_panic(module, &["unreachableblockelim"], target_machine);
         duplicate_returns(module);
     }
     run_passes_or_panic(module, &["verify"], target_machine);

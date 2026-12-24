@@ -31,7 +31,7 @@
 //!
 //! On WebAssembly the rule on the return value alone applies, since a call there passes any number
 //! of arguments as values. The backend turns a call into a jump under three more conditions, which
-//! the signature has no part in: the target has the `tail-call` feature
+//! the signature of a Fix function has no part in: the target has the `tail-call` feature
 //! (`BuildTarget::cpu_features`), instructions are selected without FastISel
 //! (`LLVM_OPTIONS_OF_WASM_BUILD`), and the `ret` is in the block of the call (`duplicate_returns`).
 

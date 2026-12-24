@@ -21,6 +21,9 @@ use inkwell::values::{
 /// Gives every block of `module` that branches unconditionally to a block that only returns a `ret`
 /// of its own.
 ///
+/// `module` holds no unreachable block. Such a block may read a value defined in any other block,
+/// also in one that is deleted here.
+///
 /// # Examples
 /// ```text
 /// then:                                    then:
@@ -71,8 +74,8 @@ fn duplicate_returns_of_function<'c>(function: FunctionValue<'c>, builder: &Buil
             }
         }
         if remaining.is_empty() {
-            // SAFETY: Nothing branches to the block any more, and a value it defines reaches no
-            // other block, since it has no successor.
+            // SAFETY: Nothing branches to the block any more, and no other block reads a value it
+            // defines, since it has no successor and every other block is reachable.
             unsafe { block.delete() }.unwrap();
         } else {
             keep_edges_from(block, ret, &remaining, builder);
@@ -426,6 +429,95 @@ mod tests {
                 "exit:",
                 "%r = add i64 %n, 1",
                 "ret i64 %r",
+                "}",
+            ]
+        );
+    }
+
+    /// A `switch` that names the shared `ret` in several of its cases keeps one entry of the phi
+    /// node for each of them.
+    #[test]
+    fn test_a_return_a_switch_reaches_by_several_cases_keeps_a_value_for_each() {
+        let ir = r#"
+            declare i64 @f(i64)
+            define i64 @g(i64 %n) {
+            entry:
+              switch i64 %n, label %call [
+                i64 0, label %exit
+                i64 1, label %exit
+              ]
+            call:
+              %x = tail call i64 @f(i64 %n)
+              br label %exit
+            exit:
+              %r = phi i64 [ 7, %entry ], [ 7, %entry ], [ %x, %call ]
+              ret i64 %r
+            }
+        "#;
+        assert_eq!(
+            definitions_after_duplicating(ir),
+            [
+                "define i64 @g(i64 %n) {",
+                "entry:",
+                "switch i64 %n, label %call [",
+                "i64 0, label %exit",
+                "i64 1, label %exit",
+                "]",
+                "call:",
+                "%x = tail call i64 @f(i64 %n)",
+                "ret i64 %x",
+                "exit:",
+                "%0 = phi i64 [ 7, %entry ], [ 7, %entry ]",
+                "ret i64 %0",
+                "}",
+            ]
+        );
+    }
+
+    /// A shared `ret` of a value its own block does not define, here a phi node of the head of a
+    /// loop, returns that value from every block that jumps to it.
+    #[test]
+    fn test_a_return_of_a_value_defined_elsewhere_is_duplicated_with_it() {
+        let ir = r#"
+            declare void @f()
+            define i64 @g(i64 %n) {
+            entry:
+              br label %head
+            head:
+              %i = phi i64 [ 0, %entry ], [ %next, %body ]
+              %done = icmp eq i64 %i, %n
+              br i1 %done, label %call, label %body
+            body:
+              %next = add i64 %i, 1
+              %odd = trunc i64 %i to i1
+              br i1 %odd, label %exit, label %head
+            call:
+              call void @f()
+              br label %exit
+            exit:
+              %unread = phi i64 [ 1, %body ], [ 2, %call ]
+              ret i64 %i
+            }
+        "#;
+        assert_eq!(
+            definitions_after_duplicating(ir),
+            [
+                "define i64 @g(i64 %n) {",
+                "entry:",
+                "br label %head",
+                "head:",
+                "%i = phi i64 [ 0, %entry ], [ %next, %body ]",
+                "%done = icmp eq i64 %i, %n",
+                "br i1 %done, label %call, label %body",
+                "body:",
+                "%next = add i64 %i, 1",
+                "%odd = trunc i64 %i to i1",
+                "br i1 %odd, label %exit, label %head",
+                "call:",
+                "call void @f()",
+                "ret i64 %i",
+                "exit:",
+                "ret i64 %i",
                 "}",
             ]
         );
