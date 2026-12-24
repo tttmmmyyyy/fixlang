@@ -516,6 +516,12 @@ impl ObjectFieldType {
         value: Object<'c>,
         state: RcState,
     ) {
+        // A value that takes no memory has nothing to store and holds no reference. An array may have
+        // more slots of it than a loop could visit.
+        if occupies_no_storage(&value.ty, gc.type_env()) {
+            return;
+        }
+
         // One reference per slot, in a single reference-count add.
         gc.build_retain(value.clone(), count, state);
 
