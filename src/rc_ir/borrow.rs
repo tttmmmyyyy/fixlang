@@ -542,8 +542,8 @@ fn ownership_shape(
 
 // --- tail-call recognition ---
 
-/// The variables bound to an `App` or `Match` in tail position. Such a call must not be turned into
-/// a non-tail one by an after-call release.
+/// The variables bound to an `App` or `Match` in tail position. No reference counting may be put
+/// behind such a call, which would turn it into a non-tail one.
 fn tail_result_vars(body: &RcExprNode) -> Set<FullName> {
     let mut out = Set::default();
     mark_tail(body, true, &mut out);
@@ -1695,7 +1695,10 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 ///
 /// - a release that un-bumps the retain is deleted, and the retain with it;
 /// - a node that consumes the object gets a copy of the retain right before it;
-/// - a `Ret` the path reaches, ending a match arm or the body, gets a copy right before it.
+/// - a `Ret` the path reaches, ending a match arm or the body, gets a copy right before it;
+/// - a call or a match in tail position gets a copy right before it, unless an arm of the match
+///   consumes or releases the object. A copy behind it would keep a tail call from being compiled as
+///   a jump, and a deep tail recursion would overflow the stack.
 ///
 /// A retain moves only where it bumps one reference of one object, so a release un-bumps either all
 /// of it or none of it. What consumes, what un-bumps and which object a reference belongs to are
@@ -1725,8 +1728,14 @@ pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
                 owned_units: &owned_units,
                 type_env,
             },
+            tail: tail_result_vars(body),
         };
-        sinker.rewrite(body)
+        let rewritten = sinker.rewrite(body);
+        assert!(
+            sinker.tail.is_subset(&tail_result_vars(&rewritten)),
+            "sinking the retains took a call or a match out of tail position"
+        );
+        rewritten
     });
     sunk.retains_sunk = true;
     sunk
@@ -1736,6 +1745,8 @@ pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
 struct RetainSinker<'a> {
     /// What the body's nodes act on.
     model: BodyModel<'a>,
+    /// The bindings of the body's calls and matches in tail position. No retain may sink behind one.
+    tail: Set<FullName>,
 }
 
 /// A retain on its way down: the retain node, and the object it bumps one reference of.
@@ -1766,7 +1777,8 @@ struct Sunk {
     /// The node, with the retain placed or deleted on each of its paths.
     node: RcExprNode,
     /// Whether some path through the node met a node that consumes or releases the retain's object.
-    /// Where none did, every copy of the retain stands before a `Ret`.
+    /// Where none did, every copy of the retain stands before a `Ret`, or before a call or a match
+    /// in tail position.
     met_object: bool,
 }
 
@@ -1827,7 +1839,7 @@ impl RetainSinker<'_> {
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) => {
                 let sunk: Vec<Sunk> = arms.iter().map(|arm| self.sink(r, &arm.body)).collect();
                 if !sunk.iter().any(|arm| arm.met_object) {
-                    return self.sink_past(r, node);
+                    return self.sink_past_unless_tail(r, x, node);
                 }
                 let arms = arms
                     .iter()
@@ -1845,10 +1857,20 @@ impl RetainSinker<'_> {
             RcExpr::Let(x, rhs, _) if consumes(self.model.rhs_consumed_objects(rhs, &x.ty)) => {
                 r.placed_before(node, true)
             }
-            RcExpr::Let(..)
-            | RcExpr::DestructureUnboxed(..)
-            | RcExpr::Retain(..)
-            | RcExpr::Eval(..) => self.sink_past(r, node),
+            RcExpr::Let(x, _, _) => self.sink_past_unless_tail(r, x, node),
+            RcExpr::DestructureUnboxed(..) | RcExpr::Retain(..) | RcExpr::Eval(..) => {
+                self.sink_past(r, node)
+            }
+        }
+    }
+
+    /// `node`, which binds `x`, with the retain sunk into its continuation, or placed right before
+    /// `node` when it is a call or a match in tail position.
+    fn sink_past_unless_tail(&self, r: &SinkingRetain, x: &RcVar, node: &RcExprNode) -> Sunk {
+        if self.tail.contains(&x.name) {
+            r.placed_before(node, false)
+        } else {
+            self.sink_past(r, node)
         }
     }
 
