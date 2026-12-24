@@ -70,14 +70,9 @@ mod versioning;
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let analysis = Analysis::of(prog, type_env);
     let split = versioning::split_loops(prog, type_env, &analysis);
-    for func in prog.funcs.values_mut() {
-        func.body = drop_proven_checks(&func.body, &analysis.proven);
-    }
+    prog.rewrite_bodies(|body| drop_proven_checks(body, &analysis.proven));
     for func in split {
         prog.funcs.insert(func.name.clone(), func);
-    }
-    for g in &mut prog.globals {
-        g.init = drop_proven_checks(&g.init, &analysis.proven);
     }
 }
 
@@ -171,8 +166,8 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
         .collect()
 }
 
-/// A leaf of a function's inputs: the position of the input (the parameters, then the capture) and
-/// the path to the leaf through unboxed structs.
+/// A leaf of a function's inputs: the position of the parameter, and the path to the leaf through
+/// unboxed structs.
 type Leaf = (usize, FieldPath);
 
 /// The leaves of a function's inputs that facts are stated about.

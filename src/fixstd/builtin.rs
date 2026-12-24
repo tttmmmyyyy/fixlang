@@ -3258,7 +3258,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
 
     /// The array comes back with fewer of its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(TRUNCATE_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -3269,7 +3269,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(TRUNCATE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3421,7 +3421,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
 
     /// The value becomes elements of the array that comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let arr = flow.operand(0);
+        let arr = flow.operand(APPEND_VALUE_ARRAY_ARG);
         flow.same(&arr, &flow.result());
         let elem = flow.type_arg(&arr, 0);
         flow.same(&elem, &flow.operand(APPEND_VALUE_ELEMENT_ARG));
@@ -3435,7 +3435,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(APPEND_VALUE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3812,7 +3812,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(SET_CAPACITY_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -3823,7 +3823,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(SET_CAPACITY_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3989,7 +3989,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
 
     /// The elements of `src` join those of `dst`, which comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let dst = flow.operand(0);
+        let dst = flow.operand(APPEND_DST_ARG);
         flow.same(&dst, &flow.result());
         flow.same(&dst, &flow.operand(APPEND_SRC_ARG));
     }
@@ -4002,7 +4002,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(APPEND_DST_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4159,7 +4159,7 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
 
     /// The elements of `src` join those of `dst`, which comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let dst = flow.operand(0);
+        let dst = flow.operand(COPY_DST_ARG);
         flow.same(&dst, &flow.result());
         flow.same(&dst, &flow.operand(COPY_SRC_ARG));
     }
@@ -4176,7 +4176,7 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(COPY_DST_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4322,7 +4322,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(GROW_SIZE_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -4333,7 +4333,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(GROW_SIZE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -9279,6 +9279,18 @@ const PLUG_PUNCHED_ARG: usize = 1;
 const CHECK_RANGE_INDEX_ARG: usize = 0;
 /// The operand position of the size `Array::_check_range` checks the index against.
 const CHECK_RANGE_SIZE_ARG: usize = 1;
+/// The operand position of the array `_unsafe_truncate_bounds_unchecked` shortens.
+const TRUNCATE_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_append_value_capacity_unchecked` lengthens.
+const APPEND_VALUE_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_set_capacity_bounds_unchecked` reallocates.
+const SET_CAPACITY_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_append_capacity_unchecked` appends to.
+const APPEND_DST_ARG: usize = 0;
+/// The operand position of the array `_unsafe_copy_capacity_bounds_unchecked` appends to.
+const COPY_DST_ARG: usize = 0;
+/// The operand position of the array `_unsafe_grow_size` lengthens.
+const GROW_SIZE_ARRAY_ARG: usize = 0;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.

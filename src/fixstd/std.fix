@@ -246,7 +246,7 @@ namespace Array {
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             fun(elm).map(|elm| parr._unsafe_plug_bounds_unchecked(elm))
         } else {
-            fun(arr.unsafe_get_bounds_unchecked(idx)).map(|elm| arr.set(idx, elm))
+            fun(arr.unsafe_get_bounds_unchecked(idx)).map(|elm| arr.unsafe_set_bounds_unchecked(idx, elm))
         }
     );
 
