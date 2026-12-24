@@ -62,8 +62,8 @@
 use super::facts::Comparison;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
 use super::{
-    drop_proven_checks, Analysis, BodyWalk, InputFacts, InputLeaves, InputTerms, Leaf, Relations,
-    EQ, LE, LT,
+    drop_proven_checks, Analysis, BodyWalk, InputLeaves, InputTerms, Leaf, LeafFacts, ProgramFacts,
+    Relations, EQ, LE, LT,
 };
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -223,8 +223,9 @@ fn conditions_worth_testing(
 ) -> Option<Vec<Condition>> {
     let known = &analysis.facts[&func.name];
     let start = facts_a_test_may_add(leaves, known);
-    let kept = kept_across_calls_of_itself(func, leaves, start, type_env);
-    let gained: Set<FullName> = proven_in(func, leaves, &kept, type_env)
+    let program = analysis.program_facts(type_env);
+    let kept = kept_across_calls_of_itself(func, leaves, start, program);
+    let gained: Set<FullName> = proven_in(func, leaves, &kept, program)
         .difference(&analysis.proven)
         .cloned()
         .collect();
@@ -232,7 +233,7 @@ fn conditions_worth_testing(
         return None;
     }
     let proves_gained = |conditions: &[Condition]| {
-        gained.is_subset(&proven_under(func, leaves, known, conditions, type_env))
+        gained.is_subset(&proven_under(func, leaves, known, conditions, program))
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
@@ -242,7 +243,7 @@ fn conditions_worth_testing(
         return None;
     }
     let itself = leaves_of_itself_alone(func, leaves);
-    let checked = BodyWalk::over_func(func, type_env, &itself, Some(known)).checked_indices;
+    let checked = BodyWalk::over_func(func, program, &itself, Some(known)).checked_indices;
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -273,8 +274,8 @@ fn conditions_worth_testing(
 /// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
-fn facts_a_test_may_add(leaves: &InputLeaves, known: &InputFacts) -> InputFacts {
-    let mut facts = InputFacts::every_candidate(leaves);
+fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
+    let mut facts = LeafFacts::every_candidate(leaves);
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
         *relations = if known_eq { EQ | LE } else { LT | LE };
@@ -287,13 +288,13 @@ fn facts_a_test_may_add(leaves: &InputLeaves, known: &InputFacts) -> InputFacts 
 fn kept_across_calls_of_itself(
     func: &RcFunc,
     leaves: &InputLeaves,
-    start: InputFacts,
-    type_env: &TypeEnv,
-) -> InputFacts {
+    start: LeafFacts,
+    program: ProgramFacts,
+) -> LeafFacts {
     let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let walk = BodyWalk::over_func(func, type_env, &itself, Some(&facts));
+        let walk = BodyWalk::over_func(func, program, &itself, Some(&facts));
         if !facts.meet(&walk.observed[&func.name]) {
             return facts;
         }
@@ -305,11 +306,11 @@ fn kept_across_calls_of_itself(
 fn proven_in(
     func: &RcFunc,
     leaves: &InputLeaves,
-    facts: &InputFacts,
-    type_env: &TypeEnv,
+    facts: &LeafFacts,
+    program: ProgramFacts,
 ) -> Set<FullName> {
     let itself = leaves_of_itself_alone(func, leaves);
-    BodyWalk::over_func(func, type_env, &itself, Some(facts)).proven
+    BodyWalk::over_func(func, program, &itself, Some(facts)).proven
 }
 
 /// The variables of the body of the loop `func` bound to an operation whose every range check is
@@ -318,13 +319,13 @@ fn proven_in(
 fn proven_under(
     func: &RcFunc,
     leaves: &InputLeaves,
-    known: &InputFacts,
+    known: &LeafFacts,
     conditions: &[Condition],
-    type_env: &TypeEnv,
+    program: ProgramFacts,
 ) -> Set<FullName> {
     let entry = with_conditions(known, conditions);
-    let kept = kept_across_calls_of_itself(func, leaves, entry, type_env);
-    proven_in(func, leaves, &kept, type_env)
+    let kept = kept_across_calls_of_itself(func, leaves, entry, program);
+    proven_in(func, leaves, &kept, program)
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -334,7 +335,7 @@ fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, I
 }
 
 /// The facts of `facts` a test can state, as conditions, in order.
-fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
+fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = facts
         .nonneg
         .iter()
@@ -353,7 +354,7 @@ fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
     conditions
 }
 
-impl InputFacts {
+impl LeafFacts {
     /// Whether these facts state `condition`.
     fn states(&self, condition: &Condition) -> bool {
         let has_relation = |int: &Leaf, array: &Leaf, bit: Relations| {
@@ -370,7 +371,7 @@ impl InputFacts {
 }
 
 /// `facts` with `conditions` added.
-fn with_conditions(facts: &InputFacts, conditions: &[Condition]) -> InputFacts {
+fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
     let mut facts = facts.clone();
     for condition in conditions {
         let (pair, relations) = match condition {
@@ -442,14 +443,15 @@ fn split(
         body: drop_proven_checks(&func.body, proven),
         ..func.clone()
     };
-    let fast = without_checks(&proven_under(func, leaves, known, conditions, type_env));
+    let program = analysis.program_facts(type_env);
+    let fast = without_checks(&proven_under(func, leaves, known, conditions, program));
     let fast = copy_calling_itself(&fast, "F");
     let as_before = without_checks(&analysis.proven);
     let slow = RcFunc {
         rarely_called: true,
         ..copy_calling_itself(&as_before, "S")
     };
-    let guard = guard_of_loop_stopping_unless(conditions, func, known, type_env);
+    let guard = guard_of_loop_stopping_unless(conditions, func, known, program);
     let body =
         EntryTest::new(&as_before, type_env).build(conditions, &fast.name, &slow.name, guard);
     let dispatch = RcFunc {

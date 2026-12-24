@@ -4,15 +4,17 @@
 use super::Leaf;
 use crate::ast::name::FullName;
 use crate::misc::Map;
+use crate::rc_ir::ast::FieldPath;
 
-/// Where a value comes from: a leaf of the inputs of the function it is read in, or the local
-/// variable that binds it.
+/// Where a value comes from: a leaf of the inputs of the function it is read in, or a leaf of the
+/// variable that binds it, which is a local variable or a global value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Origin {
     /// A leaf of the inputs of the function the value is read in.
     Input(Leaf),
-    /// The local variable that binds the value.
-    Local(FullName),
+    /// The variable that binds the value, or a struct holding it, and the path to the value through
+    /// unboxed structs.
+    Bound(FullName, FieldPath),
 }
 
 /// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
@@ -295,6 +297,11 @@ impl Facts {
             constant,
             is_contradictory: self.is_contradictory,
         }
+    }
+
+    /// The largest constant the facts show `t` to be no less than, where they show any.
+    pub(super) fn lower_bound(&self, t: &Term) -> Option<i128> {
+        self.upper_bounds(&ZERO).least_distance(t).map(|d| -d)
     }
 
     /// Whether `t` is known to be non-negative.

@@ -3857,6 +3857,13 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         Box::new(c)
     }
 
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: SET_CAPACITY_ARRAY_ARG,
+        }]
+    }
+
     fn result_prov(
         &self,
         result_ty: &Arc<TypeNode>,
@@ -9297,7 +9304,7 @@ const CHECK_RANGE_SIZE_ARG: usize = 1;
 /// The operand position of the array `_unsafe_truncate_bounds_unchecked` shortens.
 const TRUNCATE_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_append_value_capacity_unchecked` lengthens.
-const APPEND_VALUE_ARRAY_ARG: usize = 0;
+pub const APPEND_VALUE_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_set_capacity_bounds_unchecked` reallocates.
 const SET_CAPACITY_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` appends to.
@@ -9308,6 +9315,8 @@ const COPY_DST_ARG: usize = 0;
 const GROW_SIZE_ARRAY_ARG: usize = 0;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
+/// The operand position of how many slots `_unsafe_append_value_capacity_unchecked` fills.
+pub const APPEND_VALUE_COUNT_ARG: usize = 2;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.
 const APPEND_SRC_ARG: usize = 1;
 /// The operand position of the array `_unsafe_copy_capacity_bounds_unchecked` copies from.

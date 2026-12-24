@@ -45,23 +45,26 @@
 //! split into a version entered where a test of those relations holds and a version that runs as
 //! before (`versioning`). The checks the relations prove are dropped from the first alone.
 
-use self::facts::{Comparison, Facts, Origin, Outcome, Term};
+use self::facts::{Comparison, Facts, Origin, Outcome, Term, UpperBounds};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_TRUE_TAG, STD_NAME, U16_NAME, U32_NAME, U8_NAME};
 use crate::fixstd::builtin::{
-    ArrayCheckRangeOp, ArrayGetSizeOp, BitwiseOp, BoolNegOp, CastIntegralOp, IntAddOp, IntDivOp,
-    IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, IntRemOp, IntSubOp, MakeStructOp, ShiftOp,
+    ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp, ArrayGetSizeOp,
+    ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp, ConstantArrayLitOp,
+    IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, IntRemOp, IntSubOp,
+    MakeStructOp, ShiftOp, APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
 use crate::rc_ir::ast::{
-    map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck, RcExpr, RcExprNode, RcFunc,
-    RcProgram, RcRhs, RcVar,
+    for_each_node, is_ret_of, map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck,
+    RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
 };
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::mem;
 use std::sync::Arc;
 
@@ -88,14 +91,49 @@ struct Analysis {
     /// The input leaves of each function whose every call the pass sees.
     input_leaves: Map<FuncRef, InputLeaves>,
     /// What holds of the inputs of each of those functions at every call of it.
-    facts: Map<FuncRef, InputFacts>,
+    facts: Map<FuncRef, LeafFacts>,
+    /// What holds of the result of each function at every return of it.
+    results: Map<FuncRef, ResultFacts>,
+    /// How large the arrays in the global values are.
+    global_sizes: GlobalSizes,
     /// The variables bound to an operation whose every range check is proven.
     proven: Set<FullName>,
 }
 
+/// For each global value, the paths to the arrays in it known not to be empty, each with a size the
+/// array is no smaller than.
+type GlobalSizes = Map<FullName, Vec<(FieldPath, i64)>>;
+
+/// What is known of a program that a walk over any body of it may use.
+#[derive(Clone, Copy)]
+struct ProgramFacts<'a> {
+    /// The types the pass reads a value's `ValueKind` and a struct's field types from.
+    type_env: &'a TypeEnv,
+    /// What holds of the result of each function at every return of it.
+    results: &'a Map<FuncRef, ResultFacts>,
+    /// How large the arrays in the global values are.
+    global_sizes: &'a GlobalSizes,
+}
+
 impl Analysis {
-    /// Run the fixpoint over `prog`.
+    /// Analyze `prog`.
     fn of(prog: &RcProgram, type_env: &TypeEnv) -> Analysis {
+        // The sizes the first fixpoint finds are found without assuming any, so the second can take
+        // them as given.
+        let (analysis, sizes) = Analysis::given_sizes(prog, type_env, GlobalSizes::default());
+        if sizes.is_empty() {
+            return analysis;
+        }
+        Analysis::given_sizes(prog, type_env, sizes).0
+    }
+
+    /// Run the fixpoint over `prog`, taking `global_sizes` as given. Returns with it the sizes of
+    /// the arrays in the global values that it finds.
+    fn given_sizes(
+        prog: &RcProgram,
+        type_env: &TypeEnv,
+        global_sizes: GlobalSizes,
+    ) -> (Analysis, GlobalSizes) {
         let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
             .into_iter()
             .map(|fref| {
@@ -103,43 +141,138 @@ impl Analysis {
                 (fref, leaves)
             })
             .collect();
-        let mut facts: Map<FuncRef, InputFacts> = input_leaves
+        let mut facts: Map<FuncRef, LeafFacts> = input_leaves
             .iter()
-            .map(|(fref, leaves)| (fref.clone(), InputFacts::every_candidate(leaves)))
+            .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(leaves)))
             .collect();
-        // What the calls seen so far establish, starting from those of the global initializers.
-        let mut observed = Map::default();
-        let mut proven = Set::default();
-        for g in &prog.globals {
-            let walk = BodyWalk::over_init(&g.init, type_env, &input_leaves);
-            meet_all(&mut observed, walk.observed);
-            proven.extend(walk.proven);
-        }
-        let mut proven_in: Map<&FuncRef, Set<FullName>> = Map::default();
-        let mut to_walk: Vec<&FuncRef> = prog.funcs.keys().collect();
-        while !to_walk.is_empty() {
-            for fref in to_walk {
-                let func = &prog.funcs[fref];
-                let walk = BodyWalk::over_func(func, type_env, &input_leaves, facts.get(fref));
-                meet_all(&mut observed, walk.observed);
-                proven_in.insert(fref, walk.proven);
+        let result_leaves: Map<FuncRef, ResultLeaves> = prog
+            .funcs
+            .iter()
+            .filter_map(|(fref, func)| {
+                let leaves = ResultLeaves::of(func, type_env)?;
+                Some((fref.clone(), leaves))
+            })
+            .collect();
+        let mut results: Map<FuncRef, ResultFacts> = result_leaves
+            .iter()
+            .map(|(fref, leaves)| (fref.clone(), ResultFacts::every_candidate(leaves)))
+            .collect();
+
+        let bodies: Vec<Body> = prog
+            .globals
+            .iter()
+            .map(Body::Init)
+            .chain(prog.funcs.values().map(Body::Func))
+            .collect();
+        let mut body_of: Map<&FuncRef, usize> = Map::default();
+        let mut callers: Map<FullName, BTreeSet<usize>> = Map::default();
+        for (i, body) in bodies.iter().enumerate() {
+            if let Body::Func(func) = body {
+                body_of.insert(&func.name, i);
             }
-            // A walk depends on nothing but the body and the facts it is entered with, so only a
-            // function that lost a fact is walked again. A function no call reaches keeps the facts
-            // it has: no execution enters it, so they are never put to the test.
-            to_walk = facts
-                .iter_mut()
-                .filter_map(|(fref, current)| {
-                    let lost_a_fact = current.meet(observed.get(fref)?);
-                    lost_a_fact.then(|| prog.funcs.get_key_value(fref).unwrap().0)
-                })
-                .collect();
+            for_each_node(body.node(), &mut |node| {
+                if let RcExpr::Let(_, RcRhs::App(callee, _), _) = node.expr.as_ref() {
+                    callers.entry(callee.name.clone()).or_default().insert(i);
+                }
+            });
         }
-        proven.extend(proven_in.into_values().flatten());
-        Analysis {
+
+        // What the calls and the returns seen so far establish.
+        let mut observed: Map<FuncRef, LeafFacts> = Map::default();
+        let mut returned: Map<FuncRef, ResultFacts> = Map::default();
+        let mut proven_in: Vec<Set<FullName>> = vec![Set::default(); bodies.len()];
+        let mut found_sizes = GlobalSizes::default();
+        let mut to_walk: BTreeSet<usize> = (0..bodies.len()).collect();
+        while !to_walk.is_empty() {
+            let program = ProgramFacts {
+                type_env,
+                results: &results,
+                global_sizes: &global_sizes,
+            };
+            for i in mem::take(&mut to_walk) {
+                let walk = match bodies[i] {
+                    Body::Init(global) => {
+                        let (walk, sizes) =
+                            BodyWalk::over_init(&global.init, program, &input_leaves);
+                        if sizes.is_empty() {
+                            found_sizes.remove(&global.symbol);
+                        } else {
+                            found_sizes.insert(global.symbol.clone(), sizes);
+                        }
+                        walk
+                    }
+                    Body::Func(func) => {
+                        let known = facts.get(&func.name);
+                        let mut walk = BodyWalk::new(program, &input_leaves);
+                        walk.returned = result_leaves.get(&func.name).map(ReturnedFacts::of);
+                        walk.follow_func(func, known);
+                        if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
+                            match returned.get_mut(&func.name) {
+                                Some(facts) => {
+                                    facts.meet(&more);
+                                }
+                                None => {
+                                    returned.insert(func.name.clone(), more);
+                                }
+                            }
+                        }
+                        walk
+                    }
+                };
+                meet_all(&mut observed, walk.observed);
+                proven_in[i] = walk.proven;
+            }
+            // A walk depends on nothing but the body, the facts it is entered with, and the results
+            // of the functions it calls, so only a function that lost a fact about its inputs and
+            // the callers of one that lost a fact about its result are walked again. A function no
+            // call reaches keeps the facts it has: no execution enters it, so they are never put to
+            // the test. So does the result of a function no walk sees return: no execution goes on
+            // past a call of it.
+            for (fref, current) in facts.iter_mut() {
+                if observed.get(fref).is_some_and(|o| current.meet(o)) {
+                    to_walk.insert(body_of[fref]);
+                }
+            }
+            for (fref, current) in results.iter_mut() {
+                if returned.get(fref).is_some_and(|r| current.meet(r)) {
+                    to_walk.extend(callers.get(&fref.name).into_iter().flatten());
+                }
+            }
+        }
+        let analysis = Analysis {
             input_leaves,
             facts,
-            proven,
+            results,
+            global_sizes,
+            proven: proven_in.into_iter().flatten().collect(),
+        };
+        (analysis, found_sizes)
+    }
+
+    /// What this analysis knows of the program that a walk over any body of it may use.
+    fn program_facts<'a>(&'a self, type_env: &'a TypeEnv) -> ProgramFacts<'a> {
+        ProgramFacts {
+            type_env,
+            results: &self.results,
+            global_sizes: &self.global_sizes,
+        }
+    }
+}
+
+/// A body the fixpoint walks.
+enum Body<'a> {
+    /// The initializer of a global.
+    Init(&'a RcGlobalInit),
+    /// The body of a function.
+    Func(&'a RcFunc),
+}
+
+impl Body<'_> {
+    /// The expression that is the body.
+    fn node(&self) -> &RcExprNode {
+        match self {
+            Body::Init(global) => &global.init,
+            Body::Func(func) => &func.body,
         }
     }
 }
@@ -147,8 +280,8 @@ impl Analysis {
 /// Keep of the facts of each function in `facts` those `more` also states, where `more` has facts of
 /// the function, and add the facts of the functions `facts` has none of.
 fn meet_all(
-    facts: &mut Map<FuncRef, InputFacts>,
-    more: impl IntoIterator<Item = (FuncRef, InputFacts)>,
+    facts: &mut Map<FuncRef, LeafFacts>,
+    more: impl IntoIterator<Item = (FuncRef, LeafFacts)>,
 ) {
     for (fref, more) in more {
         match facts.get_mut(&fref) {
@@ -174,7 +307,7 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
 }
 
 /// A leaf of a function's inputs: the position of the parameter, and the path to the leaf through
-/// unboxed structs.
+/// unboxed structs. A leaf of its result has the position after the last parameter.
 type Leaf = (usize, FieldPath);
 
 /// The leaves of a function's inputs that facts are stated about.
@@ -197,14 +330,15 @@ impl InputLeaves {
             arrays: vec![],
         };
         for (i, param) in func.params.iter().enumerate() {
-            leaves.collect(&input_shape(
-                &param.ty,
-                &mut (i, vec![]),
-                &InputTerms::default(),
-                type_env,
-            ));
+            leaves.collect_at(i, &param.ty, type_env);
         }
         leaves
+    }
+
+    /// Push the leaves at position `i` of a value of type `ty`.
+    fn collect_at(&mut self, i: usize, ty: &Arc<TypeNode>, type_env: &TypeEnv) {
+        let terms = InputTerms::default();
+        self.collect(&input_shape(ty, &mut (i, vec![]), &terms, type_env));
     }
 
     /// Push the leaves of an input whose shape is `shape`, which `input_shape` built.
@@ -216,6 +350,58 @@ impl InputLeaves {
             Shape::Opaque => {}
             _ => unreachable!("`input_shape` builds no other shape"),
         }
+    }
+}
+
+/// The leaves of a function's inputs and result that facts about the result are stated about.
+struct ResultLeaves {
+    /// The leaves of the inputs.
+    inputs: InputLeaves,
+    /// The leaves of the result, at the position after the last parameter.
+    result: InputLeaves,
+}
+
+impl ResultLeaves {
+    /// The leaves of the inputs and the result of `func`, or `None` where `func` takes a capture or
+    /// its result has no leaf.
+    fn of(func: &RcFunc, type_env: &TypeEnv) -> Option<ResultLeaves> {
+        if func.takes_capture() {
+            return None;
+        }
+        let mut result = InputLeaves {
+            param_count: func.params.len(),
+            ints: vec![],
+            arrays: vec![],
+        };
+        result.collect_at(func.params.len(), &func.ret_ty, type_env);
+        if result.ints.is_empty() && result.arrays.is_empty() {
+            return None;
+        }
+        Some(ResultLeaves {
+            inputs: InputLeaves::of(func, type_env),
+            result,
+        })
+    }
+
+    /// The pairs of an `I64` leaf and an array leaf, at least one of them of the result.
+    fn pairs(&self) -> impl Iterator<Item = (&Leaf, &Leaf)> {
+        let of_input = self.inputs.ints.iter().flat_map(|int| {
+            let arrays = self.result.arrays.iter();
+            arrays.map(move |array| (int, array))
+        });
+        let of_result = self.result.ints.iter().flat_map(|int| {
+            let arrays = self.inputs.arrays.iter().chain(&self.result.arrays);
+            arrays.map(move |array| (int, array))
+        });
+        of_input.chain(of_result)
+    }
+
+    /// The pairs of an array leaf of the result and one of the inputs.
+    fn array_pairs(&self) -> impl Iterator<Item = (&Leaf, &Leaf)> {
+        self.result.arrays.iter().flat_map(|made| {
+            let arrays = self.inputs.arrays.iter();
+            arrays.map(move |given| (made, given))
+        })
     }
 }
 
@@ -261,9 +447,10 @@ const LT: Relations = 2;
 /// The `I64` is at most the size.
 const LE: Relations = 4;
 
-/// What holds of a function's inputs at every call of it.
+/// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
+/// result at every return of it.
 #[derive(Clone)]
-struct InputFacts {
+struct LeafFacts {
     /// The `I64` leaves that are non-negative.
     nonneg: Set<Leaf>,
     /// The relations each `I64` leaf bears to the size of each array leaf, keyed by the two leaves.
@@ -271,10 +458,10 @@ struct InputFacts {
     size_relations: Map<(Leaf, Leaf), Relations>,
 }
 
-impl InputFacts {
+impl LeafFacts {
     /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
-    fn every_candidate(leaves: &InputLeaves) -> InputFacts {
-        InputFacts {
+    fn every_candidate(leaves: &InputLeaves) -> LeafFacts {
+        LeafFacts {
             nonneg: leaves.ints.iter().cloned().collect(),
             size_relations: leaves
                 .ints
@@ -289,8 +476,16 @@ impl InputFacts {
         }
     }
 
+    /// No fact.
+    fn none() -> LeafFacts {
+        LeafFacts {
+            nonneg: Set::default(),
+            size_relations: Map::default(),
+        }
+    }
+
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
-    fn meet(&mut self, other: &InputFacts) -> bool {
+    fn meet(&mut self, other: &LeafFacts) -> bool {
         let before = (self.nonneg.len(), self.size_relations.clone());
         self.nonneg.retain(|leaf| other.nonneg.contains(leaf));
         self.size_relations = self
@@ -302,6 +497,135 @@ impl InputFacts {
             })
             .collect();
         before.0 != self.nonneg.len() || before.1 != self.size_relations
+    }
+}
+
+/// What holds of a function's result at every return of it.
+#[derive(Clone)]
+struct ResultFacts {
+    /// What holds of the leaves of the result, and between them and the leaves of the inputs.
+    leaves: LeafFacts,
+    /// The pairs of an array leaf of the result and one of the inputs whose arrays have one size.
+    same_sizes: Set<(Leaf, Leaf)>,
+}
+
+impl ResultFacts {
+    /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
+    fn every_candidate(leaves: &ResultLeaves) -> ResultFacts {
+        let cloned = |(a, b): (&Leaf, &Leaf)| (a.clone(), b.clone());
+        ResultFacts {
+            leaves: LeafFacts {
+                nonneg: leaves.result.ints.iter().cloned().collect(),
+                size_relations: leaves
+                    .pairs()
+                    .map(|pair| (cloned(pair), EQ | LT | LE))
+                    .collect(),
+            },
+            same_sizes: leaves.array_pairs().map(cloned).collect(),
+        }
+    }
+
+    /// Keep only the facts `other` also states. Returns whether a fact was dropped.
+    fn meet(&mut self, other: &ResultFacts) -> bool {
+        let count = self.same_sizes.len();
+        self.same_sizes
+            .retain(|pair| other.same_sizes.contains(pair));
+        self.leaves.meet(&other.leaves) || self.same_sizes.len() != count
+    }
+
+    /// What `facts` establish of a return where the inputs and then the result have the shapes
+    /// `shapes`.
+    fn established(leaves: &ResultLeaves, shapes: &[Shape], facts: &Facts) -> ResultFacts {
+        let mut established = LeafFacts::none();
+        for int in &leaves.result.ints {
+            if int_term_at(shapes, int).is_some_and(|term| facts.is_nonneg(&term)) {
+                established.nonneg.insert(int.clone());
+            }
+        }
+        for (int, array) in leaves.pairs() {
+            let terms = int_term_at(shapes, int).zip(size_origin_at(shapes, array));
+            let Some((term, origin)) = terms else {
+                continue;
+            };
+            let size = Term::SizeOf(origin);
+            let relations = relations_of(&term, &facts.upper_bounds(&term), &size, facts);
+            if relations != 0 {
+                let pair = (int.clone(), array.clone());
+                established.size_relations.insert(pair, relations);
+            }
+        }
+        let have_one_size = |made: &Leaf, given: &Leaf| {
+            let made = size_origin_at(shapes, made);
+            let given = size_origin_at(shapes, given);
+            made.zip(given).is_some_and(|(made, given)| {
+                let (made, given) = (Term::SizeOf(made), Term::SizeOf(given));
+                facts.is_less_eq(&made, &given) && facts.is_less_eq(&given, &made)
+            })
+        };
+        ResultFacts {
+            leaves: established,
+            same_sizes: leaves
+                .array_pairs()
+                .filter(|(made, given)| have_one_size(made, given))
+                .map(|(made, given)| (made.clone(), given.clone()))
+                .collect(),
+        }
+    }
+
+    /// Add to `facts` what holds past a call where the arguments and then the result have the
+    /// shapes `shapes`.
+    fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
+        for int in &self.leaves.nonneg {
+            if let Some(term) = int_term_at(shapes, int) {
+                facts.add_nonneg(term);
+            }
+        }
+        for ((int, array), relations) in &self.leaves.size_relations {
+            let terms = int_term_at(shapes, int).zip(size_origin_at(shapes, array));
+            let Some((term, origin)) = terms else {
+                continue;
+            };
+            let size = Term::SizeOf(origin);
+            if relations & EQ != 0 {
+                facts.add_less_eq(size.clone(), term.clone());
+            }
+            if relations & LT != 0 {
+                facts.add_less(term.clone(), size.clone());
+            }
+            if relations & LE != 0 {
+                facts.add_less_eq(term, size);
+            }
+        }
+        for (made, given) in &self.same_sizes {
+            let origins = size_origin_at(shapes, made).zip(size_origin_at(shapes, given));
+            let Some((made, given)) = origins else {
+                continue;
+            };
+            let (made, given) = (Term::SizeOf(made), Term::SizeOf(given));
+            facts.add_less_eq(made.clone(), given.clone());
+            facts.add_less_eq(given, made);
+        }
+    }
+}
+
+/// What the returns of a function establish, as a walk of its body meets them.
+struct ReturnedFacts<'a> {
+    /// The leaves the facts are stated about.
+    leaves: &'a ResultLeaves,
+    /// The parameters of the function.
+    params: Vec<Shape>,
+    /// What every return seen so far establishes, or `None` where none has been seen.
+    facts: Option<ResultFacts>,
+}
+
+impl<'a> ReturnedFacts<'a> {
+    /// Of a function no return of which has been seen, before its parameters are bound.
+    fn of(leaves: &'a ResultLeaves) -> ReturnedFacts<'a> {
+        ReturnedFacts {
+            leaves,
+            params: vec![],
+            facts: None,
+        }
     }
 }
 
@@ -337,6 +661,17 @@ impl Shape {
             _ => Shape::Opaque,
         }
     }
+
+    /// This shape with `other`, a shape of the same value, in place of each part that is `Opaque`.
+    fn or(self, other: Shape) -> Shape {
+        match (self, other) {
+            (Shape::Opaque, other) => other,
+            (Shape::Struct(a), Shape::Struct(b)) => {
+                Shape::Struct(a.into_iter().zip(b).map(|(a, b)| a.or(b)).collect())
+            }
+            (shape, _) => shape,
+        }
+    }
 }
 
 /// The shape of the input leaf `leaf`, where the value there has type `ty` and the function is
@@ -347,16 +682,43 @@ fn input_shape(
     terms: &InputTerms,
     type_env: &TypeEnv,
 ) -> Shape {
+    let i = leaf.0;
+    let shape_of_leaf = |path: &FieldPath, kind| {
+        let leaf = (i, path.clone());
+        match kind {
+            LeafKind::Int => Shape::Int(terms.of_int(&leaf)),
+            LeafKind::Array => Shape::Array(terms.origin_of_array(&leaf)),
+        }
+    };
+    shape_of_type(ty, &mut leaf.1, &shape_of_leaf, type_env)
+}
+
+/// The kind of a leaf of a value, which is a value facts are stated about.
+enum LeafKind {
+    /// An `I64`.
+    Int,
+    /// An array or a punched array.
+    Array,
+}
+
+/// The shape of a value of type `ty` found at `path` in another, whose leaves have the shapes
+/// `shape_of_leaf` gives for their paths.
+fn shape_of_type(
+    ty: &Arc<TypeNode>,
+    path: &mut FieldPath,
+    shape_of_leaf: &impl Fn(&FieldPath, LeafKind) -> Shape,
+    type_env: &TypeEnv,
+) -> Shape {
     match ValueKind::of(ty, type_env) {
-        ValueKind::Int => Shape::Int(terms.of_int(leaf)),
-        ValueKind::Array => Shape::Array(terms.origin_of_array(leaf)),
+        ValueKind::Int => shape_of_leaf(path, LeafKind::Int),
+        ValueKind::Array => shape_of_leaf(path, LeafKind::Array),
         ValueKind::Struct => {
             // A punched field holds no value, so nothing is known of it.
             let mut fields = vec![Shape::Opaque; ty.field_types(type_env).len()];
             for (i, field_ty) in ty.unpunched_field_types(type_env) {
-                leaf.1.push(i);
-                fields[i] = input_shape(&field_ty, leaf, terms, type_env);
-                leaf.1.pop();
+                path.push(i);
+                fields[i] = shape_of_type(&field_ty, path, shape_of_leaf, type_env);
+                path.pop();
             }
             Shape::Struct(fields)
         }
@@ -389,7 +751,7 @@ struct InputTerms {
 
 impl InputTerms {
     /// The terms where `facts` hold of the inputs.
-    fn under(facts: &InputFacts) -> InputTerms {
+    fn under(facts: &LeafFacts) -> InputTerms {
         let equalities = || {
             facts
                 .size_relations
@@ -437,18 +799,20 @@ fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
 /// A walk over a body under facts about its inputs, which follows the shape of each variable and
 /// records what the calls establish.
 struct BodyWalk<'a> {
-    /// The types the pass reads a value's `ValueKind` and a struct's field types from.
-    type_env: &'a TypeEnv,
+    /// What is known of the program the body is in.
+    program: ProgramFacts<'a>,
     /// The input leaves of each function whose calls the walk records.
     input_leaves: &'a Map<FuncRef, InputLeaves>,
     /// The shape of each variable bound so far.
     shapes: Map<FullName, Shape>,
     /// The facts established by every call seen so far of each function among `input_leaves`.
-    observed: Map<FuncRef, InputFacts>,
+    observed: Map<FuncRef, LeafFacts>,
     /// The variables bound to an operation whose every range check is proven.
     proven: Set<FullName>,
     /// The terms of the indices the range checks seen so far check.
     checked_indices: Set<Term>,
+    /// What the returns seen so far establish, where the walk is to record it.
+    returned: Option<ReturnedFacts<'a>>,
 }
 
 impl<'a> BodyWalk<'a> {
@@ -456,46 +820,61 @@ impl<'a> BodyWalk<'a> {
     /// where `facts` is `None`.
     fn over_func(
         func: &RcFunc,
-        type_env: &'a TypeEnv,
+        program: ProgramFacts<'a>,
         input_leaves: &'a Map<FuncRef, InputLeaves>,
-        facts: Option<&InputFacts>,
+        facts: Option<&LeafFacts>,
     ) -> BodyWalk<'a> {
-        let mut walk = BodyWalk::new(type_env, input_leaves);
-        let mut entry = walk.enter(func, facts);
-        walk.follow(&func.body, &mut entry);
+        let mut walk = BodyWalk::new(program, input_leaves);
+        walk.follow_func(func, facts);
         walk
     }
 
-    /// The walk of `init`, the initializer of a global.
+    /// The walk of `init`, the initializer of a global, and the paths to the arrays in its value
+    /// known not to be empty, each with a size the array is no smaller than.
     fn over_init(
         init: &RcExprNode,
-        type_env: &'a TypeEnv,
+        program: ProgramFacts<'a>,
         input_leaves: &'a Map<FuncRef, InputLeaves>,
-    ) -> BodyWalk<'a> {
-        let mut walk = BodyWalk::new(type_env, input_leaves);
-        walk.follow(init, &mut Facts::default());
-        walk
+    ) -> (BodyWalk<'a>, Vec<(FieldPath, i64)>) {
+        let mut walk = BodyWalk::new(program, input_leaves);
+        let mut facts = Facts::default();
+        let shape = walk.follow(init, &mut facts);
+        let mut sizes = vec![];
+        collect_sizes(&shape, &mut vec![], &facts, &mut sizes);
+        (walk, sizes)
     }
 
     /// A walk that has followed nothing yet.
-    fn new(type_env: &'a TypeEnv, input_leaves: &'a Map<FuncRef, InputLeaves>) -> BodyWalk<'a> {
+    fn new(program: ProgramFacts<'a>, input_leaves: &'a Map<FuncRef, InputLeaves>) -> BodyWalk<'a> {
         BodyWalk {
-            type_env,
+            program,
             input_leaves,
             shapes: Map::default(),
             observed: Map::default(),
             proven: Set::default(),
             checked_indices: Set::default(),
+            returned: None,
         }
     }
 
+    /// Walk the body of `func`, entered with `facts`, or with nothing known of its inputs where
+    /// `facts` is `None`.
+    fn follow_func(&mut self, func: &RcFunc, facts: Option<&LeafFacts>) {
+        let mut entry = self.enter(func, facts);
+        if let Some(returned) = &mut self.returned {
+            let shape_of = |param: &RcVar| self.shapes[&param.name].clone();
+            returned.params = func.params.iter().map(shape_of).collect();
+        }
+        self.follow_to_returns(&func.body, &mut entry);
+    }
+
     /// Bind the inputs of `func` to their shapes, and return the facts it is entered with.
-    fn enter(&mut self, func: &RcFunc, facts: Option<&InputFacts>) -> Facts {
+    fn enter(&mut self, func: &RcFunc, facts: Option<&LeafFacts>) -> Facts {
         let terms = facts.map_or_else(InputTerms::default, InputTerms::under);
         let mut entry = Facts::default();
         let inputs = func.params.iter().chain(func.capture.iter());
         for (i, var) in inputs.enumerate() {
-            let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.type_env);
+            let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.program.type_env);
             self.add_size_limits(&var.ty, &shape, &mut entry);
             self.shapes.insert(var.name.clone(), shape);
         }
@@ -522,14 +901,14 @@ impl<'a> BodyWalk<'a> {
         match shape {
             Shape::Array(origin) => {
                 if ty.is_array()
-                    && !occupies_no_storage(&ty.collect_type_arguments()[0], self.type_env)
+                    && !occupies_no_storage(&ty.collect_type_arguments()[0], self.program.type_env)
                 {
                     let size = Term::SizeOf(origin.clone());
                     facts.add_less_eq(size, Term::Const(MAX_SIZE_IN_MEMORY));
                 }
             }
             Shape::Struct(shapes) => {
-                for (i, field_ty) in ty.unpunched_field_types(self.type_env) {
+                for (i, field_ty) in ty.unpunched_field_types(self.program.type_env) {
                     self.add_size_limits(&field_ty, &shapes[i], facts);
                 }
             }
@@ -547,11 +926,14 @@ impl<'a> BodyWalk<'a> {
 
     /// The shape of `var` where nothing is known of how it was made.
     fn unknown_shape(&self, var: &RcVar) -> Shape {
-        match ValueKind::of(&var.ty, self.type_env) {
-            ValueKind::Int => Shape::Int(Term::Value(Origin::Local(var.name.clone()))),
-            ValueKind::Array => Shape::Array(Origin::Local(var.name.clone())),
-            ValueKind::Struct | ValueKind::Other => Shape::Opaque,
-        }
+        let shape_of_leaf = |path: &FieldPath, kind| {
+            let origin = Origin::Bound(var.name.clone(), path.clone());
+            match kind {
+                LeafKind::Int => Shape::Int(Term::Value(origin)),
+                LeafKind::Array => Shape::Array(origin),
+            }
+        };
+        shape_of_type(&var.ty, &mut vec![], &shape_of_leaf, self.program.type_env)
     }
 
     /// The term of the `I64` variable `var`.
@@ -574,6 +956,67 @@ impl<'a> BodyWalk<'a> {
     /// what holds past each binding. Returns the shape of the value `node` evaluates to.
     fn follow(&mut self, node: &RcExprNode, facts: &mut Facts) -> Shape {
         grow_stack(|| self.follow_chain(node, facts))
+    }
+
+    /// Walk `node`, whose value is the result of the function walked, under `facts`, recording what
+    /// each return establishes (`returned`).
+    fn follow_to_returns(&mut self, node: &RcExprNode, facts: &mut Facts) {
+        grow_stack(|| {
+            let mut node = node;
+            loop {
+                match node.expr.as_ref() {
+                    RcExpr::Ret(x) => return self.observe_return(x, facts),
+                    // The function returns what the arm taken evaluates to, under what the arm says.
+                    RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
+                        self.read_globals([scrutinee], facts);
+                        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
+                            walk.follow_to_returns(&arm.body, facts);
+                            true
+                        });
+                        return;
+                    }
+                    _ => {
+                        node = self
+                            .step(node, facts)
+                            .expect("every node but a `Ret` has a continuation");
+                    }
+                }
+            }
+        })
+    }
+
+    /// Record what a return of `x` establishes, where the walk is to record it.
+    fn observe_return(&mut self, x: &RcVar, facts: &mut Facts) {
+        self.read_globals([x], facts);
+        let result = self.shape_of(x);
+        let Some(returned) = &mut self.returned else {
+            return;
+        };
+        let mut shapes = returned.params.clone();
+        shapes.push(result);
+        let established = ResultFacts::established(returned.leaves, &shapes, facts);
+        match &mut returned.facts {
+            Some(so_far) => {
+                so_far.meet(&established);
+            }
+            None => returned.facts = Some(established),
+        }
+    }
+
+    /// Add to `facts` how large the arrays are in the global values among `vars`.
+    fn read_globals<'v>(&self, vars: impl IntoIterator<Item = &'v RcVar>, facts: &mut Facts) {
+        for var in vars {
+            for (path, size) in self
+                .program
+                .global_sizes
+                .get(&var.name)
+                .into_iter()
+                .flatten()
+            {
+                let origin = Origin::Bound(var.name.clone(), path.clone());
+                facts.add_less_eq(Term::Const(*size), Term::SizeOf(origin));
+            }
+        }
     }
 
     /// Walk the continuation chain `node` heads, descending into the arms of each `match` on it, and
@@ -599,6 +1042,7 @@ impl<'a> BodyWalk<'a> {
                 Some(k)
             }
             RcExpr::DestructureUnboxed(container, fields, k) => {
+                self.read_globals([container], facts);
                 let shape = self.shape_of(container);
                 for (i, field) in fields {
                     let field_shape = match &shape {
@@ -633,19 +1077,43 @@ impl<'a> BodyWalk<'a> {
     /// Bind `x` to the shape of `rhs`, adding to `facts` what holds once `rhs` is evaluated.
     fn bind(&mut self, x: &RcVar, rhs: &RcRhs, facts: &mut Facts) {
         let shape = match rhs {
-            RcRhs::Var(y) => self.shape_of(y),
+            RcRhs::Var(y) => {
+                self.read_globals([y], facts);
+                self.shape_of(y)
+            }
             RcRhs::App(callee, args) => {
+                self.read_globals(args, facts);
                 self.observe_call(callee, args, facts);
-                self.unknown_shape(x)
+                self.bind_result(x, callee, args, facts)
             }
             RcRhs::Closure(..) => self.unknown_shape(x),
-            RcRhs::Builtin(op, args) => self.bind_builtin(x, op.as_ref(), args, facts),
-            RcRhs::Match(scrutinee, arms) => match self.follow_arms(scrutinee, arms, facts) {
-                Shape::Opaque => self.unknown_shape(x),
-                shape => shape,
-            },
+            RcRhs::Builtin(op, args) => {
+                self.read_globals(args, facts);
+                self.bind_builtin(x, op.as_ref(), args, facts)
+            }
+            RcRhs::Match(scrutinee, arms) => {
+                self.read_globals([scrutinee], facts);
+                self.follow_arms(scrutinee, arms, facts)
+            }
         };
+        let shape = shape.or(self.unknown_shape(x));
         self.shapes.insert(x.name.clone(), shape);
+    }
+
+    /// The shape of the result of calling `callee` with `args`, which is bound to `x`, adding to
+    /// `facts` what holds of it.
+    fn bind_result(&self, x: &RcVar, callee: &RcVar, args: &[RcVar], facts: &mut Facts) -> Shape {
+        let result = self.unknown_shape(x);
+        self.add_size_limits(&x.ty, &result, facts);
+        let fref = FuncRef {
+            name: callee.name.clone(),
+        };
+        if let Some(known) = self.program.results.get(&fref) {
+            let mut shapes: Vec<Shape> = args.iter().map(|arg| self.shape_of(arg)).collect();
+            shapes.push(result.clone());
+            known.add_to(&shapes, facts);
+        }
+        result
     }
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
@@ -744,6 +1212,20 @@ impl<'a> BodyWalk<'a> {
         if op.is::<ArrayCheckRangeOp>() {
             return self.shape_of(&args[0]);
         }
+        if op.is::<ArrayCheckSizeOp>() {
+            facts.add_nonneg(self.term_of(&args[0]));
+            return self.shape_of(&args[0]);
+        }
+        if let Some(count) = count_of_elements_made(op, args) {
+            let origin = Origin::Bound(x.name.clone(), vec![]);
+            let (size, count) = (Term::SizeOf(origin.clone()), Term::Const(count));
+            facts.add_less_eq(size.clone(), count.clone());
+            facts.add_less_eq(count, size);
+            return Shape::Array(origin);
+        }
+        if op.is::<ArrayAppendValueCapacityUncheckedOp>() {
+            return self.bind_append(x, args, facts);
+        }
         if let Some(lit) = op.downcast_ref::<IntLitOp>() {
             if x.ty.is_i64() {
                 return Shape::Int(Term::Const(lit.value_as_i64()));
@@ -755,7 +1237,7 @@ impl<'a> BodyWalk<'a> {
             return Shape::Int(Term::SizeOf(self.size_origin_of(&args[0])));
         }
         if op.is::<MakeStructOp>() {
-            if let ValueKind::Struct = ValueKind::of(&x.ty, self.type_env) {
+            if let ValueKind::Struct = ValueKind::of(&x.ty, self.program.type_env) {
                 return Shape::Struct(args.iter().map(|a| self.shape_of(a)).collect());
             }
         }
@@ -789,10 +1271,27 @@ impl<'a> BodyWalk<'a> {
         self.unknown_shape(x)
     }
 
+    /// The shape of the array `x` made by appending copies of a value to an array
+    /// (`ArrayAppendValueCapacityUncheckedOp`), adding to `facts` what holds of its size.
+    fn bind_append(&self, x: &RcVar, args: &[RcVar], facts: &mut Facts) -> Shape {
+        let shape = Shape::Array(Origin::Bound(x.name.clone(), vec![]));
+        let made = Term::SizeOf(Origin::Bound(x.name.clone(), vec![]));
+        self.add_size_limits(&x.ty, &shape, facts);
+        let given = &args[APPEND_VALUE_ARRAY_ARG];
+        let given = Term::SizeOf(self.size_origin_of(given));
+        let count = self.term_of(&args[APPEND_VALUE_COUNT_ARG]);
+        if let Term::Const(count) = count {
+            facts.add_sum(given, count, made);
+        } else if facts.is_less_eq(&given, &Term::Const(0)) {
+            facts.add_sum(count, 0, made);
+        }
+        shape
+    }
+
     /// The term of the `I64` that `op` computes from `args` and binds to `x`, adding to `facts` what
     /// holds of it.
     fn bind_arithmetic(&self, x: &RcVar, op: &dyn Any, args: &[RcVar], facts: &mut Facts) -> Term {
-        let result = Term::Value(Origin::Local(x.name.clone()));
+        let result = Term::Value(Origin::Bound(x.name.clone(), vec![]));
         if op.is::<CastIntegralOp>() {
             // An unsigned integer narrower than an `I64` keeps its value.
             if let Some(max) = max_of_narrow_unsigned(&args[0].ty) {
@@ -864,7 +1363,7 @@ impl<'a> BodyWalk<'a> {
         let Some((&i, below)) = path.split_first() else {
             return placed;
         };
-        let field_tys = ty.field_types(self.type_env);
+        let field_tys = ty.field_types(self.program.type_env);
         let mut fields = match shape {
             Shape::Struct(fields) => fields,
             Shape::Opaque => vec![Shape::Opaque; field_tys.len()],
@@ -928,10 +1427,7 @@ impl<'a> BodyWalk<'a> {
             .iter()
             .map(|leaf| size_origin_at(&arg_shapes, leaf))
             .collect();
-        let mut established = InputFacts {
-            nonneg: Set::default(),
-            size_relations: Map::default(),
-        };
+        let mut established = LeafFacts::none();
         let zero = Term::Const(0);
         let from_zero = facts.upper_bounds(&zero);
         for (int, term) in leaves.ints.iter().zip(&int_terms) {
@@ -943,16 +1439,7 @@ impl<'a> BodyWalk<'a> {
             for (array, origin) in leaves.arrays.iter().zip(&size_origins) {
                 let Some(origin) = origin else { continue };
                 let size = Term::SizeOf(origin.clone());
-                let mut relations = 0;
-                if upper_bounds.is_less(&size) {
-                    relations |= LT;
-                }
-                if upper_bounds.is_less_eq(&size) {
-                    relations |= LE;
-                    if facts.is_less_eq(&size, term) {
-                        relations |= EQ;
-                    }
-                }
+                let relations = relations_of(term, &upper_bounds, &size, facts);
                 if relations != 0 {
                     established
                         .size_relations
@@ -962,6 +1449,21 @@ impl<'a> BodyWalk<'a> {
         }
         meet_all(&mut self.observed, [(fref, established)]);
     }
+}
+
+/// The relations `facts` show `term` to bear to `size`, where `upper_bounds` are those of `term`.
+fn relations_of(term: &Term, upper_bounds: &UpperBounds, size: &Term, facts: &Facts) -> Relations {
+    let mut relations = 0;
+    if upper_bounds.is_less(size) {
+        relations |= LT;
+    }
+    if upper_bounds.is_less_eq(size) {
+        relations |= LE;
+        if facts.is_less_eq(size, term) {
+            relations |= EQ;
+        }
+    }
+    relations
 }
 
 /// The shape at `leaf` of the inputs whose shapes are `inputs`, where the shapes reach that far.
@@ -993,6 +1495,46 @@ fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
         Shape::Array(origin) => Some(origin.clone()),
         Shape::Opaque => None,
         _ => unreachable!("the input leaf {:?} holds no array", leaf),
+    }
+}
+
+/// Push to `sizes` the path to each array in a value of shape `shape` that `facts` show not to be
+/// empty, with the largest size they show it to be no smaller than. The value is at `path` in the
+/// one `sizes` is about.
+fn collect_sizes(
+    shape: &Shape,
+    path: &mut FieldPath,
+    facts: &Facts,
+    sizes: &mut Vec<(FieldPath, i64)>,
+) {
+    match shape {
+        Shape::Array(origin) => {
+            let size = facts.lower_bound(&Term::SizeOf(origin.clone()));
+            let size = size.and_then(|size| i64::try_from(size).ok());
+            if let Some(size) = size.filter(|size| *size > 0) {
+                sizes.push((path.clone(), size));
+            }
+        }
+        Shape::Struct(fields) => {
+            for (i, field) in fields.iter().enumerate() {
+                path.push(i);
+                collect_sizes(field, path, facts, sizes);
+                path.pop();
+            }
+        }
+        Shape::Int(_) | Shape::Comparison(_) | Shape::Opaque => {}
+    }
+}
+
+/// How many elements the array `op` makes from `args` has, where `op` alone decides it.
+fn count_of_elements_made(op: &dyn Any, args: &[RcVar]) -> Option<i64> {
+    if op.is::<ArrayUnsafeEmptyOp>() {
+        Some(0)
+    } else if op.is::<ArrayLitOp>() {
+        Some(args.len() as i64)
+    } else {
+        let literal = op.downcast_ref::<ConstantArrayLitOp>()?;
+        Some(literal.elements.len() as i64)
     }
 }
 

@@ -20,8 +20,10 @@
 
 use super::facts::{Facts, Origin, Outcome, Term};
 use super::versioning::{Condition, Operand};
-use super::{bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputFacts, InputTerms, Shape};
-use crate::ast::type_env::TypeEnv;
+use super::{
+    bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputTerms, LeafFacts, ProgramFacts,
+    Shape,
+};
 use crate::fixstd::builtin::{
     ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
     IntSubOp, MakeStructOp,
@@ -44,15 +46,16 @@ pub(super) struct Guard {
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs of `func` at every call of it.
+/// * `program` — what is known of the program `func` is in.
 pub(super) fn guard_of_loop_stopping_unless(
     conditions: &[Condition],
     func: &RcFunc,
-    known: &InputFacts,
-    type_env: &TypeEnv,
+    known: &LeafFacts,
+    program: ProgramFacts,
 ) -> Option<Guard> {
     // `never_returns` reads the arguments of each call itself, so the walk records no call.
     let no_calls_recorded = Map::default();
-    let mut walk = BodyWalk::new(type_env, &no_calls_recorded);
+    let mut walk = BodyWalk::new(program, &no_calls_recorded);
     let mut facts = walk.enter(func, Some(known));
 
     let mut node = &func.body;
@@ -132,7 +135,7 @@ fn only_computes(node: &RcExprNode) -> bool {
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs, which decide the term of each.
-fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
+fn failure_of(condition: &Condition, known: &LeafFacts) -> Outcome {
     let terms = InputTerms::under(known);
     let term = |operand: Operand| match operand {
         Operand::Zero => Term::Const(0),
@@ -234,7 +237,7 @@ fn substitute_inputs(term: &Term, inputs: &[Shape]) -> Option<Term> {
         Term::Const(_) => Some(term.clone()),
         Term::SizeOf(Origin::Input(leaf)) => size_origin_at(inputs, leaf).map(Term::SizeOf),
         Term::Value(Origin::Input(leaf)) => int_term_at(inputs, leaf),
-        Term::SizeOf(Origin::Local(_)) | Term::Value(Origin::Local(_)) => None,
+        Term::SizeOf(Origin::Bound(..)) | Term::Value(Origin::Bound(..)) => None,
     }
 }
 

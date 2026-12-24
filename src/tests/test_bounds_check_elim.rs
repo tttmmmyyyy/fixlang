@@ -843,8 +843,8 @@ fn test_loop_following_an_array_of_indices_is_tested_for_what_its_whole_run_keep
         main : IO ();
         main = (
             let args = *get_args;
-            let values = Array::from_map(args.@size + 3, |i| i + 1);
-            let next = Array::from_map(args.@size + 3, |i| (i + 1) % 4);
+            let values = Array::from_map(5 - args.@size, |i| i + 1);
+            let next = Array::from_map(5 - args.@size, |i| (i + 1) % 4);
             println(follow(0, 0, values.@size, values, next, 0).to_string)
         );
     "#;
@@ -1340,5 +1340,192 @@ fn test_effect_before_the_guard_happens_once_an_iteration() {
         "Main::sum_from",
         "(Std::IO::IOState, Std::I64)",
         "the loop",
+    );
+}
+
+/// A loop over the size of an array reads the array an inner loop writes into with no range check,
+/// and the inner loop is not split: the array the inner loop returns has the size of the one it was
+/// given.
+#[test]
+fn test_array_returned_by_an_inner_loop_keeps_its_size() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(4 + args.@size, |i| i);
+            let arr = Iterator::range(0, arr.@size).fold(arr, |i, arr|
+                loop((i, arr), |(j, arr)|
+                    if j >= arr.@size { break $ arr };
+                    continue $ (j + 1, arr.set(j, arr.@(j) + arr.@(i)))
+                )
+            );
+            println(arr.to_string)
+        );
+    "#;
+    let ty = "Std::Array Std::I64";
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "[0, 2, 8, 26, 80]",
+        "a loop over an array an inner loop writes into",
+    );
+    let bodies = loop_bodies(&dump, "Std::loop", ty);
+    for op in ["array_check_range", "array_set"] {
+        assert_check_dropped(&bodies, op, "the inner loop");
+    }
+    assert!(
+        version_bodies(&dump, "Std::loop", "#verF", ty).is_empty(),
+        "the inner loop was split:\n{}",
+        dump
+    );
+}
+
+/// The arrays `Array::fill(n, x)` and `Array::from_map(n, f)` make are read over `range(0, n)` with
+/// no range check.
+#[test]
+fn test_array_made_with_a_size_is_read_up_to_it_unchecked() {
+    for made in ["Array::fill(n, 3)", "Array::from_map(n, |i| i + 1)"] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let n = 3 - args.@size;
+                let arr = {made};
+                let sum = Iterator::range(0, n).fold(0, |i, acc| acc * 10 + arr.@(i));
+                println((sum > 0).to_string)
+            );
+        "#
+        .replace("{made}", made);
+        let what = format!("the fold over `{}`", made);
+        let dump = build_run_and_read_rc_ir(&source, "max", "true", &what);
+        let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+        assert_check_dropped(&bodies, "array_check_range", &what);
+    }
+}
+
+/// The program summing the elements of the global `table`, an array of `size` elements, at the
+/// bytes 1, 0 and 255.
+fn source_reading_a_global_table(size: i64) -> String {
+    r#"
+        module Main;
+
+        table : Array I64;
+        table = Array::from_map({size}, |i| i * 2);
+
+        main : IO () = (
+            let bytes = Array::from_map(3, |i| [1_U8, 0_U8, 255_U8].@(i));
+            let sum = loop((0, 0), |(i, acc)|
+                if i >= bytes.@size { break $ acc };
+                continue $ (i + 1, acc + table.@(bytes.@(i).to_I64))
+            );
+            println(sum.to_string)
+        );
+    "#
+    .replace("{size}", &size.to_string())
+}
+
+/// A global table of 256 elements is read at a `U8` with no range check.
+#[test]
+fn test_global_table_read_at_a_byte_is_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_reading_a_global_table(256),
+        "max",
+        "512",
+        "a loop reading a global table at bytes",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop reading the global table",
+    );
+}
+
+/// A global table one element short of a `U8`'s range stops the read past its end.
+#[test]
+fn test_global_table_shorter_than_a_byte_reaches_stops() {
+    test_source_fail(
+        &source_reading_a_global_table(255),
+        runtime_checked_config(),
+        "Index out of range: index=255, size=255",
+    );
+}
+
+/// An array a loop returns shorter than the one it was given, on one of its ways out, is read up to
+/// the size of the one given, and the read past its end stops.
+#[test]
+fn test_array_a_loop_may_shorten_stops_at_its_end() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(10, |i| i);
+            let made = loop((0, arr), |(i, arr)|
+                if i >= 3 { break $ arr };
+                if i == args.@size { break $ arr.pop_back };
+                continue $ (i + 1, arr.set(i, 0))
+            );
+            let sum = Iterator::range(0, arr.@size).fold(0, |i, acc| acc + made.@(i));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=9, size=9",
+    );
+}
+
+/// The program finding `wanted` in an array with a loop that answers `missing` where it is not
+/// there, and reading the array at the answer where the answer is below the size.
+fn source_reading_where_a_loop_found(wanted: &str, missing: &str) -> String {
+    r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(6, |i| i * 3);
+            let at = loop(0, |i|
+                if i >= arr.@size { break $ {missing} };
+                if arr.@(i) == {wanted} { break $ i };
+                continue $ i + 1
+            );
+            let read = Iterator::range(0, args.@size).fold(0, |_, acc|
+                if at < arr.@size { acc + arr.@(at) } else { acc - 1 }
+            );
+            println(read.to_string)
+        );
+    "#
+    .replace("{wanted}", wanted)
+    .replace("{missing}", missing)
+}
+
+/// An index a loop returns, which is never negative, is read at with no range check where it is
+/// below the size.
+#[test]
+fn test_index_returned_by_a_loop_reads_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_reading_where_a_loop_found("9", "i"),
+        "max",
+        "9",
+        "a read at the index a loop found",
+    );
+    let bodies: Vec<String> = dump
+        .split("\n\n")
+        .filter(|body| body.contains("= array_get("))
+        .map(str::to_string)
+        .collect();
+    assert_check_dropped(&bodies, "array_check_range", "the read at the index found");
+}
+
+/// A loop that returns -1 where it finds nothing has the read at its answer stop.
+#[test]
+fn test_negative_index_returned_by_a_loop_stops() {
+    test_source_fail(
+        &source_reading_where_a_loop_found("10", "-1"),
+        runtime_checked_config(),
+        "Index out of range: index=-1, size=6",
     );
 }
