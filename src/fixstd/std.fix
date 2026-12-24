@@ -2146,9 +2146,9 @@ namespace Iterator {
         // Stop when `next` reaches `end` via `>=`, and let `range` pass `end` through unclamped
         // (below). The loop guard is then `next < end`, syntactically the same as the array bounds
         // check `i < arr.@size` when iterating `range(0, arr.@size)`, so the compiler proves the
-        // per-element check redundant, and LLVM vectorizes the loop. Testing `next == end` instead would force `range`
-        // to clamp `end` to `start` for empty ranges, and that clamp lowers to a `select` on the size
-        // that hides the equality and blocks the vectorization.
+        // per-element check redundant, and LLVM vectorizes the loop. Testing `next == end` instead would
+        // force `range` to clamp `end` to `start` for empty ranges, and that clamp lowers to a `select`
+        // on the size that hides the equality and blocks the vectorization.
         advance = |RangeIterator { next : next, end : end }| (
             if next >= end { Option::none() }
             else { Option::some $ (RangeIterator { next: next + 1, end: end }, next) }

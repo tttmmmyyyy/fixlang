@@ -191,8 +191,7 @@ pub enum BuildMode {
 ///
 /// Without `noreturn`, a bounds-check failure path (which calls the function and then flows to a
 /// merge) keeps contributing a `poison` value to the merge, forcing an aggregate phi that hides the
-/// array size and keeps LLVM from eliminating the
-/// bounds checks it could prove.
+/// array size and keeps LLVM from eliminating the bounds checks it could prove.
 ///
 /// The functions declared here are the ones `runtime.c` defines with `FIXRUNTIME_STOPS` and without
 /// `static`, and the two sets must stay the same.
