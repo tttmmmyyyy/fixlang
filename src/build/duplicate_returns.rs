@@ -14,8 +14,8 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::module::Module;
 use inkwell::values::{
-    BasicValue, BasicValueEnum, FunctionValue, InstructionOpcode, InstructionValue, Operand,
-    PhiValue,
+    BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, InstructionOpcode, InstructionValue,
+    Operand, PhiValue,
 };
 
 /// Gives every block of `module` that branches unconditionally to a block that only returns a `ret`
@@ -114,12 +114,31 @@ fn predecessors_of_blocks<'c>(
     predecessors
 }
 
-/// The `ret` of `block` if the block holds nothing else but phi nodes.
+/// The `ret` of `block` if the block only returns: beside the `ret` it holds phi nodes, and marks of
+/// where the life of a stack slot ends, which a `ret` elsewhere does without, since returning ends
+/// the life of every slot.
 fn return_of_block_that_only_returns(block: BasicBlock) -> Option<InstructionValue> {
-    let first = block
-        .get_instructions()
-        .find(|instruction| instruction.get_opcode() != InstructionOpcode::Phi)?;
-    (first.get_opcode() == InstructionOpcode::Return).then_some(first)
+    let ret = block.get_terminator()?;
+    let only_returns = ret.get_opcode() == InstructionOpcode::Return
+        && block.get_instructions().all(|instruction| {
+            instruction == ret
+                || instruction.get_opcode() == InstructionOpcode::Phi
+                || ends_the_life_of_a_stack_slot(instruction)
+        });
+    only_returns.then_some(ret)
+}
+
+/// Whether `instruction` is a call of the intrinsic `llvm.lifetime.end`.
+fn ends_the_life_of_a_stack_slot(instruction: InstructionValue) -> bool {
+    CallSiteValue::try_from(instruction)
+        .ok()
+        .and_then(|call| call.get_called_fn_value())
+        .is_some_and(|callee| {
+            callee
+                .get_name()
+                .to_bytes()
+                .starts_with(b"llvm.lifetime.end")
+        })
 }
 
 /// The value `ret` returns, or `None` where it returns `void`.
@@ -225,7 +244,9 @@ mod tests {
             .lines()
             // A label is followed by a comment naming the predecessors of its block.
             .map(|line| line.split(';').next().unwrap().trim().to_string())
-            .filter(|line| !line.is_empty() && !line.starts_with("declare"))
+            .filter(|line| {
+                !line.is_empty() && !line.starts_with("declare") && !line.starts_with("attributes")
+            })
             .skip_while(|line| !line.starts_with("define"))
             .collect()
     }
@@ -314,6 +335,44 @@ mod tests {
                 "ret i64 %x",
                 "exit:",
                 "%0 = phi i64 [ 7, %entry ], [ %n, %next ]",
+                "ret i64 %0",
+                "}",
+            ]
+        );
+    }
+
+    /// A shared `ret` behind the end of the life of a stack slot is duplicated without the mark.
+    #[test]
+    fn test_a_return_is_duplicated_past_the_end_of_a_stack_slot() {
+        let ir = r#"
+            declare i64 @f(i64)
+            declare void @llvm.lifetime.end.p0(ptr)
+            define i64 @g(i1 %c) {
+            entry:
+              %slot = alloca i64
+              br i1 %c, label %call, label %exit
+            call:
+              %x = tail call i64 @f(i64 1)
+              br label %exit
+            exit:
+              %r = phi i64 [ 7, %entry ], [ %x, %call ]
+              call void @llvm.lifetime.end.p0(ptr %slot)
+              ret i64 %r
+            }
+        "#;
+        assert_eq!(
+            definitions_after_duplicating(ir),
+            [
+                "define i64 @g(i1 %c) {",
+                "entry:",
+                "%slot = alloca i64, align 8",
+                "br i1 %c, label %call, label %exit",
+                "call:",
+                "%x = tail call i64 @f(i64 1)",
+                "ret i64 %x",
+                "exit:",
+                "%0 = phi i64 [ 7, %entry ]",
+                "call void @llvm.lifetime.end.p0(ptr %slot)",
                 "ret i64 %0",
                 "}",
             ]
