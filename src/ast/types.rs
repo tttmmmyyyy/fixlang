@@ -1735,13 +1735,13 @@ impl TypeNode {
     }
 
     /// Whether releasing a value of this type may run code of the program, as the release of the
-    /// last reference to a `Std::FFI::Destructor` does. `false` is answered for a type that holds
+    /// last reference to a `Std::FFI::Destructor` does. The answer is `false` for a type that holds
     /// nothing but fully unboxed values and arrays of them, nested arrays included, and `true` for
     /// every other type.
     ///
-    /// Like `is_fully_unboxed`, this walks the fields of unboxed types, and it ends for the same
-    /// reason. A type may reach itself through an array, so the walk does not go on into the fields
-    /// of an element.
+    /// Deciding this walks the fields of unboxed types. The walk ends because no type reaches itself
+    /// that way (`Program::validate_layouts`). A type may reach itself through an array, so the walk
+    /// does not go on into the fields of an element.
     pub fn release_may_run_code(&self, type_env: &TypeEnv) -> bool {
         if self.is_array() {
             let element = &self.collect_type_arguments()[0];

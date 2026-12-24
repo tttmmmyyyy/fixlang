@@ -15,20 +15,20 @@
 //!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
 //! - **Facts about a function's inputs** that hold at every call of the function.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
-//!   no smaller than 0 or 1, or how it compares with the size of an array among the inputs or in the result,
-//!   and that an array in it has the size of one among the inputs (`ResultFacts`).
+//!   no smaller than 0 or 1, how that `I64` compares with the size of an array among the inputs or in
+//!   the result, and that an array in it has the size of one among the inputs (`ResultFacts`).
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
 //!
 //! Each is stated as `a <= b + c` for a constant `c`, and a comparison is proven by chaining such
 //! facts (`Facts`).
 //!
-//! Facts about inputs are what reaches a loop. A loop is a function calling itself, with its counter and
-//! its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a function, with the
-//! counter `next`, the bound `end` and `arr` among its inputs. It is entered with `next = 0` and
-//! `end = arr.@size`, and it calls itself with `next + 1` and the same `end` and `arr`, under the
-//! guard `next < end`. So at every call, `next` is non-negative and `end` is the size of `arr`, and
-//! under the guard, `arr.@(next)` reads in range.
+//! The checks in a loop are proven from the facts about inputs. A loop is a function calling itself,
+//! with its counter and its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a
+//! function, with the counter `next`, the bound `end` and `arr` among its inputs. It is entered with
+//! `next = 0` and `end = arr.@size`, and it calls itself with `next + 1` and the same `end` and
+//! `arr`, under the guard `next < end`. So at every call, `next` is non-negative and `end` is the
+//! size of `arr`, and under the guard, `arr.@(next)` reads in range.
 //!
 //! The facts about inputs and results are found by an optimistic fixpoint. Every candidate fact is
 //! first taken to hold. Each body is walked under the facts of its function and of the results of

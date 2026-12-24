@@ -1138,7 +1138,8 @@ fn test_element_before_a_counter_from_one_reads_unchecked() {
     );
 }
 
-/// Those operations on a negative counter give an index outside the array, and the read stops.
+/// An operation that keeps a counter within the array where the counter is non-negative gives an
+/// index outside the array for a negative counter, and the read stops.
 #[test]
 fn test_index_computed_from_a_negative_counter_stops() {
     for (index, computed) in [
@@ -1477,8 +1478,8 @@ fn test_global_table_shorter_than_a_byte_reaches_stops() {
     );
 }
 
-/// An array a loop returns shorter than the one it was given, on one of its ways out, is read up to
-/// the size of the one given, and the read past its end stops.
+/// A loop returns, on one of its ways out, an array shorter than the one it was given. Reading the
+/// returned array up to the size of the one given stops at its end.
 #[test]
 fn test_array_a_loop_may_shorten_stops_at_its_end() {
     let source = r#"
@@ -1541,7 +1542,7 @@ fn test_index_returned_by_a_loop_reads_unchecked() {
     assert_check_dropped(&bodies, "array_check_range", "the read at the index found");
 }
 
-/// A loop that returns -1 where it finds nothing has the read at its answer stop.
+/// A read at the index a loop returns stops where the loop found nothing and returned -1.
 #[test]
 fn test_negative_index_returned_by_a_loop_stops() {
     test_source_fail(
@@ -1551,8 +1552,8 @@ fn test_negative_index_returned_by_a_loop_stops() {
     );
 }
 
-/// The program writing `count` groups of three elements into an array of `size` elements, each at
-/// the indices `{first}`, `{second}` and `{third}`, which are computed from `i`. `i` is `start` for
+/// The program writing `count` groups of three elements into an array of `size` elements. Each group
+/// is written at the three `indices`, which are expressions in `i`, in that order. `i` is `start` for
 /// the first group and grows by 3.
 fn source_writing_three_at_a_time(indices: [&str; 3], start: i64, count: i64, size: i64) -> String {
     let [first, second, third] = indices;
@@ -1575,9 +1576,9 @@ fn source_writing_three_at_a_time(indices: [&str; 3], start: i64, count: i64, si
     )
 }
 
-/// Three writes at consecutive indices nothing bounds are checked at once: the index of the first
-/// is not known to be non-negative, so it is checked by itself, and the two after it, which are not
-/// negative once it has passed, are checked together.
+/// Of three writes at consecutive indices whose range is unknown, the last two are checked at once.
+/// The first index may be negative, so it is checked by itself. Once it has passed, the two after it
+/// are known to be non-negative.
 #[test]
 fn test_writes_at_consecutive_indices_are_checked_at_once() {
     let dump = build_run_and_read_rc_ir(
@@ -1803,8 +1804,8 @@ fn test_check_in_an_arm_not_taken_does_not_stop() {
     build_run_and_read_rc_ir(source, "max", "106", "a read in an arm not taken");
 }
 
-/// A read guarded by its index being below the size stops where the index is a negative number,
-/// which a conversion to an `I64` gives of a signed integer and of a `U64` too large for an `I64`.
+/// A read guarded by its index being below the size stops where the index is negative. Converting a
+/// negative integer, or a `U64` too large for an `I64`, to an `I64` gives such an index.
 #[test]
 fn test_read_at_a_converted_integer_that_is_negative_stops() {
     for ty in ["I8", "I32", "U64"] {
@@ -1829,8 +1830,9 @@ fn test_read_at_a_converted_integer_that_is_negative_stops() {
     }
 }
 
-/// A global table a function made shorter than the array it was given stops the read past its end:
-/// the size of a global value is taken from what holds of the function's result at every return.
+/// A read past the end of a global table stops where the table was made by a function that shortens
+/// the array it is given: the size of the table is taken from what holds of the function's result at
+/// every return.
 #[test]
 fn test_global_table_shortened_by_a_function_stops() {
     let source = r#"

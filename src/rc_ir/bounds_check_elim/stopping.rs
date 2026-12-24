@@ -42,7 +42,6 @@ pub(super) struct Guard {
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs of `func` at every call of it.
-/// * `program` — what is known of the program `func` is in.
 pub(super) fn guard_of_loop_stopping_unless(
     conditions: &[Condition],
     func: &RcFunc,

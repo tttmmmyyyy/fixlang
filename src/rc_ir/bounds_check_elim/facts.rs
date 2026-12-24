@@ -62,11 +62,11 @@ impl Outcome {
     }
 }
 
-/// A term that is no constant but 0, as `Facts` numbers it, so that a proof, which goes from term to
-/// term, handles no name.
+/// The number `Facts` gives a term, which a proof compares in place of the names in the term. The
+/// only constant that has a number is 0.
 type TermId = usize;
 
-/// The number 0, which the terms that are constants are measured from.
+/// The number of the constant 0. Any other constant is stated as this term plus the constant.
 const ZERO: TermId = 0;
 
 /// How many facts a proof may chain. A chain of facts that contradict each other, as those of code
@@ -111,6 +111,8 @@ enum Change {
 /// follows from them. The fixpoint relies on that: it starts from candidates that may contradict
 /// each other, and a true candidate must survive the walks made under the false ones. Once a
 /// contradiction is found, no fact is added and no chain is looked for until it is taken back.
+///
+/// The default holds no fact.
 pub(super) struct Facts {
     /// The terms seen so far, at their numbers. The only constant among them is `ZERO`.
     terms: Vec<Term>,
@@ -129,7 +131,6 @@ pub(super) struct Facts {
 }
 
 impl Default for Facts {
-    /// No fact.
     fn default() -> Facts {
         let zero = Term::Const(0);
         Facts {
@@ -251,6 +252,9 @@ impl Facts {
 
     /// The term `t` was computed from by adding constants, and what was added, wrapping around as the
     /// sums did. Where `t` is a constant, there is no such term, and the constant is what was added.
+    ///
+    /// # Examples
+    /// Where `j` was computed as `i + 1` and `k` as `j + 2`, `k` splits into `i` and 3.
     pub(super) fn split_offset(&self, t: &Term) -> (Option<Term>, i64) {
         if let Term::Const(c) = t {
             return (None, *c);
@@ -334,7 +338,7 @@ impl Facts {
     }
 
     /// For each term `b` that a chain of facts leads to from `a`, the least `c` for which such a
-    /// chain says `a <= b + c`. That every size is non-negative is a fact here.
+    /// chain says `a <= b + c`. Every size is taken to be non-negative.
     fn distances_from(&self, a: TermId) -> Map<TermId, i128> {
         let mut distances: Map<TermId, i128> = Map::default();
         distances.insert(a, 0);
@@ -438,7 +442,7 @@ impl Facts {
 /// What the facts say one term, `a`, is at most (`Facts::upper_bounds`). Asking about many terms
 /// here costs one search of the facts.
 pub(super) struct UpperBounds<'a> {
-    /// The facts.
+    /// The facts the bounds follow from.
     facts: &'a Facts,
     /// The term the bounds are of.
     a: &'a Term,

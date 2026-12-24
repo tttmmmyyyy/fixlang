@@ -45,8 +45,8 @@ pub(super) struct RemainingCheck {
 }
 
 /// The groups of checks among `remaining` to merge in `node`, each under the variable bound to the
-/// operation that makes the first check. `remaining` holds the checks of each operation, in the order the
-/// operation makes them, under the variable bound to it.
+/// operation that makes the first check. `remaining` holds the checks of each operation, in the
+/// order the operation makes them, under the variable bound to it.
 pub(super) fn find_groups(
     node: &RcExprNode,
     remaining: &Map<FullName, Vec<RemainingCheck>>,
@@ -118,6 +118,7 @@ impl CheckGroup {
 struct GroupFinder<'a> {
     /// The remaining checks of each operation that makes one.
     remaining: &'a Map<FullName, Vec<RemainingCheck>>,
+    /// The types that decide whether releasing a value may run code of the program.
     type_env: &'a TypeEnv,
     /// The group the next check may join.
     open: Option<CheckGroup>,
@@ -209,9 +210,10 @@ impl GroupFinder<'_> {
     }
 }
 
-/// `node` after a check of the index the operation `op` applied to `args` checks first, plus each of
-/// `offsets`, against the size `op` checks it against. The variables bound are named after `x`, the
-/// one bound to `op`.
+/// `node` with a check made in front of it. The indices checked are the first index that `op`
+/// applied to `args` checks, plus each of `offsets`, and the size is the one `op` checks that index
+/// against. The variables the check binds are named after `x`, the variable bound to the result of
+/// `op`.
 pub(super) fn prepend_check(
     x: &RcVar,
     op: &dyn BuiltinOp,

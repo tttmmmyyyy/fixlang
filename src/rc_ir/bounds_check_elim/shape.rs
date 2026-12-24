@@ -41,7 +41,7 @@ impl ValueKind {
 /// What the pass knows of a value, shaped like the value.
 #[derive(Clone)]
 pub(super) enum Shape {
-    /// An `I64`.
+    /// An `I64`, which is the value of this term.
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),

@@ -35,7 +35,7 @@ const MAX_ELEMENTS_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 pub(super) struct ReturnedFacts<'a> {
     /// The leaves the facts are stated about.
     leaves: &'a ResultLeaves,
-    /// The parameters of the function.
+    /// The shapes of the parameters of the function.
     param_shapes: Vec<Shape>,
     /// What every return seen so far establishes, or `None` where none has been seen.
     pub(super) facts: Option<ResultFacts>,

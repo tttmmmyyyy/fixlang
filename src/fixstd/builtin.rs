@@ -5496,9 +5496,9 @@ impl BuiltinOp for ArrayCheckRangeOp {
 /// and evaluates to the index held by `idx_name`.
 ///
 /// The index held by `idx_name` is non-negative, and so is each of the others unless its sum wraps
-/// around. So all of them are in range exactly where the largest is, which is all that is compared
-/// where none is out of range. A largest index whose sum wraps around is negative, and compares as
-/// out of range.
+/// around. So all of them are in range exactly where the largest is, and a check that passes compares
+/// the largest alone. A largest index whose sum wraps around is negative, and compares as out of
+/// range.
 ///
 /// It takes the place of checks that a build with runtime checks makes one after another
 /// (`bounds_check_elim::merging`).

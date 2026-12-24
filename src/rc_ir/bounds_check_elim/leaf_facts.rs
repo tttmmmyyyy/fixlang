@@ -46,7 +46,7 @@ impl Leaves {
 pub(super) struct InputLeaves {
     /// How many parameters the function has.
     pub(super) param_count: usize,
-    /// The leaves.
+    /// The leaves of the parameters.
     leaves: Leaves,
 }
 

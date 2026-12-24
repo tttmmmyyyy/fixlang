@@ -98,8 +98,8 @@ const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
 /// make in this many iterations.
 ///
 /// The value is chosen by the instruction counts of the LangArena programs. At 1, loops over whole
-/// arrays that need two conditions for one check are no longer split. At 3, the loop probing a hash
-/// table is split, which tests four conditions to drop one check.
+/// arrays that need two conditions for one check are left whole. At 3, a loop probing a hash table is
+/// split, and tests four conditions to drop one check.
 const ITERATIONS_EXPECTED: usize = 2;
 
 /// A relation among the inputs of a loop that its entry tests.
@@ -266,9 +266,9 @@ fn conditions_worth_testing(
     (conditions.len() <= ITERATIONS_EXPECTED * gained.len()).then_some(conditions)
 }
 
-/// The facts a test on entry may add to `known`, the facts the function is entered with now, and
-/// `known`: every fact a range check demands of an index, which leaves out an equality `known` does
-/// not state.
+/// `known`, the facts the function is entered with now, and the facts a test on entry may add to
+/// them. A test may add every fact a range check demands of an index, which leaves out an equality
+/// `known` does not state.
 ///
 /// An `I64` equal to a size is demanded by no check. It serves a proof only by making the `I64`
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
@@ -386,7 +386,8 @@ fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
                 facts.lower_bounds.entry(int.clone()).or_insert(0);
                 continue;
             }
-            // Below a size is also at most it, which `Facts` reads from the relation `LE` alone.
+            // Below a size is also at most it. Both are stated, since `LeafFacts::meet` keeps each
+            // relation on its own, and a call of the loop may establish the weaker one alone.
             Condition::Below(int, array) => ((int.clone(), array.clone()), LT | LE),
             Condition::AtMost(int, array) => ((int.clone(), array.clone()), LE),
         };
