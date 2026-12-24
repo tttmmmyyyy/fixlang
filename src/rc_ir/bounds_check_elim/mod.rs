@@ -212,17 +212,12 @@ impl Analysis {
             .chain(prog.funcs.values().map(Body::Func))
             .collect();
         let mut body_of: Map<&FuncRef, usize> = Map::default();
-        let mut callers: Map<FullName, BTreeSet<usize>> = Map::default();
         for (i, body) in bodies.iter().enumerate() {
             if let Body::Func(func) = body {
                 body_of.insert(&func.name, i);
             }
-            for_each_node(body.node(), &mut |node| {
-                if let RcExpr::Let(_, RcRhs::App(callee, _), _) = node.expr.as_ref() {
-                    callers.entry(callee.name.clone()).or_default().insert(i);
-                }
-            });
         }
+        let callers = callers_in(&bodies);
 
         // What the calls and the returns seen so far establish.
         let mut observed: Map<FuncRef, LeafFacts> = Map::default();
@@ -251,8 +246,7 @@ impl Analysis {
                     Body::Func(func) => {
                         let known = facts.get(&func.name);
                         let mut walk = BodyWalk::new(program, &input_leaves);
-                        walk.returned = result_leaves.get(&func.name).map(ReturnedFacts::of);
-                        walk.follow_func(func, known);
+                        walk.follow_func(func, known, result_leaves.get(&func.name));
                         if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
                             returned
                                 .entry(func.name.clone())
@@ -324,6 +318,19 @@ impl Body<'_> {
             Body::Func(func) => &func.body,
         }
     }
+}
+
+/// The positions in `bodies` of the bodies that call each function, under the name called.
+fn callers_in(bodies: &[Body]) -> Map<FullName, BTreeSet<usize>> {
+    let mut callers: Map<FullName, BTreeSet<usize>> = Map::default();
+    for (i, body) in bodies.iter().enumerate() {
+        for_each_node(body.node(), &mut |node| {
+            if let RcExpr::Let(_, RcRhs::App(callee, _), _) = node.expr.as_ref() {
+                callers.entry(callee.name.clone()).or_default().insert(i);
+            }
+        });
+    }
+    callers
 }
 
 /// Keep of the facts of each function in `facts` those `more` also states, where `more` has facts of
@@ -521,14 +528,10 @@ const LARGEST_LEAST: i64 = 1;
 /// The larger of 0 and `LARGEST_LEAST` that `term` is known to be no smaller than, where it is
 /// known to be non-negative. `from_zero` are the upper bounds of 0.
 fn least_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
-    // `LARGEST_LEAST <= term` is `0 < term`.
-    if from_zero.is_less(term) {
-        Some(LARGEST_LEAST)
-    } else if from_zero.is_less_eq(term) {
-        Some(0)
-    } else {
-        None
-    }
+    // `least <= term` is `0 <= term - least`.
+    [LARGEST_LEAST, 0]
+        .into_iter()
+        .find(|least| from_zero.is_at_most(term, -least))
 }
 
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
@@ -606,7 +609,7 @@ impl LeafFacts {
     fn add_to(&self, values: &[Shape], facts: &mut Facts) {
         for (int, least) in &self.least {
             if let Some(term) = int_term_at(values, int) {
-                facts.add_less_eq(Term::Const(*least), term);
+                facts.add_less_eq(&Term::Const(*least), &term);
             }
         }
         for ((int, array), relations) in &self.size_relations {
@@ -616,13 +619,13 @@ impl LeafFacts {
             };
             let size = Term::SizeOf(origin);
             if relations & EQ != 0 {
-                facts.add_less_eq(size.clone(), term.clone());
+                facts.add_less_eq(&size, &term);
             }
             if relations & LT != 0 {
-                facts.add_less(term.clone(), size.clone());
+                facts.add_less(&term, &size);
             }
             if relations & LE != 0 {
-                facts.add_less_eq(term, size);
+                facts.add_less_eq(&term, &size);
             }
         }
     }
@@ -681,8 +684,7 @@ impl ResultFacts {
             let made = size_origin_at(shapes, made);
             let given = size_origin_at(shapes, given);
             made.zip(given).is_some_and(|(made, given)| {
-                let (made, given) = (Term::SizeOf(made), Term::SizeOf(given));
-                facts.is_less_eq(&made, &given) && facts.is_less_eq(&given, &made)
+                facts.is_equal(&Term::SizeOf(made), &Term::SizeOf(given))
             })
         };
         ResultFacts {
@@ -704,9 +706,7 @@ impl ResultFacts {
             let Some((made, given)) = origins else {
                 continue;
             };
-            let (made, given) = (Term::SizeOf(made), Term::SizeOf(given));
-            facts.add_less_eq(made.clone(), given.clone());
-            facts.add_less_eq(given, made);
+            facts.add_equal(&Term::SizeOf(made), &Term::SizeOf(given));
         }
     }
 }
@@ -719,17 +719,6 @@ struct ReturnedFacts<'a> {
     params: Vec<Shape>,
     /// What every return seen so far establishes, or `None` where none has been seen.
     facts: Option<ResultFacts>,
-}
-
-impl<'a> ReturnedFacts<'a> {
-    /// Of a function no return of which has been seen, before its parameters are bound.
-    fn of(leaves: &'a ResultLeaves) -> ReturnedFacts<'a> {
-        ReturnedFacts {
-            leaves,
-            params: vec![],
-            facts: None,
-        }
-    }
 }
 
 /// What the pass knows of a value, shaped like the value.
@@ -770,6 +759,7 @@ impl Shape {
         match (self, other) {
             (Shape::Opaque, other) => other,
             (Shape::Struct(a), Shape::Struct(b)) => {
+                assert_eq!(a.len(), b.len(), "shapes of one value differ in their fields");
                 Shape::Struct(a.into_iter().zip(b).map(|(a, b)| a.or(b)).collect())
             }
             (shape, _) => shape,
@@ -928,7 +918,7 @@ impl<'a> BodyWalk<'a> {
         facts: Option<&LeafFacts>,
     ) -> BodyWalk<'a> {
         let mut walk = BodyWalk::new(program, input_leaves);
-        walk.follow_func(func, facts);
+        walk.follow_func(func, facts, None);
         walk
     }
 
@@ -961,13 +951,24 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Walk the body of `func`, entered with `facts`, or with nothing known of its inputs where
-    /// `facts` is `None`.
-    fn follow_func(&mut self, func: &RcFunc, facts: Option<&LeafFacts>) {
+    /// `facts` is `None`. Where `result_leaves` are given, record what the returns establish of
+    /// them.
+    fn follow_func(
+        &mut self,
+        func: &RcFunc,
+        facts: Option<&LeafFacts>,
+        result_leaves: Option<&'a ResultLeaves>,
+    ) {
         let mut entry = self.enter(func, facts);
-        if let Some(returned) = &mut self.returned {
-            let shape_of = |param: &RcVar| self.shapes[&param.name].clone();
-            returned.params = func.params.iter().map(shape_of).collect();
-        }
+        self.returned = result_leaves.map(|leaves| ReturnedFacts {
+            leaves,
+            params: func
+                .params
+                .iter()
+                .map(|param| self.shapes[&param.name].clone())
+                .collect(),
+            facts: None,
+        });
         self.follow_to_returns(&func.body, &mut entry);
     }
 
@@ -997,7 +998,7 @@ impl<'a> BodyWalk<'a> {
                     && !occupies_no_storage(&ty.collect_type_arguments()[0], self.program.type_env)
                 {
                     let size = Term::SizeOf(origin.clone());
-                    facts.add_less_eq(size, Term::Const(MAX_SIZE_IN_MEMORY));
+                    facts.add_less_eq(&size, &Term::Const(MAX_SIZE_IN_MEMORY));
                 }
             }
             Shape::Struct(shapes) => {
@@ -1107,7 +1108,7 @@ impl<'a> BodyWalk<'a> {
                 .flatten()
             {
                 let origin = Origin::Bound(var.name.clone(), path.clone());
-                facts.add_less_eq(Term::Const(*size), Term::SizeOf(origin));
+                facts.add_less_eq(&Term::Const(*size), &Term::SizeOf(origin));
             }
         }
     }
@@ -1291,13 +1292,13 @@ impl<'a> BodyWalk<'a> {
                 if let Some(base) = facts.base_of_sum(&index) {
                     self.checked_indices.insert(base.clone());
                 }
-                self.checked_indices.insert(index.clone());
                 // The check compares without sign, so against a negative bound it passes negative
                 // indices.
                 if facts.is_nonneg(&bound) {
-                    facts.add_nonneg(index.clone());
-                    facts.add_less(index, bound);
+                    facts.add_nonneg(&index);
+                    facts.add_less(&index, &bound);
                 }
+                self.checked_indices.insert(index);
             }
         }
 
@@ -1312,14 +1313,12 @@ impl<'a> BodyWalk<'a> {
             return self.shape_of(&args[0]);
         }
         if op.is::<ArrayCheckSizeOp>() {
-            facts.add_nonneg(self.term_of(&args[0]));
+            facts.add_nonneg(&self.term_of(&args[0]));
             return self.shape_of(&args[0]);
         }
         if let Some(count) = count_of_elements_made(op, args) {
             let origin = Origin::Bound(x.name.clone(), vec![]);
-            let (size, count) = (Term::SizeOf(origin.clone()), Term::Const(count));
-            facts.add_less_eq(size.clone(), count.clone());
-            facts.add_less_eq(count, size);
+            facts.add_equal(&Term::SizeOf(origin.clone()), &Term::Const(count));
             return Shape::Array(origin);
         }
         if op.is::<ArrayAppendValueCapacityUncheckedOp>() {
@@ -1373,16 +1372,16 @@ impl<'a> BodyWalk<'a> {
     /// The shape of the array `x` made by appending copies of a value to an array
     /// (`ArrayAppendValueCapacityUncheckedOp`), adding to `facts` what holds of its size.
     fn bind_append(&self, x: &RcVar, args: &[RcVar], facts: &mut Facts) -> Shape {
-        let shape = Shape::Array(Origin::Bound(x.name.clone(), vec![]));
-        let made = Term::SizeOf(Origin::Bound(x.name.clone(), vec![]));
+        let origin = Origin::Bound(x.name.clone(), vec![]);
+        let made = Term::SizeOf(origin.clone());
+        let shape = Shape::Array(origin);
         self.add_size_limits(&x.ty, &shape, facts);
-        let given = &args[APPEND_VALUE_ARRAY_ARG];
-        let given = Term::SizeOf(self.size_origin_of(given));
+        let given = Term::SizeOf(self.size_origin_of(&args[APPEND_VALUE_ARRAY_ARG]));
         let count = self.term_of(&args[APPEND_VALUE_COUNT_ARG]);
         if let Term::Const(count) = count {
-            facts.add_sum(given, count, made);
+            facts.add_sum(&given, count, &made);
         } else if facts.is_less_eq(&given, &Term::Const(0)) {
-            facts.add_sum(count, 0, made);
+            facts.add_sum(&count, 0, &made);
         }
         shape
     }
@@ -1394,8 +1393,8 @@ impl<'a> BodyWalk<'a> {
         if op.is::<CastIntegralOp>() {
             // An unsigned integer narrower than an `I64` keeps its value.
             if let Some(max) = max_of_narrow_unsigned(&args[0].ty) {
-                facts.add_nonneg(result.clone());
-                facts.add_less_eq(result.clone(), Term::Const(max));
+                facts.add_nonneg(&result);
+                facts.add_less_eq(&result, &Term::Const(max));
             }
             return result;
         }
@@ -1408,20 +1407,20 @@ impl<'a> BodyWalk<'a> {
             match (a, b) {
                 (Term::Const(a), Term::Const(b)) => return constant_or(a.checked_add(b), result),
                 (base, Term::Const(offset)) | (Term::Const(offset), base) => {
-                    facts.add_sum(base, offset, result.clone())
+                    facts.add_sum(&base, offset, &result)
                 }
                 _ => {}
             }
         } else if op.is::<IntSubOp>() {
             match (a, b) {
                 (Term::Const(a), Term::Const(b)) => return constant_or(a.checked_sub(b), result),
-                (base, Term::Const(c)) if c != i64::MIN => facts.add_sum(base, -c, result.clone()),
+                (base, Term::Const(c)) if c != i64::MIN => facts.add_sum(&base, -c, &result),
                 // The difference of two non-negative numbers is an `I64`.
                 (a, b) if facts.is_nonneg(&a) && facts.is_nonneg(&b) => {
                     if facts.is_less_eq(&b, &a) {
-                        facts.add_nonneg(result.clone());
+                        facts.add_nonneg(&result);
                     }
-                    facts.add_less_eq(result.clone(), a);
+                    facts.add_less_eq(&result, &a);
                 }
                 _ => {}
             }
@@ -1431,15 +1430,15 @@ impl<'a> BodyWalk<'a> {
                 None => matches!(b, Term::Const(divisor) if divisor >= 1),
             };
             if never_grows && facts.is_nonneg(&a) {
-                facts.add_nonneg(result.clone());
-                facts.add_less_eq(result.clone(), a);
+                facts.add_nonneg(&result);
+                facts.add_less_eq(&result, &a);
             }
         } else if op.is::<IntRemOp>() {
             // The remainder has the sign of the dividend, and is nearer to 0 than the divisor is.
             if facts.is_nonneg(&a) && facts.is_less(&Term::Const(0), &b) {
-                facts.add_nonneg(result.clone());
-                facts.add_less_eq(result.clone(), a);
-                facts.add_less(result.clone(), b);
+                facts.add_nonneg(&result);
+                facts.add_less_eq(&result, &a);
+                facts.add_less(&result, &b);
             }
         } else if op
             .downcast_ref::<BitwiseOp>()
@@ -1449,8 +1448,8 @@ impl<'a> BodyWalk<'a> {
             // smaller.
             for operand in [a, b] {
                 if facts.is_nonneg(&operand) {
-                    facts.add_nonneg(result.clone());
-                    facts.add_less_eq(result.clone(), operand);
+                    facts.add_nonneg(&result);
+                    facts.add_less_eq(&result, &operand);
                 }
             }
         }
@@ -1628,14 +1627,11 @@ fn constant_or(c: Option<i64>, otherwise: Term) -> Term {
 /// The largest value of the integral type `ty`, where it holds no negative number and no number too
 /// large for an `I64`.
 fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
-    let name = &ty
-        .toplevel_tycon()
-        .expect("an integral type has a type constructor")
-        .name
-        .name;
-    let (min, max) = integral_ty_range(name);
-    let is_unsigned = min >= BigInt::from(0);
-    is_unsigned.then(|| i64::try_from(max).ok()).flatten()
+    let (min, max) = integral_ty_range(&ty.expect_toplevel_tycon().name.name);
+    if min < BigInt::from(0) {
+        return None;
+    }
+    i64::try_from(max).ok()
 }
 
 /// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.

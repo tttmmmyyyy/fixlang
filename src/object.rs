@@ -580,7 +580,7 @@ impl ObjectFieldType {
                 .unwrap()
         };
         let (&last, others) = offsets.split_last().expect("no index to check is given");
-        let largest = plus(gc, offsets.iter().copied().fold(last, i64::max));
+        let largest = plus(gc, *offsets.iter().max().unwrap());
         let is_any_out_of_range = is_out_of_range(gc, largest);
         build_abort_if_with(gc, is_any_out_of_range, "out_of_range", |gc| {
             let first = others.iter().rev().fold(plus(gc, last), |later, &offset| {

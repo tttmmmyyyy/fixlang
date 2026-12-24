@@ -16,6 +16,13 @@ fn loop_bodies(dump: &str, loop_fn: &str, result_ty: &str) -> Vec<String> {
     )
 }
 
+/// The bodies of the functions in `dump` that contain `text`.
+fn bodies_containing(dump: &str, text: &str) -> Vec<String> {
+    let mut bodies = rc_ir_function_bodies_naming_all(dump, &[]);
+    bodies.retain(|body| body.contains(text));
+    bodies
+}
+
 /// Assert that some body among `bodies` makes the operation `op` with its range check dropped, and
 /// none makes it with the check, where `what` names the loop in a failure message. The dump appends
 /// `[in_range]` to the name of an operation whose range check is dropped, and then `[unique]` to one
@@ -1530,11 +1537,7 @@ fn test_index_returned_by_a_loop_reads_unchecked() {
         "9",
         "a read at the index a loop found",
     );
-    let bodies: Vec<String> = dump
-        .split("\n\n")
-        .filter(|body| body.contains("= array_get("))
-        .map(str::to_string)
-        .collect();
+    let bodies = bodies_containing(&dump, "= array_get(");
     assert_check_dropped(&bodies, "array_check_range", "the read at the index found");
 }
 
@@ -1583,11 +1586,7 @@ fn test_writes_at_consecutive_indices_are_checked_at_once() {
         "[0, 1, 10, 100, 2, 20, 200, 0]",
         "a loop writing three elements at a time",
     );
-    let bodies: Vec<String> = dump
-        .split("\n\n")
-        .filter(|body| body.contains("= array_check_ranges[0, 1]("))
-        .map(str::to_string)
-        .collect();
+    let bodies = bodies_containing(&dump, "= array_check_ranges[0, 1](");
     assert_eq!(bodies.len(), 1, "one loop checks two indices at once");
     let unchecked = bodies[0].matches("= array_set[in_range]").count();
     let checked = bodies[0].matches("= array_set").count() - unchecked;

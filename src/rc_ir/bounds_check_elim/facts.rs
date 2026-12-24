@@ -131,17 +131,16 @@ pub(super) struct Facts {
 impl Default for Facts {
     /// No fact.
     fn default() -> Facts {
-        let mut facts = Facts {
-            terms: vec![],
-            ids: Map::default(),
+        let zero = Term::Const(0);
+        Facts {
+            terms: vec![zero.clone()],
+            ids: [(zero, ZERO)].into_iter().collect(),
             sizes: vec![],
-            at_most: vec![],
+            at_most: vec![vec![]],
             sums: vec![],
             is_contradictory: false,
             log: vec![],
-        };
-        assert_eq!(facts.number(&Term::Const(0)).0, ZERO);
-        facts
+        }
     }
 }
 
@@ -151,25 +150,21 @@ impl Facts {
         if let Some(numbered) = self.number_of(t) {
             return numbered;
         }
-        let (t, constant) = match t {
-            Term::Const(c) => (Term::Const(0), *c as i128),
-            _ => (t.clone(), 0),
-        };
         let id = self.terms.len();
         if let Term::SizeOf(_) = t {
             self.sizes.push(id);
         }
         self.ids.insert(t.clone(), id);
-        self.terms.push(t);
+        self.terms.push(t.clone());
         self.at_most.push(vec![]);
-        (id, constant)
+        (id, 0)
     }
 
     /// What `number` answers for `t`, or `None` where `t` has no number yet, so that no fact is
     /// stated about it.
     fn number_of(&self, t: &Term) -> Option<(TermId, i128)> {
         match t {
-            Term::Const(c) if !self.terms.is_empty() => Some((ZERO, *c as i128)),
+            Term::Const(c) => Some((ZERO, *c as i128)),
             _ => self.ids.get(t).map(|id| (*id, 0)),
         }
     }
@@ -198,18 +193,24 @@ impl Facts {
     }
 
     /// Add that `t` is non-negative.
-    pub(super) fn add_nonneg(&mut self, t: Term) {
-        self.add_at_most(&Term::Const(0), &t, 0);
+    pub(super) fn add_nonneg(&mut self, t: &Term) {
+        self.add_at_most(&Term::Const(0), t, 0);
     }
 
     /// Add that `a < b`.
-    pub(super) fn add_less(&mut self, a: Term, b: Term) {
-        self.add_at_most(&a, &b, -1);
+    pub(super) fn add_less(&mut self, a: &Term, b: &Term) {
+        self.add_at_most(a, b, -1);
     }
 
     /// Add that `a <= b`.
-    pub(super) fn add_less_eq(&mut self, a: Term, b: Term) {
-        self.add_at_most(&a, &b, 0);
+    pub(super) fn add_less_eq(&mut self, a: &Term, b: &Term) {
+        self.add_at_most(a, b, 0);
+    }
+
+    /// Add that `a` equals `b`.
+    pub(super) fn add_equal(&mut self, a: &Term, b: &Term) {
+        self.add_less_eq(a, b);
+        self.add_less_eq(b, a);
     }
 
     /// Add that `a <= b + c`.
@@ -221,8 +222,8 @@ impl Facts {
 
     /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`
     /// nor `value` is a constant.
-    pub(super) fn add_sum(&mut self, base: Term, offset: i64, value: Term) {
-        let ((base, base_const), (value, value_const)) = (self.number(&base), self.number(&value));
+    pub(super) fn add_sum(&mut self, base: &Term, offset: i64, value: &Term) {
+        let ((base, base_const), (value, value_const)) = (self.number(base), self.number(value));
         assert!(
             base_const == 0 && value_const == 0,
             "a sum is stated of a constant"
@@ -239,9 +240,13 @@ impl Facts {
 
     /// The term `t` was computed from by adding a constant, where it was.
     pub(super) fn base_of_sum(&self, t: &Term) -> Option<&Term> {
-        let id = self.ids.get(t)?;
-        let sum = self.sums.iter().find(|sum| sum.value == *id)?;
+        let sum = self.sum_giving(*self.ids.get(t)?)?;
         Some(&self.terms[sum.base])
+    }
+
+    /// The sum whose value is the term `value`, where there is one.
+    fn sum_giving(&self, value: TermId) -> Option<&Sum> {
+        self.sums.iter().find(|sum| sum.value == value)
     }
 
     /// The term `t` was computed from by adding constants, and what was added, wrapping around as the
@@ -254,7 +259,7 @@ impl Facts {
             return (Some(t.clone()), 0);
         };
         let mut offset = 0i64;
-        while let Some(sum) = self.sums.iter().find(|sum| sum.value == id) {
+        while let Some(sum) = self.sum_giving(id) {
             offset = offset.wrapping_add(sum.offset);
             id = sum.base;
         }
@@ -390,25 +395,27 @@ impl Facts {
         self.upper_bounds(a).is_less_eq(b)
     }
 
+    /// Whether it follows from the facts that `a` equals `b`.
+    pub(super) fn is_equal(&self, a: &Term, b: &Term) -> bool {
+        self.is_less_eq(a, b) && self.is_less_eq(b, a)
+    }
+
     /// Add what holds where a comparison has `outcome`.
     pub(super) fn assume(&mut self, outcome: &Outcome) {
         let (a, b) = (&outcome.lhs, &outcome.rhs);
         match (outcome.comparison, outcome.gives) {
-            (Comparison::Less, true) => self.add_less(a.clone(), b.clone()),
-            (Comparison::Less, false) => self.add_less_eq(b.clone(), a.clone()),
-            (Comparison::LessEq, true) => self.add_less_eq(a.clone(), b.clone()),
-            (Comparison::LessEq, false) => self.add_less(b.clone(), a.clone()),
-            (Comparison::Equal, true) => {
-                self.add_less_eq(a.clone(), b.clone());
-                self.add_less_eq(b.clone(), a.clone());
-            }
+            (Comparison::Less, true) => self.add_less(a, b),
+            (Comparison::Less, false) => self.add_less_eq(b, a),
+            (Comparison::LessEq, true) => self.add_less_eq(a, b),
+            (Comparison::LessEq, false) => self.add_less(b, a),
+            (Comparison::Equal, true) => self.add_equal(a, b),
             (Comparison::Equal, false) => {
                 let (at_most, at_least) = (self.is_less_eq(a, b), self.is_less_eq(b, a));
                 if at_most {
-                    self.add_less(a.clone(), b.clone());
+                    self.add_less(a, b);
                 }
                 if at_least {
-                    self.add_less(b.clone(), a.clone());
+                    self.add_less(b, a);
                 }
             }
         }
@@ -422,7 +429,7 @@ impl Facts {
             (Comparison::Less, false) => self.is_less_eq(b, a),
             (Comparison::LessEq, true) => self.is_less_eq(a, b),
             (Comparison::LessEq, false) => self.is_less(b, a),
-            (Comparison::Equal, true) => self.is_less_eq(a, b) && self.is_less_eq(b, a),
+            (Comparison::Equal, true) => self.is_equal(a, b),
             (Comparison::Equal, false) => self.is_less(a, b) || self.is_less(b, a),
         }
     }
@@ -456,13 +463,18 @@ impl UpperBounds<'_> {
         Some(distances.get(&id)? + constant - b_const)
     }
 
+    /// Whether `a <= b + c` follows from the facts.
+    pub(super) fn is_at_most(&self, b: &Term, c: i64) -> bool {
+        self.facts.is_contradictory || self.least_distance(b).is_some_and(|d| d <= c as i128)
+    }
+
     /// Whether `a < b` follows from the facts.
     pub(super) fn is_less(&self, b: &Term) -> bool {
-        self.facts.is_contradictory || self.least_distance(b).is_some_and(|d| d <= -1)
+        self.is_at_most(b, -1)
     }
 
     /// Whether `a <= b` follows from the facts.
     pub(super) fn is_less_eq(&self, b: &Term) -> bool {
-        self.facts.is_contradictory || self.least_distance(b).is_some_and(|d| d <= 0)
+        self.is_at_most(b, 0)
     }
 }
