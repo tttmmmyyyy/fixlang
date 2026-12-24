@@ -4,14 +4,19 @@
 //! (`BuiltinOp::range_checks`). Where this pass proves `0 <= index < size` at the operation, it
 //! drops the check (`BuiltinOp::assuming_in_range`).
 //!
-//! The proof reads three kinds of fact about `I64` values:
+//! The proof reads four kinds of fact about `I64` values:
 //!
 //! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
 //!   comparison came out the way the arm says; in an arm of a `match` on its `bool_neg`, the other
 //!   way.
 //! - **Checks already passed.** Past an operation that checks an index, the index is in range
 //!   (`BuiltinOp::range_checks`).
+//! - **What an operation computes.** `i + 1` is one more than `i` where it does not wrap around, an
+//!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
 //! - **Facts about a function's inputs** that hold at every call of the function.
+//!
+//! Each is stated as `a <= b + c` for a constant `c`, and a comparison is proven by chaining such
+//! facts (`Facts`).
 //!
 //! The last kind is what reaches a loop. A loop is a function calling itself, with its counter and
 //! its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a function, with the
@@ -45,16 +50,18 @@ use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
-use crate::constants::BOOL_TRUE_TAG;
+use crate::constants::{BOOL_TRUE_TAG, STD_NAME, U16_NAME, U32_NAME, U8_NAME};
 use crate::fixstd::builtin::{
-    ArrayCheckRangeOp, ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp,
-    IntLessThanOrEqOp, IntLitOp, MakeStructOp,
+    ArrayCheckRangeOp, ArrayGetSizeOp, BitwiseOp, BoolNegOp, CastIntegralOp, IntAddOp, IntDivOp,
+    IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, IntRemOp, IntSubOp, MakeStructOp, ShiftOp,
 };
 use crate::misc::{grow_stack, Map, Set};
+use crate::object::occupies_no_storage;
 use crate::rc_ir::ast::{
     map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck, RcExpr, RcExprNode, RcFunc,
     RcProgram, RcRhs, RcVar,
 };
+use std::any::Any;
 use std::mem;
 use std::sync::Arc;
 
@@ -240,6 +247,10 @@ impl ValueKind {
         }
     }
 }
+
+/// A size no array whose elements take memory reaches. Its elements would take 2^62 bytes, which is
+/// more than the address space of any target holds, so the program stops at the allocation.
+const MAX_SIZE_IN_MEMORY: i64 = 1 << 62;
 
 /// The relations an `I64` input leaf may bear to the size of an array input leaf, one bit each.
 type Relations = u8;
@@ -481,12 +492,13 @@ impl<'a> BodyWalk<'a> {
     /// Bind the inputs of `func` to their shapes, and return the facts it is entered with.
     fn enter(&mut self, func: &RcFunc, facts: Option<&InputFacts>) -> Facts {
         let terms = facts.map_or_else(InputTerms::default, InputTerms::under);
+        let mut entry = Facts::default();
         let inputs = func.params.iter().chain(func.capture.iter());
         for (i, var) in inputs.enumerate() {
             let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.type_env);
+            self.add_size_limits(&var.ty, &shape, &mut entry);
             self.shapes.insert(var.name.clone(), shape);
         }
-        let mut entry = Facts::default();
         let Some(facts) = facts else {
             return entry;
         };
@@ -503,6 +515,26 @@ impl<'a> BodyWalk<'a> {
             }
         }
         entry
+    }
+
+    /// Add to `facts` how large each array in a value of type `ty` and shape `shape` can be.
+    fn add_size_limits(&self, ty: &Arc<TypeNode>, shape: &Shape, facts: &mut Facts) {
+        match shape {
+            Shape::Array(origin) => {
+                if ty.is_array()
+                    && !occupies_no_storage(&ty.collect_type_arguments()[0], self.type_env)
+                {
+                    let size = Term::SizeOf(origin.clone());
+                    facts.add_less_eq(size, Term::Const(MAX_SIZE_IN_MEMORY));
+                }
+            }
+            Shape::Struct(shapes) => {
+                for (i, field_ty) in ty.unpunched_field_types(self.type_env) {
+                    self.add_size_limits(&field_ty, &shapes[i], facts);
+                }
+            }
+            Shape::Int(_) | Shape::Comparison(_) | Shape::Opaque => {}
+        }
     }
 
     /// The shape of `var`, read where it is in scope.
@@ -688,6 +720,10 @@ impl<'a> BodyWalk<'a> {
             for check in &checks {
                 let index = self.term_of(&args[check.index_arg]);
                 let bound = self.bound_term(check, args);
+                // Checking `i + 1` checks `i` as an index as well.
+                if let Some(base) = facts.base_of_sum(&index) {
+                    self.checked_indices.insert(base.clone());
+                }
                 self.checked_indices.insert(index.clone());
                 // The check compares without sign, so against a negative bound it passes negative
                 // indices.
@@ -714,6 +750,8 @@ impl<'a> BodyWalk<'a> {
             }
         }
         if op.is::<ArrayGetSizeOp>() {
+            let array = self.shape_of(&args[0]);
+            self.add_size_limits(&args[0].ty, &array, facts);
             return Shape::Int(Term::SizeOf(self.size_origin_of(&args[0])));
         }
         if op.is::<MakeStructOp>() {
@@ -745,19 +783,80 @@ impl<'a> BodyWalk<'a> {
                 return Shape::Comparison(outcome.negated_unless(false));
             }
         }
-        if op.is::<IntAddOp>() && x.ty.is_i64() {
-            let (a, b) = (self.term_of(&args[0]), self.term_of(&args[1]));
-            let counter = match (&a, &b) {
-                (t, Term::Const(1)) | (Term::Const(1), t) => Some(t.clone()),
-                _ => None,
-            };
-            let sum = Term::Value(Origin::Local(x.name.clone()));
-            if let Some(counter) = counter {
-                facts.add_successor(counter, sum.clone());
-            }
-            return Shape::Int(sum);
+        if x.ty.is_i64() {
+            return Shape::Int(self.bind_arithmetic(x, op, args, facts));
         }
         self.unknown_shape(x)
+    }
+
+    /// The term of the `I64` that `op` computes from `args` and binds to `x`, adding to `facts` what
+    /// holds of it.
+    fn bind_arithmetic(&self, x: &RcVar, op: &dyn Any, args: &[RcVar], facts: &mut Facts) -> Term {
+        let result = Term::Value(Origin::Local(x.name.clone()));
+        if op.is::<CastIntegralOp>() {
+            // An unsigned integer narrower than an `I64` keeps its value.
+            if let Some(max) = max_of_narrow_unsigned(&args[0].ty) {
+                facts.add_nonneg(result.clone());
+                facts.add_less_eq(result.clone(), Term::Const(max));
+            }
+            return result;
+        }
+        let of_two_i64s = args.len() == 2 && args.iter().all(|arg| arg.ty.is_i64());
+        if !of_two_i64s {
+            return result;
+        }
+        let (a, b) = (self.term_of(&args[0]), self.term_of(&args[1]));
+        if op.is::<IntAddOp>() {
+            match (a, b) {
+                (Term::Const(a), Term::Const(b)) => return constant_or(a.checked_add(b), result),
+                (base, Term::Const(offset)) | (Term::Const(offset), base) => {
+                    facts.add_sum(base, offset, result.clone())
+                }
+                _ => {}
+            }
+        } else if op.is::<IntSubOp>() {
+            match (a, b) {
+                (Term::Const(a), Term::Const(b)) => return constant_or(a.checked_sub(b), result),
+                (base, Term::Const(c)) if c != i64::MIN => facts.add_sum(base, -c, result.clone()),
+                // The difference of two non-negative numbers is an `I64`.
+                (a, b) if facts.is_nonneg(&a) && facts.is_nonneg(&b) => {
+                    if facts.is_less_eq(&b, &a) {
+                        facts.add_nonneg(result.clone());
+                    }
+                    facts.add_less_eq(result.clone(), a);
+                }
+                _ => {}
+            }
+        } else if op.is::<IntDivOp>() || op.is::<ShiftOp>() {
+            let never_grows = match op.downcast_ref::<ShiftOp>() {
+                Some(shift) => !shift.is_left(),
+                None => matches!(b, Term::Const(divisor) if divisor >= 1),
+            };
+            if never_grows && facts.is_nonneg(&a) {
+                facts.add_nonneg(result.clone());
+                facts.add_less_eq(result.clone(), a);
+            }
+        } else if op.is::<IntRemOp>() {
+            // The remainder has the sign of the dividend, and is nearer to 0 than the divisor is.
+            if facts.is_nonneg(&a) && facts.is_less(&Term::Const(0), &b) {
+                facts.add_nonneg(result.clone());
+                facts.add_less_eq(result.clone(), a);
+                facts.add_less(result.clone(), b);
+            }
+        } else if op
+            .downcast_ref::<BitwiseOp>()
+            .is_some_and(BitwiseOp::is_and)
+        {
+            // A non-negative number has a clear sign bit, and clearing more bits only makes it
+            // smaller.
+            for operand in [a, b] {
+                if facts.is_nonneg(&operand) {
+                    facts.add_nonneg(result.clone());
+                    facts.add_less_eq(result.clone(), operand);
+                }
+            }
+        }
+        result
     }
 
     /// `shape`, the shape of a value of type `ty`, with `placed` at `path` in it.
@@ -833,23 +932,26 @@ impl<'a> BodyWalk<'a> {
             nonneg: Set::default(),
             size_relations: Map::default(),
         };
+        let zero = Term::Const(0);
+        let from_zero = facts.upper_bounds(&zero);
         for (int, term) in leaves.ints.iter().zip(&int_terms) {
             let Some(term) = term else { continue };
-            if facts.is_nonneg(term) {
+            let upper_bounds = facts.upper_bounds(term);
+            if from_zero.is_less_eq(term) {
                 established.nonneg.insert(int.clone());
             }
             for (array, origin) in leaves.arrays.iter().zip(&size_origins) {
                 let Some(origin) = origin else { continue };
                 let size = Term::SizeOf(origin.clone());
                 let mut relations = 0;
-                if *term == size {
-                    relations |= EQ | LE;
+                if upper_bounds.is_less(&size) {
+                    relations |= LT;
                 }
-                if facts.is_less(term, &size) {
-                    relations |= LT | LE;
-                }
-                if facts.is_less_eq(term, &size) {
+                if upper_bounds.is_less_eq(&size) {
                     relations |= LE;
+                    if facts.is_less_eq(&size, term) {
+                        relations |= EQ;
+                    }
                 }
                 if relations != 0 {
                     established
@@ -891,6 +993,25 @@ fn size_origin_at(inputs: &[Shape], leaf: &Leaf) -> Option<Origin> {
         Shape::Array(origin) => Some(origin.clone()),
         Shape::Opaque => None,
         _ => unreachable!("the input leaf {:?} holds no array", leaf),
+    }
+}
+
+/// The term of the constant `c`, or `otherwise` where there is none.
+fn constant_or(c: Option<i64>, otherwise: Term) -> Term {
+    c.map_or(otherwise, Term::Const)
+}
+
+/// The largest value of `ty`, where it is an unsigned integer type narrower than `I64`.
+fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
+    let name = &ty.toplevel_tycon()?.name;
+    if !name.namespace.is(&[STD_NAME]) {
+        return None;
+    }
+    match name.name.as_str() {
+        U8_NAME => Some(u8::MAX as i64),
+        U16_NAME => Some(u16::MAX as i64),
+        U32_NAME => Some(u32::MAX as i64),
+        _ => None,
     }
 }
 

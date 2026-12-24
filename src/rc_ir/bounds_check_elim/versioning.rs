@@ -54,10 +54,10 @@
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
 //! back end no longer inlines a callee because it is called only once.
 //!
-//! A loop is not split either where every relation to test is that an `I64` input is
-//! non-negative. The checks it would drop are proven below their bounds without a test and lack
-//! only the lower half, which the back end removes on its own: it merges the check with the loop's
-//! guard into one unsigned comparison, or tests the range once before the loop.
+//! A loop is not split either where the test is likely to cost more than the checks it drops. The
+//! test is made once per entry and a check once per iteration, so what decides is how often the
+//! loop goes round (`ITERATIONS_EXPECTED`). A loop probing a hash table mostly ends in its first or
+//! second iteration.
 
 use super::facts::Comparison;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
@@ -92,6 +92,15 @@ use std::sync::Arc;
 /// dropped, and runs correctly. The value is chosen against the speedtest and LangArena programs,
 /// whose loops stay well under it.
 const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
+
+/// How many iterations a loop is taken to run where it is weighed whether to split it: a loop is
+/// split where testing its conditions once takes no more comparisons than the checks dropped would
+/// make in this many iterations.
+///
+/// The value is chosen by the instruction counts of the LangArena programs. At 1, loops over whole
+/// arrays that need two conditions for one check are no longer split. At 3, the loop probing a hash
+/// table is split, which tests four conditions to drop one check.
+const ITERATIONS_EXPECTED: usize = 2;
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -192,9 +201,9 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 }
 
 /// The relations among the inputs of `func` to test on its entry, or `None` where no test would
-/// prove a range check of `func` that is not proven now, where every relation to test is that an
-/// `I64` is non-negative, or where there are more relations to choose from than
-/// `MAX_CONDITIONS_TO_CHOOSE_FROM`.
+/// prove a range check of `func` that is not proven now, where the test costs more than the checks
+/// it drops are taken to (`ITERATIONS_EXPECTED`), or where there are more relations to choose from
+/// than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The conditions start as every relation `func` keeps across its calls of itself that is not
 /// already known on entry, and each is then dropped where the rest still prove every check they
@@ -250,13 +259,7 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    // Where every condition is `NonNeg`, each check they would drop is proven below its bound
-    // without a test and lacks only the lower half, which the back end removes on its own (see the
-    // module doc). Dropping it saves nothing, and the test costs every entry.
-    let tests_an_upper_bound = conditions
-        .iter()
-        .any(|c| !matches!(c, Condition::NonNeg(_)));
-    tests_an_upper_bound.then_some(conditions)
+    (conditions.len() <= ITERATIONS_EXPECTED * gained.len()).then_some(conditions)
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every

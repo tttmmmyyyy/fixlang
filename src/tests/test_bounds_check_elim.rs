@@ -902,11 +902,10 @@ fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_t
 }
 
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
-/// non-negative, is not split: the only relation a test would add is that the counter is
-/// non-negative, and the check it would drop is bounded above already by the loop's guard. The
-/// loop keeps its check, and has no fast version.
+/// non-negative, reads with no range check in the fast version, which is entered where the counter
+/// is non-negative.
 #[test]
-fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
+fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
     let source = r#"
         module Main;
 
@@ -924,21 +923,212 @@ fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
         "105",
         "a fold reading an array from a start of unknown sign",
     );
-    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64");
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading the array from a start of unknown sign",
+    );
+}
+
+/// A loop probing an array as a hash table does, whose one check takes four relations to prove, is
+/// not split: the index and the mask have each to be non-negative and below the size.
+#[test]
+fn test_loop_needing_many_conditions_for_one_check_is_not_split() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let mask = 8 - args.@size;
+            let start = 6 - args.@size;
+            let slots = Array::from_map(8, |i| i - 1);
+            let found = loop(start, |i|
+                if slots.@(i) == 0 { break $ i } else { continue $ (i + 1).bit_and(mask) }
+            );
+            println(found.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "1", "a loop probing a hash table");
+    let fast = version_bodies(&dump, "Std::loop", "#verF", "Std::I64");
     assert!(
         fast.is_empty(),
-        "the fold reading the array from a start of unknown sign was split:\n{}",
+        "the loop probing a hash table was split:\n{}",
         fast.join("\n")
     );
-    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    let bodies = loop_bodies(&dump, "Std::loop", "Std::I64");
     assert!(
         bodies
             .iter()
             .any(|body| body.contains("= array_check_range(")),
-        "the fold reading the array from a start of unknown sign checks no index, so the case no \
-         longer has the shape it is written around:\n{}",
+        "the loop probing a hash table checks no index, so the case no longer has the shape it is \
+         written around:\n{}",
         bodies.join("\n")
     );
+}
+
+/// A loop that goes on while `i + 3 <= arr.@size` reads `arr.@(i)`, `arr.@(i + 1)` and
+/// `arr.@(i + 2)` with no range check.
+#[test]
+fn test_loop_taking_three_elements_at_a_time_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i + 1);
+            let sum = loop((0, 0), |(i, acc)|
+                if i + 3 > arr.@size { break $ acc };
+                continue $ (i + 3, acc + arr.@(i) * 100 + arr.@(i + 1) * 10 + arr.@(i + 2))
+            );
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "1368",
+        "a loop taking three elements at a time",
+    );
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop taking three elements at a time",
+    );
+}
+
+/// A loop guarded by `i + 3 <= arr.@size` stops at the read of `arr.@(i)` where `i + 3` wraps
+/// around: the guard then holds of an `i` far past the end.
+#[test]
+fn test_guard_whose_sum_wraps_around_stops() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let start = I64::maximum - args.@size;
+            let arr = Array::from_map(10, |i| i + 1);
+            let sum = loop((start, 0), |(i, acc)|
+                if i + 3 > arr.@size { break $ acc };
+                continue $ (i + 3, acc + arr.@(i) + arr.@(i + 1) + arr.@(i + 2))
+            );
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=9223372036854775806, size=10",
+    );
+}
+
+/// An array whose elements take no memory can have any size, so `i < arr.@size` does not keep
+/// `i + 3` from wrapping around: the write one past the end stops.
+#[test]
+fn test_sum_wraps_around_below_the_size_of_an_array_taking_no_memory() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let size = I64::maximum - 1 + args.@size;
+            let arr = Array::fill(size, ());
+            let (i, arr) = loop((size - 2, arr), |(i, arr)|
+                if i + 3 > arr.@size { break $ (i, arr) };
+                continue $ (i + 3, arr.set(i, ()).set(i + 1, ()).set(i + 2, ()))
+            );
+            println(i.to_string + " " + arr.@size.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=9223372036854775807, size=9223372036854775807",
+    );
+}
+
+/// A table of at least 256 elements is read at a `U8` with no range check.
+#[test]
+fn test_table_read_at_a_byte_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let bytes = Array::from_map(3, |i| (i * 100).to_U8);
+            let table = Array::from_map(256, |i| i * 2);
+            let sum = loop((0, 0), |(i, acc)|
+                if i >= bytes.@size { break $ acc };
+                if table.@size < 256 { break $ -1 };
+                continue $ (i + 1, acc + table.@(bytes.@(i).to_I64))
+            );
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "600", "a loop reading a table at bytes");
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        "the loop reading the table",
+    );
+}
+
+/// The program summing `arr.@(index)` for `i` from `start` up to the size of `arr`, which is 10,
+/// where `index` is an expression in `i` and `arr`.
+fn source_reading_at(index: &str, start: &str) -> String {
+    r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let start = {start};
+            let arr = Array::from_map(10, |i| i + 1);
+            let sum = loop((start, 0), |(i, acc)|
+                if i >= arr.@size { break $ acc };
+                if arr.@size < 8 { break $ -1 };
+                continue $ (i + 1, acc + arr.@({index}))
+            );
+            println(sum.to_string)
+        );
+    "#
+    .replace("{start}", start)
+    .replace("{index}", index)
+}
+
+/// An index computed from a counter within the array by an operation that keeps it there reads
+/// with no range check.
+#[test]
+fn test_index_computed_from_a_counter_in_range_reads_unchecked() {
+    for (index, expected) in [
+        ("i % 8", "39"),
+        ("i.bit_and(7)", "39"),
+        ("i / 2", "30"),
+        ("i.shift_right(1)", "30"),
+        ("arr.@size - 1 - i", "55"),
+    ] {
+        let what = format!("the loop reading at `{}`", index);
+        let dump = build_run_and_read_rc_ir(&source_reading_at(index, "0"), "max", expected, &what);
+        assert_check_dropped(
+            &loop_bodies(&dump, "Std::loop", "Std::I64"),
+            "array_check_range",
+            &what,
+        );
+    }
+}
+
+/// The same operations on a negative counter give an index outside the array, and the read stops.
+#[test]
+fn test_index_computed_from_a_negative_counter_stops() {
+    for (index, computed) in [
+        ("i % 8", "-3"),
+        ("i.bit_and(-1)", "-3"),
+        ("i / 2", "-1"),
+        ("i.shift_right(1)", "-2"),
+        ("arr.@size - 1 - i", "12"),
+    ] {
+        test_source_fail(
+            &source_reading_at(index, "args.@size - 4"),
+            runtime_checked_config(),
+            &format!("Index out of range: index={}, size=10", computed),
+        );
+    }
 }
 
 /// A loop that stops where `!(i != arr.@size)` holds reads `arr.@(i)` with no range check: the

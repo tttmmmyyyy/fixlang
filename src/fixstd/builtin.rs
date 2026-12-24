@@ -2141,6 +2141,13 @@ pub struct ShiftOp {
     is_left: bool,
 }
 
+impl ShiftOp {
+    /// Whether the bits move towards the more significant end.
+    pub fn is_left(&self) -> bool {
+        self.is_left
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for ShiftOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -2269,6 +2276,13 @@ pub struct BitwiseOp {
     rhs_name: FullName,
     /// How the corresponding bits of the two operands are combined.
     op_type: BitOperationType,
+}
+
+impl BitwiseOp {
+    /// Whether the result has the bits set that both operands have set.
+    pub fn is_and(&self) -> bool {
+        matches!(self.op_type, BitOperationType::And)
+    }
 }
 
 #[typetag::serde]

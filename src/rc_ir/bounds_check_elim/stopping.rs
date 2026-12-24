@@ -24,7 +24,7 @@ use super::{bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputFacts, I
 use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
     ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    MakeStructOp,
+    IntSubOp, MakeStructOp,
 };
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
@@ -116,6 +116,7 @@ fn only_computes(node: &RcExprNode) -> bool {
             let op = op.as_any();
             op.is::<IntLitOp>()
                 || op.is::<IntAddOp>()
+                || op.is::<IntSubOp>()
                 || op.is::<IntEqOp>()
                 || op.is::<IntLessThanOp>()
                 || op.is::<IntLessThanOrEqOp>()
