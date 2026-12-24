@@ -23,8 +23,9 @@
 //! The facts about inputs are found by an optimistic fixpoint. Every candidate fact is first taken
 //! to hold. Each body is walked under the facts of its function, and a fact that some call does not
 //! establish is dropped, until every body has been walked under the facts that are left. These hold
-//! at every call that runs, by induction over the calls of an execution: a call runs in a body that was entered
-//! with its own facts holding, and that call establishes the facts of its callee from those.
+//! at every call that runs, by induction over the calls of an execution: a call runs in a body that
+//! was entered with its own facts holding, and that call establishes the facts of its callee from
+//! those.
 //!
 //! Only a function the pass sees every call of has facts about its inputs: one the program reaches
 //! only by calling it by name, which nothing outside the program reaches.
