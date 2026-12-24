@@ -186,7 +186,7 @@ impl<K: CloneKey> CloneRegistry<K> {
                     func.name.name.to_string()
                 )
             });
-        fresh_copy_of_function(func, name.clone(), &body, &self.suffix(key)).0
+        fresh_copy_of_function(func, name.clone(), &body, &self.suffix(key))
     }
 }
 

@@ -56,15 +56,15 @@ pub(crate) mod copy_tag {
     pub(crate) const UNIQUE_CHECK: &str = "u";
     /// The tag of the clones `locality` makes of a function, one for each locality of its inputs.
     pub(crate) const LOCALITY: &str = "l";
-    /// The tag of the fast and the slow version `bounds_check_elim::versioning` makes of a loop.
+    /// The tag of the fast and the slow version `bounds_check_elim::versioning` makes of a loop, and
+    /// of the variables the function choosing between them binds.
     pub(crate) const LOOP_VERSION: &str = "ver";
 }
 
 /// Clone a function's parameters, capture, and body, giving every bound variable (parameters,
 /// capture, `let` bindings, destructure fields, match-arm payloads) its name followed by `suffix`,
-/// and rewriting every occurrence. Returns the renamed pieces together with the binder renaming, which
-/// callers use to remap side tables.
-pub(crate) fn fresh_rename_function(
+/// and rewriting every occurrence. Returns the renamed pieces together with the binder renaming.
+fn fresh_rename_function(
     params: &[RcVar],
     cap: &Option<RcVar>,
     body: &RcExprNode,
@@ -88,13 +88,13 @@ pub(crate) fn fresh_rename_function(
 
 /// A copy of `func` named `name` whose body is `body`, written in the names of `func`, with every
 /// variable it binds renamed by `fresh_rename_function` with `suffix` and its ownership annotation
-/// remapped through the same renaming. Returns the copy together with the renaming.
+/// remapped through the same renaming.
 pub(crate) fn fresh_copy_of_function(
     func: &RcFunc,
     name: FuncRef,
     body: &RcExprNode,
     suffix: &str,
-) -> (RcFunc, Map<FullName, FullName>) {
+) -> RcFunc {
     let (params, capture, body, renaming) =
         fresh_rename_function(&func.params, &func.capture, body, suffix);
     let borrowed_units = func
@@ -112,15 +112,14 @@ pub(crate) fn fresh_copy_of_function(
             (renamed, unit.clone())
         })
         .collect();
-    let copy = RcFunc {
+    RcFunc {
         name,
         params,
         capture,
         body,
         borrowed_units,
         ..func.clone()
-    };
-    (copy, renaming)
+    }
 }
 
 /// Assign `name` the fresh name `name` followed by `suffix`.

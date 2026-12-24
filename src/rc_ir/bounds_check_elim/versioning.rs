@@ -18,17 +18,25 @@
 //! - the slow version, a copy of `f` calling itself, entered where it did not.
 //!
 //! The test is a branch: whichever way it goes, the version called computes what `f` computed, so
-//! the program does what it did. Which checks of the fast version are dropped is decided by the
-//! fixpoint run again over the versioned program, which sees the fast version entered only under the
-//! test and from itself.
+//! the program does what it did.
+//!
+//! The fast version is entered with the relations tested and what held at every call of `f`, and
+//! the checks dropped from it are those proven from the part of these facts that every call of the
+//! loop by itself establishes again. That part holds at every call of the fast version, by induction
+//! over the iterations: `f` calls it where all of the facts hold, and nothing but `f` and the fast
+//! version itself calls it.
 //!
 //! # Which loops, and which relations
 //!
-//! A relation is tested where a range check demands it of an index: an `I64` input non-negative,
-//! or below or at most the size of an array input. Where it fails, an iteration that reaches the
-//! check fails it. So where every iteration reaches the check, the slow version runs only on a run
-//! bound to stop at a check, and it is the rare one. The back end is told so
-//! (`RcFunc::rarely_called`), and keeps the slow version out of its callers. A check reached only
+//! A relation can be tested where it says that an `I64` input is non-negative, or below or at most
+//! the size of an array input. The candidates are all such relations the loop keeps across its calls
+//! of itself. Each is dropped where the rest prove as many checks, and those left are tested
+//! (`conditions_worth_testing`).
+//!
+//! What the test holds is mostly what a check demands of its index. Where it fails, an iteration
+//! that reaches the check then fails it. So where every iteration reaches the check, the slow
+//! version runs only on a run bound to stop at a check, and it is the rare one. The back end is told
+//! so (`RcFunc::rarely_called`), and keeps the slow version out of its callers. A check reached only
 //! in an arm the data decides can leave the test failing on a run that completes, and that run
 //! takes the slow version all the same. The function that tests is inlined into every caller, so
 //! the test sits in front of the loop it guards.
@@ -53,7 +61,10 @@
 
 use super::facts::Comparison;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{Analysis, BodyWalk, InputFacts, InputLeaves, InputTerms, Leaf, Relations, EQ, LE, LT};
+use super::{
+    drop_proven_checks, Analysis, BodyWalk, InputFacts, InputLeaves, InputTerms, Leaf, Relations,
+    EQ, LE, LT,
+};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -120,15 +131,17 @@ impl Condition {
     }
 }
 
-/// Version every loop of `prog` that has a relation among its inputs worth testing on entry, and
-/// return the variables of the fast versions bound to an operation whose every range check the
-/// fixpoint over the versioned program is to prove, which is empty where no loop was versioned.
-/// `analysis` is the fixpoint over `prog` as it stands.
-pub(super) fn version_loops(
-    prog: &mut RcProgram,
+/// Split every loop of `prog` that has a relation among its inputs worth testing on entry. Returns
+/// the functions the loops are split into, with every range check proven of each dropped. The one
+/// that tests takes the name of its loop, and stands in place of it.
+///
+/// # Arguments
+/// * `analysis` — the fixpoint over `prog`, whose range checks are all still there.
+pub(super) fn split_loops(
+    prog: &RcProgram,
     type_env: &TypeEnv,
     analysis: &Analysis,
-) -> Set<FullName> {
+) -> Vec<RcFunc> {
     let mut loops: Vec<&FuncRef> = analysis
         .input_leaves
         .keys()
@@ -137,34 +150,29 @@ pub(super) fn version_loops(
     // The versions a loop gets depend on no other loop's, so the order only fixes the order the
     // versions are added in, which keeps the output of the compiler the same from run to run.
     loops.sort_by_key(|fref| fref.name.to_string());
-    let mut expected = Set::default();
+    let mut funcs = vec![];
     for fref in loops {
         let func = &prog.funcs[fref];
         let leaves = &analysis.input_leaves[fref];
-        if let Some((conditions, gained)) =
-            conditions_worth_testing(func, leaves, analysis, type_env)
-        {
-            let Split {
-                dispatch,
-                fast,
-                slow,
-                fast_renaming,
-            } = split(func, &conditions, &analysis.facts[fref], type_env);
-            expected.extend(gained.iter().map(|name| fast_renaming[name].clone()));
-            for version in [&fast, &slow] {
-                assert!(
-                    !prog.funcs.contains_key(&version.name),
-                    "a version of `{}` is named `{}`, which another function already has",
-                    fref.name.to_string(),
-                    version.name.name.to_string()
-                );
-            }
-            prog.funcs.insert(fast.name.clone(), fast);
-            prog.funcs.insert(slow.name.clone(), slow);
-            prog.funcs.insert(fref.clone(), dispatch);
+        let Some(conditions) = conditions_worth_testing(func, leaves, analysis, type_env) else {
+            continue;
+        };
+        let Split {
+            dispatch,
+            fast,
+            slow,
+        } = split(func, leaves, &conditions, analysis, type_env);
+        for version in [&fast, &slow] {
+            assert!(
+                !prog.funcs.contains_key(&version.name),
+                "a version of `{}` is named `{}`, which another function already has",
+                fref.name.to_string(),
+                version.name.name.to_string()
+            );
         }
+        funcs.extend([dispatch, fast, slow]);
     }
-    expected
+    funcs
 }
 
 /// Whether `func` calls itself, and calls no other function.
@@ -183,17 +191,14 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
     calls_itself && !calls_another
 }
 
-/// The relations among the inputs of `func` to test on its entry, with the variables of `func`
-/// bound to an operation whose every range check the fixpoint is to prove once they are tested, or
-/// `None` where no test would let the fixpoint prove a check of `func` it does not prove now, where
-/// every relation to test is that an `I64` is non-negative, or where there are more relations to
-/// choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
+/// The relations among the inputs of `func` to test on its entry, or `None` where no test would
+/// prove a range check of `func` that is not proven now, where every relation to test is that an
+/// `I64` is non-negative, or where there are more relations to choose from than
+/// `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
-/// The fast version is entered with the facts `func` is entered with now, the conditions, and what
-/// its calls of itself establish; the fixpoint keeps the part of those that every such call
-/// re-establishes. The conditions start as every relation `func` keeps across its calls of itself
-/// that is not already known on entry, and each is then dropped where the checks the rest prove
-/// are the same. A condition earlier in the order is tried first, so of a relation `Below` and the
+/// The conditions start as every relation `func` keeps across its calls of itself that is not
+/// already known on entry, and each is then dropped where the rest still prove every check they
+/// all prove. A condition earlier in the order is tried first, so of a relation `Below` and the
 /// weaker `AtMost` that both prove the checks, `AtMost` is the one kept.
 ///
 /// `Below` of an `I64` that no range check checks as an index is tried before all others. Such an
@@ -206,7 +211,7 @@ fn conditions_worth_testing(
     leaves: &InputLeaves,
     analysis: &Analysis,
     type_env: &TypeEnv,
-) -> Option<(Vec<Condition>, Set<FullName>)> {
+) -> Option<Vec<Condition>> {
     let known = &analysis.facts[&func.name];
     let start = facts_a_test_may_add(leaves, known);
     let kept = kept_across_calls_of_itself(func, leaves, start, type_env);
@@ -218,9 +223,7 @@ fn conditions_worth_testing(
         return None;
     }
     let proves_gained = |conditions: &[Condition]| {
-        let entry = with_conditions(known, conditions);
-        let facts = kept_across_calls_of_itself(func, leaves, entry, type_env);
-        gained.is_subset(&proven_in(func, leaves, &facts, type_env))
+        gained.is_subset(&proven_under(func, leaves, known, conditions, type_env))
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
@@ -253,7 +256,7 @@ fn conditions_worth_testing(
     let tests_an_upper_bound = conditions
         .iter()
         .any(|c| !matches!(c, Condition::NonNeg(_)));
-    tests_an_upper_bound.then_some((conditions, gained))
+    tests_an_upper_bound.then_some(conditions)
 }
 
 /// The facts a test on entry may add to `known`, the facts the function is entered with now: every
@@ -303,6 +306,21 @@ fn proven_in(
     type_env: &TypeEnv,
 ) -> Set<FullName> {
     BodyWalk::run_func(func, type_env, &leaves_of_itself_alone(func, leaves), facts).1
+}
+
+/// The variables of the body of the loop `func` bound to an operation whose every range check is
+/// proven at every call of the loop by itself, and at the call that enters it, where it is entered
+/// with `known` and `conditions` holding of its inputs.
+fn proven_under(
+    func: &RcFunc,
+    leaves: &InputLeaves,
+    known: &InputFacts,
+    conditions: &[Condition],
+    type_env: &TypeEnv,
+) -> Set<FullName> {
+    let entry = with_conditions(known, conditions);
+    let kept = kept_across_calls_of_itself(func, leaves, entry, type_env);
+    proven_in(func, leaves, &kept, type_env)
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -394,42 +412,57 @@ struct Split {
     fast: RcFunc,
     /// The version entered where a condition fails.
     slow: RcFunc,
-    /// The name each variable of the loop takes in the fast version.
-    fast_renaming: Map<FullName, FullName>,
 }
 
 /// Split `func` into the function that tests `conditions` on entry and the fast and the slow
-/// version it calls. `known` holds of the inputs of `func` at every call of it.
-fn split(func: &RcFunc, conditions: &[Condition], known: &InputFacts, type_env: &TypeEnv) -> Split {
+/// version it calls, each with the range checks proven of it dropped.
+///
+/// # Arguments
+/// * `func` — the loop, whose range checks are all still there.
+/// * `analysis` — the fixpoint over the program `func` is in.
+fn split(
+    func: &RcFunc,
+    leaves: &InputLeaves,
+    conditions: &[Condition],
+    analysis: &Analysis,
+    type_env: &TypeEnv,
+) -> Split {
     // The test reads the parameters alone and passes them on alone.
     assert!(
         !func.takes_capture(),
         "the loop `{}` versioned takes a capture",
         func.name.name.to_string()
     );
-    let (fast, fast_renaming) = copy_calling_itself(func, "F");
-    let (slow, _) = copy_calling_itself(func, "S");
+    let known = &analysis.facts[&func.name];
+    let without_checks = |proven: &Set<FullName>| RcFunc {
+        body: drop_proven_checks(&func.body, proven),
+        ..func.clone()
+    };
+    let fast = without_checks(&proven_under(func, leaves, known, conditions, type_env));
+    let fast = copy_calling_itself(&fast, "F");
+    let as_before = without_checks(&analysis.proven);
     let slow = RcFunc {
         rarely_called: true,
-        ..slow
+        ..copy_calling_itself(&as_before, "S")
     };
     let guard = guard_of_loop_stopping_unless(conditions, func, known, type_env);
+    let body =
+        EntryTest::new(&as_before, type_env).build(conditions, &fast.name, &slow.name, guard);
     let dispatch = RcFunc {
-        body: EntryTest::new(func, type_env).build(conditions, &fast.name, &slow.name, guard),
+        body,
         inline_into_callers: true,
-        ..func.clone()
+        ..as_before
     };
     Split {
         dispatch,
         fast,
         slow,
-        fast_renaming,
     }
 }
 
 /// A copy of `func` whose name and local names take the suffix `distinguisher` spells, and whose
-/// calls of `func` call the copy, with the name each variable of `func` takes in the copy.
-fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> (RcFunc, Map<FullName, FullName>) {
+/// calls of `func` call the copy.
+fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> RcFunc {
     let suffix = copy_suffix(copy_tag::LOOP_VERSION, distinguisher);
     let mut name = func.name.clone();
     name.name.name.push_str(&suffix);

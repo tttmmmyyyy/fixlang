@@ -37,8 +37,7 @@
 //!
 //! A loop whose checks would be proven if its inputs bore relations nothing outside it states is
 //! split into a version entered where a test of those relations holds and a version that runs as
-//! before (`versioning`). The fixpoint, run again over the split program, proves the checks of the
-//! first.
+//! before (`versioning`). The checks the relations prove are dropped from the first alone.
 
 use self::facts::{Comparison, Facts, Origin, Outcome, Term};
 use crate::ast::builtin_op::BuiltinOp;
@@ -68,23 +67,13 @@ mod versioning;
 /// `prog` must be generated with its range checks: the pass relies on an index out of range
 /// stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
-    let mut analysis = Analysis::of(prog, type_env);
-    let expected = versioning::version_loops(prog, type_env, &analysis);
-    if !expected.is_empty() {
-        analysis = Analysis::of(prog, type_env);
-        // A loop is versioned on what a walk of its body alone predicts the fixpoint will prove of
-        // its fast version. A prediction the fixpoint does not bear out leaves a copy of the loop
-        // that buys nothing.
-        let unproven = expected.difference(&analysis.proven).next();
-        assert!(
-            unproven.is_none(),
-            "the fixpoint over the versioned program does not prove the checks of `{}`, which \
-             versioning predicted it would",
-            unproven.map_or(String::new(), |name| name.to_string())
-        );
-    }
+    let analysis = Analysis::of(prog, type_env);
+    let split = versioning::split_loops(prog, type_env, &analysis);
     for func in prog.funcs.values_mut() {
         func.body = drop_proven_checks(&func.body, &analysis.proven);
+    }
+    for func in split {
+        prog.funcs.insert(func.name.clone(), func);
     }
     for g in &mut prog.globals {
         g.init = drop_proven_checks(&g.init, &analysis.proven);
