@@ -1669,3 +1669,29 @@ fn test_check_is_not_made_before_an_effect_in_front_of_it() {
         test_source_fail(source, runtime_checked_config(), message);
     }
 }
+
+/// A check is not made before the destructor of an element that a write in front of it replaces:
+/// here the destructor of the first element replaced ends the program, before the write that is out
+/// of range.
+#[test]
+fn test_check_is_not_made_before_a_destructor_in_front_of_it() {
+    let source = r#"
+        module Main;
+
+        make : I64 -> IO (FFI::Destructor I64);
+        make = |i| FFI::Destructor::make(i, |i| println("destroyed " + i.to_string);; exit(0));
+
+        main : IO () = (
+            let args = *get_args;
+            let idx = Array::from_map(3 * args.@size, |i| i);
+            let i = idx.@(1);
+            let arr = [*Main::make(100), *Main::make(200), *Main::make(300)];
+            let x = *Main::make(1);
+            let y = *Main::make(2);
+            eval idx.@(i);
+            let arr = arr.set(i, x).set(i + 1, y).set(i + 2, y);
+            println(arr.@size.to_string)
+        );
+    "#;
+    build_run_and_read_rc_ir(source, "max", "destroyed 200", "writes running destructors");
+}

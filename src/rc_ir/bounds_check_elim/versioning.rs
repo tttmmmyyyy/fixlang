@@ -436,7 +436,7 @@ fn split(
     );
     let known = &analysis.facts[&func.name];
     let without_checks = |checks: &CheckFindings| RcFunc {
-        body: checks.rewrite(&func.body),
+        body: checks.rewrite(&func.body, type_env),
         ..func.clone()
     };
     let program = analysis.program_facts(type_env);

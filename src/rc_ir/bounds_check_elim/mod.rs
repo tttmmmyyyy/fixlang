@@ -97,7 +97,7 @@ mod versioning;
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let analysis = Analysis::of(prog, type_env);
     let split = versioning::split_loops(prog, type_env, &analysis);
-    prog.rewrite_bodies(|body| analysis.checks.rewrite(body));
+    prog.rewrite_bodies(|body| analysis.checks.rewrite(body, type_env));
     for func in split {
         prog.funcs.insert(func.name.clone(), func);
     }
@@ -129,8 +129,12 @@ struct CheckFindings {
 
 impl CheckFindings {
     /// `body` with the checks proven dropped, and those left merged where they can be.
-    fn rewrite(&self, body: &RcExprNode) -> RcExprNode {
-        merge_checks(&drop_proven_checks(body, &self.proven), &self.left)
+    fn rewrite(&self, body: &RcExprNode, type_env: &TypeEnv) -> RcExprNode {
+        merge_checks(
+            &drop_proven_checks(body, &self.proven),
+            &self.left,
+            type_env,
+        )
     }
 
     /// Add what `other` found of other bodies.

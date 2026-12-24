@@ -14,11 +14,14 @@
 //!
 //! The program is stopped no later than it was, and may be stopped earlier: at the first of the
 //! checks merged. So checks are merged only across operations that do nothing but compute their
-//! result (`only_computes_past_its_checks`). No effect is lost, and no other error comes first.
+//! result (`only_computes_past_its_checks`), and that touch no value whose release may run code of
+//! the program: a `set` releases the element it replaces, and a value may be released where it is
+//! last used. No effect is lost, and no other error comes first.
 
 use super::facts::Term;
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
+use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
     make_i64_ty, ArrayCheckRangeOp, ArrayCheckRangesOp, ArrayGetSizeOp, ArraySetOp, ArraySwapOp,
     ArrayUnsafeGetBoundsUncheckedOp, BitwiseOp, BoolNegOp, CastFloatOp, CastIntToFloatOp,
@@ -48,9 +51,14 @@ pub(super) struct CheckLeft {
 
 /// `node` with the checks among `left` merged where they can be. `left` holds the checks of each
 /// operation, in the order the operation makes them, under the variable bound to it.
-pub(super) fn merge_checks(node: &RcExprNode, left: &Map<FullName, Vec<CheckLeft>>) -> RcExprNode {
+pub(super) fn merge_checks(
+    node: &RcExprNode,
+    left: &Map<FullName, Vec<CheckLeft>>,
+    type_env: &TypeEnv,
+) -> RcExprNode {
     let mut finder = GroupFinder {
         left,
+        type_env,
         open: None,
         groups: Map::default(),
         merged: Set::default(),
@@ -118,6 +126,7 @@ impl Group {
 struct GroupFinder<'a> {
     /// The checks left of each operation that makes one.
     left: &'a Map<FullName, Vec<CheckLeft>>,
+    type_env: &'a TypeEnv,
     /// The group the next check may join.
     open: Option<Group>,
     /// The groups found, under the variable bound to the operation that makes the first check.
@@ -158,8 +167,12 @@ impl GroupFinder<'_> {
     /// Take the binding of `x` to `rhs` into account.
     fn visit_binding(&mut self, x: &RcVar, rhs: &RcRhs) {
         match rhs {
-            RcRhs::Var(y) => self.read([y]),
-            RcRhs::Closure(_, captures) => self.read(captures),
+            RcRhs::Var(y) => {
+                self.read([y]);
+            }
+            RcRhs::Closure(_, captures) => {
+                self.read(captures);
+            }
             RcRhs::App(..) => self.close(),
             RcRhs::Match(_, arms) => {
                 self.close();
@@ -168,8 +181,7 @@ impl GroupFinder<'_> {
                 }
             }
             RcRhs::Builtin(op, args) => {
-                self.read(args);
-                if !only_computes_past_its_checks(op.as_ref()) {
+                if self.read(args) || !only_computes_past_its_checks(op.as_ref()) {
                     self.close();
                 } else if let Some(checks) = self.left.get(&x.name) {
                     let joined = self.open.as_mut().is_some_and(|open| open.join(x, checks));
@@ -182,11 +194,17 @@ impl GroupFinder<'_> {
         }
     }
 
-    /// Take a read of `vars` into account. The first read of a global value runs its initializer.
-    fn read<'v>(&mut self, vars: impl IntoIterator<Item = &'v RcVar>) {
-        if vars.into_iter().any(|var| !var.name.is_local()) {
+    /// Take a read of `vars` into account. Returns whether it may run code of the program, over
+    /// which no check is moved: the first read of a global value runs its initializer, and a value
+    /// read for the last time is released.
+    fn read<'v>(&mut self, vars: impl IntoIterator<Item = &'v RcVar>) -> bool {
+        let may_run_code = vars
+            .into_iter()
+            .any(|var| !var.name.is_local() || var.ty.release_may_run_code(self.type_env));
+        if may_run_code {
             self.close();
         }
+        may_run_code
     }
 
     /// Let no later check join the open group, and record the group where it merges any checks.
