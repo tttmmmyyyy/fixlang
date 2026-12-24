@@ -17,8 +17,9 @@
 //! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
 //! operand names match its argument list; a closure value targets a closure-ABI function and
 //! stores the capture layout that function projects; the container of a `DestructureUnboxed` is an
-//! unboxed struct, and the node names each of its fields; and no `Release` names a value its read
-//! lends.
+//! unboxed struct, and the node names each of its fields; no `Release` names a value its read
+//! lends; and reference counting is never the only thing between a call and the return of its
+//! result, where it would take the call out of tail position.
 //!
 //! It also checks that types agree where two meet: every use of a variable carries the type its
 //! binding gives it, a move's result has the type of its source, a call's arguments and result have
@@ -89,6 +90,7 @@ pub fn validate(prog: &RcProgram, type_env: &TypeEnv, stage: &str) {
             &returned_var(&func.body).ty,
             "the function's result type and its body's",
         );
+        check_tail_calls(func, stage);
     }
     for g in &prog.globals {
         let mut v = Validator::new(
@@ -193,6 +195,79 @@ fn for_each_rhs(node: &RcExprNode, f: &mut impl FnMut(&RcRhs)) {
         | RcExpr::Eval(_, k)
         | RcExpr::DestructureUnboxed(_, _, k) => for_each_rhs(k, f),
         RcExpr::Ret(_) => {}
+    })
+}
+
+/// What a function does with the value of an expression, on the way from where the value is made to
+/// where the function returns. The order is by how much is done, so what two stretches of the way do
+/// together is the greater of the two.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WayToReturn {
+    /// Returns it, renamed at most: the expression is in tail position.
+    Direct,
+    /// Returns it after `Retain` and `Release` nodes alone.
+    CountsReferences,
+    /// Computes something first, or makes something else of the value.
+    Computes,
+}
+
+/// Panics where a call's result is returned after nothing but `Retain` and `Release` nodes.
+///
+/// Such a call would be a tail call without those nodes. With them it keeps its stack frame, and a
+/// deep recursion through it overflows the stack, while the program computes the right result at
+/// every depth the stack holds. Reference counting can always stand before a tail call: a value
+/// the call does not take is released before it, and one it takes is retained before it.
+fn check_tail_calls(func: &RcFunc, stage: &str) {
+    check_tail_calls_in(&func.body, WayToReturn::Direct, func, stage);
+}
+
+/// `check_tail_calls` over `node` and what follows it. `after` is the way of the value `node` ends
+/// in to the function's return.
+fn check_tail_calls_in(node: &RcExprNode, after: WayToReturn, func: &RcFunc, stage: &str) {
+    grow_stack(|| match node.expr.as_ref() {
+        RcExpr::Let(x, rhs, k) => {
+            match rhs {
+                RcRhs::App(callee, _) => {
+                    if way_to_return(&x.name, k, after) == WayToReturn::CountsReferences {
+                        panic!(
+                            "[RC IR validate] {}: reference counting stands between the call of `{}` and the return of its result `{}`, in `{}`",
+                            stage,
+                            callee.name.to_string(),
+                            x.name.to_string(),
+                            func.name.name.to_string(),
+                        );
+                    }
+                }
+                RcRhs::Match(_, arms) => {
+                    let after_match = way_to_return(&x.name, k, after);
+                    for arm in arms {
+                        check_tail_calls_in(&arm.body, after_match, func, stage);
+                    }
+                }
+                RcRhs::Var(..) | RcRhs::Closure(..) | RcRhs::Builtin(..) => {}
+            }
+            check_tail_calls_in(k, after, func, stage);
+        }
+        RcExpr::DestructureUnboxed(_, _, k)
+        | RcExpr::Retain(_, _, _, k)
+        | RcExpr::Release(_, _, _, k)
+        | RcExpr::Eval(_, k) => check_tail_calls_in(k, after, func, stage),
+        RcExpr::Ret(_) => {}
+    })
+}
+
+/// The way of the variable named `x` through `k`, the continuation of its binding, to the function's
+/// return. `after` is the way of the value `k` ends in.
+fn way_to_return(x: &FullName, k: &RcExprNode, after: WayToReturn) -> WayToReturn {
+    grow_stack(|| match k.expr.as_ref() {
+        RcExpr::Ret(v) if v.name == *x => after,
+        RcExpr::Let(y, RcRhs::Var(v), k) if v.name == *x => way_to_return(&y.name, k, after),
+        RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) => {
+            way_to_return(x, k, after).max(WayToReturn::CountsReferences)
+        }
+        RcExpr::Ret(_) | RcExpr::Let(..) | RcExpr::DestructureUnboxed(..) | RcExpr::Eval(..) => {
+            WayToReturn::Computes
+        }
     })
 }
 
@@ -819,7 +894,7 @@ impl<'a, 'b> Validator<'a, 'b> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate, Validator};
+    use super::{check_tail_calls, validate, Validator};
     use crate::ast::builtin_op::BuiltinOp;
     use crate::ast::name::FullName;
     use crate::ast::type_env::TypeEnv;
@@ -1029,6 +1104,93 @@ mod tests {
             node(RcExpr::Ret(var("x"))),
         ));
         check(&body, &[var("p")]);
+    }
+
+    /// The type of a function that takes and gives a `Ptr`.
+    fn ptr_func_ty() -> Arc<TypeNode> {
+        type_arrow(ptr_var("p").ty, ptr_var("p").ty)
+    }
+
+    /// `let <result> = g(p); <k>`, where `g` is a closure.
+    fn call_then(result: &str, k: RcExprNode) -> RcExprNode {
+        node(RcExpr::Let(
+            ptr_var(result),
+            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("p")]),
+            k,
+        ))
+    }
+
+    /// `check_tail_calls` over a function whose body is `body`.
+    fn check_tail_calls_of(body: RcExprNode) {
+        let f = func("f", ptr_func_ty(), vec![ptr_var("p")], None, body);
+        check_tail_calls(&f, "test");
+    }
+
+    /// `retain q; <k>`.
+    fn retain_then(k: RcExprNode) -> RcExprNode {
+        node(RcExpr::Retain(boxed_var("q"), vec![], RcState::Unknown, k))
+    }
+
+    /// `let m = match p { _: <arm> }; <k>`.
+    fn match_then(arm: RcExprNode, k: RcExprNode) -> RcExprNode {
+        let arm = MatchArm {
+            tag: None,
+            binder: None,
+            body: arm,
+        };
+        node(RcExpr::Let(
+            ptr_var("m"),
+            RcRhs::Match(ptr_var("p"), vec![arm]),
+            k,
+        ))
+    }
+
+    /// A retain between a call and the return of its result is caught, behind a rename as well: it
+    /// is all that keeps the call from being a tail call.
+    #[test]
+    #[should_panic(expected = "reference counting stands between the call")]
+    fn rejects_a_retain_behind_a_call_in_tail_position() {
+        // let x = g(p); let y = x; retain q; ret y
+        let renamed = node(RcExpr::Let(
+            ptr_var("y"),
+            RcRhs::Var(ptr_var("x")),
+            retain_then(node(RcExpr::Ret(ptr_var("y")))),
+        ));
+        check_tail_calls_of(call_then("x", renamed));
+    }
+
+    /// A retain behind a match in tail position is caught where an arm ends in a call: the retain
+    /// runs after the arm, so it stands behind the call too.
+    #[test]
+    #[should_panic(expected = "reference counting stands between the call")]
+    fn rejects_a_retain_behind_a_match_ending_in_a_call() {
+        // let m = match p { _: let x = g(p); ret x }; retain q; ret m
+        let arm = call_then("x", node(RcExpr::Ret(ptr_var("x"))));
+        check_tail_calls_of(match_then(
+            arm,
+            retain_then(node(RcExpr::Ret(ptr_var("m")))),
+        ));
+    }
+
+    /// A retain passes where it keeps no call from being a tail call: before the call, or behind a
+    /// call whose result another call takes.
+    #[test]
+    fn accepts_a_retain_beside_calls_of_which_the_last_is_a_tail_call() {
+        // let x = g(p); retain q; let y = g(x); ret y
+        let last = node(RcExpr::Let(
+            ptr_var("y"),
+            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("x")]),
+            node(RcExpr::Ret(ptr_var("y"))),
+        ));
+        check_tail_calls_of(call_then("x", retain_then(last)));
+    }
+
+    /// A retain between a call and the return of another value passes: the call computes something
+    /// the function does not return, so it is no tail call without the retain either.
+    #[test]
+    fn accepts_a_retain_behind_a_call_whose_result_is_not_returned() {
+        // let x = g(p); retain q; ret p
+        check_tail_calls_of(call_then("x", retain_then(node(RcExpr::Ret(ptr_var("p"))))));
     }
 
     /// A use of a name that neither a binding nor a global provides is caught — the shape a rewrite
