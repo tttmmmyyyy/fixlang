@@ -35,8 +35,9 @@
 //! value is consumed. That keeps the value `Unique` for the uniqueness analysis, the reason
 //! borrow-ification exists.
 //!
-//! `sink_retains` moves each retain `cancel` leaves down every path, to where that path consumes the
-//! reference, and deletes it with the release on a path that releases the reference. It runs after
+//! `sink_retains` moves a retain `cancel` leaves down toward the nodes that consume or release its
+//! object: a path that consumes the reference takes the retain right before that node, and a path
+//! that releases it loses both. A retain no path calls for stays where it was. The pass runs after
 //! the passes that decide uniqueness from provenance, which reads a retain as demoting only the
 //! variable it names.
 //!
