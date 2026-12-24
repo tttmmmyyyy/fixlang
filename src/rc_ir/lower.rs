@@ -25,23 +25,11 @@ use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcState, RcVar,
+    fold_bindings, FuncRef, MatchArm, PendingBinding, RcExpr, RcExprNode, RcFunc, RcGlobalInit,
+    RcProgram, RcRhs, RcState, RcVar,
 };
 use std::mem;
 use std::sync::Arc;
-
-/// A binding accumulated during A-normalization, together with the source it comes from. Once the
-/// expression it belongs to is lowered, `fold_bindings` turns each into the RC IR node of the same
-/// name.
-enum PendingBinding {
-    /// `let var = rhs`, binding one variable to the value of a compound expression.
-    Let(RcVar, RcRhs, Option<Span>),
-    /// A struct/tuple destructure of the first variable, binding field `index` to `var` for each
-    /// `(index, var)`.
-    DestructureUnboxed(RcVar, Vec<(usize, RcVar)>, Option<Span>),
-    /// The variable forced for its effect and discarded.
-    Eval(RcVar, Option<Span>),
-}
 
 /// The result of lowering one AST symbol.
 enum LoweredSymbol {
@@ -229,24 +217,6 @@ impl<'a> Lowerer<'a> {
 
     // --- building the continuation-nested body ---
 
-    /// Fold accumulated bindings into the nested continuation chain ending in `terminal`.
-    fn fold_bindings(bindings: Vec<PendingBinding>, terminal: RcExprNode) -> RcExprNode {
-        bindings
-            .into_iter()
-            .rev()
-            .fold(terminal, |cont, binding| match binding {
-                PendingBinding::Let(var, rhs, source) => {
-                    RcExprNode::new(RcExpr::Let(var, rhs, cont), source)
-                }
-                PendingBinding::DestructureUnboxed(container, fields, source) => {
-                    RcExprNode::new(RcExpr::DestructureUnboxed(container, fields, cont), source)
-                }
-                PendingBinding::Eval(var, source) => {
-                    RcExprNode::new(RcExpr::Eval(var, cont), source)
-                }
-            })
-    }
-
     /// The `Ret` terminating a body with the value of `var`, placed at the source the variable came
     /// from, so a return is shown at the value it returns.
     fn ret_node(var: RcVar) -> RcExprNode {
@@ -297,7 +267,7 @@ impl<'a> Lowerer<'a> {
     fn lower_body(&mut self, expr: &ExprNode) -> RcExprNode {
         let mut bindings = vec![];
         let v = self.lower_to_var(expr, &mut bindings);
-        Self::fold_bindings(bindings, Self::ret_node(v))
+        fold_bindings(bindings, Self::ret_node(v))
     }
 
     /// Lower a lambda into a top-level function. `inline_into_callers` says whether the back end is
@@ -386,7 +356,7 @@ impl<'a> Lowerer<'a> {
         }
 
         let ret_var = self.lower_to_var(&body, &mut bindings);
-        let body_expr = Self::fold_bindings(bindings, Self::ret_node(ret_var));
+        let body_expr = fold_bindings(bindings, Self::ret_node(ret_var));
 
         self.scope = saved_scope;
 
@@ -786,7 +756,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: Some(variant_idx),
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
             Pattern::Var(v, _) => {
@@ -803,7 +773,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: None,
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
             Pattern::Struct(_, _, _) => {
@@ -821,7 +791,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: None,
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
         }

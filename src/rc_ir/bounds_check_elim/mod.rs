@@ -51,8 +51,8 @@ use crate::fixstd::builtin::{
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    collect_mentions, for_each_node, map_children, FieldPath, FuncRef, MatchArm, RangeBound,
-    RangeCheck, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+    map_children, FieldPath, FuncRef, MatchArm, RangeBound, RangeCheck, RcExpr, RcExprNode, RcFunc,
+    RcProgram, RcRhs, RcVar,
 };
 use std::mem;
 use std::sync::Arc;
@@ -140,44 +140,10 @@ impl Analysis {
 /// The functions whose every call the pass sees: each takes no capture, is not reached from outside
 /// the program, and is mentioned only as the callee of a call.
 fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
-    let mut mentions: Map<FullName, usize> = Map::default();
-    let mut calls: Map<FullName, usize> = Map::default();
-    let bodies = prog
-        .funcs
-        .values()
-        .map(|f| &f.body)
-        .chain(prog.globals.iter().map(|g| &g.init));
-    for body in bodies {
-        collect_mentions(body, &mut |name| {
-            *mentions.entry(name.clone()).or_default() += 1
-        });
-        for_each_node(body, &mut |node| {
-            if let RcExpr::Let(_, RcRhs::App(callee, args), _) = node.expr.as_ref() {
-                let fref = FuncRef {
-                    name: callee.name.clone(),
-                };
-                if let Some(func) = prog.funcs.get(&fref) {
-                    // Code generation passes every parameter at a call, one argument each.
-                    assert_eq!(
-                        args.len(),
-                        func.params.len(),
-                        "a call of `{}` passes {} arguments for its {} parameters",
-                        callee.name.to_string(),
-                        args.len(),
-                        func.params.len()
-                    );
-                    *calls.entry(callee.name.clone()).or_default() += 1;
-                }
-            }
-        });
-    }
+    let unseen = prog.functions_called_unseen();
     prog.funcs
         .iter()
-        .filter(|(fref, func)| {
-            !func.takes_capture()
-                && !prog.roots.contains(&fref.name)
-                && mentions.get(&fref.name) == calls.get(&fref.name)
-        })
+        .filter(|(fref, func)| !func.takes_capture() && !unseen.contains(*fref))
         .map(|(fref, _)| fref.clone())
         .collect()
 }
@@ -189,6 +155,8 @@ type Leaf = (usize, FieldPath);
 /// The leaves of a function's inputs that facts are stated about.
 #[derive(Clone)]
 struct InputLeaves {
+    /// How many parameters the function has.
+    param_count: usize,
     /// The `I64` leaves.
     ints: Vec<Leaf>,
     /// The leaves holding an array.
@@ -199,6 +167,7 @@ impl InputLeaves {
     /// The leaves of the parameters of `func`, which takes no capture.
     fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
         let mut leaves = InputLeaves {
+            param_count: func.params.len(),
             ints: vec![],
             arrays: vec![],
         };
@@ -818,6 +787,15 @@ impl<'a> BodyWalk<'a> {
         let Some(leaves) = self.input_leaves.get(&fref) else {
             return;
         };
+        // Code generation passes every parameter at a call, one argument each.
+        assert_eq!(
+            args.len(),
+            leaves.param_count,
+            "a call of `{}` passes {} arguments for its {} parameters",
+            callee.name.to_string(),
+            args.len(),
+            leaves.param_count
+        );
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
         let int_terms: Vec<Option<Term>> = leaves
             .ints

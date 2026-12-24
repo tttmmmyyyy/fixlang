@@ -38,9 +38,7 @@
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::misc::{grow_stack, Map, Set};
-use crate::rc_ir::ast::{
-    for_each_node, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
-};
+use crate::rc_ir::ast::{FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtCond;
 
@@ -440,42 +438,6 @@ fn summarize(prog: &RcProgram, type_env: &TypeEnv, graphs: &Map<Body, BodyGraph>
     }
 }
 
-/// The functions whose parameters receive values from callers this analysis does not see: the ones
-/// a closure value can call, the ones a name outside a call's callee position refers to, and the
-/// roots, which the C world calls.
-fn functions_called_unseen(prog: &RcProgram) -> Set<FuncRef> {
-    let mut unseen = prog.closure_targets();
-    unseen.extend(prog.roots.iter().map(|name| FuncRef { name: name.clone() }));
-    let mut note_if_func = |v: &RcVar| {
-        let f = FuncRef {
-            name: v.name.clone(),
-        };
-        if prog.funcs.contains_key(&f) {
-            unseen.insert(f);
-        }
-    };
-    let bodies = prog
-        .funcs
-        .values()
-        .map(|f| &f.body)
-        .chain(prog.globals.iter().map(|g| &g.init));
-    for body in bodies {
-        for_each_node(body, &mut |node| match node.expr.as_ref() {
-            RcExpr::Let(_, rhs, _) => match rhs {
-                RcRhs::Var(y) => note_if_func(y),
-                RcRhs::App(_, args) | RcRhs::Builtin(_, args) | RcRhs::Closure(_, args) => {
-                    args.iter().for_each(&mut note_if_func)
-                }
-                RcRhs::Match(scrut, _) => note_if_func(scrut),
-            },
-            RcExpr::Ret(v) | RcExpr::Eval(v, _) => note_if_func(v),
-            RcExpr::DestructureUnboxed(v, _, _) => note_if_func(v),
-            RcExpr::Retain(..) | RcExpr::Release(..) => {}
-        });
-    }
-    unseen
-}
-
 /// One step of the walk back from the published operands.
 enum Visit {
     /// The leaf at the path of a binding of the body, and how far the walk goes on from it.
@@ -526,7 +488,7 @@ pub fn published_leaves(prog: &RcProgram, type_env: &TypeEnv) -> Option<Publishe
     }
 
     let summaries = summarize(prog, type_env, &graphs);
-    let unseen = functions_called_unseen(prog);
+    let unseen = prog.functions_called_unseen();
     let mut calls_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
     let mut closures_of: Map<FuncRef, Vec<(Body, &[RcVar])>> = Map::default();
     for (body, graph) in &graphs {

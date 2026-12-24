@@ -93,17 +93,20 @@ impl RcProgram {
         }
     }
 
+    /// The body of every function, then the initializer of every global value.
+    pub fn bodies(&self) -> impl Iterator<Item = &RcExprNode> {
+        self.funcs
+            .values()
+            .map(|f| &f.body)
+            .chain(self.globals.iter().map(|g| &g.init))
+    }
+
     /// The functions a closure value can carry: each function some body of the program, a
     /// function's or a global initializer's, builds a closure of. An indirect call reaches one of
     /// them.
     pub fn closure_targets(&self) -> Set<FuncRef> {
         let mut targets = Set::default();
-        let bodies = self
-            .funcs
-            .values()
-            .map(|f| &f.body)
-            .chain(self.globals.iter().map(|g| &g.init));
-        for body in bodies {
+        for body in self.bodies() {
             for_each_node(body, &mut |node| {
                 if let RcExpr::Let(_, RcRhs::Closure(target, _), _) = node.expr.as_ref() {
                     targets.insert(target.clone());
@@ -111,6 +114,38 @@ impl RcProgram {
             });
         }
         targets
+    }
+
+    /// The functions some call of which names no callee in the program, so that what the call passes
+    /// is out of sight: the ones a closure value can call, the ones a name outside a call's callee
+    /// position refers to, and the roots, which the C world calls. Every other function is
+    /// mentioned only as the callee of a call.
+    pub fn functions_called_unseen(&self) -> Set<FuncRef> {
+        let mut unseen = self.closure_targets();
+        unseen.extend(self.roots.iter().map(|name| FuncRef { name: name.clone() }));
+        let mut note_if_func = |v: &RcVar| {
+            let f = FuncRef {
+                name: v.name.clone(),
+            };
+            if self.funcs.contains_key(&f) {
+                unseen.insert(f);
+            }
+        };
+        for body in self.bodies() {
+            for_each_node(body, &mut |node| match node.expr.as_ref() {
+                RcExpr::Let(_, rhs, _) => match rhs {
+                    RcRhs::Var(y) => note_if_func(y),
+                    RcRhs::App(_, args) | RcRhs::Builtin(_, args) | RcRhs::Closure(_, args) => {
+                        args.iter().for_each(&mut note_if_func)
+                    }
+                    RcRhs::Match(scrut, _) => note_if_func(scrut),
+                },
+                RcExpr::Ret(v) | RcExpr::Eval(v, _) => note_if_func(v),
+                RcExpr::DestructureUnboxed(v, _, _) => note_if_func(v),
+                RcExpr::Retain(..) | RcExpr::Release(..) => {}
+            });
+        }
+        unseen
     }
 }
 
@@ -537,6 +572,35 @@ impl RcGlobalInit {
     pub fn serves_reads(&self, shared: bool) -> bool {
         self.owns_storage || shared
     }
+}
+
+/// A binding waiting for its continuation, together with the source it comes from. A pass building a
+/// body from the start accumulates these, and `fold_bindings` then turns each into the node of the
+/// same name.
+pub(crate) enum PendingBinding {
+    /// `let var = rhs`, binding one variable to the value of a compound expression.
+    Let(RcVar, RcRhs, Option<Span>),
+    /// A struct/tuple destructure of the first variable, binding field `index` to `var` for each
+    /// `(index, var)`.
+    DestructureUnboxed(RcVar, Vec<(usize, RcVar)>, Option<Span>),
+    /// The variable forced for its effect and discarded.
+    Eval(RcVar, Option<Span>),
+}
+
+/// Fold accumulated bindings into the nested continuation chain ending in `terminal`.
+pub(crate) fn fold_bindings(bindings: Vec<PendingBinding>, terminal: RcExprNode) -> RcExprNode {
+    bindings
+        .into_iter()
+        .rev()
+        .fold(terminal, |cont, binding| match binding {
+            PendingBinding::Let(var, rhs, source) => {
+                RcExprNode::new(RcExpr::Let(var, rhs, cont), source)
+            }
+            PendingBinding::DestructureUnboxed(container, fields, source) => {
+                RcExprNode::new(RcExpr::DestructureUnboxed(container, fields, cont), source)
+            }
+            PendingBinding::Eval(var, source) => RcExprNode::new(RcExpr::Eval(var, cont), source),
+        })
 }
 
 /// Call `mention` on every name `node` mentions.

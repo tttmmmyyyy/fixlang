@@ -63,12 +63,12 @@ use crate::fixstd::builtin::{
     make_bool_ty, make_i64_ty, AfterNeverReturningOp, ArrayGetSizeOp, IntLessThanOp,
     IntLessThanOrEqOp, IntLitOp,
 };
-use crate::misc::{grow_stack, Map, Set};
+use crate::misc::{Map, Set};
 use crate::rc_ir::ast::{
-    for_each_node, map_children, tail_match, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc,
-    RcProgram, RcRhs, RcVar,
+    fold_bindings, for_each_node, tail_match, FuncRef, MatchArm, PendingBinding, RcExpr,
+    RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
-use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function};
+use crate::rc_ir::rename::{copy_suffix, copy_tag, fresh_copy_of_function, substitute_expr};
 use std::sync::Arc;
 
 /// How many conditions a loop may have to choose its test from.
@@ -433,28 +433,12 @@ fn copy_calling_itself(func: &RcFunc, distinguisher: &str) -> (RcFunc, Map<FullN
     let suffix = copy_suffix(copy_tag::LOOP_VERSION, distinguisher);
     let mut name = func.name.clone();
     name.name.name.push_str(&suffix);
-    let body = redirect_calls(&func.body, &func.name.name, &name.name);
+    // The loop is mentioned only as the callee of calls, so renaming its name redirects them.
+    let to_copy = [(func.name.name.clone(), name.name.clone())]
+        .into_iter()
+        .collect();
+    let body = substitute_expr(&func.body, &to_copy);
     fresh_copy_of_function(func, name, &body, &suffix)
-}
-
-/// `node` with every call of the function named `from` calling the function named `to`.
-fn redirect_calls(node: &RcExprNode, from: &FullName, to: &FullName) -> RcExprNode {
-    grow_stack(|| {
-        let node = map_children(node, |child| redirect_calls(child, from, to));
-        match node.expr.as_ref() {
-            RcExpr::Let(x, RcRhs::App(callee, args), k) if callee.name == *from => {
-                let callee = RcVar {
-                    name: to.clone(),
-                    ..callee.clone()
-                };
-                RcExprNode::new(
-                    RcExpr::Let(x.clone(), RcRhs::App(callee, args.clone()), k.clone()),
-                    node.source.clone(),
-                )
-            }
-            _ => node,
-        }
-    })
 }
 
 /// The body of the function that tests the conditions on the entry of a loop, as it is built.
@@ -464,21 +448,13 @@ struct EntryTest<'a> {
     /// The types the fields of an input are read from.
     type_env: &'a TypeEnv,
     /// The bindings before the test, in order.
-    prelude: Vec<Binding>,
+    prelude: Vec<PendingBinding>,
     /// The variable holding the value at each leaf of the inputs the test has read.
     leaf_vars: Map<Leaf, RcVar>,
     /// The variable holding the size of the array at each leaf the test has read the size of.
     size_vars: Map<Leaf, RcVar>,
     /// How many variables the test has minted, which tells their names apart.
     minted: usize,
-}
-
-/// A binding before the test.
-enum Binding {
-    /// `let x = rhs`.
-    Let(RcVar, RcRhs),
-    /// `destructure container { fields }`.
-    Destructure(RcVar, Vec<(usize, RcVar)>),
 }
 
 impl<'a> EntryTest<'a> {
@@ -532,14 +508,7 @@ impl<'a> EntryTest<'a> {
             ];
             body = tail_match(result, test, arms, &None);
         }
-        for binding in self.prelude.into_iter().rev() {
-            body = match binding {
-                Binding::Let(x, rhs) => RcExprNode::without_source(RcExpr::Let(x, rhs, body)),
-                Binding::Destructure(container, fields) => {
-                    RcExprNode::without_source(RcExpr::DestructureUnboxed(container, fields, body))
-                }
-            };
-        }
+        let body = fold_bindings(self.prelude, body);
         match guard {
             Some(guard) => guard.replace_going_on_arm(&self.func.body, body),
             None => body,
@@ -587,9 +556,10 @@ impl<'a> EntryTest<'a> {
             Comparison::Equal => unreachable!("no condition is an equality"),
         };
         let test = self.mint("holds", make_bool_ty());
-        self.prelude.push(Binding::Let(
+        self.prelude.push(PendingBinding::Let(
             test.clone(),
             RcRhs::Builtin(op, vec![lhs, rhs]),
+            None,
         ));
         test
     }
@@ -599,9 +569,10 @@ impl<'a> EntryTest<'a> {
         match operand {
             Operand::Zero => {
                 let zero = self.mint("zero", make_i64_ty());
-                self.prelude.push(Binding::Let(
+                self.prelude.push(PendingBinding::Let(
                     zero.clone(),
                     RcRhs::Builtin(Box::new(IntLitOp::of_i64(0)), vec![]),
+                    None,
                 ));
                 zero
             }
@@ -618,12 +589,13 @@ impl<'a> EntryTest<'a> {
         }
         let array = self.leaf_var(leaf);
         let size = self.mint("size", make_i64_ty());
-        self.prelude.push(Binding::Let(
+        self.prelude.push(PendingBinding::Let(
             size.clone(),
             RcRhs::Builtin(
                 Box::new(ArrayGetSizeOp::new(array.name.clone())),
                 vec![array],
             ),
+            None,
         ));
         self.size_vars.insert(leaf.clone(), size.clone());
         size
@@ -651,8 +623,11 @@ impl<'a> EntryTest<'a> {
                     path.push(*j);
                     self.leaf_vars.insert((leaf.0, path), field.clone());
                 }
-                self.prelude
-                    .push(Binding::Destructure(container, fields.clone()));
+                self.prelude.push(PendingBinding::DestructureUnboxed(
+                    container,
+                    fields.clone(),
+                    None,
+                ));
                 fields[i].1.clone()
             }
         };
