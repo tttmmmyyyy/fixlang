@@ -17,12 +17,12 @@ fn loop_bodies(dump: &str, loop_fn: &str, result_ty: &str) -> Vec<String> {
 }
 
 /// Assert that some body among `bodies` makes the operation `op` with its range check dropped, and
-/// none makes it with the check, where `what` names the loop in a failure message. The dump names
-/// an operation whose range check is dropped `<op>_unchecked`, and appends `[unique]` to one whose
-/// uniqueness check is dropped, whichever the range check.
+/// none makes it with the check, where `what` names the loop in a failure message. The dump appends
+/// `[in_range]` to the name of an operation whose range check is dropped, and then `[unique]` to one
+/// whose uniqueness check is dropped.
 fn assert_check_dropped(bodies: &[String], op: &str, what: &str) {
-    let unchecked = format!("= {}_unchecked", op);
-    let checked = [format!("= {}(", op), format!("= {}[", op)];
+    let unchecked = format!("= {}[in_range]", op);
+    let checked = [format!("= {}(", op), format!("= {}[unique]", op)];
     assert!(
         bodies.iter().any(|body| body.contains(&unchecked)),
         "no {} makes `{}`, so the case no longer has the shape it is written around:\n{}",
@@ -501,7 +501,7 @@ fn test_tested_loop_writes_its_array_in_place() {
     );
     assert!(
         fast.iter()
-            .any(|body| body.contains("= array_set_unchecked[unique](")),
+            .any(|body| body.contains("= array_set[in_range][unique](")),
         "the fast version of the fold writing the array checks whether the array is shared:\n{}",
         fast.join("\n")
     );

@@ -4553,6 +4553,53 @@ fn make_array_unique<'c, 'm>(
     )
 }
 
+/// How an operation taking an index keeps it within the array.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum BoundsCheck {
+    /// The operation checks the index, and stops the program where it is out of range. A build
+    /// without runtime checks makes no check.
+    Checked,
+    /// Bounds-check elimination proved the index in range and dropped the check. Compiler
+    /// development mode checks the proof.
+    ProvenInRange,
+    /// The caller promises that the index is in range.
+    Unchecked,
+}
+
+impl BoundsCheck {
+    /// The size of `array`, where the operation is to check its indices against it. Where
+    /// bounds-check elimination proved `indices` in range instead, emits the check of the proof.
+    fn size_to_check_against<'c, 'm>(
+        self,
+        gc: &mut Generator<'c, 'm>,
+        array: &Object<'c>,
+        indices: &[IntValue<'c>],
+    ) -> Option<IntValue<'c>> {
+        match self {
+            BoundsCheck::Checked if gc.config.runtime_check() => {
+                Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
+            }
+            BoundsCheck::ProvenInRange if gc.config.develop_mode => {
+                let size = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
+                for idx in indices {
+                    gc.build_assert_in_range(size, *idx);
+                }
+                None
+            }
+            BoundsCheck::Checked | BoundsCheck::ProvenInRange | BoundsCheck::Unchecked => None,
+        }
+    }
+
+    /// What the name of an operation says of its check in the RC IR dump.
+    fn mark(self) -> &'static str {
+        match self {
+            BoundsCheck::Checked => "",
+            BoundsCheck::ProvenInRange => "[in_range]",
+            BoundsCheck::Unchecked => "_unchecked",
+        }
+    }
+}
+
 /// The builtin operation of `Array::set` and `Array::unsafe_set_bounds_unchecked`, which store a
 /// value into one slot of an array, releasing the element that slot held.
 #[derive(Clone, Serialize, Deserialize)]
@@ -4564,10 +4611,8 @@ pub struct ArraySetOp {
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
     /// unique (see `force_unique_or_assert`).
     force_unique: bool,
-    /// When true, panic where `idx` is out of range, unless the build disables runtime checks.
-    /// `Array::set` sets it and `Array::unsafe_set_bounds_unchecked` clears it, and bounds-check
-    /// elimination clears it where it proves the index in range.
-    bounds_checked: bool,
+    /// How `idx` is kept within the array.
+    bounds: BoundsCheck,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
     assumed_state: RcState,
@@ -4591,11 +4636,7 @@ impl BuiltinOp for ArraySetOp {
         );
 
         // Perform write and return.
-        let len = if self.bounds_checked && gc.config.runtime_check() {
-            Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
-        } else {
-            None
-        };
+        let len = self.bounds.size_to_check_against(gc, &array, &[idx]);
         let array_buf = get_array_storage_buf(gc, &array);
         ObjectFieldType::write_to_array_buf(
             gc,
@@ -4612,11 +4653,7 @@ impl BuiltinOp for ArraySetOp {
     fn name(&self) -> String {
         format!(
             "array_set{}{}({}, {}, {})",
-            if self.bounds_checked {
-                ""
-            } else {
-                "_unchecked"
-            },
+            self.bounds.mark(),
             if self.force_unique { "" } else { "[unique]" },
             self.idx_name.to_string(),
             self.value_name.to_string(),
@@ -4668,7 +4705,7 @@ impl BuiltinOp for ArraySetOp {
     }
 
     fn range_checks(&self) -> Vec<RangeCheck> {
-        if !self.bounds_checked {
+        if self.bounds != BoundsCheck::Checked {
             return vec![];
         }
         vec![RangeCheck {
@@ -4679,7 +4716,7 @@ impl BuiltinOp for ArraySetOp {
 
     fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
         let mut c = self.clone();
-        c.bounds_checked = false;
+        c.bounds = BoundsCheck::ProvenInRange;
         Box::new(c)
     }
 
@@ -4722,8 +4759,8 @@ impl BuiltinOp for ArraySetOp {
 }
 
 /// The body and type of `Array::set`, shared by the bounds-checked and the unchecked
-/// version. `bounds_checked` selects which of the two is built.
-fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
+/// version. `bounds` selects which of the two is built.
+fn set_array_common(bounds: BoundsCheck) -> (Arc<ExprNode>, QualType) {
     let elem_ty = type_tyvar_star("a");
     let array_ty = type_tyapp(make_array_ty(), elem_ty.clone());
     let body = expr_builtin(
@@ -4733,7 +4770,7 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
             idx_name: FullName::local("idx"),
             value_name: FullName::local("value"),
             force_unique: true,
-            bounds_checked,
+            bounds,
         }),
         array_ty.clone(),
         None,
@@ -4759,14 +4796,14 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
 /// runtime checks.
 /// Type: I64 -> a -> Array a -> Array a
 pub fn set_array() -> (Arc<ExprNode>, QualType) {
-    set_array_common(true)
+    set_array_common(BoundsCheck::Checked)
 }
 
 /// Stores `value` at `idx` of an array, cloning the array first where it is shared, and releasing
 /// the element the slot held, with no bounds check. The caller must ensure `0 <= idx < size`.
 /// Type: I64 -> a -> Array a -> Array a
 pub fn unsafe_set_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
-    set_array_common(false)
+    set_array_common(BoundsCheck::Unchecked)
 }
 
 /// The builtin operation of `Array::swap` and `Array::unsafe_swap_bounds_unchecked`, which exchange
@@ -4781,10 +4818,8 @@ pub struct ArraySwapOp {
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
     /// unique (see `force_unique_or_assert`).
     force_unique: bool,
-    /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
-    /// `Array::swap` sets it and `Array::unsafe_swap_bounds_unchecked` clears it, and bounds-check
-    /// elimination clears it where it proves both indices in range.
-    bounds_checked: bool,
+    /// How `i` and `j` are kept within the array.
+    bounds: BoundsCheck,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
     assumed_state: RcState,
@@ -4802,11 +4837,7 @@ impl BuiltinOp for ArraySwapOp {
         let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
-        let len = if self.bounds_checked && gc.config.runtime_check() {
-            Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
-        } else {
-            None
-        };
+        let len = self.bounds.size_to_check_against(gc, &array, &[i, j]);
         let array_buf = get_array_storage_buf(gc, &array);
 
         // Read both elements without retaining, then store them back into each other's slot
@@ -4823,11 +4854,7 @@ impl BuiltinOp for ArraySwapOp {
     fn name(&self) -> String {
         format!(
             "array_swap{}{}({}, {}, {})",
-            if self.bounds_checked {
-                ""
-            } else {
-                "_unchecked"
-            },
+            self.bounds.mark(),
             if self.force_unique { "" } else { "[unique]" },
             self.i_name.to_string(),
             self.j_name.to_string(),
@@ -4872,7 +4899,7 @@ impl BuiltinOp for ArraySwapOp {
     }
 
     fn range_checks(&self) -> Vec<RangeCheck> {
-        if !self.bounds_checked {
+        if self.bounds != BoundsCheck::Checked {
             return vec![];
         }
         [ARRAY_SWAP_I_ARG, ARRAY_SWAP_J_ARG]
@@ -4886,7 +4913,7 @@ impl BuiltinOp for ArraySwapOp {
 
     fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
         let mut c = self.clone();
-        c.bounds_checked = false;
+        c.bounds = BoundsCheck::ProvenInRange;
         Box::new(c)
     }
 
@@ -4921,8 +4948,8 @@ impl BuiltinOp for ArraySwapOp {
 }
 
 /// The body and type of `Array::swap`, shared by the bounds-checked and the unchecked
-/// version. `bounds_checked` selects which of the two is built.
-fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
+/// version. `bounds` selects which of the two is built.
+fn swap_array_common(bounds: BoundsCheck) -> (Arc<ExprNode>, QualType) {
     let body = expr_builtin(
         Box::new(ArraySwapOp {
             assumed_state: RcState::Unknown,
@@ -4930,7 +4957,7 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
             i_name: FullName::local("i"),
             j_name: FullName::local("j"),
             force_unique: true,
-            bounds_checked,
+            bounds,
         }),
         type_tyapp(make_array_ty(), type_tyvar_star("a")),
         None,
@@ -4957,14 +4984,14 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
 /// either index is outside `[0, size)`, unless the build disables runtime checks.
 /// Type: I64 -> I64 -> Array a -> Array a
 pub fn swap_array() -> (Arc<ExprNode>, QualType) {
-    swap_array_common(true)
+    swap_array_common(BoundsCheck::Checked)
 }
 
 /// Exchanges the elements at `i` and `j` of an array, cloning the array first where it is shared,
 /// with no bounds check. The caller must ensure both indices are in `[0, size)`.
 /// Type: I64 -> I64 -> Array a -> Array a
 pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
-    swap_array_common(false)
+    swap_array_common(BoundsCheck::Unchecked)
 }
 
 /// The body of the array punch: the element at the index bound to `idx_name` is moved out of the
@@ -5349,18 +5376,21 @@ pub struct ArrayCheckRangeOp {
     idx_name: FullName,
     /// The local binding holding the size the index is checked against.
     size_name: FullName,
-    /// When true, panic where the index is out of range, unless the build disables runtime checks.
-    /// Cleared where bounds-check elimination proves the index in range.
-    bounds_checked: bool,
+    /// How the index is kept within `[0, size)`.
+    bounds: BoundsCheck,
 }
 
 #[typetag::serde]
 impl BuiltinOp for ArrayCheckRangeOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
-        if self.bounds_checked && gc.config.runtime_check() {
-            let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
-            let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
-            ObjectFieldType::panic_if_out_of_range(gc, size, idx);
+        let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
+        let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
+        match self.bounds {
+            BoundsCheck::Checked if gc.config.runtime_check() => {
+                ObjectFieldType::panic_if_out_of_range(gc, size, idx)
+            }
+            BoundsCheck::ProvenInRange => gc.build_assert_in_range(size, idx),
+            BoundsCheck::Checked | BoundsCheck::Unchecked => {}
         }
         gc.get_scoped_obj(&self.idx_name)
     }
@@ -5368,11 +5398,7 @@ impl BuiltinOp for ArrayCheckRangeOp {
     fn name(&self) -> String {
         format!(
             "array_check_range{}({}, {})",
-            if self.bounds_checked {
-                ""
-            } else {
-                "_unchecked"
-            },
+            self.bounds.mark(),
             self.idx_name.to_string(),
             self.size_name.to_string()
         )
@@ -5383,7 +5409,7 @@ impl BuiltinOp for ArrayCheckRangeOp {
     }
 
     fn range_checks(&self) -> Vec<RangeCheck> {
-        if !self.bounds_checked {
+        if self.bounds != BoundsCheck::Checked {
             return vec![];
         }
         vec![RangeCheck {
@@ -5394,7 +5420,7 @@ impl BuiltinOp for ArrayCheckRangeOp {
 
     fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
         let mut c = self.clone();
-        c.bounds_checked = false;
+        c.bounds = BoundsCheck::ProvenInRange;
         Box::new(c)
     }
 
@@ -5426,7 +5452,7 @@ pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
             Box::new(ArrayCheckRangeOp {
                 idx_name: FullName::local(IDX_NAME),
                 size_name: FullName::local(SIZE_NAME),
-                bounds_checked: true,
+                bounds: BoundsCheck::Checked,
             }),
             make_i64_ty(),
             None,

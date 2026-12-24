@@ -187,11 +187,11 @@ mod integration_tests {
     }
 
     /// Whether `line` binds the result of an `Array::set`, and if so, what became of its uniqueness
-    /// check. The operation prints as `array_set`, then `_unchecked` where its range check is
+    /// check. The operation prints as `array_set`, then `[in_range]` where its range check is
     /// dropped, then `[unique]` where its uniqueness check is.
     fn unique_check_of_set(line: &str) -> Option<UniqueCheck> {
         let (_, op) = line.split_once("= array_set")?;
-        let op = op.strip_prefix("_unchecked").unwrap_or(op);
+        let op = op.strip_prefix("[in_range]").unwrap_or(op);
         if op.starts_with("[unique](") {
             Some(UniqueCheck::Dropped)
         } else if op.starts_with('(') {
