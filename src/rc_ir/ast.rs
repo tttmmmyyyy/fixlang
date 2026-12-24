@@ -417,9 +417,8 @@ pub enum RcRhs {
     ///
     /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that
     /// declares a range check (`BuiltinOp::range_checks`) or is an `ArrayCheckRangesOp` in the place
-    /// it has, whether or not
-    /// anything reads its result: checks later on the path were dropped because this one stops the
-    /// program first.
+    /// it has, whether or not anything reads its result: checks later on the path were dropped
+    /// because this one stops the program first.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),
     /// The sole branching construct (booleans included). It always appears as the right-hand side
     /// of a `Let`.

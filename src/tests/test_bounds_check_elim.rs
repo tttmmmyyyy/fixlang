@@ -1629,7 +1629,8 @@ fn test_checks_made_at_once_fail_where_the_largest_index_wraps_around() {
 }
 
 /// A check is not made before an effect that comes before it: the program writes out its message,
-/// and then stops at the second read.
+/// and then stops at the read after it. The first read tells that `i` is non-negative, without which
+/// no check would be merged with another.
 #[test]
 fn test_check_is_not_made_before_an_effect_in_front_of_it() {
     let source = r#"
@@ -1638,10 +1639,11 @@ fn test_check_is_not_made_before_an_effect_in_front_of_it() {
         main : IO () = (
             let args = *get_args;
             let arr = Array::from_map(3 * args.@size, |i| i);
-            let i = arr.@(2);
+            let i = arr.@(1);
             eval arr.@(i);
-            eprintln("reached the effect");;
             eval arr.@(i + 1);
+            eprintln("reached the effect");;
+            eval arr.@(i + 2);
             pure()
         );
     "#;
