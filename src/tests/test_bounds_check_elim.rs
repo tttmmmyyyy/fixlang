@@ -1650,7 +1650,7 @@ fn test_checks_made_at_once_fail_where_the_largest_index_wraps_around() {
 /// program exits as it asks to, though a read after that would be out of range.
 #[test]
 fn test_check_is_not_made_before_the_program_exits() {
-    for (exiting, printed) in [("exit(0)", ""), ("count_down_and_exit(i)", "1")] {
+    for (exiting, printed) in [("(exit(0) : IO ())", ""), ("count_down_and_exit(i)", "1")] {
         let source = r#"
             module Main;
 
