@@ -15,7 +15,7 @@
 //!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
 //! - **Facts about a function's inputs** that hold at every call of the function.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
-//!   non-negative, or how it compares with the size of an array among the inputs or in the result,
+//!   no smaller than 0 or 1, or how it compares with the size of an array among the inputs or in the result,
 //!   and that an array in it has the size of one among the inputs (`ResultFacts`).
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
@@ -491,22 +491,47 @@ const LT: Relations = 2;
 /// The `I64` is at most the size.
 const LE: Relations = 4;
 
+/// The largest number an `I64` leaf is stated to be no smaller than. A loop that counts from 1 and
+/// reads the element before its counter needs the 1.
+const LARGEST_LEAST: i64 = 1;
+
+/// The larger of 0 and `LARGEST_LEAST` that `term` is known to be no smaller than, where it is
+/// known to be non-negative. `from_zero` are the upper bounds of 0.
+fn least_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
+    // `LARGEST_LEAST <= term` is `0 < term`.
+    if from_zero.is_less(term) {
+        Some(LARGEST_LEAST)
+    } else if from_zero.is_less_eq(term) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
 /// result at every return of it.
 #[derive(Clone)]
 struct LeafFacts {
-    /// The `I64` leaves that are non-negative.
-    nonneg: Set<Leaf>,
+    /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
+    /// `LARGEST_LEAST` where it is no smaller than that.
+    least: Map<Leaf, i64>,
     /// The relations each `I64` leaf bears to the size of each array leaf, keyed by the two leaves.
     /// A pair absent from the map bears none.
     size_relations: Map<(Leaf, Leaf), Relations>,
+}
+
+/// The strongest statement of `LeafFacts::least` about each of `ints`.
+fn every_least(ints: &[Leaf]) -> Map<Leaf, i64> {
+    ints.iter()
+        .map(|int| (int.clone(), LARGEST_LEAST))
+        .collect()
 }
 
 impl LeafFacts {
     /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
     fn every_candidate(leaves: &InputLeaves) -> LeafFacts {
         LeafFacts {
-            nonneg: leaves.ints.iter().cloned().collect(),
+            least: every_least(&leaves.ints),
             size_relations: leaves
                 .ints
                 .iter()
@@ -523,15 +548,19 @@ impl LeafFacts {
     /// No fact.
     fn none() -> LeafFacts {
         LeafFacts {
-            nonneg: Set::default(),
+            least: Map::default(),
             size_relations: Map::default(),
         }
     }
 
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
     fn meet(&mut self, other: &LeafFacts) -> bool {
-        let before = (self.nonneg.len(), self.size_relations.clone());
-        self.nonneg.retain(|leaf| other.nonneg.contains(leaf));
+        let before = (self.least.clone(), self.size_relations.clone());
+        self.least = self
+            .least
+            .iter()
+            .filter_map(|(leaf, least)| Some((leaf.clone(), *least.min(other.least.get(leaf)?))))
+            .collect();
         self.size_relations = self
             .size_relations
             .iter()
@@ -540,7 +569,7 @@ impl LeafFacts {
                 (kept != 0).then(|| (pair.clone(), kept))
             })
             .collect();
-        before.0 != self.nonneg.len() || before.1 != self.size_relations
+        before.0 != self.least || before.1 != self.size_relations
     }
 }
 
@@ -559,7 +588,7 @@ impl ResultFacts {
         let cloned = |(a, b): (&Leaf, &Leaf)| (a.clone(), b.clone());
         ResultFacts {
             leaves: LeafFacts {
-                nonneg: leaves.result.ints.iter().cloned().collect(),
+                least: every_least(&leaves.result.ints),
                 size_relations: leaves
                     .pairs()
                     .map(|pair| (cloned(pair), EQ | LT | LE))
@@ -581,9 +610,12 @@ impl ResultFacts {
     /// `shapes`.
     fn established(leaves: &ResultLeaves, shapes: &[Shape], facts: &Facts) -> ResultFacts {
         let mut established = LeafFacts::none();
+        let zero = Term::Const(0);
+        let from_zero = facts.upper_bounds(&zero);
         for int in &leaves.result.ints {
-            if int_term_at(shapes, int).is_some_and(|term| facts.is_nonneg(&term)) {
-                established.nonneg.insert(int.clone());
+            let term = int_term_at(shapes, int);
+            if let Some(least) = term.and_then(|term| least_of(&term, &from_zero)) {
+                established.least.insert(int.clone(), least);
             }
         }
         for (int, array) in leaves.pairs() {
@@ -619,9 +651,9 @@ impl ResultFacts {
     /// Add to `facts` what holds past a call where the arguments and then the result have the
     /// shapes `shapes`.
     fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
-        for int in &self.leaves.nonneg {
+        for (int, least) in &self.leaves.least {
             if let Some(term) = int_term_at(shapes, int) {
-                facts.add_nonneg(term);
+                facts.add_less_eq(Term::Const(*least), term);
             }
         }
         for ((int, array), relations) in &self.leaves.size_relations {
@@ -925,8 +957,8 @@ impl<'a> BodyWalk<'a> {
         let Some(facts) = facts else {
             return entry;
         };
-        for leaf in &facts.nonneg {
-            entry.add_nonneg(terms.of_int(leaf));
+        for (leaf, least) in &facts.least {
+            entry.add_less_eq(Term::Const(*least), terms.of_int(leaf));
         }
         for ((int, array), relations) in &facts.size_relations {
             let (int, size) = (terms.of_int(int), terms.of_size(array));
@@ -1495,8 +1527,8 @@ impl<'a> BodyWalk<'a> {
         for (int, term) in leaves.ints.iter().zip(&int_terms) {
             let Some(term) = term else { continue };
             let upper_bounds = facts.upper_bounds(term);
-            if from_zero.is_less_eq(term) {
-                established.nonneg.insert(int.clone());
+            if let Some(least) = least_of(term, &from_zero) {
+                established.least.insert(int.clone(), least);
             }
             for (array, origin) in leaves.arrays.iter().zip(&size_origins) {
                 let Some(origin) = origin else { continue };

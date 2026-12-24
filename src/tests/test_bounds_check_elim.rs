@@ -1113,7 +1113,25 @@ fn test_index_computed_from_a_counter_in_range_reads_unchecked() {
     }
 }
 
-/// The same operations on a negative counter give an index outside the array, and the read stops.
+/// A loop counting from 1 reads the element before its counter with no range check, and one
+/// counting from 0 stops at the index -1.
+#[test]
+fn test_element_before_a_counter_from_one_reads_unchecked() {
+    let what = "the loop reading before its counter";
+    let dump = build_run_and_read_rc_ir(&source_reading_at("i - 1", "1"), "max", "45", what);
+    assert_check_dropped(
+        &loop_bodies(&dump, "Std::loop", "Std::I64"),
+        "array_check_range",
+        what,
+    );
+    test_source_fail(
+        &source_reading_at("i - 1", "0"),
+        runtime_checked_config(),
+        "Index out of range: index=-1, size=10",
+    );
+}
+
+/// Those operations on a negative counter give an index outside the array, and the read stops.
 #[test]
 fn test_index_computed_from_a_negative_counter_stops() {
     for (index, computed) in [

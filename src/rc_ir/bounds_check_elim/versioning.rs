@@ -336,12 +336,8 @@ fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, I
 
 /// The facts of `facts` a test can state, as conditions, in order.
 fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
-    let mut conditions: Vec<Condition> = facts
-        .nonneg
-        .iter()
-        .cloned()
-        .map(Condition::NonNeg)
-        .collect();
+    let mut conditions: Vec<Condition> =
+        facts.least.keys().cloned().map(Condition::NonNeg).collect();
     for ((int, array), relations) in &facts.size_relations {
         if relations & LT != 0 {
             conditions.push(Condition::Below(int.clone(), array.clone()));
@@ -363,7 +359,7 @@ impl LeafFacts {
                 .is_some_and(|relations| relations & bit != 0)
         };
         match condition {
-            Condition::NonNeg(int) => self.nonneg.contains(int),
+            Condition::NonNeg(int) => self.least.contains_key(int),
             Condition::Below(int, array) => has_relation(int, array, LT),
             Condition::AtMost(int, array) => has_relation(int, array, LE),
         }
@@ -376,7 +372,7 @@ fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
     for condition in conditions {
         let (pair, relations) = match condition {
             Condition::NonNeg(int) => {
-                facts.nonneg.insert(int.clone());
+                facts.least.entry(int.clone()).or_insert(0);
                 continue;
             }
             // Below a size is also at most it, which `Facts` reads from the relation `LE` alone.
