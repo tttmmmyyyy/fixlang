@@ -108,9 +108,9 @@ impl Group {
         if check.base != self.first.base || check.size != self.first.size {
             return None;
         }
-        let least_first = self.first.lower_bound.filter(|least| *least >= 0)?;
+        let first_lower_bound = self.first.lower_bound.filter(|bound| *bound >= 0)?;
         let offset = check.offset.wrapping_sub(self.first.offset);
-        (least_first + offset as i128 >= 0).then_some(offset)
+        (first_lower_bound + offset as i128 >= 0).then_some(offset)
     }
 }
 
@@ -239,9 +239,9 @@ pub(super) fn check_before(
         bind(mint("Checked"), Box::new(op), vec![index, size], node)
     };
     match check.bound {
-        RangeBound::Value(size) => check_against(args[size].clone()),
-        RangeBound::SizeOf(array) => {
-            let array = args[array].clone();
+        RangeBound::Value(i) => check_against(args[i].clone()),
+        RangeBound::SizeOf(i) => {
+            let array = args[i].clone();
             let size = mint("Size");
             let op = ArrayGetSizeOp::new(array.name.clone());
             bind(size.clone(), Box::new(op), vec![array], check_against(size))

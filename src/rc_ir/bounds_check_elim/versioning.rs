@@ -440,14 +440,14 @@ fn split(
         func.name.name.to_string()
     );
     let known = &analysis.facts[&func.name];
-    let without_checks = |checks: &CheckFindings| RcFunc {
+    let with_checks_rewritten = |checks: &CheckFindings| RcFunc {
         body: checks.rewrite(&func.body, type_env),
         ..func.clone()
     };
     let program = analysis.program_facts(type_env);
-    let fast = without_checks(&checks_under(func, leaves, known, conditions, program));
+    let fast = with_checks_rewritten(&checks_under(func, leaves, known, conditions, program));
     let fast = copy_calling_itself(&fast, "F");
-    let as_before = without_checks(&analysis.checks);
+    let as_before = with_checks_rewritten(&analysis.checks);
     let slow = RcFunc {
         rarely_called: true,
         ..copy_calling_itself(&as_before, "S")

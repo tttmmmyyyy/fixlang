@@ -238,8 +238,8 @@ impl Analysis {
                         if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
                             returned
                                 .entry(func.name.clone())
-                                .and_modify(|facts| {
-                                    facts.meet(&more);
+                                .and_modify(|so_far| {
+                                    so_far.meet(&more);
                                 })
                                 .or_insert(more);
                         }

@@ -533,15 +533,15 @@ impl<'a> BodyWalk<'a> {
     /// (`ArrayAppendValueCapacityUncheckedOp`), adding to `facts` what holds of its size.
     fn bind_append(&self, x: &RcVar, args: &[RcVar], facts: &mut Facts) -> Shape {
         let origin = Origin::Bound(x.name.clone(), vec![]);
-        let made = Term::SizeOf(origin.clone());
+        let made_size = Term::SizeOf(origin.clone());
         let shape = Shape::Array(origin);
         self.add_size_limits(&x.ty, &shape, facts);
-        let given = Term::SizeOf(self.size_origin_of(&args[APPEND_VALUE_ARRAY_ARG]));
+        let given_size = Term::SizeOf(self.size_origin_of(&args[APPEND_VALUE_ARRAY_ARG]));
         let count = self.term_of(&args[APPEND_VALUE_COUNT_ARG]);
         if let Term::Const(count) = count {
-            facts.add_sum(&given, count, &made);
-        } else if facts.is_less_eq(&given, &Term::Const(0)) {
-            facts.add_sum(&count, 0, &made);
+            facts.add_sum(&given_size, count, &made_size);
+        } else if facts.is_less_eq(&given_size, &Term::Const(0)) {
+            facts.add_sum(&count, 0, &made_size);
         }
         shape
     }

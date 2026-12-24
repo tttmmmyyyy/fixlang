@@ -113,9 +113,9 @@ impl ResultLeaves {
 
     /// The pairs of an array leaf of the result and one of the inputs.
     fn array_pairs(&self) -> impl Iterator<Item = (&Leaf, &Leaf)> {
-        self.result.arrays.iter().flat_map(|made| {
+        self.result.arrays.iter().flat_map(|result_array| {
             let arrays = self.inputs.arrays.iter();
-            arrays.map(move |given| (made, given))
+            arrays.map(move |input_array| (result_array, input_array))
         })
     }
 }
@@ -191,13 +191,13 @@ impl LeafFacts {
         }
     }
 
-    /// What `facts` establish of `subjects`, the leaves of the values whose shapes are `values`.
-    pub(super) fn established(subjects: &Subjects, values: &[Shape], facts: &Facts) -> LeafFacts {
+    /// What `facts` establish of `subjects`, the leaves of the values whose shapes are `shapes`.
+    pub(super) fn established(subjects: &Subjects, shapes: &[Shape], facts: &Facts) -> LeafFacts {
         let mut established = LeafFacts::none();
         let zero = Term::Const(0);
         let from_zero = facts.upper_bounds(&zero);
         for int in subjects.ints {
-            let term = int_term_at(values, int);
+            let term = int_term_at(shapes, int);
             if let Some(least) = term.and_then(|term| least_of(&term, &from_zero)) {
                 established.least.insert(int.clone(), least);
             }
@@ -205,10 +205,10 @@ impl LeafFacts {
         for (ints, arrays) in &subjects.compared {
             let sizes: Vec<(&Leaf, Term)> = arrays
                 .iter()
-                .filter_map(|array| Some((*array, Term::SizeOf(size_origin_at(values, array)?))))
+                .filter_map(|array| Some((*array, Term::SizeOf(size_origin_at(shapes, array)?))))
                 .collect();
             for int in *ints {
-                let Some(term) = int_term_at(values, int) else {
+                let Some(term) = int_term_at(shapes, int) else {
                     continue;
                 };
                 let upper_bounds = facts.upper_bounds(&term);
@@ -224,15 +224,15 @@ impl LeafFacts {
         established
     }
 
-    /// Add to `facts` what these state of the leaves of the values whose shapes are `values`.
-    pub(super) fn add_to(&self, values: &[Shape], facts: &mut Facts) {
+    /// Add to `facts` what these state of the leaves of the values whose shapes are `shapes`.
+    pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
         for (int, least) in &self.least {
-            if let Some(term) = int_term_at(values, int) {
+            if let Some(term) = int_term_at(shapes, int) {
                 facts.add_less_eq(&Term::Const(*least), &term);
             }
         }
         for ((int, array), relations) in &self.size_relations {
-            let terms = int_term_at(values, int).zip(size_origin_at(values, array));
+            let terms = int_term_at(shapes, int).zip(size_origin_at(shapes, array));
             let Some((term, origin)) = terms else {
                 continue;
             };
@@ -303,19 +303,16 @@ impl ResultFacts {
         shapes: &[Shape],
         facts: &Facts,
     ) -> ResultFacts {
-        let have_one_size = |made: &Leaf, given: &Leaf| {
-            let made = size_origin_at(shapes, made);
-            let given = size_origin_at(shapes, given);
-            made.zip(given).is_some_and(|(made, given)| {
-                facts.is_equal(&Term::SizeOf(made), &Term::SizeOf(given))
-            })
+        let have_one_size = |a: &Leaf, b: &Leaf| {
+            let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
+            origins.is_some_and(|(a, b)| facts.is_equal(&Term::SizeOf(a), &Term::SizeOf(b)))
         };
         ResultFacts {
             leaves: LeafFacts::established(&leaves.subjects(), shapes, facts),
             same_sizes: leaves
                 .array_pairs()
-                .filter(|(made, given)| have_one_size(made, given))
-                .map(|(made, given)| (made.clone(), given.clone()))
+                .filter(|(result_array, input_array)| have_one_size(result_array, input_array))
+                .map(|(result_array, input_array)| (result_array.clone(), input_array.clone()))
                 .collect(),
         }
     }
@@ -324,12 +321,13 @@ impl ResultFacts {
     /// shapes `shapes`.
     pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
         self.leaves.add_to(shapes, facts);
-        for (made, given) in &self.same_sizes {
-            let origins = size_origin_at(shapes, made).zip(size_origin_at(shapes, given));
-            let Some((made, given)) = origins else {
+        for (result_array, input_array) in &self.same_sizes {
+            let origins =
+                size_origin_at(shapes, result_array).zip(size_origin_at(shapes, input_array));
+            let Some((result_origin, input_origin)) = origins else {
                 continue;
             };
-            facts.add_equal(&Term::SizeOf(made), &Term::SizeOf(given));
+            facts.add_equal(&Term::SizeOf(result_origin), &Term::SizeOf(input_origin));
         }
     }
 }

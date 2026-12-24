@@ -210,9 +210,9 @@ fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
     }
 }
 
-/// The shape at `leaf` of the values whose shapes are `values`, where the shapes reach that far.
-fn shape_at<'s>(values: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
-    let mut shape = &values[leaf.0];
+/// The shape at `leaf` of the values whose shapes are `shapes`, where the shapes reach that far.
+fn shape_at<'s>(shapes: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
+    let mut shape = &shapes[leaf.0];
     for i in &leaf.1 {
         match shape {
             Shape::Struct(fields) => shape = &fields[*i],
@@ -223,9 +223,9 @@ fn shape_at<'s>(values: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
     Some(shape)
 }
 
-/// The term of the `I64` at `leaf` of the values whose shapes are `values`, where the shapes say it.
-pub(super) fn int_term_at(values: &[Shape], leaf: &Leaf) -> Option<Term> {
-    match shape_at(values, leaf)? {
+/// The term of the `I64` at `leaf` of the values whose shapes are `shapes`, where the shapes say it.
+pub(super) fn int_term_at(shapes: &[Shape], leaf: &Leaf) -> Option<Term> {
+    match shape_at(shapes, leaf)? {
         Shape::Int(term) => Some(term.clone()),
         Shape::Opaque => None,
         _ => unreachable!("the leaf {:?} is not an `I64`", leaf),
@@ -233,9 +233,9 @@ pub(super) fn int_term_at(values: &[Shape], leaf: &Leaf) -> Option<Term> {
 }
 
 /// The origin whose arrays have the size of the array at `leaf` of the values whose shapes are
-/// `values`, where the shapes say it.
-pub(super) fn size_origin_at(values: &[Shape], leaf: &Leaf) -> Option<Origin> {
-    match shape_at(values, leaf)? {
+/// `shapes`, where the shapes say it.
+pub(super) fn size_origin_at(shapes: &[Shape], leaf: &Leaf) -> Option<Origin> {
+    match shape_at(shapes, leaf)? {
         Shape::Array(origin) => Some(origin.clone()),
         Shape::Opaque => None,
         _ => unreachable!("the leaf {:?} holds no array", leaf),
