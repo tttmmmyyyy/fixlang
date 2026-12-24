@@ -2580,6 +2580,8 @@ Fix can build a program into WebAssembly, which runs in a web browser and in [No
 fix build --target wasm32-unknown-emscripten
 ```
 
+**Tail call optimization is not supported yet for WebAssembly.** A deep tail recursion that runs in constant stack in a native program may overflow the stack in a program built for WebAssembly, at any optimization level. Until it is supported, build with `-O max` and write a long repetition with `loop` or `loop_m`, which makes an overflow less likely.
+
 The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`.
 
 `fix build` writes a `.wasm` file and the files that run it. Choose them with the `--wasm-output` option or the `wasm_output` field of the project file:
@@ -2596,7 +2598,6 @@ A program built for WebAssembly has these limits:
 
 - It cannot use threads, or libraries that bring their own C code.
 - It can use up to 2 GiB of memory.
-- A tail call may take stack. Build a program that repeats many times with `-O max`, and write the repetition with `loop` or `loop_m`, since functions that call each other in turn may run out of stack even then.
 - `long` and `size_t` of C are 32 bits wide. Write them as `CLong` and `CSizeT` in `FFI_CALL` and `FFI_EXPORT`, so that the program works on every target.
 
 ## `eval` syntax
