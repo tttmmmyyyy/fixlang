@@ -255,6 +255,26 @@ pub fn test_capacity_of_a_zero_sized_element_is_allocatable() {
     test_source(&source, config);
 }
 
+/// An array whose elements take memory is stopped at a capacity no address space holds, even where
+/// the program never reads the elements and the back end could do without the allocation.
+#[test]
+pub fn test_array_larger_than_any_memory_stops() {
+    let source = r#"
+            module Main;
+
+            main : IO ();
+            main = (
+                let arr : Array U8 = Array::fill(4611686018427387904, 0_U8);
+                println(arr.@size.to_string)
+            );
+        "#;
+    test_source_fail(
+        &source,
+        runtime_checked_config(),
+        "Array size or capacity exceeds the address space: 4611686018427387904",
+    );
+}
+
 /// Assert that the program evaluating `grown`, an array of units, stops because its size passes the
 /// largest `I64`.
 fn assert_array_of_units_grows_too_large(grown: &str) {

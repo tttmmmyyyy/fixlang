@@ -59,7 +59,9 @@ use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
-use crate::constants::{BOOL_TRUE_TAG, STD_NAME, U16_NAME, U32_NAME, U8_NAME};
+use crate::constants::{
+    BOOL_TRUE_TAG, MAX_ALLOCATION_BYTES, STD_NAME, U16_NAME, U32_NAME, U8_NAME,
+};
 use crate::fixstd::builtin::{
     ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp, ArrayGetSizeOp,
     ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp, ConstantArrayLitOp,
@@ -443,9 +445,9 @@ impl ValueKind {
     }
 }
 
-/// A size no array whose elements take memory reaches. Its elements would take 2^62 bytes, which is
-/// more than the address space of any target holds, so the program stops at the allocation.
-const MAX_SIZE_IN_MEMORY: i64 = 1 << 62;
+/// The largest size of an array whose elements take memory: each takes a byte at least, and the check
+/// of the array's capacity stops the program where they take more bytes than this.
+const MAX_SIZE_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 
 /// The relations an `I64` input leaf may bear to the size of an array input leaf, one bit each.
 type Relations = u8;
