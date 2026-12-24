@@ -141,9 +141,11 @@ impl GroupFinder<'_> {
                         self.read([container]);
                         k
                     }
-                    RcExpr::Retain(_, _, _, k)
-                    | RcExpr::Release(_, _, _, k)
-                    | RcExpr::Eval(_, k) => {
+                    RcExpr::Eval(x, k) => {
+                        self.read([x]);
+                        k
+                    }
+                    RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) => {
                         self.close();
                         k
                     }
