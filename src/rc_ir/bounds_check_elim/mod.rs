@@ -166,8 +166,8 @@ fn funcs_seen_at_every_call(prog: &RcProgram) -> Set<FuncRef> {
         .collect()
 }
 
-/// A leaf of a function's inputs: the position of the input (the parameters, then the capture) and
-/// the path to the leaf through unboxed structs.
+/// A leaf of a function's inputs: the position of the parameter, and the path to the leaf through
+/// unboxed structs.
 type Leaf = (usize, FieldPath);
 
 /// The leaves of a function's inputs that facts are stated about.
