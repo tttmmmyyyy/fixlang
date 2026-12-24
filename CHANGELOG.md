@@ -8,6 +8,12 @@
 
 - #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
 
+### Fixed
+
+#### Language
+
+- #1224, #1227: At `-O max`, the default level, a deep tail recursion could overflow the stack if one arm of a `match` passed a value on and another arm made a tail call without using that value. This was a regression in 1.7.0.
+
 ## [1.7.0] - 2026-12-25
 
 ### Added
