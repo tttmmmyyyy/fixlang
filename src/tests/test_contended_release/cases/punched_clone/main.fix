@@ -16,28 +16,29 @@ settings = (
 worker_plug : Ptr -> IO ();
 worker_plug = |ptr| (
     let holder : Box (PunchedArray (Box I64)) = *FFI::unpack_from_thread(ptr);
-    let punched = holder.@value;
 
     // The other thread is still holding the value, so this plug finds the storage shared and copies
     // it. Reading that here is what makes a run whose two threads did not overlap report itself,
     // rather than pass without ever making the copy the release under test belongs to.
-    let (unique, _) = punched.@_arr._unsafe_is_storage_unique;
-    if unique { println("missed: the storage was this thread's own by the time the plug began") };
+    let (unique, holder) = holder.unsafe_is_unique;
+    if unique { println("missed: the value was this thread's own by the time the plug began") };
 
-    let arr = punched._unsafe_plug_bounds_unchecked(Box::make(-1));
+    let arr = holder.@value._unsafe_plug_bounds_unchecked(Box::make(-1));
     if arr.@(0).@value > 0 { undefined("the hole should hold the element plugged into it") };
     if arr.@(1).@value < 0 { undefined("the elements should survive the copy") };
     pure()
 );
 FFI_EXPORT[worker_plug, fix_worker_plug];
 
-// Lets go of the value while the other thread is copying the elements out of the storage.
+// Lets go of the value while the other thread is copying the elements out of the storage. The value
+// is dropped whole: taking a field out of the punched array would leave the rest to be released as
+// an ordinary array, hole included.
 worker_drop : Ptr -> IO ();
 worker_drop = |ptr| (
     let holder : Box (PunchedArray (Box I64)) = *FFI::unpack_from_thread(ptr);
     let (_, delay) = *settings;
     FFI_CALL_IO[CInt usleep(CInt), delay.c_int];;
-    if holder.@value.@_idx < 0 { undefined("the punched array should have a hole") };
+    eval holder;
     pure()
 );
 FFI_EXPORT[worker_drop, fix_worker_drop];
