@@ -38,6 +38,19 @@ pub struct RcVar {
     pub skip_null_check: bool,
 }
 
+impl RcVar {
+    /// The variable `name` of type `ty`, which no source spells out and which has no debug name.
+    pub fn without_source(name: FullName, ty: Arc<TypeNode>) -> Self {
+        RcVar {
+            name,
+            ty,
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        }
+    }
+}
+
 /// A reference to a top-level RC IR function: a lifted lambda body, a global function, or an
 /// uncurried function.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
@@ -145,9 +158,39 @@ pub struct RcFunc {
     /// Whether the back end is asked to inline every call of this function. Code generation writes
     /// it out as the `alwaysinline` attribute; a version cloned from a function carries it.
     pub inline_into_callers: bool,
+    /// Whether this function is expected to run rarely, so that the back end keeps it out of the way
+    /// of the code that runs often, for instance by inlining it less readily. Code generation writes
+    /// it out as the `cold` attribute; a version cloned from a function carries it.
+    pub rarely_called: bool,
 }
 
 impl RcFunc {
+    /// The function of the given name, type, parameters, capture, result type, body and source,
+    /// with every annotation at its default: it borrows none of its units, and is asked neither to
+    /// be inlined into its callers nor to be kept out of the way as rarely called.
+    pub fn new(
+        name: FuncRef,
+        fn_ty: Arc<TypeNode>,
+        params: Vec<RcVar>,
+        capture: Option<RcVar>,
+        ret_ty: Arc<TypeNode>,
+        body: RcExprNode,
+        source: Option<Span>,
+    ) -> Self {
+        RcFunc {
+            name,
+            fn_ty,
+            params,
+            capture,
+            ret_ty,
+            body,
+            source,
+            borrowed_units: Set::default(),
+            inline_into_callers: false,
+            rarely_called: false,
+        }
+    }
+
     /// Whether this function takes the capture of a closure: it is the body of a closure, reached
     /// by an indirect call through the closure value, and takes the pointer to the captured values
     /// after its argument. A function that takes none is called by its name.
@@ -181,6 +224,11 @@ impl RcExprNode {
             expr: Arc::new(expr),
             source,
         }
+    }
+
+    /// A node standing for `expr`, which no source spells out.
+    pub fn without_source(expr: RcExpr) -> Self {
+        RcExprNode::new(expr, None)
     }
 }
 
@@ -593,6 +641,26 @@ pub(crate) fn returned_var(node: &RcExprNode) -> &RcVar {
         | RcExpr::Release(_, _, _, k)
         | RcExpr::Eval(_, k) => returned_var(k),
     })
+}
+
+/// Whether `node` is exactly `ret name`.
+pub(crate) fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
+    matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
+}
+
+/// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
+/// position.
+pub(crate) fn tail_match(
+    x: RcVar,
+    scrut: &RcVar,
+    arms: Vec<MatchArm>,
+    source: &Option<Span>,
+) -> RcExprNode {
+    let ret = RcExprNode::new(RcExpr::Ret(x.clone()), source.clone());
+    RcExprNode::new(
+        RcExpr::Let(x, RcRhs::Match(scrut.clone(), arms), ret),
+        source.clone(),
+    )
 }
 
 /// `node` with its continuation replaced by what `f` makes of it. A `Ret` has no continuation and

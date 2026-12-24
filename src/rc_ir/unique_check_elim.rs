@@ -32,6 +32,7 @@ use crate::rc_ir::ast::{
 use crate::rc_ir::provenance::{
     analyze_program, leaf_is_unique, resolve, ProvenanceAnalysis, Uniqueness,
 };
+use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
         type_env,
         analysis,
         reaches_unique_check: funcs_reaching_unique_check(prog, type_env),
-        clones: CloneRegistry::new("u"),
+        clones: CloneRegistry::new(copy_tag::UNIQUE_CHECK),
         output_funcs: Map::default(),
     };
 

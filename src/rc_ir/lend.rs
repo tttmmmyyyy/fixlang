@@ -574,7 +574,7 @@ mod tests {
         TypeNode,
     };
     use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty, StructGetOp};
-    use crate::misc::{Map, Set};
+    use crate::misc::Map;
     use crate::rc_ir::ast::{
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
@@ -611,24 +611,13 @@ mod tests {
 
     /// A local variable of the given type.
     fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar {
-            name: FullName::local(name),
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
-    }
-
-    /// An expression node carrying no source span.
-    fn node(expr: RcExpr) -> RcExprNode {
-        RcExprNode::new(expr, None)
+        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// `let x = <getter of field 0>(c); k`, where `c` is a `Test::Holder` and `x` its array.
     fn read_then(k: RcExprNode) -> RcExprNode {
         let read = StructGetOp::of_field(&FullName::local("c"), 0);
-        node(RcExpr::Let(
+        RcExprNode::without_source(RcExpr::Let(
             var_of("x", array_ty()),
             RcRhs::Builtin(Box::new(read), vec![var_of("c", holder_ty())]),
             k,
@@ -640,17 +629,15 @@ mod tests {
         let name = FuncRef {
             name: FullName::local("f"),
         };
-        let func = RcFunc {
-            name: name.clone(),
-            fn_ty: type_arrow(holder_ty(), ret_ty.clone()),
-            params: vec![var_of("c", holder_ty())],
-            capture: None,
+        let func = RcFunc::new(
+            name.clone(),
+            type_arrow(holder_ty(), ret_ty.clone()),
+            vec![var_of("c", holder_ty())],
+            None,
             ret_ty,
             body,
-            source: None,
-            borrowed_units: Set::default(),
-            inline_into_callers: false,
-        };
+            None,
+        );
         let prog = RcProgram {
             funcs: [(name.clone(), func)].into_iter().collect(),
             globals: vec![],
@@ -677,14 +664,14 @@ mod tests {
         let target = FuncRef {
             name: FullName::local("target"),
         };
-        let body = read_then(node(RcExpr::Let(
+        let body = read_then(RcExprNode::without_source(RcExpr::Let(
             var_of("g", closure_ty.clone()),
             RcRhs::Closure(target, vec![var_of("x", array_ty())]),
-            node(RcExpr::Release(
+            RcExprNode::without_source(RcExpr::Release(
                 var_of("c", holder_ty()),
                 vec![],
                 RcState::Unknown,
-                node(RcExpr::Ret(var_of("g", closure_ty.clone()))),
+                RcExprNode::without_source(RcExpr::Ret(var_of("g", closure_ty.clone()))),
             )),
         )));
         let lent = lent_body(body, closure_ty);
@@ -710,15 +697,15 @@ mod tests {
     fn keeps_the_reference_of_a_value_used_after_its_container_may_have_been_freed() {
         // let x = c.0; release c; retain c; ret x
         let c = || var_of("c", holder_ty());
-        let body = read_then(node(RcExpr::Release(
+        let body = read_then(RcExprNode::without_source(RcExpr::Release(
             c(),
             vec![],
             RcState::Unknown,
-            node(RcExpr::Retain(
+            RcExprNode::without_source(RcExpr::Retain(
                 c(),
                 vec![],
                 RcState::Unknown,
-                node(RcExpr::Ret(var_of("x", array_ty()))),
+                RcExprNode::without_source(RcExpr::Ret(var_of("x", array_ty()))),
             )),
         )));
         let lent = lent_body(body, array_ty());

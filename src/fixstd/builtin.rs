@@ -1072,6 +1072,13 @@ pub struct IntLitOp {
 }
 
 impl IntLitOp {
+    /// The literal `value` of `I64`.
+    pub fn of_i64(value: i64) -> IntLitOp {
+        IntLitOp {
+            val: value as u64 as u128,
+        }
+    }
+
     /// The value as an `I64`: the low 64 bits of `val`, in two's complement.
     pub fn value_as_i64(&self) -> i64 {
         self.val as u64 as i64
@@ -5489,6 +5496,13 @@ pub struct ArrayGetSizeOp {
     arr_name: FullName,
 }
 
+impl ArrayGetSizeOp {
+    /// The size of the array bound to `arr_name`.
+    pub fn new(arr_name: FullName) -> ArrayGetSizeOp {
+        ArrayGetSizeOp { arr_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for ArrayGetSizeOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -5539,9 +5553,7 @@ pub fn array_get_size() -> (Arc<ExprNode>, QualType) {
     let expr = expr_abs(
         vec![var_local(ARR_NAME)],
         expr_builtin(
-            Box::new(ArrayGetSizeOp {
-                arr_name: FullName::local(ARR_NAME),
-            }),
+            Box::new(ArrayGetSizeOp::new(FullName::local(ARR_NAME))),
             make_i64_ty(),
             None,
         ),
@@ -8462,7 +8474,66 @@ impl BuiltinOp for UndefinedInternalOp {
     }
 }
 
-// `_undefined_internal` built-in function
+/// Stops the program past a call that never returns, which tells the back end that nothing after
+/// the call runs. It takes what the call would have returned, and stands where a value of the type
+/// it is generated at is expected.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AfterNeverReturningOp {
+    /// The variable bound to the call that never returns.
+    returned_name: FullName,
+}
+
+impl AfterNeverReturningOp {
+    /// The operation after the call `returned_name` is bound to.
+    pub fn new(returned_name: FullName) -> AfterNeverReturningOp {
+        AfterNeverReturningOp { returned_name }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for AfterNeverReturningOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
+        // A panic keeps the program defined even if the call does return, where `unreachable` would
+        // be undefined behavior.
+        gc.panic("Internal error: a call that never returns has returned.");
+        Object::poison(ty.clone(), gc)
+    }
+
+    fn name(&self) -> String {
+        format!("after_never_returning({})", self.returned_name.to_string())
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.returned_name]
+    }
+
+    fn result_prov(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> Provenance {
+        // The value never exists, so its leaves have no source (see `UndefinedInternalOp`).
+        Provenance::uniform_bottom(result_ty, type_env)
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::bottom(result_ty, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The built-in function `Std::_undefined_internal`, which stops the program with a message given
+/// as null-terminated bytes.
+/// Type: Array U8 -> a
 pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const UNDEFINED_ARG_NAME: &str = "msg";
@@ -10720,6 +10791,13 @@ pub struct IntLessThanOp {
     rhs_name: FullName,
 }
 
+impl IntLessThanOp {
+    /// Whether the integer bound to `lhs_name` is less than the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOp {
+        IntLessThanOp { lhs_name, rhs_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLessThanOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -10789,10 +10867,10 @@ pub fn less_than_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl {
         &LESS_THAN_TRAIT_LT_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 
@@ -10888,6 +10966,13 @@ pub struct IntLessThanOrEqOp {
     rhs_name: FullName,
 }
 
+impl IntLessThanOrEqOp {
+    /// Whether the integer bound to `lhs_name` is at most the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOrEqOp {
+        IntLessThanOrEqOp { lhs_name, rhs_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLessThanOrEqOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -10959,10 +11044,10 @@ pub fn less_than_or_equal_to_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl 
         &LESS_THAN_OR_EQUAL_TO_TRAIT_OP_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOrEqOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOrEqOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 
