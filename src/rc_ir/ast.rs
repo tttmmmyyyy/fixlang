@@ -397,6 +397,11 @@ pub enum RcRhs {
     /// A builtin operation (arithmetic, projection getters, set/mod, construction, fill, literals,
     /// FFI, and so on): the `BuiltinOp` of the expression it was lowered from, with the operand
     /// names it embeds rewritten to the variables of the argument list.
+    ///
+    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that
+    /// declares a range check (`BuiltinOp::range_checks`) in the place it has, whether or not
+    /// anything reads its result: checks later on the path were dropped because this one stops the
+    /// program first.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),
     /// The sole branching construct (booleans included). It always appears as the right-hand side
     /// of a `Let`.
