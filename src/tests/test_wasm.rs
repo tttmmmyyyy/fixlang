@@ -592,8 +592,8 @@ fn test_mutual_tail_calls_with_a_wide_argument_run_in_constant_stack() {
 type Wide = unbox struct { a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64 };
 
 rotate : I64 -> Wide -> Wide;
-rotate = |n, w| Wide {
-    a : w.@b, b : w.@c, c : w.@d, d : w.@e, e : w.@f, f : w.@g, g : w.@h, h : w.@a + n
+rotate = |addend, w| Wide {
+    a : w.@b, b : w.@c, c : w.@d, d : w.@e, e : w.@f, f : w.@g, g : w.@h, h : w.@a + addend
 };
 
 even : I64 -> I64 -> Wide -> Wide;
