@@ -66,9 +66,12 @@ use crate::ast::types::TypeNode;
 use crate::constants::{BOOL_TRUE_TAG, MAX_ALLOCATION_BYTES};
 use crate::fixstd::builtin::{
     integral_ty_range, ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp,
-    ArrayGetSizeOp, ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp,
-    ConstantArrayLitOp, IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    IntRemOp, IntSubOp, MakeStructOp, ShiftOp, APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
+    ArrayGetSizeOp, ArrayLitOp, ArrayUnsafeEmptyOp, ArrayUnsafeGetBoundsUncheckedOp, BitwiseOp,
+    BoolNegOp, CastFloatOp, CastIntToFloatOp, CastIntegralOp, ConstantArrayLitOp, FloatAddOp,
+    FloatEqOp, FloatLessThanOp, FloatLessThanOrEqOp, FloatLitOp, FloatMulOp, FloatNegOp,
+    FloatSubOp, IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp, IntMulOp,
+    IntNegOp, IntRemOp, IntSubOp, MakeStructOp, MakeUnionOp, ShiftOp, StructGetOp, UnaryBitOp,
+    APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
@@ -1668,4 +1671,40 @@ fn rewrite_checks(
             None => unchecked,
         }
     })
+}
+
+/// Whether `op` does nothing but compute its result: it has no effect and never stops the program.
+/// A check a build makes only because an option asks for it (`--check-integer-operations`) does not
+/// count here, since which of two errors stops the program is left to the compiler. Releasing an
+/// operand may run code of the program all the same (`TypeNode::release_may_run_code`).
+fn only_computes(op: &dyn BuiltinOp) -> bool {
+    let op = op.as_any();
+    op.is::<IntLitOp>()
+        || op.is::<FloatLitOp>()
+        || op.is::<CastIntegralOp>()
+        || op.is::<CastFloatOp>()
+        || op.is::<CastIntToFloatOp>()
+        || op.is::<ShiftOp>()
+        || op.is::<BitwiseOp>()
+        || op.is::<UnaryBitOp>()
+        || op.is::<IntAddOp>()
+        || op.is::<IntSubOp>()
+        || op.is::<IntMulOp>()
+        || op.is::<IntNegOp>()
+        || op.is::<IntEqOp>()
+        || op.is::<IntLessThanOp>()
+        || op.is::<IntLessThanOrEqOp>()
+        || op.is::<FloatAddOp>()
+        || op.is::<FloatSubOp>()
+        || op.is::<FloatMulOp>()
+        || op.is::<FloatNegOp>()
+        || op.is::<FloatEqOp>()
+        || op.is::<FloatLessThanOp>()
+        || op.is::<FloatLessThanOrEqOp>()
+        || op.is::<BoolNegOp>()
+        || op.is::<MakeStructOp>()
+        || op.is::<MakeUnionOp>()
+        || op.is::<StructGetOp>()
+        || op.is::<ArrayGetSizeOp>()
+        || op.is::<ArrayUnsafeGetBoundsUncheckedOp>()
 }

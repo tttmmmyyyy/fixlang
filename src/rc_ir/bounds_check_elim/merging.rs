@@ -19,16 +19,12 @@
 //! last used. No effect is lost, and no other error comes first.
 
 use super::facts::Term;
+use super::only_computes;
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::fixstd::builtin::{
     make_i64_ty, ArrayCheckRangeOp, ArrayCheckRangesOp, ArrayGetSizeOp, ArraySetOp, ArraySwapOp,
-    ArrayUnsafeGetBoundsUncheckedOp, BitwiseOp, BoolNegOp, CastFloatOp, CastIntToFloatOp,
-    CastIntegralOp, FloatAddOp, FloatEqOp, FloatLessThanOp, FloatLessThanOrEqOp, FloatLitOp,
-    FloatMulOp, FloatNegOp, FloatSubOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp,
-    IntLitOp, IntMulOp, IntNegOp, IntSubOp, MakeStructOp, MakeUnionOp, ShiftOp, StructGetOp,
-    UnaryBitOp,
 };
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{RangeBound, RcExpr, RcExprNode, RcRhs, RcVar};
@@ -254,41 +250,11 @@ pub(super) fn check_before(
     }
 }
 
-/// Whether `op` does nothing but compute its result, once the range checks it makes pass: it has no
-/// effect, runs no other code of the program, and stops for no other reason. A check a build makes
-/// only because an option asks for it (`--check-integer-operations`) is no such reason here, since
-/// which of two errors stops the program is left to the compiler.
+/// Whether `op` does nothing but compute its result, once the range checks it makes pass.
 fn only_computes_past_its_checks(op: &dyn BuiltinOp) -> bool {
-    let op = op.as_any();
-    op.is::<IntLitOp>()
-        || op.is::<FloatLitOp>()
-        || op.is::<CastIntegralOp>()
-        || op.is::<CastFloatOp>()
-        || op.is::<CastIntToFloatOp>()
-        || op.is::<ShiftOp>()
-        || op.is::<BitwiseOp>()
-        || op.is::<UnaryBitOp>()
-        || op.is::<IntAddOp>()
-        || op.is::<IntSubOp>()
-        || op.is::<IntMulOp>()
-        || op.is::<IntNegOp>()
-        || op.is::<IntEqOp>()
-        || op.is::<IntLessThanOp>()
-        || op.is::<IntLessThanOrEqOp>()
-        || op.is::<FloatAddOp>()
-        || op.is::<FloatSubOp>()
-        || op.is::<FloatMulOp>()
-        || op.is::<FloatNegOp>()
-        || op.is::<FloatEqOp>()
-        || op.is::<FloatLessThanOp>()
-        || op.is::<FloatLessThanOrEqOp>()
-        || op.is::<BoolNegOp>()
-        || op.is::<MakeStructOp>()
-        || op.is::<MakeUnionOp>()
-        || op.is::<StructGetOp>()
-        || op.is::<ArrayGetSizeOp>()
-        || op.is::<ArrayUnsafeGetBoundsUncheckedOp>()
-        || op.is::<ArrayCheckRangeOp>()
-        || op.is::<ArraySetOp>()
-        || op.is::<ArraySwapOp>()
+    let any = op.as_any();
+    only_computes(op)
+        || any.is::<ArrayCheckRangeOp>()
+        || any.is::<ArraySetOp>()
+        || any.is::<ArraySwapOp>()
 }

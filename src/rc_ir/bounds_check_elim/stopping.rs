@@ -21,12 +21,8 @@
 use super::facts::{Facts, Origin, Outcome, Term};
 use super::versioning::{Condition, Operand};
 use super::{
-    bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputTerms, LeafFacts, ProgramFacts,
-    Shape,
-};
-use crate::fixstd::builtin::{
-    ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    IntSubOp, MakeStructOp,
+    bool_arm_value, int_term_at, only_computes, size_origin_at, BodyWalk, InputTerms, LeafFacts,
+    ProgramFacts, Shape,
 };
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
@@ -66,7 +62,7 @@ pub(super) fn guard_of_loop_stopping_unless(
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 break (scrutinee, arms)
             }
-            _ if only_computes(node) => node = walk.step(node, &mut facts)?,
+            _ if binds_computed_value(node) => node = walk.step(node, &mut facts)?,
             _ => return None,
         }
     };
@@ -112,21 +108,10 @@ fn has_call(node: &RcExprNode) -> bool {
 
 /// Whether the head of `node` is a binding that only computes a value, so that evaluating it a
 /// second time does not change what the program does.
-fn only_computes(node: &RcExprNode) -> bool {
+fn binds_computed_value(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
-        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => {
-            let op = op.as_any();
-            op.is::<IntLitOp>()
-                || op.is::<IntAddOp>()
-                || op.is::<IntSubOp>()
-                || op.is::<IntEqOp>()
-                || op.is::<IntLessThanOp>()
-                || op.is::<IntLessThanOrEqOp>()
-                || op.is::<BoolNegOp>()
-                || op.is::<ArrayGetSizeOp>()
-                || op.is::<MakeStructOp>()
-        }
+        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => only_computes(op.as_ref()),
         _ => false,
     }
 }
