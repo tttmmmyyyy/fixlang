@@ -119,10 +119,11 @@ fn lower_and_insert_rc(
 }
 
 /// Normalize reference counting to unit granularity, then — at `Max` and above — optimize: borrow
-/// read-only parameters, cancel the reference counting a borrow makes net-zero, specialize functions
-/// by input uniqueness to elide unique checks, and move each remaining retain down to where each
-/// path needs it. Borrow-ification records each version's borrowed parameters on the functions
-/// (`RcFunc::borrowed_units`), which `param_ownership_shapes` reads back as the owned complement.
+/// read-only parameters, cancel the reference counting a borrow makes net-zero, specialize
+/// functions by input uniqueness to elide unique checks, and move each remaining retain down toward
+/// the nodes that consume or release its object. Borrow-ification records each version's borrowed
+/// parameters on the functions (`RcFunc::borrowed_units`), which `param_ownership_shapes` reads
+/// back as the owned complement.
 ///
 /// `before_sinking` is given the program the passes deciding uniqueness leave, just before
 /// `sink_retains` moves its retains. It is the last program whose provenance can be read
