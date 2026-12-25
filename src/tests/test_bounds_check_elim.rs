@@ -909,10 +909,11 @@ fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_t
 }
 
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
-/// non-negative, reads with no range check in the fast version, which is entered where the counter
-/// is non-negative.
+/// non-negative, is not split: the only relation a test would add is that the counter is
+/// non-negative, and the check it would drop is bounded above already by the loop's guard. The
+/// loop keeps its check, and has no fast version.
 #[test]
-fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
+fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
     let source = r#"
         module Main;
 
@@ -930,10 +931,20 @@ fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
         "105",
         "a fold reading an array from a start of unknown sign",
     );
-    assert_check_dropped(
-        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
-        "array_check_range",
-        "the fast version of the fold reading the array from a start of unknown sign",
+    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64");
+    assert!(
+        fast.is_empty(),
+        "the fold reading the array from a start of unknown sign was split:\n{}",
+        fast.join("\n")
+    );
+    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("= array_check_range(")),
+        "the fold reading the array from a start of unknown sign checks no index, so the case no \
+         longer has the shape it is written around:\n{}",
+        bodies.join("\n")
     );
 }
 
