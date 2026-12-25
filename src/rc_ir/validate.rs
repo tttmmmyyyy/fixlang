@@ -215,8 +215,8 @@ enum WayToReturn {
 ///
 /// Such a call would be a tail call without those nodes. With them it keeps its stack frame, and a
 /// deep recursion through it overflows the stack, while the program computes the right result at
-/// every depth the stack holds. Reference counting can always stand before a tail call: a value
-/// the call does not take is released before it, and one it takes is retained before it.
+/// every depth the stack holds. A pass that counts references has to place the counting before
+/// such a call.
 fn check_tail_calls(func: &RcFunc, stage: &str) {
     check_tail_calls_in(&func.body, WayToReturn::Direct, func, stage);
 }
