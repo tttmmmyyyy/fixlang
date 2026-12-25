@@ -1859,3 +1859,44 @@ fn test_global_table_shortened_by_a_function_stops() {
         "Index out of range: index=255, size=255",
     );
 }
+
+/// The program reading a global table of 7 elements in the exported function `read`, which Fix code
+/// calls with 0 and 3 alone. It then calls `read` through its C name with `index`, an expression in
+/// `zero`, a zero known only at run time.
+fn source_reading_through_an_exported_function(index: &str) -> String {
+    r#"
+        module Main;
+
+        table : Array I64;
+        table = Array::from_map(7, |i| i * 10);
+
+        read : I64 -> I64;
+        read = |i| if i < table.@size { table.@(i) } else { -1 };
+        FFI_EXPORT[read, c_read];
+
+        main : IO () = (
+            println((read(0) + read(3)).to_string);;
+            let args = *get_args;
+            let zero = args.@size - 1;
+            println(FFI_CALL[I64 c_read(I64), {index}].to_string)
+        );
+    "#
+    .replace("{index}", index)
+}
+
+/// An index passed to an exported function from C is checked, whatever indices the calls written in
+/// Fix pass to it.
+#[test]
+fn test_index_passed_to_an_exported_function_from_c_is_checked() {
+    build_run_and_read_rc_ir(
+        &source_reading_through_an_exported_function("zero + 6"),
+        "max",
+        "30\n60",
+        "an exported function reading a global table",
+    );
+    test_source_fail(
+        &source_reading_through_an_exported_function("zero - 1"),
+        runtime_checked_config(),
+        "Index out of range: index=-1, size=7",
+    );
+}
