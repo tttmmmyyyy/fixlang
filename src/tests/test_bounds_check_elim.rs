@@ -2,8 +2,8 @@
 //! makes, read from the `--emit-rc-ir` dump, and that every index it no longer checks is in range.
 
 use crate::tests::test_util::{
-    build_run_and_read_rc_ir, rc_ir_function_bodies_naming_all, runtime_checked_config,
-    source_with_a_runtime_zero, test_source_fail,
+    build_run_and_read_rc_ir, build_within_instructions_and_run, rc_ir_function_bodies_naming_all,
+    runtime_checked_config, source_with_a_runtime_zero, test_source_fail,
 };
 
 /// The bodies of the functions in `dump` that the loop `loop_fn` became where it returns
@@ -1839,6 +1839,141 @@ fn test_loop_reading_an_array_in_an_option_compiles() {
         "9",
         "a loop reading an array in an `Option` up to an unrelated bound",
     );
+}
+
+/// Opening a union says nothing of the payload of a union inside it. `search` returns `some(none())`
+/// alone, so no return puts the facts about the inner `I64` to the test, and a read past the end in
+/// the arm of the outer `some` still stops.
+#[test]
+fn test_payload_of_an_inner_union_never_returned_proves_nothing_in_the_outer_arm() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option (Option I64);
+        search = |i, arr| (
+            if i >= arr.@size { if arr.@(0) > 0 { none() } else { some(none()) } };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let read = match arr.search(0) {
+                none() => 0,
+                some(inner) => arr.@(5 + args.@size) + inner.as_some_or(7)
+            };
+            println(read.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// An index a function returns in range in an `Option` is checked again once `mod_some` has changed
+/// it by a function picked at run time.
+#[test]
+fn test_index_changed_inside_an_option_by_mod_stops() {
+    let source = r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ i };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            let modifiers = [|i| i, |i| i + 3];
+            let found = arr.next_positive(0).mod_some(modifiers.@(args.@size));
+            println(arr.@(found.as_some).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// The program that makes and takes apart a value of a type of unions nested `DEPTH` deep, each with
+/// `VARIANTS` variants, whose innermost payloads are `I64`s.
+fn source_of_nested_unions() -> String {
+    const DEPTH: usize = 5;
+    const VARIANTS: usize = 8;
+    let mut source = "module Main;\n".to_string();
+    for depth in 0..DEPTH {
+        let payload_ty = match depth {
+            0 => "I64".to_string(),
+            _ => format!("T{}", depth - 1),
+        };
+        // An expression that applies the function for the unions one level in to `arg`.
+        let apply_inner = |function: &str, arg: &str| match depth {
+            0 => arg.to_string(),
+            _ => format!("{}{}({})", function, depth - 1, arg),
+        };
+        let each_variant = |text: &dyn Fn(usize) -> String, separator: &str| {
+            let texts: Vec<String> = (0..VARIANTS).map(text).collect();
+            texts.join(separator)
+        };
+        source += &format!(
+            "type T{} = unbox union {{ {} }};\n",
+            depth,
+            each_variant(&|i| format!("v{}_{} : {}", depth, i, payload_ty), ", ")
+        );
+        source += &format!(
+            "make{0} : I64 -> T{0};\nmake{0} = |n| ({1});\n",
+            depth,
+            each_variant(
+                &|i| {
+                    let payload = apply_inner("make", "n / 8");
+                    let made = format!("v{}_{}({})", depth, i, payload);
+                    match i {
+                        i if i == VARIANTS - 1 => made,
+                        _ => format!("if n % {} == {} {{ {} }}", VARIANTS, i, made),
+                    }
+                },
+                "; "
+            )
+        );
+        source += &format!(
+            "sum{0} : T{0} -> I64;\nsum{0} = |t| match t {{ {1} }};\n",
+            depth,
+            each_variant(
+                &|i| format!(
+                    "v{}_{}(x) => {} * 3 + {}",
+                    depth,
+                    i,
+                    apply_inner("sum", "x"),
+                    i
+                ),
+                ", "
+            )
+        );
+    }
+    source += &format!(
+        "main : IO () = println(sum{0}(make{0}((*get_args).@size)).to_string);",
+        DEPTH - 1
+    );
+    source
+}
+
+/// A type of 5 levels of unions of 8 variants, which has 32768 `I64`s, compiles in time that does not
+/// grow with the square of that number.
+#[test]
+fn test_deeply_nested_unions_compile_in_time() {
+    let printed = build_within_instructions_and_run(
+        &source_of_nested_unions(),
+        "max",
+        100_000_000_000,
+        "a type of 5 levels of unions of 8 variants",
+    );
+    assert_eq!(printed, "1");
 }
 
 /// What would hold of the payload of `some` says nothing past a call that passes `none`: a read past
