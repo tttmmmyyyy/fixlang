@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use tempfile::tempdir;
 
 /// The C compiler a build drives, prepared with the flags the configuration calls for.
 ///
@@ -401,7 +402,7 @@ mod tests {
     /// links defines.
     #[test]
     fn test_runtime_defines_only_fixruntime_names() {
-        let build_dir = tempfile::tempdir().expect("failed to create a temporary directory");
+        let build_dir = tempdir().expect("failed to create a temporary directory");
         fs::write(build_dir.path().join(RUNTIME_SOURCE_PATH), RUNTIME_SOURCE).unwrap();
         let object = "runtime.o";
         let output = Command::new("gcc")

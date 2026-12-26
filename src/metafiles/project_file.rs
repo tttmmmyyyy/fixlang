@@ -23,7 +23,7 @@ use crate::{
     target_triple::BuildTarget,
 };
 use regex::Regex;
-use reqwest::Url;
+use reqwest::{blocking, Url};
 use semver::{BuildMetadata, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1527,7 +1527,7 @@ impl ProjectFile {
     pub fn retrieve_registry_file(loc: &str) -> Result<RegistryFile, Errors> {
         let reg_file_content = if Url::parse(loc).is_ok() {
             // The location is a URL.
-            let response = reqwest::blocking::get(loc).map_err(|e| {
+            let response = blocking::get(loc).map_err(|e| {
                 Errors::from_msg(format!(
                     "Failed to fetch registry file \"{}\": {:?}",
                     loc, e
