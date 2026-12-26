@@ -329,12 +329,8 @@ fn meet_all(
     more: impl IntoIterator<Item = (FuncRef, LeafFacts)>,
 ) {
     for (fref, more) in more {
-        facts
-            .entry(fref)
-            .and_modify(|facts| {
-                facts.meet(&more);
-            })
-            .or_insert(more);
+        let so_far = facts.remove(&fref);
+        facts.insert(fref, LeafFacts::in_common(so_far, more));
     }
 }
 

@@ -255,12 +255,8 @@ impl<'a> BodyWalk<'a> {
         let mut shapes = returned.param_shapes.clone();
         shapes.push(result);
         let established = LeafFacts::established(returned.subjects, &shapes, facts);
-        match &mut returned.facts {
-            Some(so_far) => {
-                so_far.meet(&established);
-            }
-            None => returned.facts = Some(established),
-        }
+        let so_far = returned.facts.take();
+        returned.facts = Some(LeafFacts::in_common(so_far, established));
     }
 
     /// Add to `facts` how large the arrays are in the global values among `vars`.
@@ -395,7 +391,7 @@ impl<'a> BodyWalk<'a> {
             });
             true
         });
-        common.unwrap_or(Shape::Opaque)
+        common.expect("a `match` has an arm")
     }
 
     /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the

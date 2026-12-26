@@ -634,8 +634,8 @@ impl ObjectFieldType {
         idx: IntValue<'c>,
     ) -> Object<'c> {
         // Panic if out_of_range.
-        if len.is_some() {
-            Self::panic_if_out_of_range(gc, len.unwrap(), idx);
+        if let Some(len) = len {
+            Self::panic_if_out_of_range(gc, len, idx);
         }
 
         // Get element.
@@ -688,8 +688,8 @@ impl ObjectFieldType {
         let elem_ty = value.ty.clone();
 
         // Panic if out_of_range.
-        if len.is_some() {
-            Self::panic_if_out_of_range(gc, len.unwrap(), idx);
+        if let Some(len) = len {
+            Self::panic_if_out_of_range(gc, len, idx);
         }
 
         // Get ptr to the place at idx.

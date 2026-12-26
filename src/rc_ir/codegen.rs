@@ -464,7 +464,7 @@ impl<'c, 'm> Generator<'c, 'm> {
     /// carries one, so a debugger can inspect that value. Genuine tail calls and tail recursion go
     /// through unnamed temporaries, so they still fuse in every build.
     fn binding_fuses_into_return(&self, x: &RcVar, k: &RcExprNode, tail: bool) -> bool {
-        tail && carries_var_to_return(k, &x.name)
+        tail && only_returns(k, &x.name)
             && !(self.config.describes_local_variables() && x.debug_name.is_some())
     }
 
@@ -947,16 +947,6 @@ impl<'c, 'm> Generator<'c, 'm> {
             None => variable.set_linkage(Linkage::External),
         }
         variable
-    }
-}
-
-/// Whether the continuation `k` carries `x` to the terminator only by move-renames — i.e. the
-/// binding of `x` is in tail position.
-fn carries_var_to_return(k: &RcExprNode, x: &FullName) -> bool {
-    match k.expr.as_ref() {
-        RcExpr::Ret(r) => r.name == *x,
-        RcExpr::Let(y, RcRhs::Var(x2), k2) => x2.name == *x && carries_var_to_return(k2, &y.name),
-        _ => false,
     }
 }
 
