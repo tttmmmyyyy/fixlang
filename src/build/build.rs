@@ -47,7 +47,7 @@ const EMCC: &str = "emcc";
 const MIN_EMCC_VERSION: Version = Version::new(7, 0, 5);
 
 /// Checks that `emcc` runs and is at least `MIN_EMCC_VERSION`, once per run of the compiler.
-fn check_emcc_version() -> Result<(), Errors> {
+pub fn check_emcc_version() -> Result<(), Errors> {
     static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
     CHECKED
         .get_or_init(|| {

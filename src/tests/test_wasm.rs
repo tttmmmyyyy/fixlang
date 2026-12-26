@@ -872,12 +872,13 @@ fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
 }
 
 /// A build for WebAssembly stops with an error naming the release of the `emcc` on the `PATH` when
-/// that release is older than the one the compiler is tested with.
+/// that release is older than the one the compiler is tested with, before a preliminary command
+/// runs it.
 #[test]
 fn test_an_emcc_older_than_the_tested_release_is_an_error() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = project_with_main(HELLO);
+    let dir = project_with_build_fields("preliminary_commands = [[\"touch\", \"command-ran\"]]\n");
     let bin = TempDir::new().unwrap();
     let emcc = bin.path().join("emcc");
     fs::write(
@@ -888,22 +889,19 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
     fs::set_permissions(&emcc, Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.path().display(), env::var("PATH").unwrap());
     let output = fix_command()
-        .args([
-            "build",
-            "--target",
-            WASM32_EMSCRIPTEN_TRIPLE,
-            "-f",
-            "main.fix",
-        ])
+        .args(["build", "--target", WASM32_EMSCRIPTEN_TRIPLE])
         .env("PATH", path)
         .current_dir(dir.path())
         .output()
         .expect("Failed to run fix build");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_failed_with(
+        &output,
+        "3.1.0",
+        "`fix build` should name the release found.",
+    );
     assert!(
-        !output.status.success() && stderr.contains("3.1.0"),
-        "the build fails naming the release found:\n{}",
-        stderr
+        !dir.path().join("command-ran").exists(),
+        "`fix build` should check `emcc` before it runs the preliminary commands."
     );
 }
 

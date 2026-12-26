@@ -1,5 +1,6 @@
 use crate::ast::name::FullName;
 use crate::ast::program::Program;
+use crate::build::build::check_emcc_version;
 use crate::build::cpu_features::{CpuFeatures, HostCpu, ValgrindCpu};
 use crate::commands::repl::ReplBuild;
 use crate::constants::{
@@ -1874,7 +1875,13 @@ impl Configuration {
     }
 
     /// Runs the preliminary commands the project files list, in the order they were registered.
+    ///
+    /// The commands of a build for WebAssembly run `emcc` to compile C code, so a missing or old
+    /// `emcc` is reported before the first of them runs.
     fn run_preliminary_commands(&mut self) -> Result<(), Errors> {
+        if self.target() == BuildTarget::Wasm32Emscripten && !self.preliminary_commands.is_empty() {
+            check_emcc_version()?;
+        }
         for command in &self.preliminary_commands {
             self.ld_flags.extend(command.run_reading_ld_flags()?);
         }
