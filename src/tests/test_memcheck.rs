@@ -1,11 +1,14 @@
 use crate::{
     configuration::{Configuration, ValgrindTool},
     misc::{function_name, platform_valgrind_supported},
-    tests::test_util::{test_source, test_source_fail},
+    tests::test_util::{skipped_on_wasm, test_source, test_source_fail},
 };
 
 #[test]
 pub fn test_use_undefined_value() {
+    if skipped_on_wasm("memcheck") {
+        return;
+    }
     // A read of memory that was never written reaches the test as a failure. This is what gives
     // weight to the tests that assert memory safety by running a program under memcheck and
     // expecting it to succeed.
@@ -33,6 +36,9 @@ pub fn test_use_undefined_value() {
 
 #[test]
 pub fn test_memory_leak() {
+    if skipped_on_wasm("memcheck") {
+        return;
+    }
     // Memory that is allocated and never freed reaches the test as a failure, so a program under
     // memcheck that leaks is caught even though it exits successfully.
     if !platform_valgrind_supported() {
@@ -59,6 +65,9 @@ pub fn test_memory_leak() {
 
 #[test]
 pub fn test_use_after_free() {
+    if skipped_on_wasm("memcheck") {
+        return;
+    }
     // A read of freed memory reaches the test as a failure. This is what gives weight to the tests
     // that assert memory safety by running a program under memcheck and expecting it to succeed.
     if !platform_valgrind_supported() {
@@ -87,6 +96,9 @@ pub fn test_use_after_free() {
 
 #[test]
 pub fn test_double_free() {
+    if skipped_on_wasm("memcheck") {
+        return;
+    }
     // Freeing the same pointer twice reaches the test as a failure, so a program under memcheck
     // that frees twice is caught even though it runs to completion.
     if !platform_valgrind_supported() {
@@ -114,6 +126,9 @@ pub fn test_double_free() {
 
 #[test]
 pub fn test_leaked_array_is_an_error() {
+    if skipped_on_wasm("memcheck") {
+        return;
+    }
     // An array large enough to have its elements aligned sits above the base of its allocation, so
     // a live one is reached only by a pointer into its block and the leak checker calls it possibly
     // lost -- the one kind the memcheck invocation leaves out of its errors. A stranded array is

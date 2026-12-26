@@ -4,7 +4,9 @@ use crate::constants::MAX_SPLIT_SCALARS;
 use crate::elaboration::elaborate_via_config;
 use crate::error::panic_if_err;
 use crate::generator::Generator;
-use crate::tests::test_util::{run_source_capture, standalone_generator, test_source};
+use crate::tests::test_util::{
+    run_source_capture, skipped_on_wasm, standalone_generator, test_source,
+};
 use inkwell::context::Context;
 use inkwell::types::BasicTypeEnum;
 
@@ -73,6 +75,9 @@ fn test_wide_value_carried_whole_computes_the_same() {
 /// many scalars is split into them, and one scalar more is carried as a single part.
 #[test]
 fn test_split_limit_boundary() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&config));
     let type_env = program.type_env().clone();
@@ -369,6 +374,9 @@ fn test_carried_whole_value_merged_at_a_branch() {
 /// no field carried whole.
 #[test]
 fn test_field_part_ranges_tile_the_part_list() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&config));
     let type_env = program.type_env().clone();
@@ -426,6 +434,9 @@ fn test_field_part_ranges_tile_the_part_list() {
 /// `i128` argument, and the parts of a struct holding one still tile its fields.
 #[test]
 fn test_a_128_bit_integer_is_carried_as_two_words() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&config));
     let type_env = program.type_env().clone();

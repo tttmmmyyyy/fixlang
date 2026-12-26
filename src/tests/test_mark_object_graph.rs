@@ -9,7 +9,7 @@
 //! hours on a value this shape.
 
 use crate::configuration::{Configuration, FixOptimizationLevel};
-use crate::tests::test_util::{build_and_run_within, test_source};
+use crate::tests::test_util::{build_and_run_within, skipped_on_wasm, test_source};
 use std::time::Duration;
 
 /// The levels of sharing the values here are built from. Each level holds two references to the
@@ -119,6 +119,9 @@ fn test_marking_a_threaded_value_visits_each_object_once() {
 /// destruction.
 #[test]
 fn test_marking_a_threaded_value_leaves_a_global_object_global() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r#"
 module Main;
 
@@ -152,6 +155,9 @@ main = (
 /// given.
 #[test]
 fn test_marking_leaves_the_storage_of_a_string_literal_alone() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r#"
 module Main;
 
@@ -179,6 +185,9 @@ main = (
 /// initialization, the first of the two walks, runs at `-O none` alone.
 #[test]
 fn test_marking_leaves_the_storage_of_an_array_literal_of_numbers_alone() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r#"
 module Main;
 

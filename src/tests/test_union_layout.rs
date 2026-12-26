@@ -11,7 +11,7 @@ use crate::fixstd::builtin::{
 };
 use crate::generator::Generator;
 use crate::object::ty_to_object_ty;
-use crate::tests::test_util::{standalone_generator, test_source};
+use crate::tests::test_util::{skipped_on_wasm, standalone_generator, test_source};
 use inkwell::context::Context;
 use std::sync::Arc;
 
@@ -46,6 +46,9 @@ fn layout<'c, 'm>(gc: &mut Generator<'c, 'm>, ty: Arc<TypeNode>) -> (u64, u64) {
 /// therefore stays small: `Bool` is one byte, and `Option U8` two.
 #[test]
 fn test_union_memory_layout() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&config));
     let type_env = program.type_env().clone();
@@ -164,6 +167,9 @@ fn test_a_payload_the_buffer_elements_do_not_divide_round_trips() {
 /// so a buffer that covers every smaller payload can still fall short of this one.
 #[test]
 fn test_union_is_larger_than_a_payload_past_the_single_precision_significand() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&config));
     let type_env = program.type_env().clone();

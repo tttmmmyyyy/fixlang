@@ -9,7 +9,7 @@
 use crate::configuration::Configuration;
 use crate::misc::function_name;
 use crate::tests::test_util::{
-    deprecation_report, run_source_assert_failed, test_source, test_source_fail,
+    deprecation_report, run_source_assert_failed, skipped_on_wasm, test_source, test_source_fail,
     test_source_with_c_under,
 };
 
@@ -24,6 +24,9 @@ fn threaded_config() -> Configuration {
 /// no reference, for an unboxed type holding boxed values, and for the unit, which holds nothing.
 #[test]
 pub fn test_unpack_from_thread_gives_back_the_packed_value() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r##"
         module Main;
 
@@ -69,6 +72,9 @@ pub fn test_unpack_from_thread_gives_back_the_packed_value() {
 /// the destructor inside the value runs once, after the last reference is gone.
 #[test]
 pub fn test_funptrs_for_thread_count_the_object_the_pointer_names() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r##"
         module Main;
 
