@@ -25,23 +25,11 @@ use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcState, RcVar,
+    fold_bindings, FuncRef, MatchArm, PendingBinding, RcExpr, RcExprNode, RcFunc, RcGlobalInit,
+    RcProgram, RcRhs, RcState, RcVar,
 };
 use std::mem;
 use std::sync::Arc;
-
-/// A binding accumulated during A-normalization, together with the source it comes from. Once the
-/// expression it belongs to is lowered, `fold_bindings` turns each into the RC IR node of the same
-/// name.
-enum PendingBinding {
-    /// `let var = rhs`, binding one variable to the value of a compound expression.
-    Let(RcVar, RcRhs, Option<Span>),
-    /// A struct/tuple destructure of the first variable, binding field `index` to `var` for each
-    /// `(index, var)`.
-    DestructureUnboxed(RcVar, Vec<(usize, RcVar)>, Option<Span>),
-    /// The variable forced for its effect and discarded.
-    Eval(RcVar, Option<Span>),
-}
 
 /// The result of lowering one AST symbol.
 enum LoweredSymbol {
@@ -229,24 +217,6 @@ impl<'a> Lowerer<'a> {
 
     // --- building the continuation-nested body ---
 
-    /// Fold accumulated bindings into the nested continuation chain ending in `terminal`.
-    fn fold_bindings(bindings: Vec<PendingBinding>, terminal: RcExprNode) -> RcExprNode {
-        bindings
-            .into_iter()
-            .rev()
-            .fold(terminal, |cont, binding| match binding {
-                PendingBinding::Let(var, rhs, source) => {
-                    RcExprNode::new(RcExpr::Let(var, rhs, cont), source)
-                }
-                PendingBinding::DestructureUnboxed(container, fields, source) => {
-                    RcExprNode::new(RcExpr::DestructureUnboxed(container, fields, cont), source)
-                }
-                PendingBinding::Eval(var, source) => {
-                    RcExprNode::new(RcExpr::Eval(var, cont), source)
-                }
-            })
-    }
-
     /// The `Ret` terminating a body with the value of `var`, placed at the source the variable came
     /// from, so a return is shown at the value it returns.
     fn ret_node(var: RcVar) -> RcExprNode {
@@ -273,13 +243,7 @@ impl<'a> Lowerer<'a> {
             let func_ref = FuncRef {
                 name: sym.name.clone(),
             };
-            LoweredSymbol::Func(self.lower_lambda_as_function(
-                &expr,
-                func_ref,
-                vec![],
-                vec![],
-                sym.inline_into_callers,
-            ))
+            LoweredSymbol::Func(self.lower_lambda_as_function(&expr, func_ref, vec![], vec![]))
         } else {
             // A non-func symbol is a global value; lower its initializer.
             let init = self.lower_body(expr);
@@ -297,11 +261,10 @@ impl<'a> Lowerer<'a> {
     fn lower_body(&mut self, expr: &ExprNode) -> RcExprNode {
         let mut bindings = vec![];
         let v = self.lower_to_var(expr, &mut bindings);
-        Self::fold_bindings(bindings, Self::ret_node(v))
+        fold_bindings(bindings, Self::ret_node(v))
     }
 
-    /// Lower a lambda into a top-level function. `inline_into_callers` says whether the back end is
-    /// asked to inline every call of the function. The body is lowered under a fresh environment
+    /// Lower a lambda into a top-level function. The body is lowered under a fresh environment
     /// holding only the parameters, the projected captures and the remade ones.
     ///
     /// # Arguments
@@ -317,7 +280,6 @@ impl<'a> Lowerer<'a> {
         func_ref: FuncRef,
         captures: Vec<(FullName, RcVar)>,
         remade: Vec<(FullName, Arc<TypeNode>)>,
-        inline_into_callers: bool,
     ) -> RcFunc {
         let lam_ty = lam.type_.clone().unwrap();
         let (params, body) = lam.destructure_lam();
@@ -386,21 +348,19 @@ impl<'a> Lowerer<'a> {
         }
 
         let ret_var = self.lower_to_var(&body, &mut bindings);
-        let body_expr = Self::fold_bindings(bindings, Self::ret_node(ret_var));
+        let body_expr = fold_bindings(bindings, Self::ret_node(ret_var));
 
         self.scope = saved_scope;
 
-        RcFunc {
-            name: func_ref,
-            fn_ty: lam_ty.clone(),
-            params: param_vars,
+        RcFunc::new(
+            func_ref,
+            lam_ty.clone(),
+            param_vars,
             capture,
-            ret_ty: lam_ty.get_lambda_dst(),
-            body: body_expr,
-            source: lam.source.clone(),
-            borrowed_units: Set::default(),
-            inline_into_callers,
-        }
+            lam_ty.get_lambda_dst(),
+            body_expr,
+            lam.source.clone(),
+        )
     }
 
     // --- expressions (A-normalization: lower to an atom, appending bindings) ---
@@ -488,13 +448,7 @@ impl<'a> Lowerer<'a> {
                             name.to_string()
                         )
                     });
-                    RcVar {
-                        name: name.clone(),
-                        ty,
-                        source: None,
-                        debug_name: None,
-                        skip_null_check: false,
-                    }
+                    RcVar::without_source(name.clone(), ty)
                 }
             })
             .collect();
@@ -642,8 +596,7 @@ impl<'a> Lowerer<'a> {
         let func_ref = self.fresh_closure_ref();
         // A lambda still written in place is reached through the closure that holds it, so its
         // callers are not known here.
-        let rc_func =
-            self.lower_lambda_as_function(expr, func_ref.clone(), captures, remade, false);
+        let rc_func = self.lower_lambda_as_function(expr, func_ref.clone(), captures, remade);
         let previous = self.funcs.insert(func_ref.clone(), rc_func);
         assert!(
             previous.is_none(),
@@ -791,7 +744,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: Some(variant_idx),
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
             Pattern::Var(v, _) => {
@@ -808,7 +761,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: None,
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
             Pattern::Struct(_, _, _) => {
@@ -826,7 +779,7 @@ impl<'a> Lowerer<'a> {
                 MatchArm {
                     tag: None,
                     binder: bound_by_arm,
-                    body: Self::fold_bindings(arm_bindings, Self::ret_node(ret_var)),
+                    body: fold_bindings(arm_bindings, Self::ret_node(ret_var)),
                 }
             }
         }

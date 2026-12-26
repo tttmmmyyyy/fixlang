@@ -43,6 +43,7 @@ use crate::rc_ir::ast::{
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
 use crate::rc_ir::publication::{Body, PublishedLeaves};
+use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
@@ -1114,7 +1115,7 @@ fn clone_gate(
 pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, published: &PublishedLeaves) -> RcProgram {
     let summaries = summarize(prog, type_env, published);
     let gate = clone_gate(prog, type_env, published, &summaries);
-    let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new("l");
+    let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new(copy_tag::LOCALITY);
 
     // Keep every function's canonical version, which receives every path into this compilation unit.
     for (fref, func) in prog.funcs.iter() {

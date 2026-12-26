@@ -57,9 +57,11 @@ impl<'c, 'm> Generator<'c, 'm> {
                     None => self.declare_lambda_function(&func.fn_ty, &func.name.name),
                 },
             };
-            // The request recorded on the global this function was lowered from.
             if func.inline_into_callers {
                 self.add_enum_attribute(fn_val, "alwaysinline", AttributeLoc::Function);
+            }
+            if func.rarely_called {
+                self.add_enum_attribute(fn_val, "cold", AttributeLoc::Function);
             }
             // A function is implemented once. A name minted here that collides with one already
             // implemented would take a second body, appended after the first `entry` block and never

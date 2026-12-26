@@ -1868,6 +1868,37 @@ impl<'c, 'm> Generator<'c, 'm> {
         self.builder().position_at_end(unique_bb);
     }
 
+    /// Emit code stopping the program where `idx` falls outside `[0, size)`, though bounds-check
+    /// elimination proved it in range and dropped the check. Emits nothing outside compiler
+    /// development mode, since this restores the cost the proof exists to remove.
+    pub fn build_assert_in_range(&mut self, size: IntValue<'c>, idx: IntValue<'c>) {
+        if !self.config.develop_mode {
+            return;
+        }
+        let current_func = self.current_function();
+        let in_range_bb = self
+            .context
+            .append_basic_block(current_func, "in_range_bb@assert_in_range");
+        let out_of_range_bb = self
+            .context
+            .append_basic_block(current_func, "out_of_range_bb@assert_in_range");
+        let is_in_range = self
+            .builder()
+            .build_int_compare(IntPredicate::ULT, idx, size, "is_in_range@assert_in_range")
+            .unwrap();
+        self.builder()
+            .build_conditional_branch(is_in_range, in_range_bb, out_of_range_bb)
+            .unwrap();
+
+        self.builder().position_at_end(out_of_range_bb);
+        self.panic("An index proven in range was reached while out of range.");
+        self.builder()
+            .build_unconditional_branch(in_range_bb)
+            .unwrap();
+
+        self.builder().position_at_end(in_range_bb);
+    }
+
     /// The pointer to the reference-count state in the control block of the boxed object at
     /// `obj_ptr`.
     pub fn get_refcnt_state_ptr(&self, obj_ptr: PointerValue<'c>) -> PointerValue<'c> {

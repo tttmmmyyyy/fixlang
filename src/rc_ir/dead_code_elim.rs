@@ -221,11 +221,6 @@ mod tests {
     /// (`Lowerer::lower_var`), so any of these can be the one place a definition is named from.
     #[test]
     fn test_every_mention_site_is_followed() {
-        /// A node standing for `expr`, which no source spells out.
-        fn node(expr: RcExpr) -> RcExprNode {
-            RcExprNode::new(expr, None)
-        }
-
         let names: Vec<FullName> = [
             "renamed",
             "callee",
@@ -246,28 +241,28 @@ mod tests {
         let local = |n: &str| var(FullName::local(n));
         let at = |i: usize| var(names[i].clone());
 
-        let mut body = node(RcExpr::Ret(at(10)));
-        body = node(RcExpr::DestructureUnboxed(
+        let mut body = RcExprNode::without_source(RcExpr::Ret(at(10)));
+        body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
             at(9),
             vec![(0, local("field"))],
             body,
         ));
-        body = node(RcExpr::Eval(at(8), body));
-        body = node(RcExpr::Release(at(7), vec![], RcState::Unknown, body));
-        body = node(RcExpr::Retain(at(6), vec![], RcState::Unknown, body));
-        body = node(RcExpr::Let(
+        body = RcExprNode::without_source(RcExpr::Eval(at(8), body));
+        body = RcExprNode::without_source(RcExpr::Release(at(7), vec![], RcState::Unknown, body));
+        body = RcExprNode::without_source(RcExpr::Retain(at(6), vec![], RcState::Unknown, body));
+        body = RcExprNode::without_source(RcExpr::Let(
             local("matched"),
             RcRhs::Match(
                 at(4),
                 vec![MatchArm {
                     tag: Some(0),
                     binder: Some(local("payload")),
-                    body: node(RcExpr::Ret(at(5))),
+                    body: RcExprNode::without_source(RcExpr::Ret(at(5))),
                 }],
             ),
             body,
         ));
-        body = node(RcExpr::Let(
+        body = RcExprNode::without_source(RcExpr::Let(
             local("operation"),
             RcRhs::Builtin(
                 Box::new(MakeStructOp {
@@ -277,12 +272,12 @@ mod tests {
             ),
             body,
         ));
-        body = node(RcExpr::Let(
+        body = RcExprNode::without_source(RcExpr::Let(
             local("called"),
             RcRhs::App(at(1), vec![at(2)]),
             body,
         ));
-        body = node(RcExpr::Let(local("moved"), RcRhs::Var(at(0)), body));
+        body = RcExprNode::without_source(RcExpr::Let(local("moved"), RcRhs::Var(at(0)), body));
 
         let mut funcs = vec![RcFunc {
             body,

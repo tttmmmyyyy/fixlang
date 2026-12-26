@@ -1296,13 +1296,7 @@ mod tests {
 
     /// A local variable of the given type.
     fn typed_var(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar {
-            name: FullName::local(name),
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
+        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// A local variable of type `I64`.

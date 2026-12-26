@@ -15,6 +15,13 @@
 - #1237, #1238: A build for WebAssembly (experimental) can now use `objects` and `preliminary_commands`, and any library in `static_links` and `dynamic_links`, so a project can link C code compiled with `emcc`.
 - #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
 
+### Fixed
+
+#### Std
+
+- #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.
+- #1231: Making an array whose elements take 4611686018427387904 bytes or more now always stops the program with an error. It used to crash, or to go on running where the optimizer removed the array.
+
 ## [1.7.1] - 2026-12-25
 
 ### Fixed

@@ -17,9 +17,9 @@
 //!   copied anywhere.
 //!
 //! Composed, they cancel the `Option`/`LoopState`/tuple union a loop builds and immediately matches
-//! each iteration, exposing the scalar loop state underneath — which is what lets the back end form a
-//! scalar induction variable, eliminate the bounds check, and vectorize (see
-//! `dev-docs/2026-07-18-bounds-check-elim/`).
+//! each iteration, exposing the scalar loop state underneath. That is what lets `bounds_check_elim`
+//! prove the range checks of the loop, and the back end form a scalar induction variable and
+//! vectorize (see `dev-docs/2026-07-18-bounds-check-elim/` for the latter).
 //!
 //! Running before `insert_rc` keeps the rewrites free of reference-count bookkeeping: they only move
 //! and drop plumbing, and `insert_rc` computes the reference counting afterward. Each rewrite fires
@@ -37,25 +37,16 @@ use crate::ast::types::TypeNode;
 use crate::configuration::Configuration;
 use crate::fixstd::builtin::{MakeStructOp, MakeUnionOp, StructGetOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
-use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    continuation_of, count_value_uses, for_each_node, map_children, map_continuation, MatchArm,
-    RcExpr, RcExprNode, RcProgram, RcRhs, RcVar,
+    continuation_of, count_value_uses, for_each_node, is_ret_of, map_children, map_continuation,
+    tail_match, MatchArm, RcExpr, RcExprNode, RcProgram, RcRhs, RcVar,
 };
-use crate::rc_ir::rename::{clone_fresh, copy_suffix, substitute_expr};
+use crate::rc_ir::rename::{clone_fresh, copy_suffix, copy_tag, substitute_expr};
 use std::sync::Arc;
-
-/// The tag on the fresh names the case-of-case move mints, keeping them distinct from other passes'.
-const PASS_TAG: &str = "case";
 
 /// Simplify every function body and global initializer of `prog` to a fixpoint.
 pub fn simplify(prog: &mut RcProgram, config: &Configuration) {
-    for func in prog.funcs.values_mut() {
-        func.body = simplify_to_fixpoint(&func.body, config);
-    }
-    for g in &mut prog.globals {
-        g.init = simplify_to_fixpoint(&g.init, config);
-    }
+    prog.rewrite_bodies(|body| simplify_to_fixpoint(body, config));
 }
 
 /// Apply the rewrites over a body until a pass makes no change. A pass that fired a rewrite leaves
@@ -405,7 +396,7 @@ fn case_of_case(node: &RcExprNode, counter: &mut u64) -> Option<RcExprNode> {
             *counter += 1;
             let moved = outer.with_body(clone_fresh(
                 &outer.body,
-                &copy_suffix(PASS_TAG, &counter.to_string()),
+                &copy_suffix(copy_tag::CASE_OF_CASE, &counter.to_string()),
             ));
             with_payload_bound(&moved, s, operand)
         });
@@ -456,11 +447,6 @@ fn size_after_replacing_tails(
         }
         _ => Some(1 + size_after_replacing_tails(continuation_of(node), f)?),
     })
-}
-
-/// Whether `node` is exactly `ret name`.
-fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
-    matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
 }
 
 /// Replace the union construction at `node`'s tail — `let r = make_union(operand); ret r` — with
@@ -521,16 +507,6 @@ fn replace_tail_union_of_match(
         ..r.clone()
     };
     tail_match(new_r, scrut, new_arms, &node.source)
-}
-
-/// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
-/// position.
-fn tail_match(x: RcVar, scrut: &RcVar, arms: Vec<MatchArm>, source: &Option<Span>) -> RcExprNode {
-    let ret = RcExprNode::new(RcExpr::Ret(x.clone()), source.clone());
-    RcExprNode::new(
-        RcExpr::Let(x, RcRhs::Match(scrut.clone(), arms), ret),
-        source.clone(),
-    )
 }
 
 /// Replace the terminal `ret r` of `node` with `f(r)`, threading through the continuation chain. A

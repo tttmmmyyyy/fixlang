@@ -516,6 +516,12 @@ impl ObjectFieldType {
         value: Object<'c>,
         state: RcState,
     ) {
+        // A value that takes no memory has nothing to store and holds no reference. An array may have
+        // more slots of it than a loop could visit.
+        if occupies_no_storage(&value.ty, gc.type_env()) {
+            return;
+        }
+
         // One reference per slot, in a single reference-count add.
         gc.build_retain(value.clone(), count, state);
 
@@ -555,6 +561,43 @@ impl ObjectFieldType {
             &[idx.into(), len.into()],
             "out_of_range",
         );
+    }
+
+    /// Abort the program if `idx` plus any of `offsets` falls outside `[0, len)`, naming the first
+    /// that does.
+    ///
+    /// # Arguments
+    /// * `idx` — non-negative.
+    /// * `offsets` — holds 0, and none that gives a negative index without the sum wrapping around.
+    pub fn panic_if_any_out_of_range<'c, 'm>(
+        gc: &mut Generator<'c, 'm>,
+        len: IntValue<'c>,
+        idx: IntValue<'c>,
+        offsets: &[i64],
+    ) {
+        let i64_ty = gc.context.i64_type();
+        let plus = |gc: &Generator<'c, 'm>, offset: i64| {
+            let offset = i64_ty.const_int(offset as u64, true);
+            gc.builder().build_int_add(idx, offset, "index").unwrap()
+        };
+        let is_out_of_range = |gc: &Generator<'c, 'm>, index: IntValue<'c>| {
+            gc.builder()
+                .build_int_compare(IntPredicate::UGE, index, len, "is_out_of_range")
+                .unwrap()
+        };
+        let (&last, others) = offsets.split_last().expect("no index to check is given");
+        let largest = plus(gc, *offsets.iter().max().unwrap());
+        let is_any_out_of_range = is_out_of_range(gc, largest);
+        build_abort_if_with(gc, is_any_out_of_range, "out_of_range", |gc| {
+            let first = others.iter().rev().fold(plus(gc, last), |later, &offset| {
+                let index = plus(gc, offset);
+                gc.builder()
+                    .build_select(is_out_of_range(gc, index), index, later, "first")
+                    .unwrap()
+                    .into_int_value()
+            });
+            gc.call_runtime(RUNTIME_INDEX_OUT_OF_RANGE, &[first.into(), len.into()]);
+        });
     }
 
     /// Abort the program if the array size or capacity `size` is negative.
@@ -2056,6 +2099,45 @@ pub fn build_capacity_check<'c, 'm>(
     );
 }
 
+/// The size an array of `size` elements of type `elem_ty` has once `count` more, which its capacity
+/// has room for, are appended to it.
+///
+/// Elements of no size take no memory, so nothing bounds how many an array of them holds, and its
+/// size can pass the largest `I64`. The program is stopped there, which is what makes it an
+/// invariant that an array's size is non-negative. Elements that take memory run out of it first.
+///
+/// # Arguments
+/// * `count` — non-negative.
+pub fn build_grown_array_size<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    elem_ty: &Arc<TypeNode>,
+    size: IntValue<'c>,
+    count: IntValue<'c>,
+) -> IntValue<'c> {
+    let grown = gc
+        .builder()
+        .build_int_add(size, count, "grown_size")
+        .unwrap();
+    let elem_stride = make_array_storage_ty(elem_ty.clone())
+        .get_object_type(&vec![], gc.type_env())
+        .element_buffer_layout(gc)
+        .elem_stride;
+    if elem_stride == 0 && gc.config.runtime_check() {
+        let wrapped = gc
+            .builder()
+            .build_int_compare(IntPredicate::SLT, grown, size, "is_size_overflow")
+            .unwrap();
+        build_abort_if(
+            gc,
+            wrapped,
+            RUNTIME_ARRAY_SIZE_OVERFLOW,
+            &[grown.into()],
+            "size_overflow",
+        );
+    }
+    grown
+}
+
 /// Emit a call to the runtime function `func_name` with `args` for the case that `cond` holds, and
 /// leave the builder at the block reached when it does not.
 ///
@@ -2068,6 +2150,20 @@ pub(crate) fn build_abort_if<'c, 'm>(
     args: &[BasicMetadataValueEnum<'c>],
     bb_name: &str,
 ) {
+    build_abort_if_with(gc, cond, bb_name, |gc| {
+        gc.call_runtime(func_name, args);
+    });
+}
+
+/// Emit what `build_abort` emits, which ends the program, for the case that `cond` holds, and leave
+/// the builder at the block reached when it does not. `bb_name` names the blocks as it does in
+/// `build_abort_if`.
+fn build_abort_if_with<'c, 'm>(
+    gc: &Generator<'c, 'm>,
+    cond: IntValue<'c>,
+    bb_name: &str,
+    build_abort: impl FnOnce(&Generator<'c, 'm>),
+) {
     let current_func = gc.current_function();
     let abort_bb = gc
         .context
@@ -2079,7 +2175,7 @@ pub(crate) fn build_abort_if<'c, 'm>(
         .build_conditional_branch(cond, abort_bb, continue_bb)
         .unwrap();
     gc.builder().position_at_end(abort_bb);
-    gc.call_runtime(func_name, args);
+    build_abort(gc);
     gc.builder()
         .build_unconditional_branch(continue_bb)
         .unwrap();
@@ -2095,10 +2191,10 @@ pub(crate) fn build_abort_if<'c, 'm>(
 ///
 /// `idx` names a slot of the buffer, or the one past its last, and who owes that varies with the
 /// caller. An index the compiler itself counts runs to the number of elements. An index a program
-/// supplies is bounds-checked against the array's size on the way here, except through the
-/// `_unsafe_` primitives and in a build whose runtime checks are off, where the obligation is the
-/// Fix program's own -- the same obligation those two already carry for the read or the write that
-/// follows.
+/// supplies is bounds-checked against the array's size on the way here, except in three cases.
+/// Through the `_unsafe_` primitives and in a build whose runtime checks are off, the obligation is
+/// the Fix program's own -- the same obligation those two already carry for the read or the write
+/// that follows. Where bounds-check elimination proved the index in range, the proof meets it.
 pub fn build_gep_array_elem<'c, 'm>(
     gc: &Generator<'c, 'm>,
     elem_basic_ty: BasicTypeEnum<'c>,
