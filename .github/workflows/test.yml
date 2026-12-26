@@ -76,8 +76,16 @@ jobs:
         run: cargo test --release -- --skip tests::test_thread_safety --skip tests::test_wasm
 
   # The builds for WebAssembly link with Emscripten and run the program in Node, which the `test`
-  # job does not install, so only this job runs the tests of those builds.
+  # job does not install, so only this job runs the tests of those builds. `FIX_TEST_TARGET` has the
+  # tests that build and run a program inside the test process build it for WebAssembly.
   wasm:
+    strategy:
+      fail-fast: false
+      matrix:
+        opt-level: [none, basic, max]
+    env:
+      FIX_MAX_OPT_LEVEL: ${{ matrix.opt-level }}
+      FIX_TEST_TARGET: wasm32-unknown-emscripten
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
@@ -115,7 +123,9 @@ jobs:
           node-version: 22
 
       - name: Run the WebAssembly tests
-        run: cargo test --release tests::test_wasm
+        run: |
+          modules=$(tools/wasm_test_modules.sh)
+          cargo test --release -- $modules
 
   # ThreadSanitizer instruments every memory access, so a program built with it runs several times
   # slower. Only the tests that share a value between threads have a race to find, so only they are

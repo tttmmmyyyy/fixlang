@@ -3,7 +3,7 @@ use crate::{
     constants::MAX_LS_UNION_VARIANTS,
     tests::test_util::{
         assert_source_prints, build_within_and_run, build_within_instructions_and_run,
-        run_source_capture, test_source,
+        run_source_capture, skipped_on_wasm, test_source,
     },
 };
 use std::time::Duration;
@@ -1209,6 +1209,9 @@ fn test_a_function_in_a_union_modified_calls_the_one_it_wraps_and_the_others_sta
 /// back by `mark_threaded`: its fields are the lambdas of the arm taken.
 #[test]
 fn test_a_struct_of_functions_marked_threaded_keeps_its_lambdas() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = builtin_flow_source(
         r#"let b = if k > 5 { B { n : 1, g : |x| x + k, h : |x| x - k } } else { B { n : 2, g : |x| x * (k + 2), h : |x| x + 9 } };
         let b2 = b.mark_threaded;

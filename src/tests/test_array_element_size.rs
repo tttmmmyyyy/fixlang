@@ -30,7 +30,7 @@ mod tests {
     "#;
 
     /// An array of a boxed element type reserves a reference per element rather than the whole of
-    /// each element, so its buffer is the size of an array of `I64` of the same length.
+    /// each element, so its buffer is the size of an array of `Ptr` of the same length.
     #[test]
     fn test_array_of_a_boxed_type_takes_one_pointer_per_element() {
         let source = format!(
@@ -54,12 +54,13 @@ count : I64 = {count};
 main : IO ();
 main = (
     let boxed = Array::from_map(count, |i| Big {{ a : i, b : i, c : i, d : i, e : i, f : i, g : i, h : i }});
-    let unboxed = Array::from_map(count, |i| i);
-    assert(|_|"the block holding the elements was not measured", block_size(unboxed) >= count * 8);;
+    let pointers = Array::from_map(count, |_| nullptr);
+    let pointer_size = 0.c_size_t.to_bytes.@size;
+    assert(|_|"the block holding the elements was not measured", block_size(pointers) >= count * pointer_size);;
     assert_eq(
         |_|"an array of a boxed element type does not take one pointer per element",
         block_size(boxed),
-        block_size(unboxed)
+        block_size(pointers)
     );;
     pure()
 );

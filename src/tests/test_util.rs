@@ -1,13 +1,14 @@
 use crate::{
     ast::type_env::TypeEnv,
     commands::run::{program_end_report, run},
-    configuration::{Configuration, DeprecationMode, OutputFileType},
+    configuration::{Configuration, DeprecationMode, OutputFileType, ValgrindTool},
     constants::COMPILER_TEST_WORKING_PATH,
     env_vars::MAX_OPT_LEVEL_VAR,
     error::{panic_if_err, panic_with_msg, Errors},
     generator::Generator,
     misc::{save_temporary_source, Map},
     parse::parser::check_grammar_accepts,
+    target_triple::BuildTarget,
 };
 use git2::{IndexAddOption, Repository, Signature};
 use inkwell::{context::Context, module::Module, targets::TargetMachine};
@@ -15,7 +16,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, remove_file, File},
-    io,
+    io, mem,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Once},
@@ -926,7 +927,51 @@ fn run_sources(
         let saved_source = save_temporary_source(source, SOURCE_FILE_NAME)?;
         config.add_user_source_file(saved_source.file_path);
     }
+    fit_to_test_target(&mut config)?;
     run(config, false)
+}
+
+/// The environment variable naming the target `run_sources`, `test_files_in_directory` and the
+/// helpers over them build their programs for, as a target triple. Without it they build for the
+/// host. The `wasm` job of the CI sets it, over the test files `tools/wasm_test_modules.sh` lists.
+const TEST_TARGET_VAR: &str = "FIX_TEST_TARGET";
+
+/// The target `TEST_TARGET_VAR` names.
+fn test_target() -> BuildTarget {
+    match env::var(TEST_TARGET_VAR) {
+        Ok(triple) => panic_if_err(BuildTarget::from_triple(&triple)),
+        Err(_) => BuildTarget::Host,
+    }
+}
+
+/// Whether the programs of the tests are built for WebAssembly, where the calling test has nothing
+/// to check. The test returns at once when it is. `reason` says what the test needs that a build
+/// for WebAssembly lacks, and is printed for a reader of the test's output.
+///
+/// A test that reads the host's code generator inside the test process asks this too: LLVM takes its
+/// options once per process, and those of the two targets differ.
+pub fn skipped_on_wasm(reason: &str) -> bool {
+    let skipped = test_target() == BuildTarget::Wasm32Emscripten;
+    if skipped {
+        eprintln!("skipped on WebAssembly: {}", reason);
+    }
+    skipped
+}
+
+/// Points `config` at the target `TEST_TARGET_VAR` names. A setting the target does not support is
+/// an error, as it is for `fix build`, except for two: memcheck is turned off, and the object files
+/// stay, since `compile_c_object` compiles them for the target.
+fn fit_to_test_target(config: &mut Configuration) -> Result<(), Errors> {
+    let target = test_target();
+    if target == BuildTarget::Host {
+        return Ok(());
+    }
+    config.set_target(target);
+    config.set_valgrind(ValgrindTool::None);
+    let object_files = mem::take(&mut config.object_files);
+    config.finish_settings()?;
+    config.object_files = object_files;
+    Ok(())
 }
 
 /// Compiles `source` under `config` and runs the resulting program. The outer `Result` reports the
@@ -1180,6 +1225,7 @@ pub fn test_files_in_directory(dir: &Path) {
             config.add_user_source_file(path.clone());
         }
         println!("[{}]:", path.to_string_lossy().to_string());
+        panic_if_err(fit_to_test_target(&mut config));
         let compile_result = run(config, false);
         let spawn_result = panic_if_err(compile_result);
         let output = spawn_result.unwrap();
@@ -1189,7 +1235,7 @@ pub fn test_files_in_directory(dir: &Path) {
     }
 }
 
-/// Compiles `c_src` with `gcc`, links the resulting object file into the Fix program `fix_src`, and
+/// Compiles `c_src` with `compile_c_object`, links the resulting object file into the Fix program `fix_src`, and
 /// runs it, failing the test unless it exits with code 0. `test_name` names the intermediate C and
 /// object files, so each test that calls this needs a name of its own.
 pub fn test_source_with_c(fix_src: &str, c_src: &str, test_name: &str) {
@@ -1219,7 +1265,7 @@ pub fn test_source_with_c_under(
     let _ = fs::remove_file(o_file_path);
 }
 
-/// Compiles the C source `c_src` with `gcc` into the object file `object`, writing the source beside
+/// Compiles the C source `c_src` for the target of the tests, with `gcc` or `emcc`, into the object file `object`, writing the source beside
 /// it with the extension `.c`, and answers the object's path.
 ///
 /// The object is optimized as a library a program links usually is. The bits a C function leaves
@@ -1229,17 +1275,22 @@ pub fn test_source_with_c_under(
 pub fn compile_c_object(c_src: &str, object: &Path) -> PathBuf {
     let c_file_path = object.with_extension("c");
     fs::write(&c_file_path, c_src).unwrap();
-    let output = Command::new("gcc")
+    let compiler = match test_target() {
+        BuildTarget::Host => "gcc",
+        BuildTarget::Wasm32Emscripten => "emcc",
+    };
+    let output = Command::new(compiler)
         .arg("-O2")
         .arg("-c")
         .arg("-o")
         .arg(object)
         .arg(&c_file_path)
         .output()
-        .expect("Failed to run gcc.");
+        .unwrap_or_else(|e| panic!("Failed to run {}: {}", compiler, e));
     assert!(
         output.status.success(),
-        "gcc failed on {}:\n{}",
+        "{} failed on {}:\n{}",
+        compiler,
         c_file_path.display(),
         String::from_utf8_lossy(&output.stderr)
     );

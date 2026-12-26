@@ -7,7 +7,7 @@
 
 use crate::configuration::Configuration;
 use crate::tests::test_util::{
-    emitted_llvm_ir, fix_build_source_command, run_source_capture, EmittedIr,
+    emitted_llvm_ir, fix_build_source_command, run_source_capture, skipped_on_wasm, EmittedIr,
 };
 use std::process::Command;
 use tempfile::TempDir;
@@ -167,6 +167,9 @@ fn test_threaded_orderings_are_checkable_optimized() {
 /// are checked here reach values still in the local state.
 #[test]
 fn test_threaded_build_checks_its_uniqueness_proofs() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let mut config = Configuration::develop_mode();
     config.threaded = true;
     let output = run_source_capture(SOURCE, config);

@@ -1467,11 +1467,12 @@ pub fn test41_5() {
 }
 
 /// Verifies that a global function calling itself outside tail position computes the right
-/// result at a recursion depth of 10000.
+/// result at a recursion depth of 1000, which the call stack of Node holds in a WebAssembly program
+/// built at any optimization level.
 #[test]
 pub fn test42() {
     // Recursion function using global variable (not tail call).
-    let n = 10000;
+    let n = 1000;
     let source = format!(
         r#"
             module Main;             
@@ -9962,8 +9963,8 @@ pub fn test_mutate_elements_repeated() {
         main: IO ();
         main = (
             let x = Array::fill(4, 0_U8);
-            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 1_I32, 4]);
-            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 2_I32, 2]);
+            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 1.c_int, 4.c_size_t]);
+            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 2.c_int, 2.c_size_t]);
             assert_eq(|_|"second write", x.@(0), 2_U8);;
             assert_eq(|_|"first write kept", x.@(3), 1_U8);;
             pure()
@@ -9982,8 +9983,8 @@ pub fn test_mutate_elements_io_repeated() {
         main: IO ();
         main = (
             let x = Array::fill(4, 0_U8);
-            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 1_I32, 4]);
-            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 2_I32, 2]);
+            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 1.c_int, 4.c_size_t]);
+            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 2.c_int, 2.c_size_t]);
             assert_eq(|_|"second write", x.@(0), 2_U8);;
             assert_eq(|_|"first write kept", x.@(3), 1_U8);;
             pure()

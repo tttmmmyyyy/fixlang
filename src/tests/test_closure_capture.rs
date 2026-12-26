@@ -194,7 +194,7 @@ mod tests {
         module Main;
 
         _length : Array U8 -> I64;
-        _length = |bytes| bytes.borrow_elements(|ptr| FFI_CALL[I64 strlen(Ptr), ptr]);
+        _length = |bytes| bytes.borrow_elements(|ptr| FFI_CALL[CSizeT strlen(Ptr), ptr].i64);
 
         main : IO ();
         main = (
@@ -256,7 +256,7 @@ mod tests {
 
         _describe : () -> String -> () -> I64 -> Array U8 -> ((), String, (), I64, I64);
         _describe = |u, tag, v, n, bytes| bytes.borrow_elements(
-            |ptr| (u, tag, v, n, FFI_CALL[I64 strlen(Ptr), ptr])
+            |ptr| (u, tag, v, n, FFI_CALL[CSizeT strlen(Ptr), ptr].i64)
         );
 
         main : IO ();
@@ -352,9 +352,9 @@ mod tests {
         main = (
             let offset = 3;
             let bytes = "0123456789".get_bytes;
-            let length = bytes.borrow_elements(|ptr| FFI_CALL[I64 strlen(Ptr), ptr] + offset);
+            let length = bytes.borrow_elements(|ptr| FFI_CALL[CSizeT strlen(Ptr), ptr].i64 + offset);
             let (bytes, _) = bytes.mutate_elements(|ptr|
-                FFI_CALL_IO[() memset(Ptr, CInt, CSizeT), ptr, 65.c_int, offset.c_size_t]
+                FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 65.c_int, offset.c_size_t]
             );
             let dtor = *Destructor::make("n=", |s| pure(s));
             println $ dtor.borrow(|s| s + length.to_string + "," + offset.to_string)
@@ -399,7 +399,7 @@ mod tests {
             ("borrow_elements", "), Std::Ptr) -> Std::I64 "),
             (
                 "mutate_elements",
-                "), Std::Ptr, Std::IO::IOState) -> (Std::IO::IOState, ()) ",
+                "), Std::Ptr, Std::IO::IOState) -> (Std::IO::IOState, Std::Ptr) ",
             ),
             (
                 "Destructor::borrow",
@@ -444,7 +444,7 @@ mod tests {
         main = (
             let bytes = range(0, 3).fold(Array::empty(0), |i, bytes|
                 bytes._append_written(8, |ptr|
-                    FFI_CALL_IO[() memset(Ptr, CInt, CSizeT), ptr, (65 + i).c_int, 2.c_size_t]
+                    FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, (65 + i).c_int, 2.c_size_t]
                         .map(|_| 2)
                 )
             );
@@ -504,11 +504,11 @@ mod tests {
             let bytes = "0123456789".get_bytes;
             let other = "abcdef".get_bytes;
             let nested = bytes.borrow_elements(|p| other.borrow_elements(|q|
-                FFI_CALL[I64 strlen(Ptr), p] * 100 + FFI_CALL[I64 strlen(Ptr), q] + offset
+                FFI_CALL[CSizeT strlen(Ptr), p].i64 * 100 + FFI_CALL[CSizeT strlen(Ptr), q].i64 + offset
             ));
             assert_eq(|_|"nested", nested, 1009);;
             let (written, _) = bytes.mutate_elements(|ptr|
-                FFI_CALL_IO[() memset(Ptr, CInt, CSizeT), ptr, bytes.@(1).c_int, offset.c_size_t]
+                FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, bytes.@(1).c_int, offset.c_size_t]
             );
             assert_eq(|_|"original", bytes.borrow_elements(String::unsafe_from_c_str_ptr), "0123456789");;
             assert_eq(|_|"written", written.borrow_elements(String::unsafe_from_c_str_ptr), "1113456789");;

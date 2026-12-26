@@ -10,7 +10,7 @@ mod array_builder_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{skipped_on_wasm, test_source},
     };
 
     /// Verifies the values `append`, `reserve`, `resize`, `push_back`, `get_sub` and
@@ -251,6 +251,9 @@ main : IO () = (
     /// local state before the move.
     #[test]
     pub fn test_builder_threaded_state_dispatch() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let source = r#"
 module Main;
 
@@ -423,6 +426,9 @@ main : IO () = (
     /// the merge's reads and writes go through the multi-threaded reference counting.
     #[test]
     pub fn test_sort_stable_when_threaded() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let source = r#"
 module Main;
 
