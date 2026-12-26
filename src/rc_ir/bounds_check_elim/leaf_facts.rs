@@ -165,9 +165,9 @@ pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<S
     Some(SubjectGroup::about(&result, &inputs))
 }
 
-/// The most leaves and pairs of leaves inside unions (`SubjectGroup::count`) that facts are stated of
-/// for the inputs of one function, or for its result. Where there are more, no fact is stated of a
-/// leaf inside a union.
+/// The most leaves inside unions, and the most leaves and pairs of leaves (`SubjectGroup::count`)
+/// that facts are stated of there, for the inputs of one function or for its result. Where there are
+/// more, no fact is stated of a leaf inside a union.
 ///
 /// Every call and every return is walked supposing each payload in turn to be there, under all the
 /// facts about it, so the cost of a walk grows faster than their number. That number grows with
@@ -198,12 +198,18 @@ impl SubjectGroup {
     /// * `others` — leaves outside every union that facts may relate `leaves` to. Of them alone
     ///   nothing is stated.
     fn about(leaves: &Leaves, others: &Leaves) -> Vec<SubjectGroup> {
-        let mut subjects = SubjectGroup::about_each_payload(leaves, others);
-        let inside_unions = subjects.iter().filter(|s| s.payload_place.is_some());
-        if inside_unions.map(SubjectGroup::count).sum::<usize>() > MAX_FACTS_INSIDE_UNIONS {
-            subjects.retain(|s| s.payload_place.is_none());
+        let all = || leaves.ints.iter().chain(&leaves.arrays);
+        // Grouping takes time in the square of the leaves, whose number grows exponentially with
+        // the depth unions are nested to, so they are counted first.
+        if all().filter(|leaf| leaf.is_in_union()).count() <= MAX_FACTS_INSIDE_UNIONS {
+            let subjects = SubjectGroup::about_each_payload(leaves, others);
+            let inside_unions = subjects.iter().filter(|s| s.payload_place.is_some());
+            if inside_unions.map(SubjectGroup::count).sum::<usize>() <= MAX_FACTS_INSIDE_UNIONS {
+                return subjects;
+            }
         }
-        subjects
+        let outside_unions = leaves.filtered(|leaf| !leaf.is_in_union());
+        SubjectGroup::about_each_payload(&outside_unions, others)
     }
 
     /// How many leaves and pairs of leaves facts are stated of.
@@ -215,7 +221,7 @@ impl SubjectGroup {
         self.ints.len() + compared_pairs + self.array_pairs.len()
     }
 
-    /// The groups `about` describes, with those for payloads kept however many there are.
+    /// The groups `about` describes, those for payloads among them however many there are.
     fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<SubjectGroup> {
         let mut payload_places: Vec<Option<Place>> = vec![None];
         payload_places.extend(
