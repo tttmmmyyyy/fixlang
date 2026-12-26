@@ -6,7 +6,7 @@
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_util::{
-    assert_failed_with, fix_command, log_commands, logged_lines, run_fix,
+    assert_failed_with, assert_succeeded, fix_command, log_commands, logged_lines, run_fix,
 };
 use std::env;
 use std::fs::{self, Permissions};
@@ -59,18 +59,6 @@ fn fix_for_wasm(dir: &Path, args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().expect("Failed to wait for fix")
 }
 
-/// Fails the test with what `fix` printed unless it exited with status 0.
-fn assert_success(output: &Output, what: &str) {
-    assert!(
-        output.status.success(),
-        "{} failed with {}.\nstdout:\n{}\nstderr:\n{}",
-        what,
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// Fails the test unless `fix run <options> -O <level>`, run in `dir` for the WebAssembly target,
 /// succeeds and prints `expected` at each of `levels`.
 fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], expected: &str) {
@@ -78,7 +66,7 @@ fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], ex
         let args = [&["run"], options, &["-O", level]].concat();
         let command = format!("fix {}", args.join(" "));
         let output = fix_for_wasm(dir, &args, "");
-        assert_success(&output, &command);
+        assert_succeeded(&output, &format!("`{}` should succeed.", command));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             expected,
@@ -95,7 +83,7 @@ fn node_stdout(dir: &Path, js: &str) -> String {
         .current_dir(dir)
         .output()
         .expect("Failed to run node");
-    assert_success(&output, &format!("node {}", js));
+    assert_succeeded(&output, &format!("`node {}` should succeed.", js));
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
@@ -109,7 +97,10 @@ main = println("Hello, wasm!");
 #[test]
 fn test_build_writes_javascript_and_wasm_that_node_runs() {
     let dir = project_with_main(HELLO);
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     assert!(dir.path().join("a.out.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "a.out.js"), "Hello, wasm!\n");
 }
@@ -119,26 +110,26 @@ fn test_build_writes_javascript_and_wasm_that_node_runs() {
 #[test]
 fn test_wasm_output_kinds_name_their_files_after_the_output_path() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(
             dir.path(),
             &["build", "--wasm-output", "html", "-o", "app.html"],
             "",
         ),
-        "fix build --wasm-output html",
+        "`fix build --wasm-output html` should succeed.",
     );
     for file in ["app.html", "app.js", "app.wasm"] {
         assert!(dir.path().join(file).is_file(), "{} is written", file);
     }
     assert_eq!(node_stdout(dir.path(), "app.js"), "Hello, wasm!\n");
 
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(
             dir.path(),
             &["build", "--wasm-output", "node", "-o", "tool"],
             "",
         ),
-        "fix build --wasm-output node",
+        "`fix build --wasm-output node` should succeed.",
     );
     assert!(dir.path().join("tool.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "tool"), "Hello, wasm!\n");
@@ -180,9 +171,9 @@ main = (
 #[test]
 fn test_run_keeps_every_file_of_the_program() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(dir.path(), &["run", "-o", "kept.js"], ""),
-        "fix run -o kept.js",
+        "`fix run -o kept.js` should succeed.",
     );
     assert!(dir.path().join("kept.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "kept.js"), "Hello, wasm!\n");
@@ -204,11 +195,7 @@ fn test_fix_test_runs_the_tests_in_node() {
             format!("module Test;\n\ntest : IO ();\ntest = {};\n", assertion),
         )
         .unwrap();
-        let output = fix_command()
-            .arg("test")
-            .current_dir(dir.path())
-            .output()
-            .expect("Failed to run fix test");
+        let output = run_fix(dir.path(), &["test"]);
         assert_eq!(
             output.status.success(),
             passes,
@@ -235,7 +222,7 @@ main = (
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
 }
 
@@ -299,12 +286,8 @@ fn test_a_library_emscripten_provides_is_linked() {
         "target = \"{}\"\ndynamic_links = [\"m\"]\n",
         WASM32_EMSCRIPTEN_TRIPLE
     ));
-    let output = fix_command()
-        .arg("run")
-        .current_dir(dir.path())
-        .output()
-        .expect("Failed to run fix run");
-    assert_success(&output, "fix run linking libm");
+    let output = run_fix(dir.path(), &["run"]);
+    assert_succeeded(&output, "`fix run` should link libm.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
 }
 
@@ -389,7 +372,10 @@ main = (
     ] {
         let args = [vec!["run"], options].concat();
         let output = run_fix(&dir.path().join("app"), &args);
-        assert_success(&output, &format!("fix {}", args.join(" ")));
+        assert_succeeded(
+            &output,
+            &format!("`fix {}` should succeed.", args.join(" ")),
+        );
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     }
 }
@@ -440,7 +426,7 @@ fn test_the_target_of_the_project_file_picks_the_sections() {
     )
     .unwrap();
 
-    assert_success(&run_fix(&app, &["test"]), "fix test");
+    assert_succeeded(&run_fix(&app, &["test"]), "`fix test` should succeed.");
     for (project, expected) in [
         (&app, vec!["build", "wasm", "triple", "test"]),
         (&dep, vec!["build", "wasm", "triple"]),
@@ -486,7 +472,7 @@ fn test_settings_the_target_lacks() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("`threaded`"));
 
     let output = fix_for_wasm(dir.path(), &["run", "--backtrace"], "");
-    assert_success(&output, "fix run --backtrace");
+    assert_succeeded(&output, "`fix run --backtrace` should succeed.");
     assert!(String::from_utf8_lossy(&output.stderr).contains("`backtrace`"));
 }
 
@@ -505,7 +491,10 @@ main = (
 "#,
     );
     fs::write(dir.path().join("input.txt"), "on disk").unwrap();
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     assert_eq!(node_stdout(dir.path(), "a.out.js"), "file: <none>\n");
 }
 
@@ -530,7 +519,10 @@ print_variable = |name| (
 );
 "#,
     );
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     let output = Command::new("node")
         .arg("a.out.js")
         .env("FIX_WASM_TEST_VAR", "from node")
@@ -538,7 +530,7 @@ print_variable = |name| (
         .current_dir(dir.path())
         .output()
         .expect("Failed to run node");
-    assert_success(&output, "node a.out.js");
+    assert_succeeded(&output, "`node a.out.js` should succeed.");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "from node\nunset\n"
@@ -572,9 +564,9 @@ fn test_an_output_path_naming_a_file_written_beside_it_is_an_error() {
 #[test]
 fn test_debug_information_reaches_the_wasm_file() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(dir.path(), &["build", "-g"], ""),
-        "fix build -g",
+        "`fix build -g` should succeed.",
     );
     let wasm = fs::read(dir.path().join("a.out.wasm")).unwrap();
     let section = b".debug_info";
@@ -597,7 +589,7 @@ main = write_bytes(stdout, [65_U8, 255_U8, 0_U8, 66_U8, 128_U8, 10_U8, 67_U8]).t
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(output.stdout, [65, 255, 0, 66, 128, 10, 67]);
 }
 
@@ -626,7 +618,7 @@ sum_and_count = |n| (
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "2001000 2000\n");
 }
 
@@ -801,7 +793,10 @@ fn test_run_inside_a_package_of_es_modules() {
     fs::write(dir.path().join("package.json"), "{\"type\": \"module\"}\n").unwrap();
     for args in [&["run"][..], &["run", "-o", "hello"]] {
         let output = fix_for_wasm(dir.path(), args, "");
-        assert_success(&output, &format!("fix {}", args.join(" ")));
+        assert_succeeded(
+            &output,
+            &format!("`fix {}` should succeed.", args.join(" ")),
+        );
         assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
     }
 }
@@ -820,15 +815,15 @@ fn test_a_build_for_the_host_ignores_the_output_kind_of_the_project_file() {
             .expect("Failed to run fix build")
     };
 
-    assert_success(&build(&["-o", "native"]), "fix build");
+    assert_succeeded(&build(&["-o", "native"]), "`fix build` should succeed.");
     let output = Command::new(dir.path().join("native"))
         .output()
         .expect("Failed to run the native program");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
 
-    assert_success(
+    assert_succeeded(
         &build(&["--target", WASM32_EMSCRIPTEN_TRIPLE, "-o", "app.html"]),
-        "fix build --target",
+        "`fix build --target` should succeed.",
     );
     assert!(dir.path().join("app.js").exists());
 
@@ -856,11 +851,7 @@ fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
         ),
     ] {
         let dir = project_with_build_fields(build_fields);
-        let output = fix_command()
-            .arg("build")
-            .current_dir(dir.path())
-            .output()
-            .expect("Failed to run fix build");
+        let output = run_fix(dir.path(), &["build"]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains(&format!("`{}`", unknown)),
