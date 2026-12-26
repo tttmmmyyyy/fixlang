@@ -201,18 +201,24 @@ impl ProjectFileBuild {
 /// one after another.
 ///
 /// The sub-sections of the `build` section named after a target or a group of targets hold these
-/// settings alone. The `build` and `build.test` sections hold them among others, and each field
-/// here is the one of the same name in `ProjectFileBuild`. Those two sections list the fields
-/// themselves, since an error in a field taken in through `serde(flatten)` is reported at the head
-/// of the section rather than at the field.
+/// settings alone. The `build` and `build.test` sections hold them among others. Those two sections
+/// list the fields themselves, since `serde(flatten)` would report an error in a field at the head
+/// of the section.
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields, default)]
 pub struct ForeignCodeSettings {
+    /// The object files to link, each resolved against the project directory.
     objects: Vec<PathBuf>,
+    /// The libraries to link statically, each named as the linker's `-l` names it.
     static_links: Vec<String>,
+    /// The libraries to link dynamically, each named as the linker's `-l` names it.
     dynamic_links: Vec<String>,
+    /// The directories the linker searches for libraries, each resolved against the project
+    /// directory.
     library_paths: Vec<PathBuf>,
+    /// Further flags handed to the linker as they are written.
     ld_flags: Vec<String>,
+    /// The commands run in the project directory before the Fix program is compiled.
     preliminary_commands: Vec<CommandLine>,
 }
 
@@ -941,8 +947,8 @@ impl ProjectFile {
             config.root_source_files.extend(self.get_files(mode));
         }
 
-        // Set the target first, since it picks the sections read below. The root project sets it for
-        // the whole build, so it is configured before its dependencies.
+        // Set the target, which picks the sections read below. The root project sets it for the
+        // whole build, so it is configured before its dependencies.
         if is_dependent_proj {
             assert!(
                 config.is_target_set(),

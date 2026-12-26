@@ -685,9 +685,9 @@ pub struct Configuration {
     /// program that is built, so the project being built decides it, as it does the optimization
     /// level.
     pub sanitizer: Sanitizer,
-    /// The target the program is built for. `None` stands for one that is not set yet, which is
-    /// the host unless a setting names another. `set_target` sets it, together with the C numeric
-    /// types that follow from it.
+    /// The target the program is built for. `None` means that no setting has named one yet, and is
+    /// read as the host. `set_target` sets it, together with the C numeric types that follow from
+    /// it.
     target: Option<BuildTarget>,
     /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
     /// `WasmOutput::Js`. A build for the host does not read it, so that a project file can keep the
@@ -963,8 +963,7 @@ impl Configuration {
     /// # Arguments
     ///
     /// * `target` - The target the command line names, if any. It overrides the one the project
-    ///   file names, and it is given here because the target decides which sections of the project
-    ///   files are read.
+    ///   file names, and decides which sections of the project files are read.
     pub fn of_project_in_current_dir(
         subcommand: SubCommand,
         target: Option<BuildTarget>,

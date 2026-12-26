@@ -116,7 +116,7 @@ files = ["main.fix"]
 # This option takes regex patterns, e.g., "avx.*" disables all AVX-related features.
 # disable_cpu_features = ["avx512.*"]
 
-## Settings that only the builds for one target read, added to the ones in "[build]".
+## Settings read only by the builds for one target. They are added to the ones in "[build]".
 ## "[build.native]" is for the builds for this machine, and "[build.wasm]" is for the builds for WebAssembly.
 ## A target triple, as in "[build.wasm32-unknown-emscripten]", can also be the name.
 ## Available fields are "preliminary_commands", "objects", "static_links", "dynamic_links", "library_paths" and "ld_flags".
