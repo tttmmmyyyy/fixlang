@@ -102,19 +102,23 @@ files = ["main.fix"]
 # cu_size = 128
 
 ## Preliminary commands to be executed before the Fix program is compiled.
-## This is useful when you need to compile a object files / library before compiling the Fix program.
+## This is useful when you need to compile object files or a library before compiling the Fix program.
 ## (Experimental) Furthermore, you can change the Fix compiler options by outputting lines with specific formats in the preliminary commands.
 ## At the moment, the following formats are supported.
 ## - `fix.ld_flags=(...)`: Specify flags to pass to the linker. Specify flags separated by spaces in `...`. Example: `fix.ld_flags=-L/path/to/lib -lmylib`.
 ## This is useful when you need to get the path to the library dynamically, e.g., using pkg-config.
 ##
-## Note: `fix build`, `fix run` and `fix test` run the preliminary_commands of the project and of
+## Note: `fix build`, `fix run`, `fix test` and `fix repl` run the preliminary_commands of the project and of
 ## its dependencies. See "Security" in Document.md.
 # preliminary_commands = [["make", "lib.o"]]
 
-## Disable specific CPU features. 
-# This option takes regex patterns, e.g., "avx.*" disables all AVX-related features.
+## Disable specific CPU features.
+## This option takes regex patterns, e.g., "avx.*" disables all AVX-related features.
 # disable_cpu_features = ["avx512.*"]
+
+## Settings read only by the builds for one target. See "Settings for each target" in Document.md.
+# [build.wasm]
+# objects = ["lib.wasm.o"]
 
 # Additional build options when running `fix test`.
 # Available fields are almost the same as ones in "[build]".

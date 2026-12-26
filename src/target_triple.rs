@@ -11,7 +11,8 @@ use crate::error::Errors;
 use inkwell::targets::{TargetMachine, TargetTriple};
 use std::fmt;
 
-/// The triple of WebAssembly linked by Emscripten, which runs in a web browser and in Node.
+/// The triple of WebAssembly linked by Emscripten, which runs in a web browser and in Node. The
+/// field `wasm32_unknown_emscripten` of `ProjectFileBuild` reads the section of this name.
 pub const WASM32_EMSCRIPTEN_TRIPLE: &str = "wasm32-unknown-emscripten";
 
 /// A target the compiler can build a program for. The code the compiler generates and the C

@@ -876,7 +876,7 @@ fn check_defines_only(program: &Program, value_count: usize) -> Result<(), Error
 /// parsed, and the defaults otherwise.
 fn read_base_config(loads_project: bool) -> Result<Configuration, Errors> {
     let mut config = if loads_project {
-        Configuration::of_project_in_current_dir(SubCommand::Run)?
+        Configuration::of_project_in_current_dir(SubCommand::Run, None)?
     } else {
         Configuration::release_mode(SubCommand::Run)?
     };

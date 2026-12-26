@@ -5,7 +5,9 @@
 // `test` job skips this module.
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
-use crate::tests::test_util::fix_command;
+use crate::tests::test_util::{
+    assert_failed_with, assert_succeeded, fix_command, log_commands, logged_lines, run_fix,
+};
 use std::env;
 use std::fs::{self, Permissions};
 use std::io::Write;
@@ -57,18 +59,6 @@ fn fix_for_wasm(dir: &Path, args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().expect("Failed to wait for fix")
 }
 
-/// Fails the test with what `fix` printed unless it exited with status 0.
-fn assert_success(output: &Output, what: &str) {
-    assert!(
-        output.status.success(),
-        "{} failed with {}.\nstdout:\n{}\nstderr:\n{}",
-        what,
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// Fails the test unless `fix run <options> -O <level>`, run in `dir` for the WebAssembly target,
 /// succeeds and prints `expected` at each of `levels`.
 fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], expected: &str) {
@@ -76,7 +66,7 @@ fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], ex
         let args = [&["run"], options, &["-O", level]].concat();
         let command = format!("fix {}", args.join(" "));
         let output = fix_for_wasm(dir, &args, "");
-        assert_success(&output, &command);
+        assert_succeeded(&output, &format!("`{}` should succeed.", command));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             expected,
@@ -93,7 +83,7 @@ fn node_stdout(dir: &Path, js: &str) -> String {
         .current_dir(dir)
         .output()
         .expect("Failed to run node");
-    assert_success(&output, &format!("node {}", js));
+    assert_succeeded(&output, &format!("`node {}` should succeed.", js));
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
@@ -107,7 +97,10 @@ main = println("Hello, wasm!");
 #[test]
 fn test_build_writes_javascript_and_wasm_that_node_runs() {
     let dir = project_with_main(HELLO);
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     assert!(dir.path().join("a.out.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "a.out.js"), "Hello, wasm!\n");
 }
@@ -117,26 +110,26 @@ fn test_build_writes_javascript_and_wasm_that_node_runs() {
 #[test]
 fn test_wasm_output_kinds_name_their_files_after_the_output_path() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(
             dir.path(),
             &["build", "--wasm-output", "html", "-o", "app.html"],
             "",
         ),
-        "fix build --wasm-output html",
+        "`fix build --wasm-output html` should succeed.",
     );
     for file in ["app.html", "app.js", "app.wasm"] {
         assert!(dir.path().join(file).is_file(), "{} is written", file);
     }
     assert_eq!(node_stdout(dir.path(), "app.js"), "Hello, wasm!\n");
 
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(
             dir.path(),
             &["build", "--wasm-output", "node", "-o", "tool"],
             "",
         ),
-        "fix build --wasm-output node",
+        "`fix build --wasm-output node` should succeed.",
     );
     assert!(dir.path().join("tool.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "tool"), "Hello, wasm!\n");
@@ -178,9 +171,9 @@ main = (
 #[test]
 fn test_run_keeps_every_file_of_the_program() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(dir.path(), &["run", "-o", "kept.js"], ""),
-        "fix run -o kept.js",
+        "`fix run -o kept.js` should succeed.",
     );
     assert!(dir.path().join("kept.wasm").is_file());
     assert_eq!(node_stdout(dir.path(), "kept.js"), "Hello, wasm!\n");
@@ -202,11 +195,7 @@ fn test_fix_test_runs_the_tests_in_node() {
             format!("module Test;\n\ntest : IO ();\ntest = {};\n", assertion),
         )
         .unwrap();
-        let output = fix_command()
-            .arg("test")
-            .current_dir(dir.path())
-            .output()
-            .expect("Failed to run fix test");
+        let output = run_fix(dir.path(), &["test"]);
         assert_eq!(
             output.status.success(),
             passes,
@@ -233,7 +222,7 @@ main = (
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
 }
 
@@ -297,13 +286,180 @@ fn test_a_library_emscripten_provides_is_linked() {
         "target = \"{}\"\ndynamic_links = [\"m\"]\n",
         WASM32_EMSCRIPTEN_TRIPLE
     ));
-    let output = fix_command()
-        .arg("run")
-        .current_dir(dir.path())
-        .output()
-        .expect("Failed to run fix run");
-    assert_success(&output, "fix run linking libm");
+    let output = run_fix(dir.path(), &["run"]);
+    assert_succeeded(&output, "`fix run` should link libm.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
+}
+
+/// A project and a library it depends on, each with C code, build for this machine and for
+/// WebAssembly from the same project files: each build compiles the C code with the compiler of its
+/// target, as the section of the target asks.
+#[test]
+fn test_c_code_is_built_for_the_target_of_the_build() {
+    let dir = TempDir::new().unwrap();
+    // The settings of a project whose `lib.c` is compiled into an object file for this machine, and
+    // into a static library for WebAssembly.
+    let c_code_settings = |library: &str| {
+        format!(
+            r#"
+[build.native]
+preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+objects = ["lib.native.o"]
+
+[build.wasm]
+preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+
+[build.wasm32-unknown-emscripten]
+preliminary_commands = [["emar", "rcs", "lib{library}.a", "lib.wasm.o"]]
+library_paths = ["."]
+static_links = ["{library}"]
+"#
+        )
+    };
+    let c_code = |function: &str| {
+        format!(
+            "#ifdef __EMSCRIPTEN__\n#define COMPILER \"emcc\"\n#else\n#define COMPILER \"gcc\"\n\
+             #endif\nconst char *{function}(void) {{ return COMPILER; }}\n"
+        )
+    };
+    let general = |name: &str| format!("[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n");
+    for (path, content) in [
+        (
+            "dep/fixproj.toml",
+            general("dep") + "[build]\nfiles = [\"dep.fix\"]\n" + &c_code_settings("dep"),
+        ),
+        (
+            "dep/dep.fix",
+            r#"module Dep;
+
+dep_compiler : IO String;
+dep_compiler = FFI_CALL_IO[Ptr dep_compiler()].bind(unsafe_from_c_str_ptr_io);
+"#
+            .to_string(),
+        ),
+        ("dep/lib.c", c_code("dep_compiler")),
+        (
+            "app/fixproj.toml",
+            general("app")
+                + "[build]\nfiles = [\"main.fix\"]\n"
+                + &c_code_settings("app")
+                + "\n[[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+        ),
+        (
+            "app/main.fix",
+            r#"module Main;
+
+import Dep;
+
+main : IO ();
+main = (
+    let app = *FFI_CALL_IO[Ptr app_compiler()].bind(unsafe_from_c_str_ptr_io);
+    println(app + ", " + *dep_compiler)
+);
+"#
+            .to_string(),
+        ),
+        ("app/lib.c", c_code("app_compiler")),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    for (options, expected) in [
+        (vec![], "gcc, gcc\n"),
+        (vec!["--target", WASM32_EMSCRIPTEN_TRIPLE], "emcc, emcc\n"),
+    ] {
+        let args = [vec!["run"], options].concat();
+        let output = run_fix(&dir.path().join("app"), &args);
+        assert_succeeded(
+            &output,
+            &format!("`fix {}` should succeed.", args.join(" ")),
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+}
+
+/// The `target` of the project file picks the sections read from it and from the project file of a
+/// dependency: `fix test` for WebAssembly reads `[build]`, `[build.wasm]`, the section named after
+/// the triple and `[build.test]`, in this order, and of the dependency all but the last.
+#[test]
+fn test_the_target_of_the_project_file_picks_the_sections() {
+    let dir = TempDir::new().unwrap();
+    let commands_field = |line: &str| format!("preliminary_commands = {}\n", log_commands(line));
+    let project_file = |name: &str, build_fields: &str| {
+        format!(
+            "[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n{build_fields}{}\n\
+             [build.native]\n{}\n[build.wasm]\n{}\n[build.{WASM32_EMSCRIPTEN_TRIPLE}]\n{}\n\
+             [build.test]\nfiles = [\"test.fix\"]\n{}",
+            commands_field("build"),
+            commands_field("native"),
+            commands_field("wasm"),
+            commands_field("triple"),
+            commands_field("test"),
+        )
+    };
+    let (dep, app) = (dir.path().join("dep"), dir.path().join("app"));
+    fs::create_dir(&dep).unwrap();
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        dep.join("fixproj.toml"),
+        project_file("dep", "files = [\"dep.fix\"]\n"),
+    )
+    .unwrap();
+    fs::write(
+        dep.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("fixproj.toml"),
+        project_file(
+            "app",
+            &format!("files = []\ntarget = \"{WASM32_EMSCRIPTEN_TRIPLE}\"\n"),
+        ) + "\n[[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("test.fix"),
+        "module Test;\n\ntest : IO ();\ntest = println(\"testing\");\n",
+    )
+    .unwrap();
+
+    assert_succeeded(&run_fix(&app, &["test"]), "`fix test` should succeed.");
+    for (project, expected) in [
+        (&app, vec!["build", "wasm", "triple", "test"]),
+        (&dep, vec!["build", "wasm", "triple"]),
+    ] {
+        assert_eq!(logged_lines(project), expected, "{}", project.display());
+    }
+}
+
+/// A build for WebAssembly that links an object file or a library compiled for this machine fails,
+/// and the error tells how to compile it.
+#[test]
+fn test_linking_code_compiled_for_this_machine_tells_how_to_compile_it() {
+    for link_fields in [
+        "objects = [\"lib.o\"]\n",
+        "library_paths = [\".\"]\nstatic_links = [\"one\"]\n",
+    ] {
+        let dir = project_with_build_fields(&format!(
+            "preliminary_commands = [\n\
+             [\"gcc\", \"-c\", \"lib.c\", \"-o\", \"lib.o\"],\n\
+             [\"ar\", \"rcs\", \"libone.a\", \"lib.o\"],\n]\n{link_fields}"
+        ));
+        fs::write(dir.path().join("lib.c"), "int one(void) { return 1; }\n").unwrap();
+        fs::write(
+            dir.path().join("main.fix"),
+            "module Main;\n\nmain : IO ();\nmain = println(FFI_CALL[CInt one()].to_string);\n",
+        )
+        .unwrap();
+        assert_failed_with(
+            &run_fix(dir.path(), &["build", "--target", WASM32_EMSCRIPTEN_TRIPLE]),
+            "compile it with `emcc`",
+            &format!("`fix build` should fail to link the code of:\n{link_fields}"),
+        );
+    }
 }
 
 /// A setting a WebAssembly program cannot carry out is an error, and one for examining the program
@@ -316,7 +472,7 @@ fn test_settings_the_target_lacks() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("`threaded`"));
 
     let output = fix_for_wasm(dir.path(), &["run", "--backtrace"], "");
-    assert_success(&output, "fix run --backtrace");
+    assert_succeeded(&output, "`fix run --backtrace` should succeed.");
     assert!(String::from_utf8_lossy(&output.stderr).contains("`backtrace`"));
 }
 
@@ -335,7 +491,10 @@ main = (
 "#,
     );
     fs::write(dir.path().join("input.txt"), "on disk").unwrap();
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     assert_eq!(node_stdout(dir.path(), "a.out.js"), "file: <none>\n");
 }
 
@@ -360,7 +519,10 @@ print_variable = |name| (
 );
 "#,
     );
-    assert_success(&fix_for_wasm(dir.path(), &["build"], ""), "fix build");
+    assert_succeeded(
+        &fix_for_wasm(dir.path(), &["build"], ""),
+        "`fix build` should succeed.",
+    );
     let output = Command::new("node")
         .arg("a.out.js")
         .env("FIX_WASM_TEST_VAR", "from node")
@@ -368,7 +530,7 @@ print_variable = |name| (
         .current_dir(dir.path())
         .output()
         .expect("Failed to run node");
-    assert_success(&output, "node a.out.js");
+    assert_succeeded(&output, "`node a.out.js` should succeed.");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "from node\nunset\n"
@@ -402,9 +564,9 @@ fn test_an_output_path_naming_a_file_written_beside_it_is_an_error() {
 #[test]
 fn test_debug_information_reaches_the_wasm_file() {
     let dir = project_with_main(HELLO);
-    assert_success(
+    assert_succeeded(
         &fix_for_wasm(dir.path(), &["build", "-g"], ""),
-        "fix build -g",
+        "`fix build -g` should succeed.",
     );
     let wasm = fs::read(dir.path().join("a.out.wasm")).unwrap();
     let section = b".debug_info";
@@ -427,7 +589,7 @@ main = write_bytes(stdout, [65_U8, 255_U8, 0_U8, 66_U8, 128_U8, 10_U8, 67_U8]).t
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(output.stdout, [65, 255, 0, 66, 128, 10, 67]);
 }
 
@@ -456,7 +618,7 @@ sum_and_count = |n| (
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
-    assert_success(&output, "fix run");
+    assert_succeeded(&output, "`fix run` should succeed.");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "2001000 2000\n");
 }
 
@@ -631,7 +793,10 @@ fn test_run_inside_a_package_of_es_modules() {
     fs::write(dir.path().join("package.json"), "{\"type\": \"module\"}\n").unwrap();
     for args in [&["run"][..], &["run", "-o", "hello"]] {
         let output = fix_for_wasm(dir.path(), args, "");
-        assert_success(&output, &format!("fix {}", args.join(" ")));
+        assert_succeeded(
+            &output,
+            &format!("`fix {}` should succeed.", args.join(" ")),
+        );
         assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
     }
 }
@@ -650,15 +815,15 @@ fn test_a_build_for_the_host_ignores_the_output_kind_of_the_project_file() {
             .expect("Failed to run fix build")
     };
 
-    assert_success(&build(&["-o", "native"]), "fix build");
+    assert_succeeded(&build(&["-o", "native"]), "`fix build` should succeed.");
     let output = Command::new(dir.path().join("native"))
         .output()
         .expect("Failed to run the native program");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
 
-    assert_success(
+    assert_succeeded(
         &build(&["--target", WASM32_EMSCRIPTEN_TRIPLE, "-o", "app.html"]),
-        "fix build --target",
+        "`fix build --target` should succeed.",
     );
     assert!(dir.path().join("app.js").exists());
 
@@ -686,11 +851,7 @@ fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
         ),
     ] {
         let dir = project_with_build_fields(build_fields);
-        let output = fix_command()
-            .arg("build")
-            .current_dir(dir.path())
-            .output()
-            .expect("Failed to run fix build");
+        let output = run_fix(dir.path(), &["build"]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains(&format!("`{}`", unknown)),
@@ -702,12 +863,13 @@ fn test_an_unknown_target_or_output_kind_in_the_project_file_is_an_error() {
 }
 
 /// A build for WebAssembly stops with an error naming the release of the `emcc` on the `PATH` when
-/// that release is older than the one the compiler is tested with.
+/// that release is older than the one the compiler is tested with, before a preliminary command
+/// runs it.
 #[test]
 fn test_an_emcc_older_than_the_tested_release_is_an_error() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = project_with_main(HELLO);
+    let dir = project_with_build_fields("preliminary_commands = [[\"touch\", \"command-ran\"]]\n");
     let bin = TempDir::new().unwrap();
     let emcc = bin.path().join("emcc");
     fs::write(
@@ -718,22 +880,19 @@ fn test_an_emcc_older_than_the_tested_release_is_an_error() {
     fs::set_permissions(&emcc, Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.path().display(), env::var("PATH").unwrap());
     let output = fix_command()
-        .args([
-            "build",
-            "--target",
-            WASM32_EMSCRIPTEN_TRIPLE,
-            "-f",
-            "main.fix",
-        ])
+        .args(["build", "--target", WASM32_EMSCRIPTEN_TRIPLE])
         .env("PATH", path)
         .current_dir(dir.path())
         .output()
         .expect("Failed to run fix build");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_failed_with(
+        &output,
+        "3.1.0",
+        "`fix build` should name the release found.",
+    );
     assert!(
-        !output.status.success() && stderr.contains("3.1.0"),
-        "the build fails naming the release found:\n{}",
-        stderr
+        !dir.path().join("command-ran").exists(),
+        "`fix build` should check `emcc` before it runs the preliminary commands."
     );
 }
 

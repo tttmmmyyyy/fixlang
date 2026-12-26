@@ -47,7 +47,7 @@ const EMCC: &str = "emcc";
 const MIN_EMCC_VERSION: Version = Version::new(7, 0, 5);
 
 /// Checks that `emcc` runs and is at least `MIN_EMCC_VERSION`, once per run of the compiler.
-fn check_emcc_version() -> Result<(), Errors> {
+pub fn check_emcc_version() -> Result<(), Errors> {
     static CHECKED: OnceLock<Result<(), String>> = OnceLock::new();
     CHECKED
         .get_or_init(|| {
@@ -270,7 +270,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     let mut has_warned_on_mac = false;
     for (lib_name, link_type) in &config.libraries_to_link() {
         if config.target() == BuildTarget::Wasm32Emscripten {
-            // A library Emscripten provides is a static archive whatever the link type names.
+            // `emcc` links the static archive of a library whatever the link type names.
         } else if OS != "macos" {
             match link_type {
                 LinkType::Static => libs_opts.push("-Wl,-Bstatic".to_string()),
@@ -319,9 +319,21 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
         com.arg(file_operand(&obj_path));
     }
     com.args(library_search_path_opts).args(libs_opts);
-    run_c_compiler(&mut com, "link the output file")?;
-
-    Ok(())
+    run_c_compiler(&mut com, "link the output file").map_err(|errors| {
+        let may_link_foreign_code = !config.object_files.is_empty()
+            || !config.linked_libraries.is_empty()
+            || !config.ld_flags.is_empty();
+        if config.target() != BuildTarget::Wasm32Emscripten || !may_link_foreign_code {
+            return errors;
+        }
+        Errors::from_msg(format!(
+            "{}.\n\
+             HINT: If the linker does not accept an object file or a library, compile it with \
+             `{}`. See \"Settings for each target\" in Document.md.",
+            errors.messages(),
+            EMCC
+        ))
+    })
 }
 
 /// The flags emcc links a program for WebAssembly with, beside the object files and the output
@@ -383,13 +395,14 @@ mod tests {
     use super::{RUNTIME_SOURCE, RUNTIME_SOURCE_PATH};
     use std::fs;
     use std::process::Command;
+    use tempfile::tempdir;
 
     /// Every name the runtime's objects define for the linker begins with `fixruntime_`, a prefix
     /// `FFI_EXPORT` rejects. So the runtime's names never meet a name a program or a library it
     /// links defines.
     #[test]
     fn test_runtime_defines_only_fixruntime_names() {
-        let build_dir = tempfile::tempdir().expect("failed to create a temporary directory");
+        let build_dir = tempdir().expect("failed to create a temporary directory");
         fs::write(build_dir.path().join(RUNTIME_SOURCE_PATH), RUNTIME_SOURCE).unwrap();
         let object = "runtime.o";
         let output = Command::new("gcc")
