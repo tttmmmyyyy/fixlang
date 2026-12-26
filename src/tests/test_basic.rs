@@ -3157,8 +3157,9 @@ main = (
 /// Verifies that `sort_stable_by` returns the sorted elements in the array the caller reads, over
 /// every size across the threshold at which the recursion stops splitting and on through several
 /// levels of merging, and over inputs that are randomly ordered, already sorted, reversed, all of
-/// one key, strictly reversed, and in order but for the last element. The merge swaps the roles of two arrays at every level, so a size that splits in a
-/// way the merge does not expect leaves the result in the other array.
+/// one key, strictly reversed, and in order but for the last element. The merge swaps the roles of
+/// two arrays at every level, so a size that splits in a way the merge does not expect leaves the
+/// result in the other array.
 ///
 /// An array that is one run is sorted by a scan without a merge. Of the inputs, the strictly
 /// reversed one is a run to reverse, the reversed one holds equal keys, whose order a reversal would
