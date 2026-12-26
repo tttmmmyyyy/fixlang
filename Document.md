@@ -3137,12 +3137,9 @@ The Fix build system compiles all the projects of a build as a single set of com
 
 ### Settings for each target
 
-A sub-section of `[build]` named after a target holds settings that only the builds for that target read. For example, this project compiles its C code with a different compiler for each target:
+A sub-section of `[build]` named after a target holds settings that only the builds for that target read. For example, these compile C code with a different compiler for each target:
 
 ```toml
-[build]
-files = ["lib.fix"]
-
 [build.native]
 preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
 objects = ["lib.native.o"]
@@ -3158,9 +3155,7 @@ The sub-sections are:
 - `[build.wasm]`: read by every build for WebAssembly.
 - `[build.wasm32-unknown-emscripten]`: read by a build for this target triple.
 
-They can have these fields: `preliminary_commands`, `objects`, `static_links`, `dynamic_links`, `library_paths` and `ld_flags`. The values are added after those of `[build]`. If two sub-sections apply to a build, the one named after the target triple comes last.
-
-The sub-sections of a dependent library's project file are read in the same way, for the target of the main project's build.
+They can have these fields: `preliminary_commands`, `objects`, `static_links`, `dynamic_links`, `library_paths` and `ld_flags`. The values are added after those of `[build]`.
 
 ## Security
 

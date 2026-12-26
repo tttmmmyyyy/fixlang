@@ -3244,12 +3244,9 @@ Fixのビルドシステムは、ビルドに含まれるすべてのプロジ�
 
 ### ターゲットごとの設定
 
-`[build]`の下の、ターゲットの名前をつけたセクションには、そのターゲット向けのビルドだけが読む設定を書きます。たとえば次のプロジェクトは、Cのコードをターゲットごとに別のコンパイラでコンパイルします。
+`[build]`の下の、ターゲットの名前をつけたセクションには、そのターゲット向けのビルドだけが読む設定を書きます。たとえば次の設定では、Cのコードをターゲットごとに別のコンパイラでコンパイルします。
 
 ```toml
-[build]
-files = ["lib.fix"]
-
 [build.native]
 preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
 objects = ["lib.native.o"]
@@ -3265,9 +3262,7 @@ objects = ["lib.wasm.o"]
 - `[build.wasm]`: WebAssembly向けのすべてのビルドが読みます。
 - `[build.wasm32-unknown-emscripten]`: このターゲットトリプル向けのビルドが読みます。
 
-書けるフィールドは、`preliminary_commands`、`objects`、`static_links`、`dynamic_links`、`library_paths`、`ld_flags`です。値は`[build]`の値の後ろに追加されます。1つのビルドに当てはまるセクションが2つあるときは、ターゲットトリプルの名前をつけたセクションの値が最後になります。
-
-依存ライブラリのプロジェクトファイルのセクションも、メインプロジェクトのビルドのターゲットに合わせて同じように読まれます。
+書けるフィールドは、`preliminary_commands`、`objects`、`static_links`、`dynamic_links`、`library_paths`、`ld_flags`です。値は`[build]`の値の後ろに追加されます。
 
 ## セキュリティ
 
