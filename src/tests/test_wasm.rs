@@ -392,20 +392,93 @@ main = (
     }
 }
 
-/// A build for WebAssembly that links an object file compiled for this machine fails, and the error
-/// tells how to compile it.
+/// The `target` of the project file picks the sections read from it and from the project file of a
+/// dependency: `fix test` for WebAssembly reads `[build]`, `[build.wasm]`, the section named after
+/// the triple and `[build.test]`, in this order, and of the dependency all but the last.
 #[test]
-fn test_linking_an_object_file_of_this_machine_tells_how_to_compile_it() {
-    let dir = project_with_build_fields(
-        "preliminary_commands = [[\"gcc\", \"-c\", \"lib.c\", \"-o\", \"lib.o\"]]\n\
-         objects = [\"lib.o\"]\n",
-    );
-    fs::write(dir.path().join("lib.c"), "int one(void) { return 1; }\n").unwrap();
-    assert_failed_with(
-        &run_fix(dir.path(), &["build", "--target", WASM32_EMSCRIPTEN_TRIPLE]),
-        "have to be compiled with `emcc`",
-        "`fix build` should fail to link the object file.",
-    );
+fn test_the_target_of_the_project_file_picks_the_sections() {
+    let dir = TempDir::new().unwrap();
+    // A command that adds `line` to the `log.txt` of its project.
+    let log = |line: &str| {
+        format!("preliminary_commands = [[\"sh\", \"-c\", \"echo {line} >> log.txt\"]]\n")
+    };
+    let project_file = |name: &str, build_fields: &str| {
+        format!(
+            "[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n{build_fields}{}\n\
+             [build.native]\n{}\n[build.wasm]\n{}\n[build.{WASM32_EMSCRIPTEN_TRIPLE}]\n{}\n\
+             [build.test]\nfiles = [\"test.fix\"]\n{}",
+            log("build"),
+            log("native"),
+            log("wasm"),
+            log("triple"),
+            log("test"),
+        )
+    };
+    let (dep, app) = (dir.path().join("dep"), dir.path().join("app"));
+    fs::create_dir(&dep).unwrap();
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        dep.join("fixproj.toml"),
+        project_file("dep", "files = [\"dep.fix\"]\n"),
+    )
+    .unwrap();
+    fs::write(
+        dep.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("fixproj.toml"),
+        project_file(
+            "app",
+            &format!("files = []\ntarget = \"{WASM32_EMSCRIPTEN_TRIPLE}\"\n"),
+        ) + "\n[[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("test.fix"),
+        "module Test;\n\ntest : IO ();\ntest = println(\"testing\");\n",
+    )
+    .unwrap();
+
+    assert_success(&run_fix(&app, &["test"]), "fix test");
+    for (project, expected) in [
+        (&app, vec!["build", "wasm", "triple", "test"]),
+        (&dep, vec!["build", "wasm", "triple"]),
+    ] {
+        // A command runs twice in a row (fixlang issue #667), so its repeated lines count as one.
+        let log = fs::read_to_string(project.join("log.txt")).unwrap();
+        let mut sections: Vec<&str> = log.lines().collect();
+        sections.dedup();
+        assert_eq!(sections, expected, "{}", project.display());
+    }
+}
+
+/// A build for WebAssembly that links an object file or a library compiled for this machine fails,
+/// and the error tells how to compile it.
+#[test]
+fn test_linking_code_compiled_for_this_machine_tells_how_to_compile_it() {
+    for link_fields in [
+        "objects = [\"lib.o\"]\n",
+        "library_paths = [\".\"]\nstatic_links = [\"one\"]\n",
+    ] {
+        let dir = project_with_build_fields(&format!(
+            "preliminary_commands = [\n\
+             [\"gcc\", \"-c\", \"lib.c\", \"-o\", \"lib.o\"],\n\
+             [\"ar\", \"rcs\", \"libone.a\", \"lib.o\"],\n]\n{link_fields}"
+        ));
+        fs::write(dir.path().join("lib.c"), "int one(void) { return 1; }\n").unwrap();
+        fs::write(
+            dir.path().join("main.fix"),
+            "module Main;\n\nmain : IO ();\nmain = println(FFI_CALL[CInt one()].to_string);\n",
+        )
+        .unwrap();
+        assert_failed_with(
+            &run_fix(dir.path(), &["build", "--target", WASM32_EMSCRIPTEN_TRIPLE]),
+            "have to be compiled with `emcc`",
+            &format!("`fix build` should fail to link the code of:\n{link_fields}"),
+        );
+    }
 }
 
 /// A setting a WebAssembly program cannot carry out is an error, and one for examining the program

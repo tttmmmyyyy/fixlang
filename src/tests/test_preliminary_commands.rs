@@ -3,8 +3,11 @@
 //! install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server run
 //! none.
 
+use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_lsp::lsp_client::LspClient;
-use crate::tests::test_util::{assert_failed, assert_succeeded, create_git_repo, run_fix};
+use crate::tests::test_util::{
+    assert_failed, assert_failed_with, assert_succeeded, create_git_repo, run_fix,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -487,4 +490,139 @@ fn a_native_build_reads_the_section_of_its_target() {
     let mut sections: Vec<&str> = log.lines().collect();
     sections.dedup();
     assert_eq!(sections, ["build", "native", "test"]);
+}
+
+/// Verifies that each of the six settings for code written in other languages is taken from every
+/// section a `fix test` build for this machine reads: `[build]`, `[build.native]` and
+/// `[build.test]`. The test calls one C function for each setting of each section that links code,
+/// which the command of that section compiles.
+#[test]
+fn every_section_a_build_reads_gives_every_setting_that_links_code() {
+    let dir = TempDir::new().unwrap();
+    // Compiles the C functions of the section `$1`: one in an object file for `objects`, one in an
+    // object file for `ld_flags`, and one in each of two libraries.
+    fs::write(
+        dir.path().join("compile.sh"),
+        r#"set -e
+mkdir -p "$1_libs"
+for setting in object flag static dynamic; do
+    echo "int $1_$setting(void) { return 1; }" > "$1_$setting.c"
+    cc -c "$1_$setting.c" -o "$1_$setting.o"
+done
+for setting in static dynamic; do
+    rm -f "$1_libs/libfixtest_$1_$setting.a"
+    ar rcs "$1_libs/libfixtest_$1_$setting.a" "$1_$setting.o"
+done
+"#,
+    )
+    .unwrap();
+    let settings = |section: &str| {
+        format!(
+            r#"preliminary_commands = [["sh", "compile.sh", "{section}"]]
+objects = ["{section}_object.o"]
+static_links = ["fixtest_{section}_static"]
+dynamic_links = ["fixtest_{section}_dynamic"]
+library_paths = ["{section}_libs"]
+ld_flags = ["{section}_flag.o"]
+"#
+        )
+    };
+    fs::write(
+        dir.path().join("fixproj.toml"),
+        format!(
+            "[general]\nname = \"proj\"\nversion = \"0.1.0\"\n\n\
+             [build]\nfiles = []\n{}\n[build.native]\n{}\n[build.test]\nfiles = [\"test.fix\"]\n{}",
+            settings("build"),
+            settings("native"),
+            settings("test"),
+        ),
+    )
+    .unwrap();
+    let calls: Vec<String> = ["build", "native", "test"]
+        .iter()
+        .flat_map(|section| {
+            ["object", "flag", "static", "dynamic"]
+                .map(|setting| format!("FFI_CALL[CInt {section}_{setting}()]"))
+        })
+        .collect();
+    fs::write(
+        dir.path().join("test.fix"),
+        format!(
+            "module Test;\n\ntest : IO ();\ntest = assert_eq(|_|\"sum\", {}, 12.to_CInt);\n",
+            calls.join(" + ")
+        ),
+    )
+    .unwrap();
+
+    assert_succeeded(
+        &run_fix(dir.path(), &["test"]),
+        "`fix test` should link the code of every section.",
+    );
+}
+
+/// Verifies that the target a dependency's own project file names has no effect: a build for this
+/// machine reads the `[build.native]` section of the dependency.
+#[test]
+fn the_target_a_dependency_names_does_not_pick_its_sections() {
+    let dir = TempDir::new().unwrap();
+    let (dep, proj) = (dir.path().join("dep"), dir.path().join("proj"));
+    fs::create_dir(&dep).unwrap();
+    fs::create_dir(&proj).unwrap();
+    let native_marker = dir.path().join("native-ran");
+    let wasm_marker = dir.path().join("wasm-ran");
+    fs::write(
+        dep.join("fixproj.toml"),
+        format!(
+            "[general]\nname = \"dep\"\nversion = \"0.1.0\"\n\n\
+             [build]\nfiles = [\"dep.fix\"]\ntarget = \"{}\"\n\n\
+             [build.native]\npreliminary_commands = [{}]\n\n\
+             [build.wasm]\npreliminary_commands = [{}]\n",
+            WASM32_EMSCRIPTEN_TRIPLE,
+            touch_command(&native_marker),
+            touch_command(&wasm_marker),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dep.join("dep.fix"),
+        "module Dep;\n\nvalue : I64;\nvalue = 1;\n",
+    )
+    .unwrap();
+    write_project(
+        &proj,
+        "proj",
+        "[]",
+        "[]",
+        "\n[[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+    );
+
+    assert_succeeded(&run_fix(&proj, &["build"]), "`fix build` should succeed.");
+    assert!(
+        native_marker.exists() && !wasm_marker.exists(),
+        "`fix build` should read the `[build.native]` section of the dependency alone."
+    );
+}
+
+/// Verifies that a sub-section of `[build]` that names no target, a setting the section of a target
+/// does not take, and a section of a target under `[build.test]` are each an error naming it.
+#[test]
+fn a_section_or_a_setting_no_target_has_is_an_error() {
+    for (section, unknown) in [
+        ("[build.windows]\nobjects = []\n", "windows"),
+        ("[build.native]\nthreaded = true\n", "threaded"),
+        ("[build.wasm]\nthreaded = true\n", "threaded"),
+        (
+            "[build.wasm32-unknown-emscripten]\nthreaded = true\n",
+            "threaded",
+        ),
+        ("[build.test.native]\nobjects = []\n", "native"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        write_project(dir.path(), "proj", "[]", "[]", &format!("\n{}", section));
+        assert_failed_with(
+            &run_fix(dir.path(), &["build"]),
+            unknown,
+            &format!("`fix build` should reject `{}` in:\n{}", unknown, section),
+        );
+    }
 }
