@@ -16,7 +16,7 @@
 //! - **Facts about a function's inputs** that hold at every call of the function.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
 //!   no smaller than 0 or 1, how that `I64` compares with the size of an array among the inputs or in
-//!   the result, and that an array in it has the size of one among the inputs (`ResultFacts`).
+//!   the result, and that an array in it has the size of one among the inputs.
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
 //!
@@ -44,6 +44,12 @@
 //! only by calling it by name, which nothing outside the program reaches. Every function that takes no
 //! capture has facts about its result.
 //!
+//! A value inside an unboxed union is there only where the union holds its variant, and a fact about
+//! it holds only there. Such a fact is kept with the variant (`shape::Variant`). It joins the others
+//! in the arm of a `match` that the variant selects, and past an operation that reads the variant's
+//! payload and stops the program where the union holds another variant. So an iterator returned in an
+//! `Option` keeps its counter in range from one element to the next.
+//!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
 //! declare, among others), and a `match` whose every arm gives an array of one size gives an array
@@ -57,7 +63,7 @@
 //! Of the checks left, those of indices a constant apart that are made one after another are made at
 //! once (`merging`).
 
-use self::leaf_facts::{InputLeaves, LeafFacts, ResultFacts, ResultLeaves};
+use self::leaf_facts::{result_subjects, InputSubjects, LeafFacts, SubjectGroup};
 use self::merging::{find_groups, prepend_check, CheckGroup, RemainingCheck};
 use self::walk::BodyWalk;
 use crate::ast::name::FullName;
@@ -82,8 +88,8 @@ mod walk;
 /// whose checks a test on entry would let it prove (`versioning`), and merge checks among those left
 /// (`merging`).
 ///
-/// `prog` must be generated with its range checks: the pass relies on an index out of range
-/// stopping the program.
+/// `prog` must be generated with its runtime checks: the pass relies on an index out of range, and on
+/// a read of a variant the union does not hold, stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let analysis = Analysis::of(prog, type_env);
     let split = versioning::split_loops(prog, type_env, &analysis);
@@ -95,12 +101,13 @@ pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
 
 /// What the fixpoint finds of a program.
 struct Analysis {
-    /// The input leaves of each function whose every call the pass sees.
-    input_leaves: Map<FuncRef, InputLeaves>,
+    /// For each function whose every call the pass sees, the leaves of its inputs that facts are
+    /// stated of.
+    input_subjects: Map<FuncRef, InputSubjects>,
     /// What holds of the inputs of each of those functions at every call of it.
     input_facts: Map<FuncRef, LeafFacts>,
     /// What holds of the result of each function at every return of it.
-    results: Map<FuncRef, ResultFacts>,
+    results: Map<FuncRef, LeafFacts>,
     /// How large the arrays in the global values are.
     global_sizes: GlobalSizes,
     /// What is known of the range checks of the program.
@@ -142,10 +149,11 @@ type GlobalSizes = Map<FullName, Vec<(FieldPath, i64)>>;
 /// What is known of a program that a walk over any body of it may use.
 #[derive(Clone, Copy)]
 struct ProgramFacts<'a> {
-    /// The types the pass reads a value's `ValueKind` and a struct's field types from.
+    /// The types the pass reads a value's `ValueKind`, a struct's field types and a union's payload
+    /// types from.
     type_env: &'a TypeEnv,
     /// What holds of the result of each function at every return of it.
-    results: &'a Map<FuncRef, ResultFacts>,
+    results: &'a Map<FuncRef, LeafFacts>,
     /// How large the arrays in the global values are.
     global_sizes: &'a GlobalSizes,
 }
@@ -169,28 +177,25 @@ impl Analysis {
         type_env: &TypeEnv,
         global_sizes: GlobalSizes,
     ) -> (Analysis, GlobalSizes) {
-        let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
+        let input_subjects: Map<FuncRef, InputSubjects> = funcs_seen_at_every_call(prog)
             .into_iter()
             .map(|fref| {
-                let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
-                (fref, leaves)
+                let subjects = InputSubjects::of(&prog.funcs[&fref], type_env);
+                (fref, subjects)
             })
             .collect();
-        let mut input_facts: Map<FuncRef, LeafFacts> = input_leaves
+        let mut input_facts: Map<FuncRef, LeafFacts> = input_subjects
             .iter()
-            .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(&leaves.subjects())))
+            .map(|(fref, inputs)| (fref.clone(), LeafFacts::every_candidate(&inputs.subjects)))
             .collect();
-        let result_leaves: Map<FuncRef, ResultLeaves> = prog
+        let result_subjects: Map<FuncRef, Vec<SubjectGroup>> = prog
             .funcs
             .iter()
-            .filter_map(|(fref, func)| {
-                let leaves = ResultLeaves::of(func, type_env)?;
-                Some((fref.clone(), leaves))
-            })
+            .filter_map(|(fref, func)| Some((fref.clone(), result_subjects(func, type_env)?)))
             .collect();
-        let mut results: Map<FuncRef, ResultFacts> = result_leaves
+        let mut results: Map<FuncRef, LeafFacts> = result_subjects
             .iter()
-            .map(|(fref, leaves)| (fref.clone(), ResultFacts::every_candidate(leaves)))
+            .map(|(fref, subjects)| (fref.clone(), LeafFacts::every_candidate(subjects)))
             .collect();
 
         let bodies: Vec<Body> = prog
@@ -209,7 +214,7 @@ impl Analysis {
 
         // What the calls and the returns seen so far establish.
         let mut observed_calls: Map<FuncRef, LeafFacts> = Map::default();
-        let mut returned: Map<FuncRef, ResultFacts> = Map::default();
+        let mut returned: Map<FuncRef, LeafFacts> = Map::default();
         let mut checks_in = vec![CheckFindings::default(); bodies.len()];
         let mut found_sizes = GlobalSizes::default();
         let mut to_walk: BTreeSet<usize> = (0..bodies.len()).collect();
@@ -223,7 +228,7 @@ impl Analysis {
                 let walk = match bodies[i] {
                     Body::Init(global) => {
                         let (walk, sizes) =
-                            BodyWalk::over_init(&global.init, program, &input_leaves);
+                            BodyWalk::over_init(&global.init, program, &input_subjects);
                         if sizes.is_empty() {
                             found_sizes.remove(&global.symbol);
                         } else {
@@ -233,16 +238,12 @@ impl Analysis {
                     }
                     Body::Func(func) => {
                         let known = input_facts.get(&func.name);
-                        let mut walk = BodyWalk::new(program, &input_leaves);
-                        walk.follow_func(func, known, result_leaves.get(&func.name));
-                        if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
-                            returned
-                                .entry(func.name.clone())
-                                .and_modify(|so_far| {
-                                    so_far.meet(&more);
-                                })
-                                .or_insert(more);
-                        }
+                        let mut walk = BodyWalk::new(program, &input_subjects);
+                        let subjects = result_subjects.get(&func.name).map(Vec::as_slice);
+                        walk.follow_func(func, known, subjects);
+                        let established = walk.returned.take().and_then(|r| r.facts);
+                        let established = established.map(|facts| (func.name.clone(), facts));
+                        meet_all(&mut returned, established);
                         walk
                     }
                 };
@@ -271,7 +272,7 @@ impl Analysis {
             checks.extend(found);
         }
         let analysis = Analysis {
-            input_leaves,
+            input_subjects,
             input_facts,
             results,
             global_sizes,

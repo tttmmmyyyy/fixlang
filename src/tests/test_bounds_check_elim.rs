@@ -2,8 +2,8 @@
 //! makes, read from the `--emit-rc-ir` dump, and that every index it no longer checks is in range.
 
 use crate::tests::test_util::{
-    build_run_and_read_rc_ir, rc_ir_function_bodies_naming_all, runtime_checked_config,
-    source_with_a_runtime_zero, test_source_fail,
+    build_run_and_read_rc_ir, build_within_instructions_and_run, rc_ir_function_bodies_naming_all,
+    runtime_checked_config, source_with_a_runtime_zero, test_source_fail,
 };
 
 /// The bodies of the functions in `dump` that the loop `loop_fn` became where it returns
@@ -909,11 +909,10 @@ fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_t
 }
 
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
-/// non-negative, is not split: the only relation a test would add is that the counter is
-/// non-negative, and the check it would drop is bounded above already by the loop's guard. The
-/// loop keeps its check, and has no fast version.
+/// non-negative, is split by a test of the sign of its counter. Its fast version reads unchecked,
+/// since the loop's guard already bounds the counter above.
 #[test]
-fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
+fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
     let source = r#"
         module Main;
 
@@ -931,20 +930,10 @@ fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
         "105",
         "a fold reading an array from a start of unknown sign",
     );
-    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64");
-    assert!(
-        fast.is_empty(),
-        "the fold reading the array from a start of unknown sign was split:\n{}",
-        fast.join("\n")
-    );
-    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
-    assert!(
-        bodies
-            .iter()
-            .any(|body| body.contains("= array_check_range(")),
-        "the fold reading the array from a start of unknown sign checks no index, so the case no \
-         longer has the shape it is written around:\n{}",
-        bodies.join("\n")
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading an array from a start of unknown sign",
     );
 }
 
@@ -1560,6 +1549,468 @@ fn test_negative_index_returned_by_a_loop_stops() {
         &source_reading_where_a_loop_found("10", "-1"),
         runtime_checked_config(),
         "Index out of range: index=-1, size=6",
+    );
+}
+
+/// The program summing the positive elements of an array of 6 elements, whose indices a loop finds one
+/// after another and returns in an `Option`. `found` is the index returned, an expression in the
+/// index `i` of the element.
+fn source_reading_where_an_option_says(found: &str) -> String {
+    r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ {found} };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            let sum = loop((0, 0), |(i, sum)|
+                match arr.next_positive(i) {
+                    none() => break $ sum,
+                    some(i) => continue $ (i + 1, sum * 10 + arr.@(i))
+                }
+            );
+            println(sum.to_string)
+        );
+    "#
+    .replace("{found}", found)
+}
+
+/// An index returned in an `Option` is read at with no range check, and so is the element the search
+/// goes on from: the loop returns only indices in range, and the reads are in the arm of `some`.
+#[test]
+fn test_index_returned_in_an_option_reads_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_reading_where_an_option_says("i"),
+        "max",
+        "123",
+        "reads at the indices returned in an `Option`",
+    );
+    let bodies = bodies_containing(&dump, "= array_get(");
+    assert_check_dropped(
+        &bodies,
+        "array_check_range",
+        "the search and the read at the index found",
+    );
+}
+
+/// A read at an index returned in an `Option` stops where the index is out of range.
+#[test]
+fn test_index_out_of_range_returned_in_an_option_stops() {
+    test_source_fail(
+        &source_reading_where_an_option_says("i + 3"),
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// What would hold of the payload of `some` says nothing where a function returns `none` alone. No
+/// return puts the facts about that payload to the test, so they contradict each other, and a read
+/// past the end after the call still stops.
+#[test]
+fn test_payload_never_returned_proves_nothing_outside_its_arm() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option I64;
+        search = |i, arr| (
+            if i >= arr.@size { none() };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let found = arr.search(0);
+            let last = arr.@(5 + args.@size);
+            println((last + found.as_some_or(7)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// An index read out of an `Option` by `as_some` is read at with no range check: the program goes on
+/// past `as_some` only where the `Option` holds the index.
+#[test]
+fn test_index_read_by_as_some_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ i };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            println(arr.@(arr.next_positive(0).as_some).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "1", "a read at an index `as_some` reads");
+    assert_check_dropped(
+        &bodies_containing(&dump, "= array_get("),
+        "array_check_range",
+        "the search and the read at the index `as_some` reads",
+    );
+}
+
+/// `as_some` on the result of a function that returns `none` alone stops the program, where a read
+/// past the end after it has no range check because the program never gets there.
+#[test]
+fn test_as_some_of_a_payload_never_returned_stops() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option I64;
+        search = |i, arr| (
+            if i >= arr.@size { none() };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let found = arr.search(0).as_some;
+            println((arr.@(40 + args.@size) + found).to_string)
+        );
+    "#;
+    test_source_fail(source, runtime_checked_config(), "Union variant mismatch");
+}
+
+/// What would hold of the payload of `some` says nothing of the other inputs of a loop entered with
+/// `none` alone: two `I64`s that would each equal the size of the array in the payload are not equal.
+#[test]
+fn test_payload_never_passed_makes_no_inputs_equal() {
+    let source = r#"
+        module Main;
+
+        total : Option (Array I64) -> I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |extra, i, at, sum, arr| (
+            if i >= arr.@size {
+                match extra {
+                    none() => sum,
+                    some(extra) => sum + extra.@size
+                }
+            };
+            let sum = sum + arr.@(at);
+            arr.total(extra, i + 1, at + 2, sum)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 1);
+            println(arr.total(none(), 0, args.@size, 0).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=7, size=6",
+    );
+}
+
+/// What a function returns in one variant of a union says nothing of another variant. `search`
+/// returns `at` alone, so no return puts the facts about the array in `whole` to the test, and a
+/// read at the index in `at` still stops where it is past the end.
+#[test]
+fn test_payload_never_returned_proves_nothing_in_another_arm() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { at : I64, whole : Array I64 };
+
+        search : I64 -> Array I64 -> Found;
+        search = |i, arr| (
+            if i >= arr.@size { at(i) };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let read = match arr.search(0) {
+                at(i) => arr.@(i),
+                whole(all) => all.@size
+            };
+            println(read.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// The program whose loop passes itself an `Option` of an index, and reads at that index in the next
+/// iteration. It goes over an array of the 6 elements from -2 to 3. After a positive element at `i`,
+/// it passes `some(i)`. After any other, it passes `otherwise`, an expression in the index `i` of the
+/// element.
+fn source_passing_on_an_option_of_an_index(otherwise: &str) -> String {
+    r#"
+        module Main;
+
+        total : Option I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |last, i, sum, arr| (
+            if i >= arr.@size { sum };
+            let read = match last {
+                none() => 0,
+                some(last) => arr.@(last)
+            };
+            let last = if arr.@(i) > 0 { some(i) } else { {otherwise} };
+            arr.total(last, i + 1, sum * 10 + read)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            println(arr.total(none(), 0, 0).to_string)
+        );
+    "#
+    .replace("{otherwise}", otherwise)
+}
+
+/// A loop taking an index in an `Option` reads at it with no range check where some iterations pass
+/// on an index in range and the others pass on `none`.
+#[test]
+fn test_index_a_loop_passes_on_in_an_option_reads_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_passing_on_an_option_of_an_index("none()"),
+        "max",
+        "12",
+        "a loop reading at the index it passes itself in an `Option`",
+    );
+    assert_check_dropped(
+        &bodies_containing(&dump, "= array_get("),
+        "array_check_range",
+        "the loop reading at the index it passes itself",
+    );
+}
+
+/// A loop taking an index in an `Option` stops at the read past the end where the two branches of an
+/// `if` put different indices in it, of which one alone is in range.
+#[test]
+fn test_index_out_of_range_from_one_branch_in_an_option_stops() {
+    test_source_fail(
+        &source_passing_on_an_option_of_an_index("some(i + arr.@size)"),
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// A loop reading an array inside an `Option` up to a bound nothing relates to the size of the array
+/// compiles and runs. The relation its read lacks is about a size a test on its entry cannot read.
+#[test]
+fn test_loop_reading_an_array_in_an_option_compiles() {
+    let source = r#"
+        module Main;
+
+        read_all : I64 -> I64 -> I64 -> Option (Array I64) -> I64;
+        read_all = |i, n, sum, row| (
+            if i >= n { sum };
+            let read = match row {
+                none() => 0,
+                some(row) => row.@(i)
+            };
+            row.read_all(i + 1, n, sum + read)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5 + args.@size, |i| i * 3);
+            println(some(row).read_all(0, row.@(1), 0).to_string)
+        );
+    "#;
+    build_run_and_read_rc_ir(
+        source,
+        "max",
+        "9",
+        "a loop reading an array in an `Option` up to an unrelated bound",
+    );
+}
+
+/// Opening a union says nothing of the payload of a union inside it. `search` returns `none()` or
+/// `some(none())`, so no return puts the facts about the inner `I64` to the test, and a read past the
+/// end in the arm of the outer `some` still stops.
+#[test]
+fn test_payload_of_an_inner_union_never_returned_proves_nothing_in_the_outer_arm() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option (Option I64);
+        search = |i, arr| (
+            if i >= arr.@size { if arr.@(0) > 0 { none() } else { some(none()) } };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let read = match arr.search(0) {
+                none() => 0,
+                some(inner) => arr.@(5 + args.@size) + inner.as_some_or(7)
+            };
+            println(read.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// An index a function returns in range in an `Option` is checked again once `mod_some` has changed
+/// it by a function picked at run time.
+#[test]
+fn test_index_changed_inside_an_option_by_mod_some_stops() {
+    let source = r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ i };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            let modifiers = [|i| i, |i| i + 3];
+            let found = arr.next_positive(0).mod_some(modifiers.@(args.@size));
+            println(arr.@(found.as_some).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// The program that makes and takes apart a value of a type of unions nested `depth` deep, each with
+/// `variants` variants, whose innermost payloads are `I64`s. Run with no argument, it prints 1: the
+/// outermost union holds its variant 1, and every union inside it holds its variant 0.
+fn source_of_nested_unions(depth: usize, variants: usize) -> String {
+    let mut source = "module Main;\n".to_string();
+    for level in 0..depth {
+        let payload_ty = match level {
+            0 => "I64".to_string(),
+            _ => format!("T{}", level - 1),
+        };
+        // The application to `arg` of the function `prefix` names for the unions one level in, or
+        // `arg` itself at the innermost level, whose payloads are `I64`s.
+        let apply_inner = |prefix: &str, arg: &str| match level {
+            0 => arg.to_string(),
+            _ => format!("{}{}({})", prefix, level - 1, arg),
+        };
+        let each_variant = |text: &dyn Fn(usize) -> String, separator: &str| {
+            let texts: Vec<String> = (0..variants).map(text).collect();
+            texts.join(separator)
+        };
+        let payloads = each_variant(&|i| format!("v{}_{} : {}", level, i, payload_ty), ", ");
+        let made = each_variant(
+            &|i| {
+                let payload = apply_inner("make", &format!("n / {}", variants));
+                let made = format!("v{}_{}({})", level, i, payload);
+                if i == variants - 1 {
+                    made
+                } else {
+                    format!("if n % {} == {} {{ {} }}", variants, i, made)
+                }
+            },
+            "; ",
+        );
+        let summed = each_variant(
+            &|i| {
+                format!(
+                    "v{}_{}(x) => {} * 3 + {}",
+                    level,
+                    i,
+                    apply_inner("sum", "x"),
+                    i
+                )
+            },
+            ", ",
+        );
+        source += &format!("type T{} = unbox union {{ {} }};\n", level, payloads);
+        source += &format!(
+            "make{0} : I64 -> T{0};\nmake{0} = |n| ({1});\n",
+            level, made
+        );
+        source += &format!(
+            "sum{0} : T{0} -> I64;\nsum{0} = |t| match t {{ {1} }};\n",
+            level, summed
+        );
+    }
+    source += &format!(
+        "main : IO () = println(sum{0}(make{0}((*get_args).@size)).to_string);",
+        depth - 1
+    );
+    source
+}
+
+/// The bound on the instructions that building the program of deeply nested unions executes. The
+/// build executes about 16 billion on x86-64, and 843 billion where the leaves are grouped however
+/// many there are.
+const NESTED_UNIONS_MAX_INSTRUCTIONS: u64 = 100_000_000_000;
+
+/// A program with functions whose input or result has 32768 `I64`s inside unions, which is 5 levels
+/// of unions of 8 variants, builds in fewer instructions than work in the square of that number
+/// takes.
+#[test]
+fn test_deeply_nested_unions_build_in_bounded_work() {
+    let printed = build_within_instructions_and_run(
+        &source_of_nested_unions(5, 8),
+        "max",
+        NESTED_UNIONS_MAX_INSTRUCTIONS,
+        "a type of 5 levels of unions of 8 variants",
+    );
+    assert_eq!(printed, "1");
+}
+
+/// What would hold of the payload of `some` says nothing past a call that passes `none`: a read past
+/// the end after the call still stops.
+#[test]
+fn test_payload_never_passed_proves_nothing_past_the_call() {
+    let source = r#"
+        module Main;
+
+        total : Option I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |last, i, sum, arr| (
+            if i >= arr.@size {
+                match last {
+                    none() => sum,
+                    some(last) => sum + arr.@(last)
+                }
+            };
+            arr.total(last, i + 1, sum + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 1);
+            let sum = arr.total(none(), 0, 0);
+            println((sum + arr.@(5 + args.@size)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
     );
 }
 

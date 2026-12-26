@@ -29,9 +29,15 @@
 //! # Which loops, and which relations
 //!
 //! A relation can be tested where it says that an `I64` input is non-negative, or below or at most
-//! the size of an array input. The candidates are all such relations the loop keeps across its calls
-//! of itself. Each is dropped where the rest prove as many checks, and those left are tested
-//! (`conditions_worth_testing`).
+//! the size of an array input, where neither is inside a union. The candidates are all such relations
+//! the loop keeps across its calls of itself. Each is dropped where the rest prove as many checks,
+//! and those left are tested (`conditions_worth_testing`).
+//!
+//! The test may be of signs alone, that some `I64` inputs are non-negative. Without it, the pass
+//! proves the indices below their bounds, and what the checks lack is the proof that the indices are
+//! non-negative. The back end can reduce such a check to a test of the sign on its own only where it
+//! sees that the index is below the bound, and the pass may have proven that from the callers of the
+//! loop, which the back end does not see.
 //!
 //! What the test holds is mostly what a check demands of its index. Where it fails, an iteration
 //! that reaches the check then fails it. So where every iteration reaches the check, the slow
@@ -58,14 +64,9 @@
 //! test is made once per entry and a check once per iteration, so what decides is how often the
 //! loop goes round (`ITERATIONS_EXPECTED`). A loop probing a hash table mostly ends in its first or
 //! second iteration.
-//!
-//! Nor is a loop split where every relation to test is that an `I64` input is non-negative. The
-//! checks it would drop are proven below their bounds without a test and lack only the lower half,
-//! which the back end removes on its own: it merges the check with the loop's guard into one
-//! unsigned comparison, or tests the range once before the loop.
 
 use super::facts::Comparison;
-use super::leaf_facts::{InputLeaves, Leaf, LeafFacts, Relations, EQ, LE, LT};
+use super::leaf_facts::{InputSubjects, Leaf, LeafFacts, Place, Relations, EQ, LE, LT};
 use super::shape::InputTerms;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
 use super::walk::BodyWalk;
@@ -145,6 +146,10 @@ impl Condition {
     }
 }
 
+/// The leaves of the inputs of a loop that facts are stated of, under the name of the loop alone, so
+/// that a walk of its body records its calls of itself and no other.
+type SubjectsOfItself = Map<FuncRef, InputSubjects>;
+
 /// Split every loop of `prog` that has a relation among its inputs worth testing on entry. Returns
 /// the functions the loops are split into, with every range check proven of each dropped. The one
 /// that tests takes the name of its loop, and stands in place of it.
@@ -157,7 +162,7 @@ pub(super) fn split_loops(
     analysis: &Analysis,
 ) -> Vec<RcFunc> {
     let mut loops: Vec<&FuncRef> = analysis
-        .input_leaves
+        .input_subjects
         .keys()
         .filter(|fref| calls_itself_alone(&prog.funcs[fref]))
         .collect();
@@ -167,15 +172,17 @@ pub(super) fn split_loops(
     let mut funcs = vec![];
     for fref in loops {
         let func = &prog.funcs[fref];
-        let leaves = &analysis.input_leaves[fref];
-        let Some(conditions) = conditions_worth_testing(func, leaves, analysis, type_env) else {
+        let own_subjects = [(fref.clone(), analysis.input_subjects[fref].clone())];
+        let own_subjects: SubjectsOfItself = own_subjects.into_iter().collect();
+        let Some(conditions) = conditions_worth_testing(func, &own_subjects, analysis, type_env)
+        else {
             continue;
         };
         let Split {
             dispatch,
             fast,
             slow,
-        } = split(func, leaves, &conditions, analysis, type_env);
+        } = split(func, &own_subjects, &conditions, analysis, type_env);
         for version in [&fast, &slow] {
             assert!(
                 !prog.funcs.contains_key(&version.name),
@@ -207,8 +214,8 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 
 /// The relations among the inputs of `func` to test on its entry, or `None` where no test would
 /// prove a range check of `func` that is not proven now, where the test costs more than the checks
-/// it drops are taken to (`ITERATIONS_EXPECTED`) or tests signs alone, or where there are more
-/// relations to choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
+/// it drops are taken to (`ITERATIONS_EXPECTED`), or where there are more relations to choose from
+/// than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The conditions start as every relation `func` keeps across its calls of itself that is not
 /// already known on entry, and each is then dropped where the rest still prove every check they
@@ -222,15 +229,15 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 /// fails on every such run, and sends it to the slow version.
 fn conditions_worth_testing(
     func: &RcFunc,
-    leaves: &InputLeaves,
+    own_subjects: &SubjectsOfItself,
     analysis: &Analysis,
     type_env: &TypeEnv,
 ) -> Option<Vec<Condition>> {
     let known = &analysis.input_facts[&func.name];
-    let start = facts_a_test_may_add(leaves, known);
+    let start = facts_a_test_may_add(func, own_subjects, known, type_env);
     let program = analysis.program_facts(type_env);
-    let kept = kept_across_calls_of_itself(func, leaves, start, program);
-    let gained: Set<FullName> = checks_entered_with(func, leaves, &kept, program)
+    let kept = kept_across_calls_of_itself(func, own_subjects, start, program);
+    let gained: Set<FullName> = checks_entered_with(func, own_subjects, &kept, program)
         .proven
         .difference(&analysis.checks.proven)
         .cloned()
@@ -240,18 +247,17 @@ fn conditions_worth_testing(
     }
     let proves_gained = |conditions: &[Condition]| {
         gained.is_subset(
-            &checks_kept_under_conditions(func, leaves, known, conditions, program).proven,
+            &checks_kept_under_conditions(func, own_subjects, known, conditions, program).proven,
         )
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
-        .filter(|c| !known.states(c) && is_testable(c, func, type_env))
+        .filter(|c| !known.states(c))
         .collect();
     if conditions.len() > MAX_CONDITIONS_TO_CHOOSE_FROM || !proves_gained(&conditions) {
         return None;
     }
-    let itself = leaves_of_itself_alone(func, leaves);
-    let checked = BodyWalk::over_func(func, program, &itself, Some(known)).checked_indices;
+    let checked = BodyWalk::over_func(func, program, own_subjects, Some(known)).checked_indices;
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -268,14 +274,8 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    // Where every condition is `NonNeg`, each check they would drop is proven below its bound
-    // without a test and lacks only the lower half, which the back end removes on its own (see the
-    // module doc). Dropping it saves nothing, and the test costs every entry.
-    let tests_an_upper_bound = conditions
-        .iter()
-        .any(|c| !matches!(c, Condition::NonNeg(_)));
     let costs_no_more_than_dropped = conditions.len() <= ITERATIONS_EXPECTED * gained.len();
-    (tests_an_upper_bound && costs_no_more_than_dropped).then_some(conditions)
+    costs_no_more_than_dropped.then_some(conditions)
 }
 
 /// `known`, the facts the function is entered with now, and the facts a test on entry may add to
@@ -290,16 +290,36 @@ fn conditions_worth_testing(
 /// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
-fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
-    let mut facts = LeafFacts::every_candidate(&leaves.subjects());
-    // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
-    for (int, lower_bound) in facts.lower_bounds.iter_mut() {
-        *lower_bound = known.lower_bounds.get(int).copied().unwrap_or(0);
-    }
-    for (pair, relations) in facts.size_relations.iter_mut() {
-        let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
-        *relations = if known_eq { EQ | LE } else { LT | LE };
-    }
+///
+/// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
+/// an `I64` or an array inside a union, which would take another test, of the variant the union
+/// holds, and an array whose size the entry cannot read (`has_testable_size`).
+fn facts_a_test_may_add(
+    func: &RcFunc,
+    own_subjects: &SubjectsOfItself,
+    known: &LeafFacts,
+    type_env: &TypeEnv,
+) -> LeafFacts {
+    let mut facts = LeafFacts::every_candidate(&own_subjects[&func.name].subjects);
+    facts.lower_bounds.retain(|int, lower_bound| {
+        let known_bound = known.lower_bounds.get(int).copied();
+        // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
+        *lower_bound = known_bound.unwrap_or(0);
+        known_bound.is_some() || !int.is_in_union()
+    });
+    facts.size_relations.retain(|(int, array), relations| {
+        let known_relations = known.size_relations.get(&(int.clone(), array.clone()));
+        let known_relations = known_relations.copied().unwrap_or(0);
+        let is_testable = !int.is_in_union() && has_testable_size(func, array, type_env);
+        *relations = if !is_testable {
+            known_relations
+        } else if known_relations & EQ != 0 {
+            EQ | LE
+        } else {
+            LT | LE
+        };
+        *relations != 0
+    });
     facts
 }
 
@@ -307,14 +327,13 @@ fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
 /// entered with them: the largest such part of `start`.
 fn kept_across_calls_of_itself(
     func: &RcFunc,
-    leaves: &InputLeaves,
+    own_subjects: &SubjectsOfItself,
     start: LeafFacts,
     program: ProgramFacts,
 ) -> LeafFacts {
-    let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let walk = BodyWalk::over_func(func, program, &itself, Some(&facts));
+        let walk = BodyWalk::over_func(func, program, own_subjects, Some(&facts));
         if !facts.meet(&walk.observed_calls[&func.name]) {
             return facts;
         }
@@ -324,12 +343,11 @@ fn kept_across_calls_of_itself(
 /// What is found of the range checks of `func` where it is entered with `facts`.
 fn checks_entered_with(
     func: &RcFunc,
-    leaves: &InputLeaves,
+    own_subjects: &SubjectsOfItself,
     facts: &LeafFacts,
     program: ProgramFacts,
 ) -> CheckFindings {
-    let itself = leaves_of_itself_alone(func, leaves);
-    BodyWalk::over_func(func, program, &itself, Some(facts)).checks
+    BodyWalk::over_func(func, program, own_subjects, Some(facts)).checks
 }
 
 /// What is found of the range checks of the loop `func` that holds at every call of the loop by
@@ -337,23 +355,17 @@ fn checks_entered_with(
 /// of its inputs.
 fn checks_kept_under_conditions(
     func: &RcFunc,
-    leaves: &InputLeaves,
+    own_subjects: &SubjectsOfItself,
     known: &LeafFacts,
     conditions: &[Condition],
     program: ProgramFacts,
 ) -> CheckFindings {
     let entry = with_conditions(known, conditions);
-    let kept = kept_across_calls_of_itself(func, leaves, entry, program);
-    checks_entered_with(func, leaves, &kept, program)
+    let kept = kept_across_calls_of_itself(func, own_subjects, entry, program);
+    checks_entered_with(func, own_subjects, &kept, program)
 }
 
-/// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
-/// other.
-fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, InputLeaves> {
-    [(func.name.clone(), leaves.clone())].into_iter().collect()
-}
-
-/// The facts of `facts` a test can state, as conditions, in order.
+/// The facts of `facts` that a `Condition` can express, in order.
 fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = facts
         .lower_bounds
@@ -408,22 +420,17 @@ fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
     facts
 }
 
-/// Whether the entry of `func` can test `condition`. A relation to a size can be tested where its
-/// array leaf is an `Array`, whose size `ArrayGetSizeOp` reads, and cannot where it is a punched
-/// array.
-fn is_testable(condition: &Condition, func: &RcFunc, type_env: &TypeEnv) -> bool {
-    match condition {
-        Condition::NonNeg(_) => true,
-        Condition::Below(_, array) | Condition::AtMost(_, array) => {
-            leaf_type(func, array, type_env).is_array()
-        }
-    }
+/// Whether the entry of `func` can read the size of the array at `array` of the inputs: it is in no
+/// union, and is an `Array`, whose size `ArrayGetSizeOp` reads. No operation reads the size of a
+/// punched array.
+fn has_testable_size(func: &RcFunc, array: &Leaf, type_env: &TypeEnv) -> bool {
+    !array.is_in_union() && type_at(func, &array.place, type_env).is_array()
 }
 
-/// The type of the value at `leaf` of the inputs of `func`.
-fn leaf_type(func: &RcFunc, leaf: &Leaf, type_env: &TypeEnv) -> Arc<TypeNode> {
-    let mut ty = func.params[leaf.0].ty.clone();
-    for i in &leaf.1 {
+/// The type of the value at `place` of the inputs of `func`.
+fn type_at(func: &RcFunc, place: &Place, type_env: &TypeEnv) -> Arc<TypeNode> {
+    let mut ty = func.params[place.position].ty.clone();
+    for i in &place.path {
         ty = ty.field_types(type_env)[*i].clone();
     }
     ty
@@ -447,7 +454,7 @@ struct Split {
 /// * `analysis` — the fixpoint over the program `func` is in.
 fn split(
     func: &RcFunc,
-    leaves: &InputLeaves,
+    own_subjects: &SubjectsOfItself,
     conditions: &[Condition],
     analysis: &Analysis,
     type_env: &TypeEnv,
@@ -465,7 +472,11 @@ fn split(
     };
     let program = analysis.program_facts(type_env);
     let fast = with_checks_rewritten(&checks_kept_under_conditions(
-        func, leaves, known, conditions, program,
+        func,
+        own_subjects,
+        known,
+        conditions,
+        program,
     ));
     let fast = copy_calling_itself(&fast, "F");
     let as_before = with_checks_rewritten(&analysis.checks);
@@ -510,8 +521,8 @@ struct EntryTest<'a> {
     type_env: &'a TypeEnv,
     /// The bindings before the test, in order.
     prelude: Vec<PendingBinding>,
-    /// The variable holding the value at each leaf of the inputs the test has read.
-    leaf_vars: Map<Leaf, RcVar>,
+    /// The variable holding the value at each place of the inputs the test has read.
+    place_vars: Map<Place, RcVar>,
     /// The variable holding the size of the array at each leaf the test has read the size of.
     size_vars: Map<Leaf, RcVar>,
     /// How many variables the test has minted, which tells their names apart.
@@ -525,7 +536,7 @@ impl<'a> EntryTest<'a> {
             func,
             type_env,
             prelude: vec![],
-            leaf_vars: Map::default(),
+            place_vars: Map::default(),
             size_vars: Map::default(),
             minted: 0,
         }
@@ -637,7 +648,7 @@ impl<'a> EntryTest<'a> {
                 ));
                 zero
             }
-            Operand::Int(int) => self.leaf_var(int),
+            Operand::Int(int) => self.var_at(&int.place),
             Operand::SizeOf(array) => self.size_var(array),
         }
     }
@@ -648,7 +659,12 @@ impl<'a> EntryTest<'a> {
         if let Some(var) = self.size_vars.get(leaf) {
             return var.clone();
         }
-        let array = self.leaf_var(leaf);
+        let array = self.var_at(&leaf.place);
+        assert!(
+            array.ty.is_array(),
+            "the test of a loop reads the size of `{}`, which is no `Array`",
+            array.name.to_string()
+        );
         let size = self.mint("size", make_i64_ty());
         self.prelude.push(PendingBinding::Let(
             size.clone(),
@@ -662,16 +678,25 @@ impl<'a> EntryTest<'a> {
         size
     }
 
-    /// The variable holding the value at `leaf` of the inputs, taking apart the unboxed structs on
-    /// the way to it in the prelude where they are not taken apart yet.
-    fn leaf_var(&mut self, leaf: &Leaf) -> RcVar {
-        if let Some(var) = self.leaf_vars.get(leaf) {
+    /// The variable holding the value at `place` of the inputs, taking apart the unboxed structs on
+    /// the way to it in the prelude where they are not taken apart yet. The place is in no union.
+    fn var_at(&mut self, place: &Place) -> RcVar {
+        if let Some(var) = self.place_vars.get(place) {
             return var.clone();
         }
-        let Some((_, above)) = leaf.1.split_last() else {
-            return self.func.params[leaf.0].clone();
+        let Some((_, above)) = place.path.split_last() else {
+            return self.func.params[place.position].clone();
         };
-        let container = self.leaf_var(&(leaf.0, above.to_vec()));
+        let place_at = |path| Place {
+            position: place.position,
+            path,
+        };
+        let container = self.var_at(&place_at(above.to_vec()));
+        assert!(
+            container.ty.is_struct(self.type_env),
+            "the test of a loop takes apart `{}`, which is no struct",
+            container.name.to_string()
+        );
         let fields: Vec<(usize, RcVar)> = container
             .ty
             .unpunched_field_types(self.type_env)
@@ -681,11 +706,11 @@ impl<'a> EntryTest<'a> {
         for (i, field) in &fields {
             let mut path = above.to_vec();
             path.push(*i);
-            self.leaf_vars.insert((leaf.0, path), field.clone());
+            self.place_vars.insert(place_at(path), field.clone());
         }
         self.prelude
             .push(PendingBinding::DestructureUnboxed(container, fields, None));
-        self.leaf_vars[leaf].clone()
+        self.place_vars[place].clone()
     }
 
     /// A fresh variable of type `ty`, named after the first parameter of the loop, whose name no

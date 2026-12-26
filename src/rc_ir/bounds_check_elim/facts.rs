@@ -12,12 +12,17 @@ use crate::rc_ir::ast::FieldPath;
 pub(super) enum Origin {
     /// A leaf of the inputs of the function the value is read in.
     Input(Leaf),
-    /// The variable that binds the value, or a struct holding it, and the path to the value through
-    /// unboxed structs.
+    /// The variable that binds the value, or a struct or a union holding it, and the path to the
+    /// value through unboxed structs and unions.
     Variable(FullName, FieldPath),
 }
 
 /// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
+///
+/// A term may be of a value inside a variant that a union does not hold, and then names no value. A
+/// fact about it is kept with the variant (`Variant::facts`) until the union is known to hold the
+/// variant, unless the fact holds with 0 in place of the term, as a limit on the size of an array
+/// does.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Term {
     /// A literal.
@@ -58,6 +63,38 @@ impl Outcome {
         Outcome {
             gives: self.gives == holds,
             ..self.clone()
+        }
+    }
+}
+
+/// The fact `lhs <= rhs + offset`.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Inequality {
+    /// The side that is at most the other.
+    pub(super) lhs: Term,
+    /// The term on the other side.
+    pub(super) rhs: Term,
+    /// The constant added to `rhs`.
+    pub(super) offset: i64,
+}
+
+impl Inequality {
+    /// The fact `a < b`.
+    pub(super) fn less(a: &Term, b: &Term) -> Inequality {
+        Inequality::at_most(a, b, -1)
+    }
+
+    /// The fact `a <= b`.
+    pub(super) fn less_eq(a: &Term, b: &Term) -> Inequality {
+        Inequality::at_most(a, b, 0)
+    }
+
+    /// The fact `a <= b + c`.
+    pub(super) fn at_most(a: &Term, b: &Term, c: i64) -> Inequality {
+        Inequality {
+            lhs: a.clone(),
+            rhs: b.clone(),
+            offset: c,
         }
     }
 }
@@ -212,6 +249,16 @@ impl Facts {
     pub(super) fn add_equal(&mut self, a: &Term, b: &Term) {
         self.add_less_eq(a, b);
         self.add_less_eq(b, a);
+    }
+
+    /// Add a contradiction, for a point no execution reaches.
+    pub(super) fn add_contradiction(&mut self) {
+        self.add_less(&Term::Const(0), &Term::Const(0));
+    }
+
+    /// Add `fact`.
+    pub(super) fn add(&mut self, fact: &Inequality) {
+        self.add_at_most(&fact.lhs, &fact.rhs, fact.offset);
     }
 
     /// Add that `a <= b + c`.
