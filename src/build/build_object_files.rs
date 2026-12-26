@@ -10,6 +10,7 @@ use crate::{
     build::divide_program::{
         divide_among_units, divide_into_units, generated_code_hash, DividedProgram,
     },
+    build::duplicate_returns::duplicate_returns,
     configuration::{Configuration, OutputFileType},
     constants::{
         C_ENTRY_POINT_NAME, DOT_FIXLANG, GLOBAL_VAR_NAME_ARGC, GLOBAL_VAR_NAME_ARGV,
@@ -739,6 +740,9 @@ fn run_passes_or_panic(
 /// instruments it for the configured sanitizer, then verifies it again. A module LLVM rejects, or a
 /// pipeline it cannot build, aborts the compilation.
 ///
+/// On WebAssembly, `duplicate_returns` then puts a `ret` behind every call in tail position, where
+/// the backend compiles it as a jump. It runs last, so no pass gathers the returns again.
+///
 /// A sanitizer takes part on both sides of the pipeline, as it does in clang. Its attribute goes on
 /// the functions first. The attribute keeps the pipeline from speculatively moving a load ahead of
 /// the test that guards it, which is harmless to the program, but which the sanitizer would report
@@ -759,6 +763,11 @@ fn optimize_instrument_and_verify<'c>(
     run_passes_or_panic(module, &config.llvm_passes(), target_machine);
     if let Some((_, passes)) = instrumentation {
         run_passes_or_panic(module, passes, target_machine);
+    }
+    if config.target() == BuildTarget::Wasm32Emscripten {
+        // `duplicate_returns` takes a module without unreachable blocks.
+        run_passes_or_panic(module, &["unreachableblockelim"], target_machine);
+        duplicate_returns(module);
     }
     run_passes_or_panic(module, &["verify"], target_machine);
 }

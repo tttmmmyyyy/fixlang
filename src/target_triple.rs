@@ -56,7 +56,7 @@ impl BuildTarget {
     pub fn cpu_features(&self) -> Option<&'static str> {
         match self {
             BuildTarget::Host => None,
-            BuildTarget::Wasm32Emscripten => Some(""),
+            BuildTarget::Wasm32Emscripten => Some("+tail-call"),
         }
     }
 

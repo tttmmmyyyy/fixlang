@@ -28,6 +28,12 @@
 //! arguments reaches that quickly: an out-pointer, a four-part state and a capture pointer already
 //! fill it. On that target
 //! `lambda_calling_convention_of_target` lifts the limit for every Fix lambda.
+//!
+//! On WebAssembly the rule on the return value alone applies, since a call there passes any number
+//! of arguments as values. The backend turns a call into a jump under three more conditions, which
+//! the signature of a Fix function has no part in: the target has the `tail-call` feature
+//! (`BuildTarget::cpu_features`), instructions are selected without FastISel
+//! (`LLVM_OPTIONS_OF_WASM_BUILD`), and the `ret` is in the block of the call (`duplicate_returns`).
 
 use crate::target_triple::{architecture_of_target, Architecture};
 use inkwell::types::BasicTypeEnum;
@@ -56,7 +62,8 @@ const CCC: u32 = 0;
 /// and a call to such a function at `CodeGenOpt::None` reloads the caller's frame before restoring
 /// the stack pointer, reading the wrong addresses (LLVM 17 through 22). And the convention has to be
 /// uniform, since a tail call between two conventions becomes an ordinary call in both directions.
-/// WebAssembly keeps the C convention as well, since its backend does not implement `tailcc`.
+/// WebAssembly keeps the C convention as well: its backend does not implement `tailcc`, and a tail
+/// call there is a jump whatever the number of its arguments.
 pub fn lambda_calling_convention_of_target(triple: &str) -> u32 {
     match architecture_of_target(triple) {
         Architecture::X86_64 => TAILCC,
