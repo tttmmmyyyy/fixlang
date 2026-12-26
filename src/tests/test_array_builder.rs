@@ -124,15 +124,15 @@ main : IO () = (
         Iterator::range(0, 40).map(|i| [(i * 7) % 40]).to_array.sort_stable_by(|(a, b)| a.@(0) < b.@(0)),
         Iterator::range(0, 40).map(|i| [i]).to_array);;
 
-    // An input already in order takes, at every merge, the copy of a whole range instead of the
-    // element-by-element comparison. Keeping a second holder makes the first of those copies clone
-    // the array it writes into.
-    let ordered = Iterator::range(0, 40).map(|i| [i]).to_array;
-    assert_eq(|_|"sort_stable boxed already ordered",
-        ordered.sort_stable_by(|(a, b)| a.@(0) < b.@(0)),
+    // Exchanging neighbours leaves an input that is not one run, but whose halves are in order
+    // once each is sorted, so every merge copies a whole range instead of comparing element by
+    // element. Keeping a second holder makes the first write clone the array it writes into.
+    let exchanged = Array::from_map(40, |i| [if i % 2 == 0 { i + 1 } else { i - 1 }]);
+    assert_eq(|_|"sort_stable boxed, neighbours exchanged",
+        exchanged.sort_stable_by(|(a, b)| a.@(0) < b.@(0)),
         Iterator::range(0, 40).map(|i| [i]).to_array);;
-    assert_eq(|_|"the ordered source is intact", ordered,
-        Iterator::range(0, 40).map(|i| [i]).to_array);;
+    assert_eq(|_|"the exchanged source is intact", exchanged,
+        Array::from_map(40, |i| [if i % 2 == 0 { i + 1 } else { i - 1 }]));;
 
     // `get_sub` on a boxed array copies the range out; the source stays intact.
     let source = [[1], [2], [3], [4]];
@@ -402,9 +402,9 @@ module Main;
 scrambled : Array (Array I64);
 scrambled = Array::from_map(20, |i| [(i * 7) % 20]);
 
-// Already in order, so that every merge copies its two runs instead of comparing them.
-ordered : Array (Array I64);
-ordered = Array::from_map(20, |i| [i]);
+// Neighbours exchanged, so that every merge finds its two runs in order and copies them.
+exchanged : Array (Array I64);
+exchanged = Array::from_map(20, |i| [if i % 2 == 0 { i + 1 } else { i - 1 }]);
 
 heads : Array (Array I64) -> Array I64;
 heads = |arr| arr.map(|x| x.@(0));
@@ -412,10 +412,10 @@ heads = |arr| arr.map(|x| x.@(0));
 main : IO () = (
     assert_eq(|_|"a global sorted", heads(scrambled.sort_stable_by(|(a, b)| a.@(0) < b.@(0))),
         Array::from_map(20, |i| i));;
-    assert_eq(|_|"an ordered global sorted", heads(ordered.sort_stable_by(|(a, b)| a.@(0) < b.@(0))),
+    assert_eq(|_|"a global with neighbours exchanged sorted", heads(exchanged.sort_stable_by(|(a, b)| a.@(0) < b.@(0))),
         Array::from_map(20, |i| i));;
-    assert_eq(|_|"the globals are intact", (heads(scrambled), heads(ordered)),
-        (Array::from_map(20, |i| (i * 7) % 20), Array::from_map(20, |i| i)));;
+    assert_eq(|_|"the globals are intact", (heads(scrambled), heads(exchanged)),
+        (Array::from_map(20, |i| (i * 7) % 20), Array::from_map(20, |i| if i % 2 == 0 { i + 1 } else { i - 1 })));;
     pure()
 );
 "#;
@@ -443,9 +443,9 @@ main : IO () = (
     assert_eq(|_|"the threaded array is intact", heads(scrambled),
         Array::from_map(20, |i| (i * 7) % 20));;
 
-    // Already in order, so that every merge copies its two runs instead of comparing them.
-    let ordered = Array::from_map(20, |i| [i]).mark_threaded;
-    assert_eq(|_|"an ordered threaded array sorted", heads(ordered.sort_stable_by(|(a, b)| a.@(0) < b.@(0))),
+    // Neighbours exchanged, so that every merge finds its two runs in order and copies them.
+    let exchanged = Array::from_map(20, |i| [if i % 2 == 0 { i + 1 } else { i - 1 }]).mark_threaded;
+    assert_eq(|_|"a threaded array with neighbours exchanged sorted", heads(exchanged.sort_stable_by(|(a, b)| a.@(0) < b.@(0))),
         Array::from_map(20, |i| i));;
     pure()
 );

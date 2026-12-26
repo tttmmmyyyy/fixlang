@@ -422,6 +422,9 @@ pub fn build_run_and_read_rc_ir(
 /// Builds the project in `project_dir` at the `max` optimization level with `--emit-rc-ir <filter>`,
 /// and returns the dump the build wrote to `dump_file` under `.fixlang/`. Fails the test when the
 /// build fails.
+///
+/// The dump comes back without the marker `[in_range]` of an operation whose range check is
+/// dropped, so that a test about another property of an operation finds it by one name.
 pub fn build_project_and_read_rc_ir(project_dir: &Path, filter: &str, dump_file: &str) -> String {
     let output = fix_command_at_opt_level("build", "max")
         .arg("--emit-rc-ir")
@@ -431,7 +434,7 @@ pub fn build_project_and_read_rc_ir(project_dir: &Path, filter: &str, dump_file:
         .expect("Failed to execute fix build --emit-rc-ir");
 
     assert_succeeded(&output, "fix build --emit-rc-ir should succeed.");
-    read_rc_ir_dump_file(project_dir, dump_file)
+    read_rc_ir_dump_file(project_dir, dump_file).replace("[in_range]", "")
 }
 
 /// Builds the project in `project_dir` at `opt_level` with the RC IR dumped, runs the program, and

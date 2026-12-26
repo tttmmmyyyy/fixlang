@@ -4,8 +4,7 @@ If the condition holds, returns the value of `idx` as is.
 
 If the condition does not hold, aborts the program.
 
-This function is a built-in function provided to centralize the display of error messages related to array bounds checking.
-Additionally, in the future, if a compiler option that disables array bounds checking is added, it will be realized by replacing the implementation of this function.
+The reading and writing functions of `Array` that check the index call this function. A program built with `--no-runtime-check` does not check, and gets `idx` as is.
 
 # Parameters
 * `idx` - The index to check.

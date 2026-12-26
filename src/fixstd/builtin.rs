@@ -40,14 +40,16 @@ use crate::misc::{make_map, Map, Set};
 use crate::object::{
     alloc_array_storage, build_abort_if, build_array_storage_alloc_offset,
     build_array_storage_is_aligned, build_array_value, build_capacity_check, build_elems_bytes,
-    build_gep_array_elem, build_gep_within_allocation, build_size_t, create_obj, get_array_storage,
-    get_array_storage_buf, read_alloc_offset, union_tag_value, write_alloc_offset, CapacityCheck,
-    ElementBufferLayout, ObjectFieldType,
+    build_gep_array_elem, build_gep_within_allocation, build_grown_array_size, build_size_t,
+    create_obj, get_array_storage, get_array_storage_buf, read_alloc_offset, union_tag_value,
+    write_alloc_offset, CapacityCheck, ElementBufferLayout, ObjectFieldType,
 };
 use crate::optimization::lambda_set::BuiltinFlow;
 use crate::optimization::rename::generate_new_names;
 use crate::parse::sourcefile::Span;
-use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{
+    FieldPath, KeptSize, RangeBound, RangeCheck, RcState, RcTarget, UniqueCheckOperand,
+};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::{ExtCond, ExtShape, LeafCond};
 use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
@@ -1068,6 +1070,20 @@ pub struct IntLitOp {
     val: u128,
 }
 
+impl IntLitOp {
+    /// The literal `value` of `I64`.
+    pub fn of_i64(value: i64) -> IntLitOp {
+        IntLitOp {
+            val: value as u64 as u128,
+        }
+    }
+
+    /// The value as an `I64`: the low 64 bits of `val`, in two's complement.
+    pub fn value_as_i64(&self) -> i64 {
+        self.val as u64 as i64
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLitOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -1089,6 +1105,10 @@ impl BuiltinOp for IntLitOp {
 
     fn name(&self) -> String {
         format!("int({})", self.val)
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1150,6 +1170,10 @@ impl BuiltinOp for FloatLitOp {
 
     fn name(&self) -> String {
         format!("float({})", self.val)
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1535,6 +1559,10 @@ impl BuiltinOp for CastIntegralOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.from_name]
     }
@@ -1633,6 +1661,10 @@ impl BuiltinOp for CastFloatOp {
 
     fn name(&self) -> String {
         format!("cast_float({})", self.from_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1736,6 +1768,10 @@ impl BuiltinOp for CastIntToFloatOp {
             self.is_signed,
             self.from_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2125,6 +2161,13 @@ pub struct ShiftOp {
     is_left: bool,
 }
 
+impl ShiftOp {
+    /// Whether the bits move towards the more significant end.
+    pub fn is_left(&self) -> bool {
+        self.is_left
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for ShiftOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -2170,6 +2213,10 @@ impl BuiltinOp for ShiftOp {
             self.value_name.to_string(),
             self.amount_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2255,6 +2302,13 @@ pub struct BitwiseOp {
     op_type: BitOperationType,
 }
 
+impl BitwiseOp {
+    /// Whether the result has the bits set that both operands have set.
+    pub fn is_and(&self) -> bool {
+        matches!(self.op_type, BitOperationType::And)
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for BitwiseOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -2296,6 +2350,10 @@ impl BuiltinOp for BitwiseOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2463,6 +2521,10 @@ impl BuiltinOp for UnaryBitOp {
             self.operation.function_name(),
             self.operand_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -3075,6 +3137,10 @@ impl BuiltinOp for ArrayUnsafeGetBoundsUncheckedOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.arr_name, &mut self.idx_name]
     }
@@ -3242,7 +3308,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
 
     /// The array comes back with fewer of its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(TRUNCATE_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -3253,7 +3319,7 @@ impl BuiltinOp for ArrayTruncateBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(TRUNCATE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3380,7 +3446,8 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
             value,
             self.assumed_state,
         );
-        let new_size = gc.builder().build_int_add(size, count, "new_size").unwrap();
+        let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
+        let new_size = build_grown_array_size(gc, &elem_ty, size, count);
         array.insert_field(gc, ARRAY_SIZE_IDX, new_size)
     }
 
@@ -3404,7 +3471,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
 
     /// The value becomes elements of the array that comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let arr = flow.operand(0);
+        let arr = flow.operand(APPEND_VALUE_ARRAY_ARG);
         flow.same(&arr, &flow.result());
         let elem = flow.type_arg(&arr, 0);
         flow.same(&elem, &flow.operand(APPEND_VALUE_ELEMENT_ARG));
@@ -3418,7 +3485,7 @@ impl BuiltinOp for ArrayAppendValueCapacityUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(APPEND_VALUE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3796,7 +3863,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(SET_CAPACITY_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -3807,7 +3874,7 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(SET_CAPACITY_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -3824,6 +3891,13 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         let mut c = self.clone();
         c.force_unique = false;
         Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: SET_CAPACITY_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -3945,7 +4019,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
             src_len,
             src_buf,
             dst_write,
-            elem_ty,
+            elem_ty.clone(),
             None,
             self.assumed_state,
         );
@@ -3954,10 +4028,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
 
         // Grow `dst`'s length by the number of appended elements.
         gc.builder().position_at_end(end_bb);
-        let new_dst_len = gc
-            .builder()
-            .build_int_add(dst_len, src_len, "append_new_dst_len")
-            .unwrap();
+        let new_dst_len = build_grown_array_size(gc, &elem_ty, dst_len, src_len);
         dst.insert_field(gc, ARRAY_SIZE_IDX, new_dst_len)
     }
 
@@ -3976,7 +4047,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
 
     /// The elements of `src` join those of `dst`, which comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let dst = flow.operand(0);
+        let dst = flow.operand(APPEND_DST_ARG);
         flow.same(&dst, &flow.result());
         flow.same(&dst, &flow.operand(APPEND_SRC_ARG));
     }
@@ -3989,7 +4060,7 @@ impl BuiltinOp for ArrayAppendCapacityUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(APPEND_DST_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4114,16 +4185,13 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
             n,
             src_read,
             dst_write,
-            elem_ty,
+            elem_ty.clone(),
             None,
             self.assumed_state,
         );
 
         // Grow `dst`'s length by the number of copied elements.
-        let new_dst_len = gc
-            .builder()
-            .build_int_add(dst_len, n, "copy_new_dst_len")
-            .unwrap();
+        let new_dst_len = build_grown_array_size(gc, &elem_ty, dst_len, n);
         dst.insert_field(gc, ARRAY_SIZE_IDX, new_dst_len)
     }
 
@@ -4149,7 +4217,7 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
 
     /// The elements of `src` join those of `dst`, which comes back.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let dst = flow.operand(0);
+        let dst = flow.operand(COPY_DST_ARG);
         flow.same(&dst, &flow.result());
         flow.same(&dst, &flow.operand(COPY_SRC_ARG));
     }
@@ -4166,7 +4234,7 @@ impl BuiltinOp for ArrayCopyCapacityBoundsUncheckedOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(COPY_DST_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4312,7 +4380,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(GROW_SIZE_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -4323,7 +4391,7 @@ impl BuiltinOp for ArrayGrowSizeOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(GROW_SIZE_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4538,6 +4606,53 @@ fn make_array_unique<'c, 'm>(
     )
 }
 
+/// How an operation taking an index keeps it within the array.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum BoundsCheck {
+    /// The operation checks the index, and stops the program where it is out of range. A build
+    /// without runtime checks makes no check.
+    Checked,
+    /// Bounds-check elimination proved the index in range and dropped the check. Compiler
+    /// development mode checks the proof.
+    ProvenInRange,
+    /// The caller promises that the index is in range.
+    Unchecked,
+}
+
+impl BoundsCheck {
+    /// The size of `array`, where the operation is to check its indices against it. Where
+    /// bounds-check elimination proved `indices` in range instead, emits the check of the proof.
+    fn size_to_check_against<'c, 'm>(
+        self,
+        gc: &mut Generator<'c, 'm>,
+        array: &Object<'c>,
+        indices: &[IntValue<'c>],
+    ) -> Option<IntValue<'c>> {
+        match self {
+            BoundsCheck::Checked if gc.config.runtime_check() => {
+                Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
+            }
+            BoundsCheck::ProvenInRange if gc.config.develop_mode => {
+                let size = array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value();
+                for idx in indices {
+                    gc.build_assert_in_range(size, *idx);
+                }
+                None
+            }
+            BoundsCheck::Checked | BoundsCheck::ProvenInRange | BoundsCheck::Unchecked => None,
+        }
+    }
+
+    /// What the name of an operation says of its check in the RC IR dump.
+    fn mark(self) -> &'static str {
+        match self {
+            BoundsCheck::Checked => "",
+            BoundsCheck::ProvenInRange => "[in_range]",
+            BoundsCheck::Unchecked => "_unchecked",
+        }
+    }
+}
+
 /// The builtin operation of `Array::set` and `Array::unsafe_set_bounds_unchecked`, which store a
 /// value into one slot of an array, releasing the element that slot held.
 #[derive(Clone, Serialize, Deserialize)]
@@ -4549,10 +4664,8 @@ pub struct ArraySetOp {
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
     /// unique (see `force_unique_or_assert`).
     force_unique: bool,
-    /// When true, panic where `idx` is out of range, unless the build disables runtime checks. It is
-    /// fixed where the primitive is registered: `Array::set` sets it and
-    /// `Array::unsafe_set_bounds_unchecked` clears it.
-    bounds_checked: bool,
+    /// How `idx` is kept within the array.
+    bounds: BoundsCheck,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
     assumed_state: RcState,
@@ -4575,13 +4688,8 @@ impl BuiltinOp for ArraySetOp {
             self.assumed_state,
         );
 
-        // Perform write and return. `set` bounds-checks unless `--no-runtime-check` is set;
-        // `unsafe_set_bounds_unchecked` never bounds-checks.
-        let len = if self.bounds_checked && gc.config.runtime_check() {
-            Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
-        } else {
-            None
-        };
+        // Perform write and return.
+        let len = self.bounds.size_to_check_against(gc, &array, &[idx]);
         let array_buf = get_array_storage_buf(gc, &array);
         ObjectFieldType::write_to_array_buf(
             gc,
@@ -4598,11 +4706,7 @@ impl BuiltinOp for ArraySetOp {
     fn name(&self) -> String {
         format!(
             "array_set{}{}({}, {}, {})",
-            if self.bounds_checked {
-                ""
-            } else {
-                "_unchecked"
-            },
+            self.bounds.mark(),
             if self.force_unique { "" } else { "[unique]" },
             self.idx_name.to_string(),
             self.value_name.to_string(),
@@ -4634,7 +4738,7 @@ impl BuiltinOp for ArraySetOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_SET_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4651,6 +4755,29 @@ impl BuiltinOp for ArraySetOp {
         let mut c = self.clone();
         c.force_unique = false;
         Box::new(c)
+    }
+
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if self.bounds != BoundsCheck::Checked {
+            return vec![];
+        }
+        vec![RangeCheck {
+            index_arg: ARRAY_SET_INDEX_ARG,
+            bound: RangeBound::SizeOf(ARRAY_SET_ARRAY_ARG),
+        }]
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds = BoundsCheck::ProvenInRange;
+        Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: ARRAY_SET_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -4685,8 +4812,8 @@ impl BuiltinOp for ArraySetOp {
 }
 
 /// The body and type of `Array::set`, shared by the bounds-checked and the unchecked
-/// version. `bounds_checked` selects which of the two is built.
-fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
+/// version. `bounds` selects which of the two is built.
+fn set_array_common(bounds: BoundsCheck) -> (Arc<ExprNode>, QualType) {
     let elem_ty = type_tyvar_star("a");
     let array_ty = type_tyapp(make_array_ty(), elem_ty.clone());
     let body = expr_builtin(
@@ -4696,7 +4823,7 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
             idx_name: FullName::local("idx"),
             value_name: FullName::local("value"),
             force_unique: true,
-            bounds_checked,
+            bounds,
         }),
         array_ty.clone(),
         None,
@@ -4722,14 +4849,14 @@ fn set_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
 /// runtime checks.
 /// Type: I64 -> a -> Array a -> Array a
 pub fn set_array() -> (Arc<ExprNode>, QualType) {
-    set_array_common(true)
+    set_array_common(BoundsCheck::Checked)
 }
 
 /// Stores `value` at `idx` of an array, cloning the array first where it is shared, and releasing
 /// the element the slot held, with no bounds check. The caller must ensure `0 <= idx < size`.
 /// Type: I64 -> a -> Array a -> Array a
 pub fn unsafe_set_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
-    set_array_common(false)
+    set_array_common(BoundsCheck::Unchecked)
 }
 
 /// The builtin operation of `Array::swap` and `Array::unsafe_swap_bounds_unchecked`, which exchange
@@ -4744,10 +4871,8 @@ pub struct ArraySwapOp {
     /// array. Only `assuming_unique` sets it false, where the uniqueness analysis proved the array
     /// unique (see `force_unique_or_assert`).
     force_unique: bool,
-    /// When true, panic where `i` or `j` is out of range, unless the build disables runtime checks.
-    /// It is fixed where the primitive is registered: `Array::swap` sets it and
-    /// `Array::unsafe_swap_bounds_unchecked` clears it.
-    bounds_checked: bool,
+    /// How `i` and `j` are kept within the array.
+    bounds: BoundsCheck,
     /// The reference-counting state the object this op's declared uniqueness check tests is known
     /// to be in, which the check runs under; `Unknown` has it read the state.
     assumed_state: RcState,
@@ -4765,13 +4890,7 @@ impl BuiltinOp for ArraySwapOp {
         let array = force_unique_or_assert(gc, array, None, self.force_unique, self.assumed_state);
 
         let elem_ty = array.ty.field_types(gc.type_env())[0].clone();
-        // `swap` bounds-checks unless `--no-runtime-check` is set; `unsafe_swap_bounds_unchecked`
-        // never bounds-checks.
-        let len = if self.bounds_checked && gc.config.runtime_check() {
-            Some(array.extract_field(gc, ARRAY_SIZE_IDX).into_int_value())
-        } else {
-            None
-        };
+        let len = self.bounds.size_to_check_against(gc, &array, &[i, j]);
         let array_buf = get_array_storage_buf(gc, &array);
 
         // Read both elements without retaining, then store them back into each other's slot
@@ -4788,11 +4907,7 @@ impl BuiltinOp for ArraySwapOp {
     fn name(&self) -> String {
         format!(
             "array_swap{}{}({}, {}, {})",
-            if self.bounds_checked {
-                ""
-            } else {
-                "_unchecked"
-            },
+            self.bounds.mark(),
             if self.force_unique { "" } else { "[unique]" },
             self.i_name.to_string(),
             self.j_name.to_string(),
@@ -4806,7 +4921,7 @@ impl BuiltinOp for ArraySwapOp {
 
     /// The array comes back with its elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        flow.same(&flow.operand(0), &flow.result());
+        flow.same(&flow.operand(ARRAY_SWAP_ARRAY_ARG), &flow.result());
     }
 
     fn unique_check_operand(
@@ -4817,7 +4932,7 @@ impl BuiltinOp for ArraySwapOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_SWAP_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -4834,6 +4949,32 @@ impl BuiltinOp for ArraySwapOp {
         let mut c = self.clone();
         c.force_unique = false;
         Box::new(c)
+    }
+
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if self.bounds != BoundsCheck::Checked {
+            return vec![];
+        }
+        [ARRAY_SWAP_I_ARG, ARRAY_SWAP_J_ARG]
+            .into_iter()
+            .map(|index_arg| RangeCheck {
+                index_arg,
+                bound: RangeBound::SizeOf(ARRAY_SWAP_ARRAY_ARG),
+            })
+            .collect()
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds = BoundsCheck::ProvenInRange;
+        Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: ARRAY_SWAP_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -4860,8 +5001,8 @@ impl BuiltinOp for ArraySwapOp {
 }
 
 /// The body and type of `Array::swap`, shared by the bounds-checked and the unchecked
-/// version. `bounds_checked` selects which of the two is built.
-fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
+/// version. `bounds` selects which of the two is built.
+fn swap_array_common(bounds: BoundsCheck) -> (Arc<ExprNode>, QualType) {
     let body = expr_builtin(
         Box::new(ArraySwapOp {
             assumed_state: RcState::Unknown,
@@ -4869,7 +5010,7 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
             i_name: FullName::local("i"),
             j_name: FullName::local("j"),
             force_unique: true,
-            bounds_checked,
+            bounds,
         }),
         type_tyapp(make_array_ty(), type_tyvar_star("a")),
         None,
@@ -4896,14 +5037,14 @@ fn swap_array_common(bounds_checked: bool) -> (Arc<ExprNode>, QualType) {
 /// either index is outside `[0, size)`, unless the build disables runtime checks.
 /// Type: I64 -> I64 -> Array a -> Array a
 pub fn swap_array() -> (Arc<ExprNode>, QualType) {
-    swap_array_common(true)
+    swap_array_common(BoundsCheck::Checked)
 }
 
 /// Exchanges the elements at `i` and `j` of an array, cloning the array first where it is shared,
 /// with no bounds check. The caller must ensure both indices are in `[0, size)`.
 /// Type: I64 -> I64 -> Array a -> Array a
 pub fn swap_bounds_unchecked_array() -> (Arc<ExprNode>, QualType) {
-    swap_array_common(false)
+    swap_array_common(BoundsCheck::Unchecked)
 }
 
 /// The body of the array punch: the element at the index bound to `idx_name` is moved out of the
@@ -4980,7 +5121,7 @@ impl BuiltinOp for ArrayPunchOp {
 
     /// The element moved out and the punched array that comes back hold the array's elements.
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
-        let arr = flow.operand(0);
+        let arr = flow.operand(ARRAY_PUNCH_ARRAY_ARG);
         let elem = flow.type_arg(&arr, 0);
         let result = flow.result();
         let punched = flow.field(&result, PUNCH_RESULT_ARRAY_FIELD);
@@ -4988,6 +5129,13 @@ impl BuiltinOp for ArrayPunchOp {
         flow.same(&punched_elem, &elem);
         let moved = flow.field(&result, PUNCH_RESULT_ELEMENT_FIELD);
         flow.same(&moved, &elem);
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![PUNCH_RESULT_ARRAY_FIELD],
+            operand: ARRAY_PUNCH_ARRAY_ARG,
+        }]
     }
 
     fn unique_check_operand(
@@ -4998,7 +5146,7 @@ impl BuiltinOp for ArrayPunchOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(0, vec![], arg_tys, type_env)
+        unique_check_on_boxed_leaf(ARRAY_PUNCH_ARRAY_ARG, vec![], arg_tys, type_env)
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -5040,7 +5188,12 @@ impl BuiltinOp for ArrayPunchOp {
     ) -> ExtShape {
         // The result is `(punched array, element)`, and the punched array is uniquely owned either
         // way (see `result_prov`).
-        punched_out_locality(result_ty, type_env, 0, PUNCH_RESULT_ARRAY_FIELD)
+        punched_out_locality(
+            result_ty,
+            type_env,
+            ARRAY_PUNCH_ARRAY_ARG,
+            PUNCH_RESULT_ARRAY_FIELD,
+        )
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -5154,6 +5307,13 @@ impl BuiltinOp for PunchedArrayPlugOp {
         array
     }
 
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: PLUG_PUNCHED_ARG,
+        }]
+    }
+
     fn name(&self) -> String {
         format!(
             "array_plug{}({}, {})",
@@ -5171,7 +5331,7 @@ impl BuiltinOp for PunchedArrayPlugOp {
     fn lambda_set_flow(&self, flow: &mut BuiltinFlow) {
         let result = flow.result();
         let elem = flow.type_arg(&result, 0);
-        let punched = flow.operand(1);
+        let punched = flow.operand(PLUG_PUNCHED_ARG);
         let punched_elem = flow.type_arg(&punched, 0);
         flow.same(&elem, &punched_elem);
         flow.same(&elem, &flow.operand(0));
@@ -5185,7 +5345,12 @@ impl BuiltinOp for PunchedArrayPlugOp {
         if !self.force_unique {
             return None;
         }
-        unique_check_on_boxed_leaf(1, vec![PUNCHED_ARRAY_ARRAY_IDX as usize], arg_tys, type_env)
+        unique_check_on_boxed_leaf(
+            PLUG_PUNCHED_ARG,
+            vec![PUNCHED_ARRAY_ARRAY_IDX as usize],
+            arg_tys,
+            type_env,
+        )
     }
 
     fn assuming(&self, state: RcState) -> Box<dyn BuiltinOp> {
@@ -5260,24 +5425,122 @@ pub fn punched_array_plug() -> (Arc<ExprNode>, QualType) {
 /// where it falls outside `[0, size)`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArrayCheckRangeOp {
+    /// The local binding holding the index to check, which the op evaluates to.
     idx_name: FullName,
+    /// The local binding holding the size the index is checked against.
     size_name: FullName,
+    /// How the index is kept within `[0, size)`.
+    bounds: BoundsCheck,
 }
 
 #[typetag::serde]
 impl BuiltinOp for ArrayCheckRangeOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
-        if gc.config.runtime_check() {
-            let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
-            let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
-            ObjectFieldType::panic_if_out_of_range(gc, size, idx);
+        let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
+        let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
+        match self.bounds {
+            BoundsCheck::Checked if gc.config.runtime_check() => {
+                ObjectFieldType::panic_if_out_of_range(gc, size, idx)
+            }
+            BoundsCheck::ProvenInRange => gc.build_assert_in_range(size, idx),
+            BoundsCheck::Checked | BoundsCheck::Unchecked => {}
         }
         gc.get_scoped_obj(&self.idx_name)
     }
 
     fn name(&self) -> String {
         format!(
-            "array_check_range({}, {})",
+            "array_check_range{}({}, {})",
+            self.bounds.mark(),
+            self.idx_name.to_string(),
+            self.size_name.to_string()
+        )
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.idx_name, &mut self.size_name]
+    }
+
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        if self.bounds != BoundsCheck::Checked {
+            return vec![];
+        }
+        vec![RangeCheck {
+            index_arg: CHECK_RANGE_INDEX_ARG,
+            bound: RangeBound::Value(CHECK_RANGE_SIZE_ARG),
+        }]
+    }
+
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        let mut c = self.clone();
+        c.bounds = BoundsCheck::ProvenInRange;
+        Box::new(c)
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::fresh_holding(result_ty, arg_tys, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The check of several indices against one size, each being the index held by `idx_name` plus a
+/// constant. It stops the program where one falls outside `[0, size)`, naming the first that does,
+/// and evaluates to the index held by `idx_name`.
+///
+/// The index held by `idx_name` is non-negative, and so is each of the others unless its sum wraps
+/// around. So all of them are in range exactly where the largest is, and a check that passes compares
+/// the largest alone. A largest index whose sum wraps around is negative, and compares as out of
+/// range.
+///
+/// It takes the place of checks that a build with runtime checks makes one after another
+/// (`bounds_check_elim::merging`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArrayCheckRangesOp {
+    /// The local binding holding the index the others are computed from.
+    idx_name: FullName,
+    /// The local binding holding the size the indices are checked against.
+    size_name: FullName,
+    /// What to add to the index for each index to check, in the order they are checked.
+    offsets: Vec<i64>,
+}
+
+impl ArrayCheckRangesOp {
+    /// The check of the index bound to `idx_name` plus each of `offsets`, 0 among them, against the
+    /// size bound to `size_name`.
+    pub fn new(idx_name: FullName, size_name: FullName, offsets: Vec<i64>) -> ArrayCheckRangesOp {
+        assert!(
+            offsets.contains(&0),
+            "the index the others are computed from is not among those checked"
+        );
+        ArrayCheckRangesOp {
+            idx_name,
+            size_name,
+            offsets,
+        }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for ArrayCheckRangesOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
+        let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
+        let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
+        ObjectFieldType::panic_if_any_out_of_range(gc, size, idx, &self.offsets);
+        gc.get_scoped_obj(&self.idx_name)
+    }
+
+    fn name(&self) -> String {
+        format!(
+            "array_check_ranges{:?}({}, {})",
+            self.offsets,
             self.idx_name.to_string(),
             self.size_name.to_string()
         )
@@ -5302,7 +5565,8 @@ impl BuiltinOp for ArrayCheckRangeOp {
 }
 
 /// Evaluates to `idx`, panicking first where it falls outside `[0, size)`. The check is emitted
-/// only where the build enables runtime checks.
+/// only where the build enables runtime checks, and is dropped where bounds-check elimination
+/// proves the index in range.
 /// Type: I64 -> I64 -> I64
 pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
     const IDX_NAME: &str = "idx";
@@ -5314,6 +5578,7 @@ pub fn array_check_range() -> (Arc<ExprNode>, QualType) {
             Box::new(ArrayCheckRangeOp {
                 idx_name: FullName::local(IDX_NAME),
                 size_name: FullName::local(SIZE_NAME),
+                bounds: BoundsCheck::Checked,
             }),
             make_i64_ty(),
             None,
@@ -5392,6 +5657,13 @@ pub struct ArrayGetSizeOp {
     arr_name: FullName,
 }
 
+impl ArrayGetSizeOp {
+    /// The size of the array bound to `arr_name`.
+    pub fn new(arr_name: FullName) -> ArrayGetSizeOp {
+        ArrayGetSizeOp { arr_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for ArrayGetSizeOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -5405,6 +5677,10 @@ impl BuiltinOp for ArrayGetSizeOp {
 
     fn name(&self) -> String {
         format!("array_size({})", self.arr_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -5442,9 +5718,7 @@ pub fn array_get_size() -> (Arc<ExprNode>, QualType) {
     let expr = expr_abs(
         vec![var_local(ARR_NAME)],
         expr_builtin(
-            Box::new(ArrayGetSizeOp {
-                arr_name: FullName::local(ARR_NAME),
-            }),
+            Box::new(ArrayGetSizeOp::new(FullName::local(ARR_NAME))),
             make_i64_ty(),
             None,
         ),
@@ -5633,6 +5907,10 @@ impl BuiltinOp for StructGetOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.var_name]
     }
@@ -5784,6 +6062,10 @@ impl BuiltinOp for MakeStructOp {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -7275,6 +7557,10 @@ impl BuiltinOp for MakeUnionOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.field_name]
     }
@@ -7962,7 +8248,66 @@ impl BuiltinOp for UndefinedInternalOp {
     }
 }
 
-// `_undefined_internal` built-in function
+/// Stops the program past a call that never returns, which tells the back end that nothing after
+/// the call runs. It takes what the call would have returned, and stands where a value of the type
+/// it is generated at is expected.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AfterNeverReturningOp {
+    /// The variable bound to the call that never returns.
+    returned_name: FullName,
+}
+
+impl AfterNeverReturningOp {
+    /// The operation after the call `returned_name` is bound to.
+    pub fn new(returned_name: FullName) -> AfterNeverReturningOp {
+        AfterNeverReturningOp { returned_name }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for AfterNeverReturningOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
+        // A panic keeps the program defined even if the call does return, where `unreachable` would
+        // be undefined behavior.
+        gc.panic("Internal error: a call that never returns has returned.");
+        Object::poison(ty.clone(), gc)
+    }
+
+    fn name(&self) -> String {
+        format!("after_never_returning({})", self.returned_name.to_string())
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.returned_name]
+    }
+
+    fn result_prov(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> Provenance {
+        // The value never exists, so its leaves have no source (see `UndefinedInternalOp`).
+        Provenance::uniform_bottom(result_ty, type_env)
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        _arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::bottom(result_ty, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The built-in function `Std::_undefined_internal`, which stops the program with a message given
+/// as null-terminated bytes.
+/// Type: Array U8 -> a
 pub fn undefined_internal_function() -> (Arc<ExprNode>, QualType) {
     const A_NAME: &str = "a";
     const UNDEFINED_ARG_NAME: &str = "msg";
@@ -8553,6 +8898,13 @@ impl BuiltinOp for ArrayIsStorageUniqueOp {
         Box::new(c)
     }
 
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![IS_UNIQUE_VALUE_FIELD],
+            operand: IS_UNIQUE_VALUE_ARG,
+        }]
+    }
+
     fn result_prov(
         &self,
         result_ty: &Arc<TypeNode>,
@@ -9058,8 +9410,38 @@ fn get_data_pointer_from_boxed_value<'c, 'm>(
 
 /// The operand position of the array an `Array::set` writes into.
 const ARRAY_SET_ARRAY_ARG: usize = 0;
+/// The operand position of the index an `Array::set` writes at.
+const ARRAY_SET_INDEX_ARG: usize = 1;
+/// The operand position of the array an `Array::swap` exchanges two elements of.
+const ARRAY_SWAP_ARRAY_ARG: usize = 0;
+/// The operand position of the first index an `Array::swap` exchanges.
+const ARRAY_SWAP_I_ARG: usize = 1;
+/// The operand position of the second index an `Array::swap` exchanges.
+const ARRAY_SWAP_J_ARG: usize = 2;
+/// The operand position of the array an array punch moves an element out of.
+const ARRAY_PUNCH_ARRAY_ARG: usize = 0;
+/// The operand position of the punched array a plug writes the element back into.
+const PLUG_PUNCHED_ARG: usize = 1;
+/// The operand position of the index `Array::_check_range` checks.
+const CHECK_RANGE_INDEX_ARG: usize = 0;
+/// The operand position of the size `Array::_check_range` checks the index against.
+const CHECK_RANGE_SIZE_ARG: usize = 1;
+/// The operand position of the array `_unsafe_truncate_bounds_unchecked` shortens.
+const TRUNCATE_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_append_value_capacity_unchecked` lengthens.
+pub const APPEND_VALUE_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_set_capacity_bounds_unchecked` reallocates.
+const SET_CAPACITY_ARRAY_ARG: usize = 0;
+/// The operand position of the array `_unsafe_append_capacity_unchecked` appends to.
+const APPEND_DST_ARG: usize = 0;
+/// The operand position of the array `_unsafe_copy_capacity_bounds_unchecked` appends to.
+const COPY_DST_ARG: usize = 0;
+/// The operand position of the array `_unsafe_grow_size` lengthens.
+const GROW_SIZE_ARRAY_ARG: usize = 0;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
+/// The operand position of how many slots `_unsafe_append_value_capacity_unchecked` fills.
+pub const APPEND_VALUE_COUNT_ARG: usize = 2;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.
 const APPEND_SRC_ARG: usize = 1;
 /// The operand position of the array `_unsafe_copy_capacity_bounds_unchecked` copies from.
@@ -10004,6 +10386,10 @@ impl BuiltinOp for IntEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10148,6 +10534,10 @@ impl BuiltinOp for FloatEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10195,6 +10585,13 @@ pub struct IntLessThanOp {
     rhs_name: FullName,
 }
 
+impl IntLessThanOp {
+    /// Whether the integer bound to `lhs_name` is less than the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOp {
+        IntLessThanOp { lhs_name, rhs_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLessThanOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -10240,6 +10637,10 @@ impl BuiltinOp for IntLessThanOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10264,10 +10665,10 @@ pub fn less_than_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl {
         &LESS_THAN_TRAIT_LT_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 
@@ -10314,6 +10715,10 @@ impl BuiltinOp for FloatLessThanOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -10363,6 +10768,13 @@ pub struct IntLessThanOrEqOp {
     rhs_name: FullName,
 }
 
+impl IntLessThanOrEqOp {
+    /// Whether the integer bound to `lhs_name` is at most the one bound to `rhs_name`.
+    pub fn new(lhs_name: FullName, rhs_name: FullName) -> IntLessThanOrEqOp {
+        IntLessThanOrEqOp { lhs_name, rhs_name }
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for IntLessThanOrEqOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
@@ -10410,6 +10822,10 @@ impl BuiltinOp for IntLessThanOrEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10434,10 +10850,10 @@ pub fn less_than_or_equal_to_trait_instance_int(ty: Arc<TypeNode>) -> TraitImpl 
         &LESS_THAN_OR_EQUAL_TO_TRAIT_OP_NAME.to_string(),
         ty,
         make_bool_ty(),
-        Box::new(IntLessThanOrEqOp {
-            lhs_name: FullName::local(BINARY_OPERATOR_LHS_NAME),
-            rhs_name: FullName::local(BINARY_OPERATOR_RHS_NAME),
-        }),
+        Box::new(IntLessThanOrEqOp::new(
+            FullName::local(BINARY_OPERATOR_LHS_NAME),
+            FullName::local(BINARY_OPERATOR_RHS_NAME),
+        )),
     )
 }
 
@@ -10488,6 +10904,10 @@ impl BuiltinOp for FloatLessThanOrEqOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -10860,6 +11280,10 @@ impl BuiltinOp for IntAddOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10925,6 +11349,10 @@ impl BuiltinOp for FloatAddOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11007,6 +11435,10 @@ impl BuiltinOp for IntSubOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11072,6 +11504,10 @@ impl BuiltinOp for FloatSubOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11154,6 +11590,10 @@ impl BuiltinOp for IntMulOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11219,6 +11659,10 @@ impl BuiltinOp for FloatMulOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11524,6 +11968,10 @@ impl BuiltinOp for IntNegOp {
         format!("int_neg({})", self.rhs_name.to_string())
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.rhs_name]
     }
@@ -11582,6 +12030,10 @@ impl BuiltinOp for FloatNegOp {
 
     fn name(&self) -> String {
         format!("float_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11658,6 +12110,10 @@ impl BuiltinOp for BoolNegOp {
 
     fn name(&self) -> String {
         format!("bool_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {

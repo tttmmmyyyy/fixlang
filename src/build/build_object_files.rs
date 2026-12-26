@@ -30,6 +30,7 @@ use crate::{
     rc_ir::{
         ast::RcProgram,
         borrow::{borrow_ify, cancel, param_ownership_shapes, sink_retains, split_rc_units},
+        bounds_check_elim::eliminate_bounds_checks,
         codegen::keep_initializers_out_of_shared_accessors,
         dead_code_elim,
         lend::lend_reads,
@@ -83,9 +84,9 @@ fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, 
     }
 }
 
-/// Lower `symbols` to the RC IR and insert reference counting. Reference counting is what the
-/// lowered program needs to run at all; the optimizations over it are separate
-/// (`optimize_rc_program`).
+/// Lower `symbols` to the RC IR, run the optimizations that read the program before reference
+/// counting is in it (`simplify` and `eliminate_bounds_checks`, where `config` enables them), and
+/// insert reference counting. The optimizations over the reference counting are `optimize_rc_program`.
 ///
 /// # Arguments
 /// * `symbols` — the symbols of the whole program, which are lowered together.
@@ -107,6 +108,12 @@ fn lower_and_insert_rc(
     if config.enable_simplify() {
         simplify(&mut prog, config);
         validate(&prog, "after simplify");
+    }
+    // From here on, an operation that may stop the program and a call stand in for the checks dropped
+    // after them, so no later pass removes one or moves it later (`RcRhs::Builtin`, `RcRhs::App`).
+    if config.enable_bounds_check_elimination() {
+        eliminate_bounds_checks(&mut prog, type_env);
+        validate(&prog, "after eliminate_bounds_checks");
     }
     insert_rc(&mut prog, type_env);
     prog

@@ -61,6 +61,7 @@ use crate::rc_ir::ownership::{
     read_container, rhs_consumes, truncate_to_unit, unit_step, units_under, AliasStep, References,
     UnitStep, VarTable,
 };
+use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
 
@@ -313,7 +314,7 @@ pub(crate) fn borrow_ify(prog: &RcProgram, type_env: &TypeEnv, develop_mode: boo
         bodies: &bodies,
         owned_leaves: &owned_leaves,
         borrowers,
-        registry: CloneRegistry::new("borrow"),
+        registry: CloneRegistry::new(copy_tag::BORROW),
         levelled: Map::default(),
     };
     // Keep every function's all-`Own` version: indirect calls reach it, and this pass reads no root
@@ -1055,12 +1056,7 @@ fn prepend_rc(units: Vec<(RcVar, FieldPath)>, is_release: bool, k: RcExprNode) -
 /// that every later pass sees reference counting at unit granularity. A path that already names a
 /// single unit is unchanged; a whole-value retain on a fully-unboxed value (a no-op) disappears.
 pub fn split_rc_units(prog: &mut RcProgram, type_env: &TypeEnv) {
-    for func in prog.funcs.values_mut() {
-        func.body = split_body(&func.body, type_env);
-    }
-    for g in &mut prog.globals {
-        g.init = split_body(&g.init, type_env);
-    }
+    prog.rewrite_bodies(|body| split_body(body, type_env));
 }
 
 /// Rebuild a body with every `Retain`/`Release` in it replaced by one node per reference-counting

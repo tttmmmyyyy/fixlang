@@ -5,9 +5,8 @@ import Std::{
     Iterator::{fold, range, sum}, Monad::pure
 };
 
-// Stable sort benchmark on an input that is already in order, where every merge finds its two runs
-// in order and copies them instead of comparing. Guards the cost of that copy, which the randomly
-// ordered case never reaches.
+// Stable sort benchmark on an input that is already in order, which one scan finishes. Guards the
+// cost of that scan.
 
 gen_input : I64 -> Array I64 = |n| (
     Iterator::range(0, n).fold(Array::empty(n), |i, arr| arr.push_back(i))
