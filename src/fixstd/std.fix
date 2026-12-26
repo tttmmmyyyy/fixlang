@@ -478,23 +478,36 @@ namespace Array {
     sort_by = |less_than, arr| (
         let n = arr.@size;
         if n <= 1 { arr };
-        // An array already in order, or in strictly reverse order, is finished by this one scan. On
-        // any other array the scan stops at the first element that breaks the run, which on an
-        // array in random order is one of the first few.
+        arr._sort_unless_one_run(less_than, |arr|
+            let depth = loop((n, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
+            arr._introsort_by_internal(less_than, 0, n, depth)
+        )
+    );
+
+    // Sorts an array of two or more elements: by itself if the whole array is one run, that is, in
+    // nondescending or strictly descending order, and by `full_sort` otherwise. The sort of one run
+    // is stable, because a strictly descending run holds no equal elements.
+    //
+    // This costs one scan of an array that is one run. On any other array the scan stops at the
+    // first element that breaks the run, which on an array in random order is one of the first few.
+    //
+    // # Parameters
+    // - `less_than`: A function that takes two elements and returns true if the first is
+    //   less than the second.
+    // - `full_sort`: The function that sorts an array that is not one run.
+    // - `arr`: The array to be sorted.
+    _sort_unless_one_run : ((a, a) -> Bool) -> (Array a -> Array a) -> Array a -> Array a;
+    _sort_unless_one_run = |less_than, full_sort, arr| (
         let descending = less_than((arr.@(1), arr.@(0)));
-        if _run_end_by(less_than, descending, 2, arr) == n {
-            if descending { arr.reverse } else { arr }
-        };
-        let depth = loop((n, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
-        arr._introsort_by_internal(less_than, 0, n, depth)
+        if _run_end_by(less_than, descending, 2, arr) != arr.@size { arr.full_sort };
+        if descending { arr.reverse } else { arr }
     );
 
     // Returns the index just past the run that starts at index 0 of `arr`, where the first `i`
     // elements are known to be in the run. The run is strictly descending when `descending` holds,
     // and nondescending otherwise.
     //
-    // The caller must keep `1 <= i <= arr.@size`: elements are read without checking an index
-    // against the size.
+    // `i` is at least 1.
     //
     // # Parameters
     // - `less_than`: A function that takes two elements and returns true if the first is
@@ -504,8 +517,8 @@ namespace Array {
     // - `arr`: The array whose run is measured.
     _run_end_by : ((a, a) -> Bool) -> Bool -> I64 -> Array a -> I64;
     _run_end_by = |less_than, descending, i, arr| (
-        if i == arr.@size { i };
-        let falls = less_than((arr.unsafe_get_bounds_unchecked(i), arr.unsafe_get_bounds_unchecked(i - 1)));
+        if i >= arr.@size { i };
+        let falls = less_than((arr.@(i), arr.@(i - 1)));
         if falls != descending { i };
         _run_end_by(less_than, descending, i + 1, arr)
     );
@@ -676,7 +689,8 @@ namespace Array {
 
     // Stable sort by `LessThan` trait.
     //
-    // Implemented by merge sort, which allocates an array as large as the one being sorted.
+    // Implemented by merge sort, which allocates an array as large as the one being sorted. An array
+    // already in order, or in strictly reverse order, is sorted by one scan without the allocation.
     //
     // # Parameters
     // - `arr`: An array of elements to be sorted.
@@ -685,7 +699,8 @@ namespace Array {
 
     // Stable sort by a "less than" comparator.
     //
-    // Implemented by merge sort, which allocates an array as large as the one being sorted.
+    // Implemented by merge sort, which allocates an array as large as the one being sorted. An array
+    // already in order, or in strictly reverse order, is sorted by one scan without the allocation.
     //
     // # Parameters
     // 
@@ -702,10 +717,12 @@ namespace Array {
     sort_stable_by = |less_than, arr| (
         let n = arr.@size;
         if n <= _merge_sort_insertion_limit { arr._insertion_sort_by_ranged(less_than, 0, n) };
-        // The merge sort reads from one array and writes into the other, so it needs a second array
-        // holding the same elements.
-        let copy = arr.get_sub(0, n);
-        _merge_sort_by_ranged(less_than, 0, n, copy, arr).@0
+        arr._sort_unless_one_run(less_than, |arr|
+            // The merge sort reads from one array and writes into the other, so it needs a second
+            // array holding the same elements.
+            let copy = arr.get_sub(0, n);
+            _merge_sort_by_ranged(less_than, 0, n, copy, arr).@0
+        )
     );
 
     // The greatest length that `_merge_sort_by_ranged` sorts by insertion sort instead of

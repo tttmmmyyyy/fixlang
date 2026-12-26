@@ -3156,8 +3156,8 @@ main = (
 
 /// Verifies that `sort_stable_by` returns the sorted elements in the array the caller reads, over
 /// every size across the threshold at which the recursion stops splitting and on through several
-/// levels of merging, and over inputs that are randomly ordered, already sorted, reversed, and all
-/// of one key. The merge swaps the roles of two arrays at every level, so a size that splits in a
+/// levels of merging, and over inputs that are randomly ordered, already sorted, reversed, all of
+/// one key, strictly reversed, and in order but for the last element. The merge swaps the roles of two arrays at every level, so a size that splits in a
 /// way the merge does not expect leaves the result in the other array.
 #[test]
 pub fn test_sort_stable_over_sizes_and_orders() {
@@ -3210,6 +3210,8 @@ main = (
         check("sorted", n, arr.sort_stable_by(by_key));;
         check("reversed", n, arr.sort_stable_by(|((lhs, _), (rhs, _))| rhs < lhs));;
         check("one-key", n, arr.map(|(_, pos)| (0, pos)));;
+        check("strictly reversed", n, arr.map(|(_, pos)| (n - pos, pos)));;
+        check("last out of order", n, arr.map(|(_, pos)| (if pos == n - 1 { 0 } else { pos + 1 }, pos)));;
         pure()
     );;
     pure()
