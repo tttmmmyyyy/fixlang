@@ -59,6 +59,9 @@ pub(crate) mod copy_tag {
     /// The tag of the fast and the slow version `bounds_check_elim::versioning` makes of a loop, and
     /// of the variables the function choosing between them binds.
     pub(crate) const LOOP_VERSION: &str = "ver";
+    /// The tag of the variables `bounds_check_elim::merging` binds for a check it makes of several
+    /// indices.
+    pub(crate) const MERGED_CHECK: &str = "merged";
 }
 
 /// Clone a function's parameters, capture, and body, giving every bound variable (parameters,

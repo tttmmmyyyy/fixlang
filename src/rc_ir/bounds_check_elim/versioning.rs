@@ -54,17 +54,22 @@
 //! the test made on every entry. Also, a copy of its body calls each callee a second time, so the
 //! back end no longer inlines a callee because it is called only once.
 //!
-//! A loop is not split either where every relation to test is that an `I64` input is
-//! non-negative. The checks it would drop are proven below their bounds without a test and lack
-//! only the lower half, which the back end removes on its own: it merges the check with the loop's
-//! guard into one unsigned comparison, or tests the range once before the loop.
+//! A loop is not split either where the test is likely to cost more than the checks it drops. The
+//! test is made once per entry and a check once per iteration, so what decides is how often the
+//! loop goes round (`ITERATIONS_EXPECTED`). A loop probing a hash table mostly ends in its first or
+//! second iteration.
+//!
+//! Nor is a loop split where every relation to test is that an `I64` input is non-negative. The
+//! checks it would drop are proven below their bounds without a test and lack only the lower half,
+//! which the back end removes on its own: it merges the check with the loop's guard into one
+//! unsigned comparison, or tests the range once before the loop.
 
 use super::facts::Comparison;
+use super::leaf_facts::{InputLeaves, Leaf, LeafFacts, Relations, EQ, LE, LT};
+use super::shape::InputTerms;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
-use super::{
-    drop_proven_checks, Analysis, BodyWalk, InputFacts, InputLeaves, InputTerms, Leaf, Relations,
-    EQ, LE, LT,
-};
+use super::walk::BodyWalk;
+use super::{Analysis, CheckFindings, ProgramFacts};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -92,6 +97,15 @@ use std::sync::Arc;
 /// dropped, and runs correctly. The value is chosen against the speedtest and LangArena programs,
 /// whose loops stay well under it.
 const MAX_CONDITIONS_TO_CHOOSE_FROM: usize = 64;
+
+/// How many iterations a loop is taken to run where it is weighed whether to split it: a loop is
+/// split where testing its conditions once takes no more comparisons than the checks dropped would
+/// make in this many iterations.
+///
+/// The value is chosen by the instruction counts of the LangArena programs. At 1, loops over whole
+/// arrays that need two conditions for one check are left whole. At 3, a loop probing a hash table is
+/// split, and tests four conditions to drop one check.
+const ITERATIONS_EXPECTED: usize = 2;
 
 /// A relation among the inputs of a loop that its entry tests.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -192,9 +206,9 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 }
 
 /// The relations among the inputs of `func` to test on its entry, or `None` where no test would
-/// prove a range check of `func` that is not proven now, where every relation to test is that an
-/// `I64` is non-negative, or where there are more relations to choose from than
-/// `MAX_CONDITIONS_TO_CHOOSE_FROM`.
+/// prove a range check of `func` that is not proven now, where the test costs more than the checks
+/// it drops are taken to (`ITERATIONS_EXPECTED`) or tests signs alone, or where there are more
+/// relations to choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The conditions start as every relation `func` keeps across its calls of itself that is not
 /// already known on entry, and each is then dropped where the rest still prove every check they
@@ -212,18 +226,22 @@ fn conditions_worth_testing(
     analysis: &Analysis,
     type_env: &TypeEnv,
 ) -> Option<Vec<Condition>> {
-    let known = &analysis.facts[&func.name];
+    let known = &analysis.input_facts[&func.name];
     let start = facts_a_test_may_add(leaves, known);
-    let kept = kept_across_calls_of_itself(func, leaves, start, type_env);
-    let gained: Set<FullName> = proven_in(func, leaves, &kept, type_env)
-        .difference(&analysis.proven)
+    let program = analysis.program_facts(type_env);
+    let kept = kept_across_calls_of_itself(func, leaves, start, program);
+    let gained: Set<FullName> = checks_entered_with(func, leaves, &kept, program)
+        .proven
+        .difference(&analysis.checks.proven)
         .cloned()
         .collect();
     if gained.is_empty() {
         return None;
     }
     let proves_gained = |conditions: &[Condition]| {
-        gained.is_subset(&proven_under(func, leaves, known, conditions, type_env))
+        gained.is_subset(
+            &checks_kept_under_conditions(func, leaves, known, conditions, program).proven,
+        )
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
         .into_iter()
@@ -233,7 +251,7 @@ fn conditions_worth_testing(
         return None;
     }
     let itself = leaves_of_itself_alone(func, leaves);
-    let checked = BodyWalk::over_func(func, type_env, &itself, Some(known)).checked_indices;
+    let checked = BodyWalk::over_func(func, program, &itself, Some(known)).checked_indices;
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -256,11 +274,13 @@ fn conditions_worth_testing(
     let tests_an_upper_bound = conditions
         .iter()
         .any(|c| !matches!(c, Condition::NonNeg(_)));
-    tests_an_upper_bound.then_some(conditions)
+    let costs_no_more_than_dropped = conditions.len() <= ITERATIONS_EXPECTED * gained.len();
+    (tests_an_upper_bound && costs_no_more_than_dropped).then_some(conditions)
 }
 
-/// The facts a test on entry may add to `known`, the facts the function is entered with now: every
-/// fact a range check demands of an index, which leaves out an equality `known` does not state.
+/// `known`, the facts the function is entered with now, and the facts a test on entry may add to
+/// them. A test may add every fact a range check demands of an index, which leaves out an equality
+/// `known` does not state.
 ///
 /// An `I64` equal to a size is demanded by no check. It serves a proof only by making the `I64`
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
@@ -270,8 +290,12 @@ fn conditions_worth_testing(
 /// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
-fn facts_a_test_may_add(leaves: &InputLeaves, known: &InputFacts) -> InputFacts {
-    let mut facts = InputFacts::every_candidate(leaves);
+fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
+    let mut facts = LeafFacts::every_candidate(&leaves.subjects());
+    // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
+    for (int, lower_bound) in facts.lower_bounds.iter_mut() {
+        *lower_bound = known.lower_bounds.get(int).copied().unwrap_or(0);
+    }
     for (pair, relations) in facts.size_relations.iter_mut() {
         let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
         *relations = if known_eq { EQ | LE } else { LT | LE };
@@ -284,44 +308,43 @@ fn facts_a_test_may_add(leaves: &InputLeaves, known: &InputFacts) -> InputFacts 
 fn kept_across_calls_of_itself(
     func: &RcFunc,
     leaves: &InputLeaves,
-    start: InputFacts,
-    type_env: &TypeEnv,
-) -> InputFacts {
+    start: LeafFacts,
+    program: ProgramFacts,
+) -> LeafFacts {
     let itself = leaves_of_itself_alone(func, leaves);
     let mut facts = start;
     loop {
-        let walk = BodyWalk::over_func(func, type_env, &itself, Some(&facts));
-        if !facts.meet(&walk.observed[&func.name]) {
+        let walk = BodyWalk::over_func(func, program, &itself, Some(&facts));
+        if !facts.meet(&walk.observed_calls[&func.name]) {
             return facts;
         }
     }
 }
 
-/// The variables of the body of `func` bound to an operation whose every range check is proven,
-/// where `func` is entered with `facts`.
-fn proven_in(
+/// What is found of the range checks of `func` where it is entered with `facts`.
+fn checks_entered_with(
     func: &RcFunc,
     leaves: &InputLeaves,
-    facts: &InputFacts,
-    type_env: &TypeEnv,
-) -> Set<FullName> {
+    facts: &LeafFacts,
+    program: ProgramFacts,
+) -> CheckFindings {
     let itself = leaves_of_itself_alone(func, leaves);
-    BodyWalk::over_func(func, type_env, &itself, Some(facts)).proven
+    BodyWalk::over_func(func, program, &itself, Some(facts)).checks
 }
 
-/// The variables of the body of the loop `func` bound to an operation whose every range check is
-/// proven at every call of the loop by itself, and at the call that enters it, where it is entered
-/// with `known` and `conditions` holding of its inputs.
-fn proven_under(
+/// What is found of the range checks of the loop `func` that holds at every call of the loop by
+/// itself, and at the call that enters it, where it is entered with `known` and `conditions` holding
+/// of its inputs.
+fn checks_kept_under_conditions(
     func: &RcFunc,
     leaves: &InputLeaves,
-    known: &InputFacts,
+    known: &LeafFacts,
     conditions: &[Condition],
-    type_env: &TypeEnv,
-) -> Set<FullName> {
+    program: ProgramFacts,
+) -> CheckFindings {
     let entry = with_conditions(known, conditions);
-    let kept = kept_across_calls_of_itself(func, leaves, entry, type_env);
-    proven_in(func, leaves, &kept, type_env)
+    let kept = kept_across_calls_of_itself(func, leaves, entry, program);
+    checks_entered_with(func, leaves, &kept, program)
 }
 
 /// The input leaves of `func` alone, so that a walk of its body records its calls of itself and no
@@ -331,10 +354,10 @@ fn leaves_of_itself_alone(func: &RcFunc, leaves: &InputLeaves) -> Map<FuncRef, I
 }
 
 /// The facts of `facts` a test can state, as conditions, in order.
-fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
+fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = facts
-        .nonneg
-        .iter()
+        .lower_bounds
+        .keys()
         .cloned()
         .map(Condition::NonNeg)
         .collect();
@@ -350,7 +373,7 @@ fn conditions_of(facts: &InputFacts) -> Vec<Condition> {
     conditions
 }
 
-impl InputFacts {
+impl LeafFacts {
     /// Whether these facts state `condition`.
     fn states(&self, condition: &Condition) -> bool {
         let has_relation = |int: &Leaf, array: &Leaf, bit: Relations| {
@@ -359,7 +382,7 @@ impl InputFacts {
                 .is_some_and(|relations| relations & bit != 0)
         };
         match condition {
-            Condition::NonNeg(int) => self.nonneg.contains(int),
+            Condition::NonNeg(int) => self.lower_bounds.contains_key(int),
             Condition::Below(int, array) => has_relation(int, array, LT),
             Condition::AtMost(int, array) => has_relation(int, array, LE),
         }
@@ -367,15 +390,16 @@ impl InputFacts {
 }
 
 /// `facts` with `conditions` added.
-fn with_conditions(facts: &InputFacts, conditions: &[Condition]) -> InputFacts {
+fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
     let mut facts = facts.clone();
     for condition in conditions {
         let (pair, relations) = match condition {
             Condition::NonNeg(int) => {
-                facts.nonneg.insert(int.clone());
+                facts.lower_bounds.entry(int.clone()).or_insert(0);
                 continue;
             }
-            // Below a size is also at most it, which `Facts` reads from the relation `LE` alone.
+            // Below a size is also at most it. Both are stated, since `LeafFacts::meet` keeps each
+            // relation on its own, and a call of the loop may establish the weaker one alone.
             Condition::Below(int, array) => ((int.clone(), array.clone()), LT | LE),
             Condition::AtMost(int, array) => ((int.clone(), array.clone()), LE),
         };
@@ -434,19 +458,22 @@ fn split(
         "the loop `{}` versioned takes a capture",
         func.name.name.to_string()
     );
-    let known = &analysis.facts[&func.name];
-    let without_checks = |proven: &Set<FullName>| RcFunc {
-        body: drop_proven_checks(&func.body, proven),
+    let known = &analysis.input_facts[&func.name];
+    let with_checks_rewritten = |checks: &CheckFindings| RcFunc {
+        body: checks.rewrite(&func.body, type_env),
         ..func.clone()
     };
-    let fast = without_checks(&proven_under(func, leaves, known, conditions, type_env));
+    let program = analysis.program_facts(type_env);
+    let fast = with_checks_rewritten(&checks_kept_under_conditions(
+        func, leaves, known, conditions, program,
+    ));
     let fast = copy_calling_itself(&fast, "F");
-    let as_before = without_checks(&analysis.proven);
+    let as_before = with_checks_rewritten(&analysis.checks);
     let slow = RcFunc {
         rarely_called: true,
         ..copy_calling_itself(&as_before, "S")
     };
-    let guard = guard_of_loop_stopping_unless(conditions, func, known, type_env);
+    let guard = guard_of_loop_stopping_unless(conditions, func, known, program);
     let body =
         EntryTest::new(&as_before, type_env).build(conditions, &fast.name, &slow.name, guard);
     let dispatch = RcFunc {

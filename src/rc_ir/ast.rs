@@ -326,6 +326,7 @@ pub struct UniqueCheckOperand {
 
 /// An index a builtin operation checks against a size. The check compares the two without sign, so
 /// against a non-negative size it stops the program where the index falls outside `[0, size)`.
+#[derive(Clone, Copy)]
 pub struct RangeCheck {
     /// The position, among the operation's arguments, of the operand holding the index.
     pub index_arg: usize,
@@ -334,6 +335,7 @@ pub struct RangeCheck {
 }
 
 /// The size a `RangeCheck` checks its index against.
+#[derive(Clone, Copy)]
 pub enum RangeBound {
     /// The `I64` held by the operand at this position, which may be negative.
     Value(usize),
@@ -400,6 +402,10 @@ pub enum RcRhs {
     Var(RcVar),
     /// A closure call or a direct call of an uncurried function, with the callee as the first
     /// variable. Code generation dispatches on the callee type.
+    ///
+    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of a call in the place it
+    /// has, whether or not anything reads its result: checks later on the path may have been dropped
+    /// because the call never returns.
     App(RcVar, Vec<RcVar>),
     /// A closure value: a top-level function together with its captured variables. It lowers to an
     /// unboxed `{funptr, capture-object pointer}` pair; only the capture object is boxed (a null
@@ -409,10 +415,11 @@ pub enum RcRhs {
     /// FFI, and so on): the `BuiltinOp` of the expression it was lowered from, with the operand
     /// names it embeds rewritten to the variables of the argument list.
     ///
-    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that
-    /// declares a range check (`BuiltinOp::range_checks`) in the place it has, whether or not
-    /// anything reads its result: checks later on the path were dropped because this one stops the
-    /// program first.
+    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that may
+    /// stop the program in the place it has, whether or not anything reads its result: checks later
+    /// on the path may have been dropped because this one stops the program first. Such an operation
+    /// checks an index (`BuiltinOp::range_checks`, `ArrayCheckRangesOp`), a size
+    /// (`ArrayCheckSizeOp`), or the capacity or the size of an array it makes or grows.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),
     /// The sole branching construct (booleans included). It always appears as the right-hand side
     /// of a `Let`.

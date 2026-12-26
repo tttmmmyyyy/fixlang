@@ -19,13 +19,11 @@
 //! as by breaking out of the loop.
 
 use super::facts::{Facts, Origin, Outcome, Term};
+use super::leaf_facts::LeafFacts;
+use super::shape::{int_term_at, size_origin_at, InputTerms, Shape};
 use super::versioning::{Condition, Operand};
-use super::{bool_arm_value, int_term_at, size_origin_at, BodyWalk, InputFacts, InputTerms, Shape};
-use crate::ast::type_env::TypeEnv;
-use crate::fixstd::builtin::{
-    ArrayGetSizeOp, BoolNegOp, IntAddOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    MakeStructOp,
-};
+use super::walk::{bool_arm_value, BodyWalk};
+use super::ProgramFacts;
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
     for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr, RcExprNode, RcFunc,
@@ -47,12 +45,12 @@ pub(super) struct Guard {
 pub(super) fn guard_of_loop_stopping_unless(
     conditions: &[Condition],
     func: &RcFunc,
-    known: &InputFacts,
-    type_env: &TypeEnv,
+    known: &LeafFacts,
+    program: ProgramFacts,
 ) -> Option<Guard> {
     // `never_returns` reads the arguments of each call itself, so the walk records no call.
     let no_calls_recorded = Map::default();
-    let mut walk = BodyWalk::new(type_env, &no_calls_recorded);
+    let mut walk = BodyWalk::new(program, &no_calls_recorded);
     let mut facts = walk.enter(func, Some(known));
 
     let mut node = &func.body;
@@ -63,7 +61,7 @@ pub(super) fn guard_of_loop_stopping_unless(
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 break (scrutinee, arms)
             }
-            _ if only_computes(node) => node = walk.step(node, &mut facts)?,
+            _ if binds_computed_value(node) => node = walk.step(node, &mut facts)?,
             _ => return None,
         }
     };
@@ -109,20 +107,10 @@ fn has_call(node: &RcExprNode) -> bool {
 
 /// Whether the head of `node` is a binding that only computes a value, so that evaluating it a
 /// second time does not change what the program does.
-fn only_computes(node: &RcExprNode) -> bool {
+fn binds_computed_value(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
-        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => {
-            let op = op.as_any();
-            op.is::<IntLitOp>()
-                || op.is::<IntAddOp>()
-                || op.is::<IntEqOp>()
-                || op.is::<IntLessThanOp>()
-                || op.is::<IntLessThanOrEqOp>()
-                || op.is::<BoolNegOp>()
-                || op.is::<ArrayGetSizeOp>()
-                || op.is::<MakeStructOp>()
-        }
+        RcExpr::Let(_, RcRhs::Builtin(op, _), _) => op.only_computes(),
         _ => false,
     }
 }
@@ -131,7 +119,7 @@ fn only_computes(node: &RcExprNode) -> bool {
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs, which decide the term of each.
-fn failure_of(condition: &Condition, known: &InputFacts) -> Outcome {
+fn failure_of(condition: &Condition, known: &LeafFacts) -> Outcome {
     let terms = InputTerms::under(known);
     let term = |operand: Operand| match operand {
         Operand::Zero => Term::Const(0),
@@ -233,7 +221,7 @@ fn substitute_inputs(term: &Term, inputs: &[Shape]) -> Option<Term> {
         Term::Const(_) => Some(term.clone()),
         Term::SizeOf(Origin::Input(leaf)) => size_origin_at(inputs, leaf).map(Term::SizeOf),
         Term::Value(Origin::Input(leaf)) => int_term_at(inputs, leaf),
-        Term::SizeOf(Origin::Local(_)) | Term::Value(Origin::Local(_)) => None,
+        Term::SizeOf(Origin::Variable(..)) | Term::Value(Origin::Variable(..)) => None,
     }
 }
 

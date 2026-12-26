@@ -1734,6 +1734,34 @@ impl TypeNode {
             .all(|(_, field_ty)| field_ty.is_fully_unboxed(type_env))
     }
 
+    /// Whether releasing a value of this type may run code of the program, as the release of the
+    /// last reference to a `Std::FFI::Destructor` does. The answer is `false` for a type that holds
+    /// nothing but fully unboxed values and arrays of them, nested arrays included, and `true` for
+    /// every other type.
+    ///
+    /// Deciding this walks the fields of unboxed types. The walk ends because no type reaches itself
+    /// that way (`Program::validate_layouts`). A type may reach itself through an array, so the walk
+    /// does not go on into the fields of an element.
+    pub fn release_may_run_code(&self, type_env: &TypeEnv) -> bool {
+        if self.is_array() {
+            let element = &self.collect_type_arguments()[0];
+            return if element.is_array() {
+                element.release_may_run_code(type_env)
+            } else {
+                !element.is_fully_unboxed(type_env)
+            };
+        }
+        if self.is_box(type_env) || self.is_arrow() {
+            return true;
+        }
+        if self.is_func() {
+            return false;
+        }
+        self.unpunched_field_types(type_env)
+            .iter()
+            .any(|(_, field_ty)| field_ty.release_may_run_code(type_env))
+    }
+
     /// A node holding `ty`, written nowhere.
     fn new(ty: Type) -> Self {
         Self {

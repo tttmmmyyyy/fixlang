@@ -7,6 +7,7 @@
 //! It keeps each part's spelling, so the names below are the spellings LLVM's `Triple` parses into
 //! one architecture or one operating system.
 
+use crate::constants::MAX_ALLOCATION_BYTES;
 use crate::error::Errors;
 use inkwell::targets::{TargetMachine, TargetTriple};
 use std::fmt;
@@ -63,9 +64,8 @@ impl BuildTarget {
     /// which a `malloc` that cannot supply it is sure to end the program (`build_malloc`).
     pub fn max_allocation_bytes(&self) -> u64 {
         match self {
-            // A null answer ends the program whatever the byte count was, so every byte count that
-            // does not wrap is within the bound.
-            BuildTarget::Host => u64::MAX,
+            // A null answer ends the program whatever the byte count was.
+            BuildTarget::Host => MAX_ALLOCATION_BYTES,
             // The `malloc` of Emscripten aborts the program when the memory cannot grow, and answers
             // null, where the program goes on running, when the end of the memory in use plus the
             // request passes 4 GiB. The memory grows to 2 GiB, so a request that `malloc` rounds up

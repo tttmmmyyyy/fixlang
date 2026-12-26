@@ -1107,6 +1107,10 @@ impl BuiltinOp for IntLitOp {
         format!("int({})", self.val)
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![]
     }
@@ -1166,6 +1170,10 @@ impl BuiltinOp for FloatLitOp {
 
     fn name(&self) -> String {
         format!("float({})", self.val)
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1551,6 +1559,10 @@ impl BuiltinOp for CastIntegralOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.from_name]
     }
@@ -1649,6 +1661,10 @@ impl BuiltinOp for CastFloatOp {
 
     fn name(&self) -> String {
         format!("cast_float({})", self.from_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -1752,6 +1768,10 @@ impl BuiltinOp for CastIntToFloatOp {
             self.is_signed,
             self.from_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2141,6 +2161,13 @@ pub struct ShiftOp {
     is_left: bool,
 }
 
+impl ShiftOp {
+    /// Whether the bits move towards the more significant end.
+    pub fn is_left(&self) -> bool {
+        self.is_left
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for ShiftOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -2186,6 +2213,10 @@ impl BuiltinOp for ShiftOp {
             self.value_name.to_string(),
             self.amount_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2271,6 +2302,13 @@ pub struct BitwiseOp {
     op_type: BitOperationType,
 }
 
+impl BitwiseOp {
+    /// Whether the result has the bits set that both operands have set.
+    pub fn is_and(&self) -> bool {
+        matches!(self.op_type, BitOperationType::And)
+    }
+}
+
 #[typetag::serde]
 impl BuiltinOp for BitwiseOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
@@ -2312,6 +2350,10 @@ impl BuiltinOp for BitwiseOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -2479,6 +2521,10 @@ impl BuiltinOp for UnaryBitOp {
             self.operation.function_name(),
             self.operand_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -3089,6 +3135,10 @@ impl BuiltinOp for ArrayUnsafeGetBoundsUncheckedOp {
             self.idx_name.to_string(),
             self.arr_name.to_string(),
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -3841,6 +3891,13 @@ impl BuiltinOp for ArraySetCapacityBoundsUncheckedOp {
         let mut c = self.clone();
         c.force_unique = false;
         Box::new(c)
+    }
+
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![KeptSize {
+            result_path: vec![],
+            operand: SET_CAPACITY_ARRAY_ARG,
+        }]
     }
 
     fn result_prov(
@@ -5434,6 +5491,79 @@ impl BuiltinOp for ArrayCheckRangeOp {
     }
 }
 
+/// The check of several indices against one size, each being the index held by `idx_name` plus a
+/// constant. It stops the program where one falls outside `[0, size)`, naming the first that does,
+/// and evaluates to the index held by `idx_name`.
+///
+/// The index held by `idx_name` is non-negative, and so is each of the others unless its sum wraps
+/// around. So all of them are in range exactly where the largest is, and a check that passes compares
+/// the largest alone. A largest index whose sum wraps around is negative, and compares as out of
+/// range.
+///
+/// It takes the place of checks that a build with runtime checks makes one after another
+/// (`bounds_check_elim::merging`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArrayCheckRangesOp {
+    /// The local binding holding the index the others are computed from.
+    idx_name: FullName,
+    /// The local binding holding the size the indices are checked against.
+    size_name: FullName,
+    /// What to add to the index for each index to check, in the order they are checked.
+    offsets: Vec<i64>,
+}
+
+impl ArrayCheckRangesOp {
+    /// The check of the index bound to `idx_name` plus each of `offsets`, 0 among them, against the
+    /// size bound to `size_name`.
+    pub fn new(idx_name: FullName, size_name: FullName, offsets: Vec<i64>) -> ArrayCheckRangesOp {
+        assert!(
+            offsets.contains(&0),
+            "the index the others are computed from is not among those checked"
+        );
+        ArrayCheckRangesOp {
+            idx_name,
+            size_name,
+            offsets,
+        }
+    }
+}
+
+#[typetag::serde]
+impl BuiltinOp for ArrayCheckRangesOp {
+    fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
+        let idx = gc.get_scoped_obj_field(&self.idx_name, 0).into_int_value();
+        let size = gc.get_scoped_obj_field(&self.size_name, 0).into_int_value();
+        ObjectFieldType::panic_if_any_out_of_range(gc, size, idx, &self.offsets);
+        gc.get_scoped_obj(&self.idx_name)
+    }
+
+    fn name(&self) -> String {
+        format!(
+            "array_check_ranges{:?}({}, {})",
+            self.offsets,
+            self.idx_name.to_string(),
+            self.size_name.to_string()
+        )
+    }
+
+    fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
+        vec![&mut self.idx_name, &mut self.size_name]
+    }
+
+    fn result_locality(
+        &self,
+        result_ty: &Arc<TypeNode>,
+        arg_tys: &[Arc<TypeNode>],
+        type_env: &TypeEnv,
+    ) -> ExtShape {
+        ExtShape::fresh_holding(result_ty, arg_tys, type_env)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// Evaluates to `idx`, panicking first where it falls outside `[0, size)`. The check is emitted
 /// only where the build enables runtime checks, and is dropped where bounds-check elimination
 /// proves the index in range.
@@ -5547,6 +5677,10 @@ impl BuiltinOp for ArrayGetSizeOp {
 
     fn name(&self) -> String {
         format!("array_size({})", self.arr_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -5773,6 +5907,10 @@ impl BuiltinOp for StructGetOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.var_name]
     }
@@ -5924,6 +6062,10 @@ impl BuiltinOp for MakeStructOp {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -7413,6 +7555,10 @@ impl BuiltinOp for MakeUnionOp {
             self.field_idx,
             self.field_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -9283,7 +9429,7 @@ const CHECK_RANGE_SIZE_ARG: usize = 1;
 /// The operand position of the array `_unsafe_truncate_bounds_unchecked` shortens.
 const TRUNCATE_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_append_value_capacity_unchecked` lengthens.
-const APPEND_VALUE_ARRAY_ARG: usize = 0;
+pub const APPEND_VALUE_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_set_capacity_bounds_unchecked` reallocates.
 const SET_CAPACITY_ARRAY_ARG: usize = 0;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` appends to.
@@ -9294,6 +9440,8 @@ const COPY_DST_ARG: usize = 0;
 const GROW_SIZE_ARRAY_ARG: usize = 0;
 /// The operand position of the value `_unsafe_append_value_capacity_unchecked` fills slots with.
 const APPEND_VALUE_ELEMENT_ARG: usize = 1;
+/// The operand position of how many slots `_unsafe_append_value_capacity_unchecked` fills.
+pub const APPEND_VALUE_COUNT_ARG: usize = 2;
 /// The operand position of the array `_unsafe_append_capacity_unchecked` takes the elements from.
 const APPEND_SRC_ARG: usize = 1;
 /// The operand position of the array `_unsafe_copy_capacity_bounds_unchecked` copies from.
@@ -10238,6 +10386,10 @@ impl BuiltinOp for IntEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10382,6 +10534,10 @@ impl BuiltinOp for FloatEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10481,6 +10637,10 @@ impl BuiltinOp for IntLessThanOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10555,6 +10715,10 @@ impl BuiltinOp for FloatLessThanOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -10658,6 +10822,10 @@ impl BuiltinOp for IntLessThanOrEqOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -10736,6 +10904,10 @@ impl BuiltinOp for FloatLessThanOrEqOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11108,6 +11280,10 @@ impl BuiltinOp for IntAddOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11173,6 +11349,10 @@ impl BuiltinOp for FloatAddOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11255,6 +11435,10 @@ impl BuiltinOp for IntSubOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11320,6 +11504,10 @@ impl BuiltinOp for FloatSubOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11402,6 +11590,10 @@ impl BuiltinOp for IntMulOp {
         )
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.lhs_name, &mut self.rhs_name]
     }
@@ -11467,6 +11659,10 @@ impl BuiltinOp for FloatMulOp {
             self.lhs_name.to_string(),
             self.rhs_name.to_string()
         )
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11772,6 +11968,10 @@ impl BuiltinOp for IntNegOp {
         format!("int_neg({})", self.rhs_name.to_string())
     }
 
+    fn only_computes(&self) -> bool {
+        true
+    }
+
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
         vec![&mut self.rhs_name]
     }
@@ -11830,6 +12030,10 @@ impl BuiltinOp for FloatNegOp {
 
     fn name(&self) -> String {
         format!("float_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {
@@ -11906,6 +12110,10 @@ impl BuiltinOp for BoolNegOp {
 
     fn name(&self) -> String {
         format!("bool_neg({})", self.rhs_name.to_string())
+    }
+
+    fn only_computes(&self) -> bool {
+        true
     }
 
     fn free_vars_mut(&mut self) -> Vec<&mut FullName> {

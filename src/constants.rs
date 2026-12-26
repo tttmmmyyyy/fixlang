@@ -343,6 +343,12 @@ pub const STORAGE_BUF_IDX: u32 = STORAGE_CTRL_IDX + 1;
 // not, so a buffer off this boundary makes every second vector access straddle a line.
 pub const ARRAY_BUF_ALIGNMENT: u64 = 32;
 
+/// The most bytes one allocation may ask for on any target. It is more than the address space of any
+/// machine holds, so a `malloc` asked for as much fails. The check of an array's capacity stops the
+/// program past it, so an array whose elements take memory has no more elements than this, whether or
+/// not the back end leaves the allocation in.
+pub const MAX_ALLOCATION_BYTES: u64 = 1 << 62;
+
 // The bytes an `#ArrayStorage` allocation carries on top of the object, so that the object can be
 // placed off the base of its block and land with its element buffer on `ARRAY_BUF_ALIGNMENT`. The
 // object is placed by less than the alignment, so this is the widest that distance can be.
