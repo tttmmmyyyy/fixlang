@@ -70,30 +70,27 @@ pub(super) struct Variant {
     /// Facts that hold where the union holds this variant. They may contradict each other where it
     /// never does, so they are used only where the union is known, or supposed, to hold it.
     pub(super) facts: Vec<Inequality>,
+    /// Whether the union is known not to hold this variant.
+    pub(super) is_never_held: bool,
 }
 
 impl Variant {
-    /// A variant the union is known not to hold, whose payload has the shape `payload`.
-    pub(super) fn never_held(payload: Shape) -> Variant {
-        Variant {
-            payload,
-            facts: vec![Inequality::contradiction()],
+    /// Add to `facts` what holds where the union holds this variant.
+    pub(super) fn suppose_held(&self, facts: &mut Facts) {
+        if self.is_never_held {
+            facts.add_contradiction();
         }
-    }
-
-    /// Whether the union is known not to hold this variant.
-    fn is_never_held(&self) -> bool {
-        self.facts.contains(&Inequality::contradiction())
+        self.facts.iter().for_each(|fact| facts.add(fact));
     }
 
     /// What this and `other`, which are about one variant of one union, both say.
     fn in_common_with(self, other: Variant) -> Variant {
         // Each is what one way to make the union says. A way that never makes this variant leaves
         // what the other says.
-        if self.is_never_held() {
+        if self.is_never_held {
             return other;
         }
-        if other.is_never_held() {
+        if other.is_never_held {
             return self;
         }
         let mut facts = self.facts;
@@ -101,6 +98,7 @@ impl Variant {
         Variant {
             payload: self.payload.in_common_with(other.payload),
             facts,
+            is_never_held: false,
         }
     }
 }
@@ -148,7 +146,7 @@ impl Shape {
                 );
                 let filled = a.into_iter().zip(b).map(|(a, b)| Variant {
                     payload: a.payload.or(b.payload),
-                    facts: a.facts,
+                    ..a
                 });
                 Shape::Union(filled.collect())
             }
@@ -227,6 +225,7 @@ fn shape_of_part(
                 variants.push(Variant {
                     payload: shape_of_part(payload_ty, path, path.len(), shape_of_leaf, type_env),
                     facts: vec![],
+                    is_never_held: false,
                 });
                 path.pop();
             }
@@ -270,7 +269,7 @@ impl InputTerms {
                 .size_relations
                 .iter()
                 .filter(|((int, array), relations)| {
-                    let is_in_union = int.payload().is_some() || array.payload().is_some();
+                    let is_in_union = int.is_in_union() || array.is_in_union();
                     *relations & EQ != 0 && !is_in_union
                 })
                 .map(|(pair, _)| pair)
@@ -331,13 +330,13 @@ fn shape_at<'s>(shapes: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
 
 /// Suppose that the values whose shapes are `shapes` hold the payload at `place`: add to `facts`
 /// what holds where every union on the way holds the variant that leads there.
-pub(super) fn suppose_held(shapes: &[Shape], place: PayloadPlace, facts: &mut Facts) {
+pub(super) fn suppose_held(shapes: &[Shape], place: &PayloadPlace, facts: &mut Facts) {
     let mut shape = &shapes[place.position];
-    for i in place.path {
+    for i in &place.path {
         match shape {
             Shape::Struct(fields) => shape = &fields[*i],
             Shape::Union(variants) => {
-                variants[*i].facts.iter().for_each(|fact| facts.add(fact));
+                variants[*i].suppose_held(facts);
                 shape = &variants[*i].payload;
             }
             Shape::Opaque => return,
@@ -351,7 +350,7 @@ pub(super) fn suppose_held(shapes: &[Shape], place: PayloadPlace, facts: &mut Fa
 
 /// The variant whose payload is at `place` in the values whose shapes are `shapes`, which reach that
 /// far.
-pub(super) fn variant_at<'s>(shapes: &'s mut [Shape], place: PayloadPlace) -> &'s mut Variant {
+pub(super) fn variant_at<'s>(shapes: &'s mut [Shape], place: &PayloadPlace) -> &'s mut Variant {
     let (last, above) = place.path.split_last().expect("a payload is in a union");
     let mut shape = &mut shapes[place.position];
     for i in above {

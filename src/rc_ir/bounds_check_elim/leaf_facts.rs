@@ -26,35 +26,40 @@ pub(super) struct Leaf {
 
 /// The place of the payload of a variant in a function's inputs or result. `path` ends with the step
 /// into the variant.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) struct PayloadPlace<'a> {
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct PayloadPlace {
     /// The position, as in `Leaf`.
     pub(super) position: usize,
     /// The path to the payload through unboxed structs and unions.
-    pub(super) path: &'a [usize],
+    pub(super) path: FieldPath,
 }
 
 impl Leaf {
+    /// Whether this leaf is inside a union.
+    pub(super) fn is_in_union(&self) -> bool {
+        self.payload_depth > 0
+    }
+
     /// The place of the payload of the innermost union this leaf is in, or `None` where it is in
     /// none. The leaf is there only where the unions on the way hold the variants that lead to it.
-    pub(super) fn payload(&self) -> Option<PayloadPlace<'_>> {
-        (self.payload_depth > 0).then(|| PayloadPlace {
+    pub(super) fn payload(&self) -> Option<PayloadPlace> {
+        self.is_in_union().then(|| PayloadPlace {
             position: self.position,
-            path: &self.path[..self.payload_depth],
+            path: self.path[..self.payload_depth].to_vec(),
         })
     }
 
     /// Whether this leaf is outside the payload at `place`, and there wherever that payload is.
-    fn is_around(&self, place: PayloadPlace) -> bool {
+    fn is_around(&self, place: &PayloadPlace) -> bool {
         self.payload().is_none_or(|own| {
-            own.position == place.position && own != place && place.path.starts_with(own.path)
+            own.position == place.position && own != *place && place.path.starts_with(&own.path)
         })
     }
 }
 
 /// The place of the payload that both of two leaves are there with, one of which is there wherever
 /// the other is. `None` where both are outside every union.
-fn payload_of_pair<'a>(a: &'a Leaf, b: &'a Leaf) -> Option<PayloadPlace<'a>> {
+fn payload_of_pair(a: &Leaf, b: &Leaf) -> Option<PayloadPlace> {
     let deeper = if a.payload_depth >= b.payload_depth {
         a
     } else {
@@ -143,16 +148,25 @@ pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<S
     if result.ints.is_empty() && result.arrays.is_empty() {
         return None;
     }
-    let inputs = leaves_of_params(func, type_env).filtered(|leaf| leaf.payload().is_none());
+    let inputs = leaves_of_params(func, type_env).filtered(|leaf| !leaf.is_in_union());
     Some(Subjects::about(&result, &inputs))
 }
+
+/// How many facts about leaves inside unions are stated of the inputs of a function, or of its
+/// result, at most. Where there are more to state, none is.
+///
+/// Every call and every return is walked supposing each payload in turn to be there, under all the
+/// facts about it, so the cost of a walk grows faster than their number. That number grows with
+/// the number of variants and with the square of the leaves in one. The value is chosen against the
+/// speedtest and LangArena programs, whose functions stay well under it.
+const MAX_FACTS_INSIDE_UNIONS: usize = 1024;
 
 /// The leaves a `LeafFacts` may state facts of, which are all there where some payload is.
 #[derive(Clone)]
 pub(super) struct Subjects {
     /// The place of that payload, or `None` where the leaves are outside every union, and so are
     /// always there.
-    payload: Option<(usize, FieldPath)>,
+    payload: Option<PayloadPlace>,
     /// The `I64` leaves whose lower bound it may state.
     ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
@@ -170,6 +184,16 @@ impl Subjects {
     /// * `others` — leaves outside every union that facts may relate `leaves` to. Of them alone
     ///   nothing is stated.
     fn about(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
+        let mut subjects = Subjects::about_each_payload(leaves, others);
+        let inside_unions = subjects.iter().filter(|s| s.payload.is_some());
+        if inside_unions.map(Subjects::count).sum::<usize>() > MAX_FACTS_INSIDE_UNIONS {
+            subjects.retain(|s| s.payload.is_none());
+        }
+        subjects
+    }
+
+    /// What `about` answers where there is no limit to the number of facts.
+    fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
         let mut payloads: Vec<Option<PayloadPlace>> = vec![None];
         payloads.extend(leaves.ints.iter().chain(&leaves.arrays).map(Leaf::payload));
         payloads.sort();
@@ -178,8 +202,8 @@ impl Subjects {
             .into_iter()
             .map(|payload| {
                 let own = leaves.filtered(|leaf| leaf.payload() == payload);
-                let mut around =
-                    leaves.filtered(|leaf| payload.is_some_and(|place| leaf.is_around(place)));
+                let mut around = leaves
+                    .filtered(|leaf| payload.as_ref().is_some_and(|place| leaf.is_around(place)));
                 around.ints.extend(others.ints.iter().cloned());
                 around.arrays.extend(others.arrays.iter().cloned());
                 let array_pairs = own.arrays.iter().flat_map(|array| {
@@ -187,7 +211,7 @@ impl Subjects {
                     others.map(move |other| (array.clone(), other.clone()))
                 });
                 Subjects {
-                    payload: payload.map(|place| (place.position, place.path.to_vec())),
+                    payload,
                     array_pairs: array_pairs.collect(),
                     compared: vec![
                         (around.ints, own.arrays.clone()),
@@ -197,6 +221,17 @@ impl Subjects {
                 }
             })
             .collect()
+    }
+}
+
+impl Subjects {
+    /// How many leaves and pairs of leaves facts are stated of.
+    fn count(&self) -> usize {
+        let compared = self.compared.iter();
+        let compared: usize = compared
+            .map(|(ints, arrays)| ints.len() * arrays.len())
+            .sum();
+        self.ints.len() + compared + self.array_pairs.len()
     }
 }
 
@@ -283,11 +318,7 @@ impl LeafFacts {
             // What is stated of these leaves is that it holds where the payload is there, so it is
             // enough to show it supposing that.
             let mark = facts.mark();
-            if let Some((position, path)) = &subjects.payload {
-                let place = PayloadPlace {
-                    position: *position,
-                    path,
-                };
+            if let Some(place) = &subjects.payload {
                 suppose_held(shapes, place, facts);
             }
             established.add_established(subjects, shapes, facts);
@@ -351,10 +382,10 @@ impl LeafFacts {
             let size = Term::SizeOf(origin);
             let payload = payload_of_pair(int, array);
             if relations & EQ != 0 {
-                state(at_most(&size, &term, 0), payload, shapes, facts);
+                state(at_most(&size, &term, 0), payload.clone(), shapes, facts);
             }
             if relations & LT != 0 {
-                state(at_most(&term, &size, -1), payload, shapes, facts);
+                state(at_most(&term, &size, -1), payload.clone(), shapes, facts);
             }
             if relations & LE != 0 {
                 state(at_most(&term, &size, 0), payload, shapes, facts);
@@ -367,7 +398,7 @@ impl LeafFacts {
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
             let payload = payload_of_pair(a, b);
-            state(at_most(&a_size, &b_size, 0), payload, shapes, facts);
+            state(at_most(&a_size, &b_size, 0), payload.clone(), shapes, facts);
             state(at_most(&b_size, &a_size, 0), payload, shapes, facts);
         }
     }
@@ -412,7 +443,7 @@ fn at_most(lhs: &Term, rhs: &Term, offset: i64) -> Inequality {
 /// variant in `shapes` that has the payload.
 fn state(fact: Inequality, payload: Option<PayloadPlace>, shapes: &mut [Shape], facts: &mut Facts) {
     match payload {
-        Some(place) => variant_at(shapes, place).facts.push(fact),
+        Some(place) => variant_at(shapes, &place).facts.push(fact),
         None => facts.add(&fact),
     }
 }

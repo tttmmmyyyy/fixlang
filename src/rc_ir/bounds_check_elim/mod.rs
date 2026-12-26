@@ -46,7 +46,8 @@
 //!
 //! A value inside an unboxed union is there only where the union holds its variant, and so is a fact
 //! about it. Such a fact is kept with the variant (`shape::Variant`), and joins the others in the arm
-//! of a `match` that the variant selects. So an iterator returned in an `Option` keeps its counter in
+//! of a `match` that the variant selects, and past an operation that reads the variant's payload and
+//! stops the program where the union holds another. So an iterator returned in an `Option` keeps its counter in
 //! range from one element to the next.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was

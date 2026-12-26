@@ -19,9 +19,10 @@ pub(super) enum Origin {
 
 /// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
 ///
-/// A term may be of a value inside a variant that the union does not hold. It then names no value,
-/// and the facts about it are kept with the variant (`Variant::facts`) until the union is known to
-/// hold the variant.
+/// A term may be of a value inside a variant that a union does not hold, and then names no value. A
+/// fact about it is kept with the variant (`Variant::facts`) until the union is known to hold the
+/// variant, unless the fact holds with 0 in place of the term, as a limit on the size of an array
+/// does.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Term {
     /// A literal.
@@ -75,17 +76,6 @@ pub(super) struct Inequality {
     pub(super) rhs: Term,
     /// The constant added to `rhs`.
     pub(super) offset: i64,
-}
-
-impl Inequality {
-    /// The fact that holds nowhere, `0 <= 0 - 1`.
-    pub(super) fn contradiction() -> Inequality {
-        Inequality {
-            lhs: Term::Const(0),
-            rhs: Term::Const(0),
-            offset: -1,
-        }
-    }
 }
 
 /// The number `Facts` gives a term, which a proof compares in place of the names in the term. The
@@ -238,6 +228,11 @@ impl Facts {
     pub(super) fn add_equal(&mut self, a: &Term, b: &Term) {
         self.add_less_eq(a, b);
         self.add_less_eq(b, a);
+    }
+
+    /// Add a contradiction, for a point no execution reaches.
+    pub(super) fn add_contradiction(&mut self) {
+        self.add_less(&Term::Const(0), &Term::Const(0));
     }
 
     /// Add `fact`.

@@ -1638,6 +1638,57 @@ fn test_payload_never_returned_proves_nothing_outside_its_arm() {
     );
 }
 
+/// An index read out of an `Option` by `as_some` is read at with no range check: the program goes on
+/// past `as_some` only where the `Option` holds the index.
+#[test]
+fn test_index_read_by_as_some_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ i };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            println(arr.@(arr.next_positive(0).as_some).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "1", "a read at an index `as_some` reads");
+    assert_check_dropped(
+        &bodies_containing(&dump, "= array_get("),
+        "array_check_range",
+        "the search and the read at the index `as_some` reads",
+    );
+}
+
+/// `as_some` on the result of a function that returns `none` alone stops the program, where a read
+/// past the end after it has no range check because the program never gets there.
+#[test]
+fn test_as_some_of_a_payload_never_returned_stops() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option I64;
+        search = |i, arr| (
+            if i >= arr.@size { none() };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let found = arr.search(0).as_some;
+            println((arr.@(40 + args.@size) + found).to_string)
+        );
+    "#;
+    test_source_fail(source, runtime_checked_config(), "Union variant mismatch");
+}
+
 /// What would hold of the payload of `some` says nothing of the other inputs of a loop entered with
 /// `none` alone: two `I64`s that would each equal the size of the array in the payload are not equal.
 #[test]

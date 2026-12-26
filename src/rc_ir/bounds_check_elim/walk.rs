@@ -569,10 +569,13 @@ impl<'a> BodyWalk<'a> {
             if i == variant_index {
                 Variant {
                     payload: self.shape_of(payload).or(variant.payload),
-                    facts: vec![],
+                    ..variant
                 }
             } else {
-                Variant::never_held(variant.payload)
+                Variant {
+                    is_never_held: true,
+                    ..variant
+                }
             }
         });
         Shape::Union(variants.collect())
@@ -749,7 +752,7 @@ impl<'a> BodyWalk<'a> {
 /// The shape of the payload of `variant`, which the union it is about is known to hold, adding to
 /// `facts` what holds for that.
 fn payload_of_held(variant: Variant, facts: &mut Facts) -> Shape {
-    variant.facts.iter().for_each(|fact| facts.add(fact));
+    variant.suppose_held(facts);
     variant.payload
 }
 

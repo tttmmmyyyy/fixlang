@@ -288,12 +288,12 @@ fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
     facts.lower_bounds.retain(|int, lower_bound| {
         let known = known.lower_bounds.get(int).copied();
         *lower_bound = known.unwrap_or(0);
-        known.is_some() || int.payload().is_none()
+        known.is_some() || !int.is_in_union()
     });
     facts.size_relations.retain(|(int, array), relations| {
         let known = known.size_relations.get(&(int.clone(), array.clone()));
         let known = known.copied().unwrap_or(0);
-        *relations = if int.payload().is_some() || array.payload().is_some() {
+        *relations = if int.is_in_union() || array.is_in_union() {
             known
         } else if known & EQ != 0 {
             EQ | LE
@@ -667,7 +667,7 @@ impl<'a> EntryTest<'a> {
     /// The variable holding the value at `leaf` of the inputs, taking apart the unboxed structs on
     /// the way to it in the prelude where they are not taken apart yet. The leaf is in no union.
     fn leaf_var(&mut self, leaf: &Leaf) -> RcVar {
-        assert!(leaf.payload().is_none(), "the test reads inside a union");
+        assert!(!leaf.is_in_union(), "the test reads inside a union");
         if let Some(var) = self.leaf_vars.get(leaf) {
             return var.clone();
         }
@@ -677,7 +677,7 @@ impl<'a> EntryTest<'a> {
         let leaf_at = |path| Leaf {
             position: leaf.position,
             path,
-            payload_depth: leaf.payload_depth,
+            payload_depth: 0,
         };
         let container = self.leaf_var(&leaf_at(above.to_vec()));
         let fields: Vec<(usize, RcVar)> = container

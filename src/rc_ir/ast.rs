@@ -419,7 +419,8 @@ pub enum RcRhs {
     /// stop the program in the place it has, whether or not anything reads its result: checks later
     /// on the path may have been dropped because this one stops the program first. Such an operation
     /// checks an index (`BuiltinOp::range_checks`, `ArrayCheckRangesOp`), a size
-    /// (`ArrayCheckSizeOp`), or the capacity or the size of an array it makes or grows.
+    /// (`ArrayCheckSizeOp`), the variant a union holds (`UnionAsOp`), or the capacity or the size of
+    /// an array it makes or grows.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),
     /// The sole branching construct (booleans included). It always appears as the right-hand side
     /// of a `Let`.
