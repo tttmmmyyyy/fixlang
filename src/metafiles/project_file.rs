@@ -216,6 +216,16 @@ pub struct ForeignCodeSettings {
     preliminary_commands: Vec<CommandLine>,
 }
 
+impl ForeignCodeSettings {
+    /// The libraries this section links in the way `link_type` describes.
+    fn libraries(&self, link_type: LinkType) -> &[String] {
+        match link_type {
+            LinkType::Static => &self.static_links,
+            LinkType::Dynamic => &self.dynamic_links,
+        }
+    }
+}
+
 /// What a `cu_size` field of the project file is written as: a number of entries, or the word that
 /// asks for the whole program in one unit.
 #[derive(Deserialize, Clone)]
@@ -859,17 +869,13 @@ impl ProjectFile {
         let sections = self.build.foreign_code_sections(mode, config.target());
 
         // The linker reads the libraries in this order, the static ones of every section first.
-        for section in &sections {
-            let libraries = section.static_links.iter().cloned();
-            config
-                .linked_libraries
-                .extend(libraries.map(|name| (name, LinkType::Static)));
-        }
-        for section in &sections {
-            let libraries = section.dynamic_links.iter().cloned();
-            config
-                .linked_libraries
-                .extend(libraries.map(|name| (name, LinkType::Dynamic)));
+        for link_type in [LinkType::Static, LinkType::Dynamic] {
+            for section in &sections {
+                let libraries = section.libraries(link_type).iter().cloned();
+                config
+                    .linked_libraries
+                    .extend(libraries.map(|name| (name, link_type)));
+            }
         }
 
         for section in sections {

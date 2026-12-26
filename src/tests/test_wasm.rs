@@ -5,7 +5,9 @@
 // `test` job skips this module.
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
-use crate::tests::test_util::{assert_failed_with, fix_command, run_fix};
+use crate::tests::test_util::{
+    assert_failed_with, fix_command, log_command, logged_lines, run_fix,
+};
 use std::env;
 use std::fs::{self, Permissions};
 use std::io::Write;
@@ -398,10 +400,7 @@ main = (
 #[test]
 fn test_the_target_of_the_project_file_picks_the_sections() {
     let dir = TempDir::new().unwrap();
-    // A command that adds `line` to the `log.txt` of its project.
-    let log = |line: &str| {
-        format!("preliminary_commands = [[\"sh\", \"-c\", \"echo {line} >> log.txt\"]]\n")
-    };
+    let log = |line: &str| format!("preliminary_commands = {}\n", log_command(line));
     let project_file = |name: &str, build_fields: &str| {
         format!(
             "[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n{build_fields}{}\n\
@@ -446,11 +445,7 @@ fn test_the_target_of_the_project_file_picks_the_sections() {
         (&app, vec!["build", "wasm", "triple", "test"]),
         (&dep, vec!["build", "wasm", "triple"]),
     ] {
-        // A command runs twice in a row (fixlang issue #667), so its repeated lines count as one.
-        let log = fs::read_to_string(project.join("log.txt")).unwrap();
-        let mut sections: Vec<&str> = log.lines().collect();
-        sections.dedup();
-        assert_eq!(sections, expected, "{}", project.display());
+        assert_eq!(logged_lines(project), expected, "{}", project.display());
     }
 }
 

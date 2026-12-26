@@ -6,7 +6,8 @@
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_lsp::lsp_client::LspClient;
 use crate::tests::test_util::{
-    assert_failed, assert_failed_with, assert_succeeded, create_git_repo, run_fix,
+    assert_failed, assert_failed_with, assert_succeeded, create_git_repo, log_command,
+    logged_lines, run_fix,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -466,30 +467,25 @@ fn the_ld_flags_a_command_prints_reach_the_linker() {
 #[test]
 fn a_native_build_reads_the_section_of_its_target() {
     let dir = TempDir::new().unwrap();
-    let log = |line: &str| format!("[[\"sh\", \"-c\", \"echo {} >> log.txt\"]]", line);
     write_project(
         dir.path(),
         "proj",
-        &log("build"),
-        &log("test"),
+        &log_command("build"),
+        &log_command("test"),
         &format!(
             "\n[build.native]\npreliminary_commands = {}\n\
              \n[build.wasm]\npreliminary_commands = {}\n\
              \n[build.wasm32-unknown-emscripten]\npreliminary_commands = {}\n",
-            log("native"),
-            log("wasm"),
-            log("triple"),
+            log_command("native"),
+            log_command("wasm"),
+            log_command("triple"),
         ),
     );
     assert_succeeded(
         &run_fix(dir.path(), &["test"]),
         "`fix test` should succeed.",
     );
-    // A command runs twice in a row (fixlang issue #667), so its repeated lines count as one.
-    let log = fs::read_to_string(dir.path().join("log.txt")).unwrap();
-    let mut sections: Vec<&str> = log.lines().collect();
-    sections.dedup();
-    assert_eq!(sections, ["build", "native", "test"]);
+    assert_eq!(logged_lines(dir.path()), ["build", "native", "test"]);
 }
 
 /// Verifies that each of the six settings for code written in other languages is taken from every
