@@ -1721,6 +1721,157 @@ fn test_payload_never_passed_makes_no_inputs_equal() {
     );
 }
 
+/// What a function returns in one variant of a union says nothing of another variant. `search`
+/// returns `at` alone, so no return puts the facts about the array in `whole` to the test, and a
+/// read at the index in `at` still stops where it is past the end.
+#[test]
+fn test_payload_never_returned_proves_nothing_in_another_arm() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { at : I64, whole : Array I64 };
+
+        search : I64 -> Array I64 -> Found;
+        search = |i, arr| (
+            if i >= arr.@size { at(i) };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let read = match arr.search(0) {
+                at(i) => arr.@(i),
+                whole(all) => all.@size
+            };
+            println(read.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// The program whose loop passes itself an `Option` of an index to read at in the next iteration,
+/// over an array of the 6 elements from -2 to 3. The `Option` is `some(i)` after a positive element,
+/// which is at `i`, and `otherwise` after any other, an expression in the index `i` of the element.
+fn source_passing_on_an_option_of_an_index(otherwise: &str) -> String {
+    r#"
+        module Main;
+
+        total : Option I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |last, i, sum, arr| (
+            if i >= arr.@size { sum };
+            let read = match last {
+                none() => 0,
+                some(last) => arr.@(last)
+            };
+            let last = if arr.@(i) > 0 { some(i) } else { {otherwise} };
+            arr.total(last, i + 1, sum * 10 + read)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            println(arr.total(none(), 0, 0).to_string)
+        );
+    "#
+    .replace("{otherwise}", otherwise)
+}
+
+/// A loop taking an index in an `Option` reads at it with no range check where some iterations pass
+/// on an index in range and the others pass on `none`.
+#[test]
+fn test_index_a_loop_passes_on_in_an_option_reads_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_passing_on_an_option_of_an_index("none()"),
+        "max",
+        "12",
+        "a loop reading at the index it passes itself in an `Option`",
+    );
+    assert_check_dropped(
+        &bodies_containing(&dump, "= array_get("),
+        "array_check_range",
+        "the loop reading at the index it passes itself",
+    );
+}
+
+/// A loop taking an index in an `Option` stops at the read past the end where the two branches of an
+/// `if` put different indices in it, of which one alone is in range.
+#[test]
+fn test_index_out_of_range_from_one_branch_in_an_option_stops() {
+    test_source_fail(
+        &source_passing_on_an_option_of_an_index("some(i + arr.@size)"),
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// A loop reading an array inside an `Option` up to a bound nothing relates to the size of the array
+/// compiles and runs. The relation its read lacks is about a size a test on its entry cannot read.
+#[test]
+fn test_loop_reading_an_array_in_an_option_compiles() {
+    let source = r#"
+        module Main;
+
+        read_all : I64 -> I64 -> I64 -> Option (Array I64) -> I64;
+        read_all = |i, n, sum, row| (
+            if i >= n { sum };
+            let read = match row {
+                none() => 0,
+                some(row) => row.@(i)
+            };
+            row.read_all(i + 1, n, sum + read)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5 + args.@size, |i| i * 3);
+            println(some(row).read_all(0, row.@(1), 0).to_string)
+        );
+    "#;
+    build_run_and_read_rc_ir(
+        source,
+        "max",
+        "9",
+        "a loop reading an array in an `Option` up to an unrelated bound",
+    );
+}
+
+/// What would hold of the payload of `some` says nothing past a call that passes `none`: a read past
+/// the end after the call still stops.
+#[test]
+fn test_payload_never_passed_proves_nothing_past_the_call() {
+    let source = r#"
+        module Main;
+
+        total : Option I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |last, i, sum, arr| (
+            if i >= arr.@size {
+                match last {
+                    none() => sum,
+                    some(last) => sum + arr.@(last)
+                }
+            };
+            arr.total(last, i + 1, sum + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 1);
+            let sum = arr.total(none(), 0, 0);
+            println((sum + arr.@(5 + args.@size)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
 /// The program writing `count` groups of three elements into an array of `size` elements. Each group
 /// is written at the three `indices`, which are expressions in `i`, in that order. `i` is `start` for
 /// the first group and grows by 3.
