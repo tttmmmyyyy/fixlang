@@ -159,7 +159,7 @@ pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<S
 /// facts about it, so the cost of a walk grows faster than their number. That number grows with
 /// the number of variants and with the square of the leaves in one. The value is chosen against the
 /// speedtest and LangArena programs, whose functions stay well under it.
-const MAX_FACTS_INSIDE_UNIONS: usize = 1024;
+const MAX_FACTS_INSIDE_UNIONS: usize = 256;
 
 /// The leaves a `LeafFacts` may state facts of, which are all there where some payload is.
 #[derive(Clone)]
