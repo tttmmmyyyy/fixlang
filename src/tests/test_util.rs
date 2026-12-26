@@ -1366,7 +1366,8 @@ pub fn log_commands(line: &str) -> String {
 }
 
 /// The lines the preliminary commands of `project_dir`, such as those of `log_commands`, added to its
-/// `log.txt`, in the order they ran. A command runs twice in a row (fixlang issue #667), so its repeated lines count as one.
+/// `log.txt`, in the order they ran. A command runs twice in a row (fixlang issue #667), so its
+/// repeated lines count as one.
 pub fn logged_lines(project_dir: &Path) -> Vec<String> {
     let log = fs::read_to_string(project_dir.join("log.txt")).expect("Failed to read log.txt");
     let mut lines: Vec<String> = log.lines().map(String::from).collect();

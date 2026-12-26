@@ -15,7 +15,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use tempfile::tempdir;
 
 /// The C compiler a build drives, prepared with the flags the configuration calls for.
 ///
@@ -396,6 +395,7 @@ mod tests {
     use super::{RUNTIME_SOURCE, RUNTIME_SOURCE_PATH};
     use std::fs;
     use std::process::Command;
+    use tempfile::tempdir;
 
     /// Every name the runtime's objects define for the linker begins with `fixruntime_`, a prefix
     /// `FFI_EXPORT` rejects. So the runtime's names never meet a name a program or a library it
