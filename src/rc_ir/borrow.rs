@@ -51,7 +51,7 @@ use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    continuation_of, for_each_node, is_value_used, map_children, map_continuation, FieldPath,
+    continuation_of, for_each_node, is_value_used, map_children, map_continuation, only_returns, FieldPath,
     FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState,
     RcVar, VarPath,
 };
