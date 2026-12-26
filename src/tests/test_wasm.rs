@@ -5,7 +5,7 @@
 // `test` job skips this module.
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
-use crate::tests::test_util::fix_command;
+use crate::tests::test_util::{assert_failed_with, fix_command, run_fix};
 use std::env;
 use std::fs::{self, Permissions};
 use std::io::Write;
@@ -304,6 +304,108 @@ fn test_a_library_emscripten_provides_is_linked() {
         .expect("Failed to run fix run");
     assert_success(&output, "fix run linking libm");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, wasm!\n");
+}
+
+/// A project and a library it depends on, each with C code, build for this machine and for
+/// WebAssembly from the same project files: each build compiles the C code with the compiler of its
+/// target, as the section of the target asks.
+#[test]
+fn test_c_code_is_built_for_the_target_of_the_build() {
+    let dir = TempDir::new().unwrap();
+    // The settings of a project whose `lib.c` is compiled into an object file for this machine, and
+    // into a static library for WebAssembly.
+    let c_code_settings = |library: &str| {
+        format!(
+            r#"
+[build.native]
+preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+objects = ["lib.native.o"]
+
+[build.wasm]
+preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+
+[build.wasm32-unknown-emscripten]
+preliminary_commands = [["emar", "rcs", "lib{library}.a", "lib.wasm.o"]]
+library_paths = ["."]
+static_links = ["{library}"]
+"#
+        )
+    };
+    let c_code = |function: &str| {
+        format!(
+            "#ifdef __EMSCRIPTEN__\n#define COMPILER \"emcc\"\n#else\n#define COMPILER \"gcc\"\n\
+             #endif\nconst char *{function}(void) {{ return COMPILER; }}\n"
+        )
+    };
+    let general = |name: &str| format!("[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n");
+    for (path, content) in [
+        (
+            "dep/fixproj.toml",
+            general("dep") + "[build]\nfiles = [\"dep.fix\"]\n" + &c_code_settings("dep"),
+        ),
+        (
+            "dep/dep.fix",
+            r#"module Dep;
+
+dep_compiler : IO String;
+dep_compiler = FFI_CALL_IO[Ptr dep_compiler()].bind(unsafe_from_c_str_ptr_io);
+"#
+            .to_string(),
+        ),
+        ("dep/lib.c", c_code("dep_compiler")),
+        (
+            "app/fixproj.toml",
+            general("app")
+                + "[build]\nfiles = [\"main.fix\"]\n"
+                + &c_code_settings("app")
+                + "\n[[dependencies]]\nname = \"dep\"\npath = \"../dep\"\n",
+        ),
+        (
+            "app/main.fix",
+            r#"module Main;
+
+import Dep;
+
+main : IO ();
+main = (
+    let app = *FFI_CALL_IO[Ptr app_compiler()].bind(unsafe_from_c_str_ptr_io);
+    println(app + ", " + *dep_compiler)
+);
+"#
+            .to_string(),
+        ),
+        ("app/lib.c", c_code("app_compiler")),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    for (options, expected) in [
+        (vec![], "gcc, gcc\n"),
+        (vec!["--target", WASM32_EMSCRIPTEN_TRIPLE], "emcc, emcc\n"),
+    ] {
+        let args = [vec!["run"], options].concat();
+        let output = run_fix(&dir.path().join("app"), &args);
+        assert_success(&output, &format!("fix {}", args.join(" ")));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+}
+
+/// A build for WebAssembly that links an object file compiled for this machine fails, and the error
+/// tells how to compile it.
+#[test]
+fn test_linking_an_object_file_of_this_machine_tells_how_to_compile_it() {
+    let dir = project_with_build_fields(
+        "preliminary_commands = [[\"gcc\", \"-c\", \"lib.c\", \"-o\", \"lib.o\"]]\n\
+         objects = [\"lib.o\"]\n",
+    );
+    fs::write(dir.path().join("lib.c"), "int one(void) { return 1; }\n").unwrap();
+    assert_failed_with(
+        &run_fix(dir.path(), &["build", "--target", WASM32_EMSCRIPTEN_TRIPLE]),
+        "have to be compiled with `emcc`",
+        "`fix build` should fail to link the object file.",
+    );
 }
 
 /// A setting a WebAssembly program cannot carry out is an error, and one for examining the program

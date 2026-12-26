@@ -94,6 +94,7 @@
     - [Passing Arguments to Programs](#passing-arguments-to-programs)
     - [Project file](#project-file)
         - [About Duplicated Build Settings](#about-duplicated-build-settings)
+        - [Settings for each target](#settings-for-each-target)
     - [Managing dependencies](#managing-dependencies)
         - [Pinning to a specific commit or tag](#pinning-to-a-specific-commit-or-tag)
         - [Test dependencies](#test-dependencies)
@@ -2594,7 +2595,8 @@ For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o
 
 A program built for WebAssembly has these limits:
 
-- It cannot use threads, or libraries that bring their own C code.
+- It cannot use threads.
+- The C code it links has to be compiled with `emcc`. See [Settings for each target](#settings-for-each-target).
 - It can use up to 2 GiB of memory.
 - `long` and `size_t` of C are 32 bits wide. Write them as `CLong` and `CSizeT` in `FFI_CALL` and `FFI_EXPORT`, so that the program works on every target.
 
@@ -2959,6 +2961,7 @@ When building a Fix program, settings can be specified in the following location
 - Compiler options
 - `build.test` section of the project file ("fixproj.toml")
     - This only affects the `fix test` command.
+- The section of `build` for the target of the build, such as `build.native` (see [Settings for each target](#settings-for-each-target))
 - `build` section of the project file ("fixproj.toml")
 - `build` section of the dependent library's project file ("fixproj.toml")
 
@@ -3131,6 +3134,33 @@ The following table shows how each setting is handled.
 
 Note:
 The Fix build system compiles all the projects of a build as a single set of compilation units, so a setting such as the optimization level or the generation of debugging information takes one value across the whole build. The compiler options and the main project's project file decide that value.
+
+### Settings for each target
+
+A sub-section of `[build]` named after a target holds settings that only the builds for that target read. For example, this project compiles its C code with a different compiler for each target:
+
+```toml
+[build]
+files = ["lib.fix"]
+
+[build.native]
+preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+objects = ["lib.native.o"]
+
+[build.wasm]
+preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+objects = ["lib.wasm.o"]
+```
+
+The sub-sections are:
+
+- `[build.native]`: read by a build for the machine the compiler runs on.
+- `[build.wasm]`: read by every build for WebAssembly.
+- `[build.wasm32-unknown-emscripten]`: read by a build for this target triple.
+
+They can have these fields: `preliminary_commands`, `objects`, `static_links`, `dynamic_links`, `library_paths` and `ld_flags`. The values are added after those of `[build]`. If two sub-sections apply to a build, the one named after the target triple comes last.
+
+The sub-sections of a dependent library's project file are read in the same way, for the target of the main project's build.
 
 ## Security
 

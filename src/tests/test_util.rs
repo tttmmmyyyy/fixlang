@@ -16,7 +16,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, remove_file, File},
-    io, mem,
+    io,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{Arc, Once},
@@ -959,8 +959,7 @@ pub fn skipped_on_wasm(reason: &str) -> bool {
 }
 
 /// Points `config` at the target `TEST_TARGET_VAR` names. A setting the target does not support is
-/// an error, as it is for `fix build`, except for two: memcheck is turned off, and the object files
-/// stay, since `compile_c_object` compiles them for the target.
+/// an error, as it is for `fix build`, except for memcheck, which is turned off.
 fn fit_to_test_target(config: &mut Configuration) -> Result<(), Errors> {
     let target = test_target();
     if target == BuildTarget::Host {
@@ -968,10 +967,7 @@ fn fit_to_test_target(config: &mut Configuration) -> Result<(), Errors> {
     }
     config.set_target(target);
     config.set_valgrind(ValgrindTool::None);
-    let object_files = mem::take(&mut config.object_files);
-    config.finish_settings()?;
-    config.object_files = object_files;
-    Ok(())
+    config.finish_settings()
 }
 
 /// Compiles `source` under `config` and runs the resulting program. The outer `Result` reports the

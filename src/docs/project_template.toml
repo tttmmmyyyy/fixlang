@@ -116,6 +116,17 @@ files = ["main.fix"]
 # This option takes regex patterns, e.g., "avx.*" disables all AVX-related features.
 # disable_cpu_features = ["avx512.*"]
 
+## Settings that only the builds for one target read, added to the ones in "[build]".
+## "[build.native]" is for the builds for this machine, and "[build.wasm]" is for the builds for WebAssembly.
+## A target triple, as in "[build.wasm32-unknown-emscripten]", can also be the name.
+## Available fields are "preliminary_commands", "objects", "static_links", "dynamic_links", "library_paths" and "ld_flags".
+# [build.native]
+# preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+# objects = ["lib.native.o"]
+# [build.wasm]
+# preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+# objects = ["lib.wasm.o"]
+
 # Additional build options when running `fix test`.
 # Available fields are almost the same as ones in "[build]".
 [build.test]

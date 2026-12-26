@@ -270,7 +270,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     let mut has_warned_on_mac = false;
     for (lib_name, link_type) in &config.libraries_to_link() {
         if config.target() == BuildTarget::Wasm32Emscripten {
-            // A library Emscripten provides is a static archive whatever the link type names.
+            // `emcc` links the static archive of a library whatever the link type names.
         } else if OS != "macos" {
             match link_type {
                 LinkType::Static => libs_opts.push("-Wl,-Bstatic".to_string()),
@@ -319,9 +319,21 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
         com.arg(file_operand(&obj_path));
     }
     com.args(library_search_path_opts).args(libs_opts);
-    run_c_compiler(&mut com, "link the output file")?;
-
-    Ok(())
+    run_c_compiler(&mut com, "link the output file").map_err(|errors| {
+        let links_user_code =
+            !config.object_files.is_empty() || !config.linked_libraries.is_empty();
+        if config.target() == BuildTarget::Wasm32Emscripten && links_user_code {
+            Errors::from_msg(format!(
+                "{}.\n\
+                 HINT: The object files and the libraries linked into a program for WebAssembly \
+                 have to be compiled with `{}`. See \"Settings for each target\" in Document.md.",
+                errors.messages(),
+                EMCC
+            ))
+        } else {
+            errors
+        }
+    })
 }
 
 /// The flags emcc links a program for WebAssembly with, beside the object files and the output

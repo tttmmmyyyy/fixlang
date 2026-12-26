@@ -756,7 +756,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
     }
 
     /// Apply the options of one invocation on top of `config`, which already carries what the
-    /// project file declares.
+    /// project file declares and the target `--target` names.
     fn set_config_from_args(config: &mut Configuration, args: &ArgMatches) -> Result<(), Errors> {
         // Files passed via `--file` are user code — append to both
         // `source_files` and `root_source_files`. Note that this runs
@@ -793,11 +793,6 @@ Consecutive line comments immediately preceding an entity declaration in the sou
         // Set `threaded`.
         if args.contains_id("threaded") {
             config.threaded = true;
-        }
-
-        // Set `target`.
-        if let Some(target) = args.value_of("target") {
-            config.set_target(BuildTarget::from_triple(target)?);
         }
 
         // Set `wasm_output`. The option is an instruction for this build, so one that has no effect
@@ -972,9 +967,13 @@ Consecutive line comments immediately preceding an entity declaration in the sou
     /// Create configuration from the command line arguments and the project file, and run the
     /// preliminary commands the project files list, so that every build the subcommand makes reads
     /// what they write. The project file's settings are laid down first, so an option on the
-    /// command line overrides them.
+    /// command line overrides them. `--target` is read before the project file, since it picks
+    /// which sections of the project files are read.
     fn create_config(subcommand: SubCommand, args: &ArgMatches) -> Configuration {
-        let mut config = panic_if_err(Configuration::of_project_in_current_dir(subcommand));
+        let target = args
+            .value_of("target")
+            .map(|target| panic_if_err(BuildTarget::from_triple(target)));
+        let mut config = panic_if_err(Configuration::of_project_in_current_dir(subcommand, target));
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.
         panic_if_err(set_config_from_args(&mut config, args));

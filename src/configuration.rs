@@ -126,10 +126,6 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
 /// ordinary call, and a deep tail recursion then overflows the stack.
 const LLVM_OPTIONS_OF_WASM_BUILD: [&str; 1] = ["-fast-isel=false"];
 
-/// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
-/// `emcc` accepts as `-l` options.
-const EMSCRIPTEN_LIBRARIES: [&str; 5] = ["c", "dl", "m", "pthread", "rt"];
-
 /// The command that runs a program built for WebAssembly: Node, found on the `PATH`.
 const NODE: &str = "node";
 
@@ -689,9 +685,10 @@ pub struct Configuration {
     /// program that is built, so the project being built decides it, as it does the optimization
     /// level.
     pub sanitizer: Sanitizer,
-    /// The target the program is built for. `set_target` sets it, together with the C numeric
+    /// The target the program is built for. `None` stands for one no setting has settled yet, which
+    /// is the host unless a setting names another. `set_target` sets it, together with the C numeric
     /// types that follow from it.
-    target: BuildTarget,
+    target: Option<BuildTarget>,
     /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
     /// `WasmOutput::Js`. A build for the host does not read it, so that a project file can keep the
     /// kind for the builds that name a WebAssembly target on the command line.
@@ -907,7 +904,7 @@ impl Configuration {
             valgrind_tool: ValgrindTool::None,
             sanitizer: Sanitizer::None,
             library_search_paths: vec![],
-            target: BuildTarget::Host,
+            target: None,
             wasm_output: None,
             c_numeric_types: CNumericTypes::of_target(&BuildTarget::Host.to_string()),
             host_cpu: HostCpu::of_this_machine(),
@@ -962,9 +959,21 @@ impl Configuration {
     /// The configuration `subcommand` runs under in the current directory: the one `release_mode`
     /// gives, overridden by the project file there, if any, with the dependencies the project file
     /// names installed for the build mode of `subcommand`.
-    pub fn of_project_in_current_dir(subcommand: SubCommand) -> Result<Configuration, Errors> {
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The target the command line names, if any. It overrides the one the project
+    ///   file names, and it is given here because the target decides which sections of the project
+    ///   files are read.
+    pub fn of_project_in_current_dir(
+        subcommand: SubCommand,
+        target: Option<BuildTarget>,
+    ) -> Result<Configuration, Errors> {
         let mode = subcommand.build_mode();
         let mut config = Self::release_mode(subcommand)?;
+        if let Some(target) = target {
+            config.set_target(target);
+        }
         if Path::new(PROJECT_FILE_PATH).exists() {
             let project_file = ProjectFile::read_root_file()?;
             project_file.set_config(&mut config)?;
@@ -1138,7 +1147,7 @@ impl Configuration {
     /// The name of the file the build writes when the settings name no path for it: the default
     /// name of the kind of file being produced.
     pub fn default_output_file_name(&self) -> String {
-        match self.target {
+        match self.target() {
             BuildTarget::Host => self.output_file_type.default_file_name().to_string(),
             BuildTarget::Wasm32Emscripten => self.wasm_output().default_file_name(),
         }
@@ -1153,7 +1162,7 @@ impl Configuration {
     /// The files a build writes, given the path of the one `get_output_file_path` names: that file
     /// alone for the host, and with it the files `WasmOutput::files` adds for WebAssembly.
     pub fn output_files(&self, out_path: &Path) -> Vec<PathBuf> {
-        match self.target {
+        match self.target() {
             BuildTarget::Host => vec![out_path.to_path_buf()],
             BuildTarget::Wasm32Emscripten => self.wasm_output().files(out_path),
         }
@@ -1196,7 +1205,7 @@ impl Configuration {
     /// `WebAssemblyInstrCall.td`).
     pub fn describes_local_variables(&self) -> bool {
         self.debug_info
-            && match self.target {
+            && match self.target() {
                 BuildTarget::Host => true,
                 BuildTarget::Wasm32Emscripten => self.llvm_passes().is_empty(),
             }
@@ -1380,7 +1389,7 @@ impl Configuration {
     /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, those specific to
     /// the target, then `llvm_args`.
     pub fn llvm_options(&self) -> Vec<String> {
-        let target_options: &[&str] = match self.target {
+        let target_options: &[&str] = match self.target() {
             BuildTarget::Host => &[],
             BuildTarget::Wasm32Emscripten => &LLVM_OPTIONS_OF_WASM_BUILD,
         };
@@ -1506,8 +1515,9 @@ impl Configuration {
 
         // The target decides the instructions the code is generated as, and the C compiler and the
         // libc the runtime is compiled against.
-        object_generation.push_text(&target.to_string());
-        runtime_object.push_text(&target.to_string());
+        let target = target.unwrap_or_default().to_string();
+        object_generation.push_text(&target);
+        runtime_object.push_text(&target);
 
         object_generation.push_text(&fix_opt_level.to_string());
         object_generation.push_text(&debug_info.to_string());
@@ -1640,7 +1650,7 @@ impl Configuration {
     /// under valgrind the architecture's baseline (`ValgrindCpu`). Any other target has the model
     /// `BuildTarget::cpu_name` gives.
     pub fn target_cpu_name(&self) -> String {
-        if let Some(name) = self.target.cpu_name() {
+        if let Some(name) = self.target().cpu_name() {
             return name.to_string();
         }
         match self.valgrind_cpu() {
@@ -1654,7 +1664,7 @@ impl Configuration {
     /// those valgrind decodes (`ValgrindCpu`) are kept. Any other target has the features
     /// `BuildTarget::cpu_features` gives.
     pub fn target_cpu_features(&self) -> String {
-        if let Some(features) = self.target.cpu_features() {
+        if let Some(features) = self.target().cpu_features() {
             return features.to_string();
         }
         let mut features = CpuFeatures::parse(&self.host_cpu.features);
@@ -1735,13 +1745,26 @@ impl Configuration {
 
     /// Builds the program for `target`, with the C numeric types of that target.
     pub fn set_target(&mut self, target: BuildTarget) {
-        self.target = target;
+        self.target = Some(target);
         self.c_numeric_types = CNumericTypes::of_target(&target.to_string());
+    }
+
+    /// Settles the target the program is built for: the one already set, or else `target`.
+    pub fn settle_target(&mut self, target: BuildTarget) {
+        if self.target.is_none() {
+            self.set_target(target);
+        }
+    }
+
+    /// Whether the target the program is built for is settled, so that settings read from here on
+    /// may depend on it.
+    pub fn is_target_settled(&self) -> bool {
+        self.target.is_some()
     }
 
     /// The target the program is built for.
     pub fn target(&self) -> BuildTarget {
-        self.target
+        self.target.unwrap_or_default()
     }
 
     /// Completes the settings once every source of them has been read: checks them against the
@@ -1760,30 +1783,12 @@ impl Configuration {
     /// examine the program is dropped with a warning, so that a project written for the host builds
     /// for the target as it stands.
     fn fit_settings_to_target(&mut self) -> Result<(), Errors> {
-        if self.target == BuildTarget::Host {
+        if self.target() == BuildTarget::Host {
             return Ok(());
         }
         let mut unsupported = vec![];
         if self.threaded {
             unsupported.push("`threaded`".to_string());
-        }
-        if !self.object_files.is_empty() {
-            unsupported.push("object files to link (`objects`)".to_string());
-        }
-        let missing_libraries: Vec<String> = self
-            .linked_libraries
-            .iter()
-            .filter(|(name, _)| !EMSCRIPTEN_LIBRARIES.contains(&name.as_str()))
-            .map(|(name, _)| format!("`{}`", name))
-            .collect();
-        if !missing_libraries.is_empty() {
-            unsupported.push(format!(
-                "libraries Emscripten does not provide (`static_links`, `dynamic_links`): {}",
-                missing_libraries.join(", ")
-            ));
-        }
-        if !self.preliminary_commands.is_empty() {
-            unsupported.push("`preliminary_commands`".to_string());
         }
         if self.output_file_type == OutputFileType::DynamicLibrary {
             unsupported.push("a dynamic library as the output file (`output_type`)".to_string());
@@ -1791,7 +1796,7 @@ impl Configuration {
         if !unsupported.is_empty() {
             return Err(Errors::from_msg(format!(
                 "The target `{}` does not support these settings, which the build asks for: {}.",
-                self.target,
+                self.target(),
                 unsupported.join(", ")
             )));
         }
@@ -1811,7 +1816,7 @@ impl Configuration {
         if !dropped.is_empty() {
             warn_msg(&format!(
                 "The target `{}` does not support these settings, so the build ignores them: {}.",
-                self.target,
+                self.target(),
                 dropped.join(", ")
             ));
         }
@@ -1856,7 +1861,7 @@ impl Configuration {
             com.arg(ARCH).arg("-R").arg(exec_path);
             return Ok(com);
         }
-        match self.target {
+        match self.target() {
             BuildTarget::Host => Ok(Command::new(exec_path)),
             BuildTarget::Wasm32Emscripten => {
                 // The JavaScript emcc writes runs the program in Node, which loads the `.wasm` file
@@ -1936,16 +1941,14 @@ impl UserSourceFiles {
 #[cfg(test)]
 mod tests {
     use super::{
-        Configuration, FixOptimizationLevel, GeneratedSources, LinkType, OutputFileType, Sanitizer,
+        Configuration, FixOptimizationLevel, GeneratedSources, OutputFileType, Sanitizer,
         SubCommand, ValgrindTool,
     };
     use crate::ast::name::FullName;
     use crate::build::cpu_features::{HostCpu, ValgrindCpu};
     use crate::misc::{platform_valgrind_supported, Map};
-    use crate::project_command::ProjectCommand;
     use crate::target_triple::BuildTarget;
     use crate::test_build::TestBuild;
-    use std::path::PathBuf;
 
     /// The hash `hash` gives a build configuration to which `edit` has been applied.
     ///
@@ -2025,7 +2028,7 @@ mod tests {
             (
                 "target",
                 Box::new(|config: &mut Configuration| {
-                    config.target = BuildTarget::Wasm32Emscripten
+                    config.target = Some(BuildTarget::Wasm32Emscripten)
                 }),
             ),
             (
@@ -2171,7 +2174,7 @@ mod tests {
                 (
                     "target",
                     Box::new(|config: &mut Configuration| {
-                        config.target = BuildTarget::Wasm32Emscripten
+                        config.target = Some(BuildTarget::Wasm32Emscripten)
                     }),
                 ),
                 (
@@ -2296,47 +2299,26 @@ mod tests {
     }
 
     /// A setting that decides what the program does is an error on a target that cannot carry it
-    /// out, and the error names each such setting, and each library the target does not provide.
+    /// out, and the error names each such setting.
     #[test]
     fn test_a_setting_the_target_cannot_carry_out_is_an_error() {
         let mut config = Configuration::develop_mode();
         config.set_target(BuildTarget::Wasm32Emscripten);
         config.threaded = true;
-        config
-            .linked_libraries
-            .push(("m".to_string(), LinkType::Dynamic));
-        config
-            .linked_libraries
-            .push(("gmp".to_string(), LinkType::Static));
+        config.output_file_type = OutputFileType::DynamicLibrary;
 
         let message = config
             .fit_settings_to_target()
-            .expect_err("a threaded build linking gmp cannot target wasm")
+            .expect_err("a threaded dynamic library cannot target wasm")
             .to_string();
-        assert!(
-            message.contains("`threaded`") && message.contains("`gmp`") && !message.contains("`m`"),
-            "the error names each setting the target cannot carry out, and gmp alone of the \
-             libraries: {}",
-            message
-        );
-    }
-
-    /// A library Emscripten provides is linked on WebAssembly as it is on the host.
-    #[test]
-    fn test_a_library_emscripten_provides_is_linked_on_wasm() {
-        let mut config = Configuration::develop_mode();
-        config.set_target(BuildTarget::Wasm32Emscripten);
-        config
-            .linked_libraries
-            .push(("m".to_string(), LinkType::Dynamic));
-
-        config
-            .fit_settings_to_target()
-            .expect("Emscripten provides libm");
-        assert_eq!(
-            config.libraries_to_link(),
-            vec![("m".to_string(), LinkType::Dynamic)]
-        );
+        for setting in ["`threaded`", "`output_type`"] {
+            assert!(
+                message.contains(setting),
+                "the error names {}: {}",
+                setting,
+                message
+            );
+        }
     }
 
     /// A setting that only helps to examine the program is dropped on a target that lacks it, so
@@ -2359,33 +2341,6 @@ mod tests {
             config.libraries_to_link().is_empty(),
             "the library the backtrace is printed with goes with the backtrace"
         );
-    }
-
-    /// Linking object files, running preliminary commands and building a dynamic library are each
-    /// an error on a target that cannot carry them out, and the error names each such setting.
-    #[test]
-    fn test_objects_preliminary_commands_and_a_dynamic_library_are_errors_on_the_target() {
-        let mut config = Configuration::develop_mode();
-        config.set_target(BuildTarget::Wasm32Emscripten);
-        config.object_files.push(PathBuf::from("lib.o"));
-        config.preliminary_commands.push(ProjectCommand::new(
-            PathBuf::from("/"),
-            serde_json::from_str("[\"true\"]").unwrap(),
-        ));
-        config.output_file_type = OutputFileType::DynamicLibrary;
-
-        let message = config
-            .fit_settings_to_target()
-            .expect_err("these settings cannot be carried out on wasm")
-            .to_string();
-        for setting in ["`objects`", "`preliminary_commands`", "`output_type`"] {
-            assert!(
-                message.contains(setting),
-                "the error names {}: {}",
-                setting,
-                message
-            );
-        }
     }
 
     /// The host keeps every setting, so a build for this machine is unchanged.

@@ -457,3 +457,34 @@ fn the_ld_flags_a_command_prints_reach_the_linker() {
         Some("42")
     );
 }
+
+/// Verifies that a build for this machine reads `[build.native]` after `[build]` and before
+/// `[build.test]`, and leaves the sections of the other targets unread.
+#[test]
+fn a_native_build_reads_the_section_of_its_target() {
+    let dir = TempDir::new().unwrap();
+    let log = |line: &str| format!("[[\"sh\", \"-c\", \"echo {} >> log.txt\"]]", line);
+    write_project(
+        dir.path(),
+        "proj",
+        &log("build"),
+        &log("test"),
+        &format!(
+            "\n[build.native]\npreliminary_commands = {}\n\
+             \n[build.wasm]\npreliminary_commands = {}\n\
+             \n[build.wasm32-unknown-emscripten]\npreliminary_commands = {}\n",
+            log("native"),
+            log("wasm"),
+            log("triple"),
+        ),
+    );
+    assert_succeeded(
+        &run_fix(dir.path(), &["test"]),
+        "`fix test` should succeed.",
+    );
+    // A command runs twice in a row (fixlang issue #667), so its repeated lines count as one.
+    let log = fs::read_to_string(dir.path().join("log.txt")).unwrap();
+    let mut sections: Vec<&str> = log.lines().collect();
+    sections.dedup();
+    assert_eq!(sections, ["build", "native", "test"]);
+}
