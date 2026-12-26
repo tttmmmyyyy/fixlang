@@ -320,19 +320,19 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     }
     com.args(library_search_path_opts).args(libs_opts);
     run_c_compiler(&mut com, "link the output file").map_err(|errors| {
-        let links_user_code =
-            !config.object_files.is_empty() || !config.linked_libraries.is_empty();
-        if config.target() == BuildTarget::Wasm32Emscripten && links_user_code {
-            Errors::from_msg(format!(
-                "{}.\n\
-                 HINT: The object files and the libraries linked into a program for WebAssembly \
-                 have to be compiled with `{}`. See \"Settings for each target\" in Document.md.",
-                errors.messages(),
-                EMCC
-            ))
-        } else {
-            errors
+        let links_foreign_code = !config.object_files.is_empty()
+            || !config.linked_libraries.is_empty()
+            || !config.ld_flags.is_empty();
+        if config.target() != BuildTarget::Wasm32Emscripten || !links_foreign_code {
+            return errors;
         }
+        Errors::from_msg(format!(
+            "{}.\n\
+             HINT: If the linker does not accept an object file or a library, compile it with \
+             `{}`. See \"Settings for each target\" in Document.md.",
+            errors.messages(),
+            EMCC
+        ))
     })
 }
 

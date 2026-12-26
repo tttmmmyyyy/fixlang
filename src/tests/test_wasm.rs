@@ -470,7 +470,7 @@ fn test_linking_code_compiled_for_this_machine_tells_how_to_compile_it() {
         .unwrap();
         assert_failed_with(
             &run_fix(dir.path(), &["build", "--target", WASM32_EMSCRIPTEN_TRIPLE]),
-            "have to be compiled with `emcc`",
+            "compile it with `emcc`",
             &format!("`fix build` should fail to link the code of:\n{link_fields}"),
         );
     }
