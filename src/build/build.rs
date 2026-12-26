@@ -320,10 +320,10 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
     }
     com.args(library_search_path_opts).args(libs_opts);
     run_c_compiler(&mut com, "link the output file").map_err(|errors| {
-        let links_foreign_code = !config.object_files.is_empty()
+        let may_link_foreign_code = !config.object_files.is_empty()
             || !config.linked_libraries.is_empty()
             || !config.ld_flags.is_empty();
-        if config.target() != BuildTarget::Wasm32Emscripten || !links_foreign_code {
+        if config.target() != BuildTarget::Wasm32Emscripten || !may_link_foreign_code {
             return errors;
         }
         Errors::from_msg(format!(

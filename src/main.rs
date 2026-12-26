@@ -972,7 +972,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
     fn create_config(subcommand: SubCommand, args: &ArgMatches) -> Configuration {
         let target = args
             .value_of("target")
-            .map(|target| panic_if_err(BuildTarget::from_triple(target)));
+            .map(|triple| panic_if_err(BuildTarget::from_triple(triple)));
         let mut config = panic_if_err(Configuration::of_project_in_current_dir(subcommand, target));
 
         // Set up configuration from the command line arguments, to overwrite the configuration described in the project file.

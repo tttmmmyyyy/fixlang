@@ -400,17 +400,17 @@ main = (
 #[test]
 fn test_the_target_of_the_project_file_picks_the_sections() {
     let dir = TempDir::new().unwrap();
-    let log = |line: &str| format!("preliminary_commands = {}\n", log_command(line));
+    let commands_field = |line: &str| format!("preliminary_commands = {}\n", log_command(line));
     let project_file = |name: &str, build_fields: &str| {
         format!(
             "[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n{build_fields}{}\n\
              [build.native]\n{}\n[build.wasm]\n{}\n[build.{WASM32_EMSCRIPTEN_TRIPLE}]\n{}\n\
              [build.test]\nfiles = [\"test.fix\"]\n{}",
-            log("build"),
-            log("native"),
-            log("wasm"),
-            log("triple"),
-            log("test"),
+            commands_field("build"),
+            commands_field("native"),
+            commands_field("wasm"),
+            commands_field("triple"),
+            commands_field("test"),
         )
     };
     let (dep, app) = (dir.path().join("dep"), dir.path().join("app"));
