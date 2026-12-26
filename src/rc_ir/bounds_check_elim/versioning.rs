@@ -58,11 +58,6 @@
 //! test is made once per entry and a check once per iteration, so what decides is how often the
 //! loop goes round (`ITERATIONS_EXPECTED`). A loop probing a hash table mostly ends in its first or
 //! second iteration.
-//!
-//! Nor is a loop split where every relation to test is that an `I64` input is non-negative. The
-//! checks it would drop are proven below their bounds without a test and lack only the lower half,
-//! which the back end removes on its own: it merges the check with the loop's guard into one
-//! unsigned comparison, or tests the range once before the loop.
 
 use super::facts::Comparison;
 use super::leaf_facts::{InputLeaves, Leaf, LeafFacts, Relations, EQ, LE, LT};
@@ -207,8 +202,8 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 
 /// The relations among the inputs of `func` to test on its entry, or `None` where no test would
 /// prove a range check of `func` that is not proven now, where the test costs more than the checks
-/// it drops are taken to (`ITERATIONS_EXPECTED`) or tests signs alone, or where there are more
-/// relations to choose from than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
+/// it drops are taken to (`ITERATIONS_EXPECTED`), or where there are more relations to choose from
+/// than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The conditions start as every relation `func` keeps across its calls of itself that is not
 /// already known on entry, and each is then dropped where the rest still prove every check they
@@ -268,14 +263,8 @@ fn conditions_worth_testing(
             i += 1;
         }
     }
-    // Where every condition is `NonNeg`, each check they would drop is proven below its bound
-    // without a test and lacks only the lower half, which the back end removes on its own (see the
-    // module doc). Dropping it saves nothing, and the test costs every entry.
-    let tests_an_upper_bound = conditions
-        .iter()
-        .any(|c| !matches!(c, Condition::NonNeg(_)));
     let costs_no_more_than_dropped = conditions.len() <= ITERATIONS_EXPECTED * gained.len();
-    (tests_an_upper_bound && costs_no_more_than_dropped).then_some(conditions)
+    costs_no_more_than_dropped.then_some(conditions)
 }
 
 /// `known`, the facts the function is entered with now, and the facts a test on entry may add to

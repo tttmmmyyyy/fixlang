@@ -909,11 +909,10 @@ fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_t
 }
 
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
-/// non-negative, is not split: the only relation a test would add is that the counter is
-/// non-negative, and the check it would drop is bounded above already by the loop's guard. The
-/// loop keeps its check, and has no fast version.
+/// non-negative, is split by a test of that alone, and its fast version reads unchecked: the loop's
+/// guard already bounds the counter above.
 #[test]
-fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
+fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
     let source = r#"
         module Main;
 
@@ -931,20 +930,10 @@ fn test_loop_needing_only_a_non_negative_counter_is_not_split() {
         "105",
         "a fold reading an array from a start of unknown sign",
     );
-    let fast = version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64");
-    assert!(
-        fast.is_empty(),
-        "the fold reading the array from a start of unknown sign was split:\n{}",
-        fast.join("\n")
-    );
-    let bodies = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
-    assert!(
-        bodies
-            .iter()
-            .any(|body| body.contains("= array_check_range(")),
-        "the fold reading the array from a start of unknown sign checks no index, so the case no \
-         longer has the shape it is written around:\n{}",
-        bodies.join("\n")
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::Iterator::fold", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the fold reading an array from a start of unknown sign",
     );
 }
 
@@ -1560,6 +1549,124 @@ fn test_negative_index_returned_by_a_loop_stops() {
         &source_reading_where_a_loop_found("10", "-1"),
         runtime_checked_config(),
         "Index out of range: index=-1, size=6",
+    );
+}
+
+/// The program summing the positive elements of an array of 6 elements, whose indices a loop finds one
+/// after another and returns in an `Option`. `found` is the index returned, an expression in the
+/// index `i` of the element.
+fn source_reading_where_an_option_says(found: &str) -> String {
+    r#"
+        module Main;
+
+        next_positive : I64 -> Array I64 -> Option I64;
+        next_positive = |i, arr| (
+            if i >= arr.@size { none() };
+            if arr.@(i) > 0 { some $ {found} };
+            arr.next_positive(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(5 + args.@size, |i| i - 2);
+            let sum = loop((0, 0), |(i, sum)|
+                match arr.next_positive(i) {
+                    none() => break $ sum,
+                    some(i) => continue $ (i + 1, sum * 10 + arr.@(i))
+                }
+            );
+            println(sum.to_string)
+        );
+    "#
+    .replace("{found}", found)
+}
+
+/// An index returned in an `Option` is read at with no range check, and so is the element the search
+/// goes on from: the loop returns only indices in range, and the reads are in the arm of `some`.
+#[test]
+fn test_index_returned_in_an_option_reads_unchecked() {
+    let dump = build_run_and_read_rc_ir(
+        &source_reading_where_an_option_says("i"),
+        "max",
+        "123",
+        "reads at the indices returned in an `Option`",
+    );
+    let bodies = bodies_containing(&dump, "= array_get(");
+    assert_check_dropped(
+        &bodies,
+        "array_check_range",
+        "the search and the read at the index found",
+    );
+}
+
+/// A read at an index returned in an `Option` stops where the index is out of range.
+#[test]
+fn test_index_out_of_range_returned_in_an_option_stops() {
+    test_source_fail(
+        &source_reading_where_an_option_says("i + 3"),
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// What would hold of the payload of `some` says nothing where a function returns `none` alone. No
+/// return puts the facts about that payload to the test, so they contradict each other, and a read
+/// past the end after the call still stops.
+#[test]
+fn test_payload_never_returned_proves_nothing_outside_its_arm() {
+    let source = r#"
+        module Main;
+
+        search : I64 -> Array I64 -> Option I64;
+        search = |i, arr| (
+            if i >= arr.@size { none() };
+            arr.search(i + 1 + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 0);
+            let found = arr.search(0);
+            let last = arr.@(5 + args.@size);
+            println((last + found.as_some_or(7)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// What would hold of the payload of `some` says nothing of the other inputs of a loop entered with
+/// `none` alone: two `I64`s that would each equal the size of the array in the payload are not equal.
+#[test]
+fn test_payload_never_passed_makes_no_inputs_equal() {
+    let source = r#"
+        module Main;
+
+        total : Option (Array I64) -> I64 -> I64 -> I64 -> Array I64 -> I64;
+        total = |extra, i, at, sum, arr| (
+            if i >= arr.@size {
+                match extra {
+                    none() => sum,
+                    some(extra) => sum + extra.@size
+                }
+            };
+            let sum = sum + arr.@(at);
+            arr.total(extra, i + 1, at + 2, sum)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(5 + args.@size, 1);
+            println(arr.total(none(), 0, args.@size, 0).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=7, size=6",
     );
 }
 
