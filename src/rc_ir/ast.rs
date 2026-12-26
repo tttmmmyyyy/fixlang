@@ -38,6 +38,19 @@ pub struct RcVar {
     pub skip_null_check: bool,
 }
 
+impl RcVar {
+    /// The variable `name` of type `ty`, which no source spells out and which has no debug name.
+    pub fn without_source(name: FullName, ty: Arc<TypeNode>) -> Self {
+        RcVar {
+            name,
+            ty,
+            source: None,
+            debug_name: None,
+            skip_null_check: false,
+        }
+    }
+}
+
 /// A reference to a top-level RC IR function: a lifted lambda body, a global function, or an
 /// uncurried function.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
@@ -80,17 +93,31 @@ impl RcProgram {
         }
     }
 
+    /// The body of every function, then the initializer of every global value.
+    pub fn bodies(&self) -> impl Iterator<Item = &RcExprNode> {
+        self.funcs
+            .values()
+            .map(|f| &f.body)
+            .chain(self.globals.iter().map(|g| &g.init))
+    }
+
+    /// Replace the body of every function and the initializer of every global value by what `rewrite`
+    /// makes of it.
+    pub fn rewrite_bodies(&mut self, mut rewrite: impl FnMut(&RcExprNode) -> RcExprNode) {
+        for func in self.funcs.values_mut() {
+            func.body = rewrite(&func.body);
+        }
+        for global in &mut self.globals {
+            global.init = rewrite(&global.init);
+        }
+    }
+
     /// The functions a closure value can carry: each function some body of the program, a
     /// function's or a global initializer's, builds a closure of. An indirect call reaches one of
     /// them.
     pub fn closure_targets(&self) -> Set<FuncRef> {
         let mut targets = Set::default();
-        let bodies = self
-            .funcs
-            .values()
-            .map(|f| &f.body)
-            .chain(self.globals.iter().map(|g| &g.init));
-        for body in bodies {
+        for body in self.bodies() {
             for_each_node(body, &mut |node| {
                 if let RcExpr::Let(_, RcRhs::Closure(target, _), _) = node.expr.as_ref() {
                     targets.insert(target.clone());
@@ -98,6 +125,38 @@ impl RcProgram {
             });
         }
         targets
+    }
+
+    /// The functions some call of which names no callee in the program, so that what the call passes
+    /// is out of sight: the ones a closure value can call, the ones a name outside a call's callee
+    /// position refers to, and the roots, which the C world calls. Every other function is
+    /// mentioned only as the callee of a call.
+    pub fn functions_called_unseen(&self) -> Set<FuncRef> {
+        let mut unseen = self.closure_targets();
+        unseen.extend(self.roots.iter().map(|name| FuncRef { name: name.clone() }));
+        let mut note_if_func = |v: &RcVar| {
+            let f = FuncRef {
+                name: v.name.clone(),
+            };
+            if self.funcs.contains_key(&f) {
+                unseen.insert(f);
+            }
+        };
+        for body in self.bodies() {
+            for_each_node(body, &mut |node| match node.expr.as_ref() {
+                RcExpr::Let(_, rhs, _) => match rhs {
+                    RcRhs::Var(y) => note_if_func(y),
+                    RcRhs::App(_, args) | RcRhs::Builtin(_, args) | RcRhs::Closure(_, args) => {
+                        args.iter().for_each(&mut note_if_func)
+                    }
+                    RcRhs::Match(scrut, _) => note_if_func(scrut),
+                },
+                RcExpr::Ret(v) | RcExpr::Eval(v, _) => note_if_func(v),
+                RcExpr::DestructureUnboxed(v, _, _) => note_if_func(v),
+                RcExpr::Retain(..) | RcExpr::Release(..) => {}
+            });
+        }
+        unseen
     }
 }
 
@@ -145,9 +204,39 @@ pub struct RcFunc {
     /// Whether the back end is asked to inline every call of this function. Code generation writes
     /// it out as the `alwaysinline` attribute; a version cloned from a function carries it.
     pub inline_into_callers: bool,
+    /// Whether this function is expected to run rarely, so that the back end keeps it out of the way
+    /// of the code that runs often, for instance by inlining it less readily. Code generation writes
+    /// it out as the `cold` attribute; a version cloned from a function carries it.
+    pub rarely_called: bool,
 }
 
 impl RcFunc {
+    /// The function of the given name, type, parameters, capture, result type, body and source,
+    /// with every annotation at its default: it borrows none of its units, and is asked neither to
+    /// be inlined into its callers nor to be kept out of the way as rarely called.
+    pub fn new(
+        name: FuncRef,
+        fn_ty: Arc<TypeNode>,
+        params: Vec<RcVar>,
+        capture: Option<RcVar>,
+        ret_ty: Arc<TypeNode>,
+        body: RcExprNode,
+        source: Option<Span>,
+    ) -> Self {
+        RcFunc {
+            name,
+            fn_ty,
+            params,
+            capture,
+            ret_ty,
+            body,
+            source,
+            borrowed_units: Set::default(),
+            inline_into_callers: false,
+            rarely_called: false,
+        }
+    }
+
     /// Whether this function takes the capture of a closure: it is the body of a closure, reached
     /// by an indirect call through the closure value, and takes the pointer to the captured values
     /// after its argument. A function that takes none is called by its name.
@@ -181,6 +270,11 @@ impl RcExprNode {
             expr: Arc::new(expr),
             source,
         }
+    }
+
+    /// A node standing for `expr`, which no source spells out.
+    pub fn without_source(expr: RcExpr) -> Self {
+        RcExprNode::new(expr, None)
     }
 }
 
@@ -228,6 +322,32 @@ pub struct UniqueCheckOperand {
     pub container_index: usize,
     /// The path from the root of that operand's value down to the checked boxed leaf.
     pub path: FieldPath,
+}
+
+/// An index a builtin operation checks against a size. The check compares the two without sign, so
+/// against a non-negative size it stops the program where the index falls outside `[0, size)`.
+pub struct RangeCheck {
+    /// The position, among the operation's arguments, of the operand holding the index.
+    pub index_arg: usize,
+    /// The size the index is checked against.
+    pub bound: RangeBound,
+}
+
+/// The size a `RangeCheck` checks its index against.
+pub enum RangeBound {
+    /// The `I64` held by the operand at this position, which may be negative.
+    Value(usize),
+    /// The size of the array held by the operand at this position.
+    SizeOf(usize),
+}
+
+/// An array in a builtin operation's result that has the size of an array among its operands.
+pub struct KeptSize {
+    /// The path to the array within the result.
+    pub result_path: FieldPath,
+    /// The position, among the operation's arguments, of the operand holding the array whose size
+    /// it has.
+    pub operand: usize,
 }
 
 /// A value a builtin operation reference-counts inside its own `generate`, named the way the
@@ -288,6 +408,11 @@ pub enum RcRhs {
     /// A builtin operation (arithmetic, projection getters, set/mod, construction, fill, literals,
     /// FFI, and so on): the `BuiltinOp` of the expression it was lowered from, with the operand
     /// names it embeds rewritten to the variables of the argument list.
+    ///
+    /// A pass that runs after `eliminate_bounds_checks` keeps the binding of an operation that
+    /// declares a range check (`BuiltinOp::range_checks`) in the place it has, whether or not
+    /// anything reads its result: checks later on the path were dropped because this one stops the
+    /// program first.
     Builtin(Box<dyn BuiltinOp>, Vec<RcVar>),
     /// The sole branching construct (booleans included). It always appears as the right-hand side
     /// of a `Let`.
@@ -465,6 +590,35 @@ impl RcGlobalInit {
     }
 }
 
+/// A binding waiting for its continuation, together with the source it comes from. A pass building a
+/// body from the start accumulates these, and `fold_bindings` then turns each into the node of the
+/// same name.
+pub(crate) enum PendingBinding {
+    /// `let var = rhs`, binding one variable to the value of a compound expression.
+    Let(RcVar, RcRhs, Option<Span>),
+    /// A struct/tuple destructure of the first variable, binding field `index` to `var` for each
+    /// `(index, var)`.
+    DestructureUnboxed(RcVar, Vec<(usize, RcVar)>, Option<Span>),
+    /// The variable forced for its effect and discarded.
+    Eval(RcVar, Option<Span>),
+}
+
+/// Fold accumulated bindings into the nested continuation chain ending in `terminal`.
+pub(crate) fn fold_bindings(bindings: Vec<PendingBinding>, terminal: RcExprNode) -> RcExprNode {
+    bindings
+        .into_iter()
+        .rev()
+        .fold(terminal, |cont, binding| match binding {
+            PendingBinding::Let(var, rhs, source) => {
+                RcExprNode::new(RcExpr::Let(var, rhs, cont), source)
+            }
+            PendingBinding::DestructureUnboxed(container, fields, source) => {
+                RcExprNode::new(RcExpr::DestructureUnboxed(container, fields, cont), source)
+            }
+            PendingBinding::Eval(var, source) => RcExprNode::new(RcExpr::Eval(var, cont), source),
+        })
+}
+
 /// Call `mention` on every name `node` mentions.
 ///
 /// A name is mentioned as the reference of a closure value, or as a variable — the callee of a call,
@@ -567,6 +721,26 @@ pub(crate) fn returned_var(node: &RcExprNode) -> &RcVar {
         | RcExpr::Release(_, _, _, k)
         | RcExpr::Eval(_, k) => returned_var(k),
     })
+}
+
+/// Whether `node` is exactly `ret name`.
+pub(crate) fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
+    matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
+}
+
+/// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
+/// position.
+pub(crate) fn tail_match(
+    x: RcVar,
+    scrut: &RcVar,
+    arms: Vec<MatchArm>,
+    source: &Option<Span>,
+) -> RcExprNode {
+    let ret = RcExprNode::new(RcExpr::Ret(x.clone()), source.clone());
+    RcExprNode::new(
+        RcExpr::Let(x, RcRhs::Match(scrut.clone(), arms), ret),
+        source.clone(),
+    )
 }
 
 /// `node` with its continuation replaced by what `f` makes of it. A `Ret` has no continuation and

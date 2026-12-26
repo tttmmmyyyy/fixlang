@@ -1623,6 +1623,11 @@ impl TypeNode {
         self.expect_toplevel_tycon().is_signed_integer()
     }
 
+    /// Whether this type is `Std::I64`.
+    pub fn is_i64(&self) -> bool {
+        self.toplevel_tycon_is(&I64_TYPE)
+    }
+
     /// Whether this type is `Std::PunchedArray`, an array with one element moved out of it.
     pub fn is_punched_array(&self) -> bool {
         self.toplevel_tycon_is(&PUNCHED_ARRAY_TYPE)

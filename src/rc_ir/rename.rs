@@ -7,7 +7,7 @@
 
 use crate::ast::name::FullName;
 use crate::misc::{grow_stack, Map};
-use crate::rc_ir::ast::{MatchArm, RcExpr, RcExprNode, RcRhs, RcVar};
+use crate::rc_ir::ast::{FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcRhs, RcVar};
 
 /// The suffix a copy's names take: `#`, the tag of the pass that makes the copy, and
 /// `distinguisher`, which tells the copy apart from the pass's other copies of the same code.
@@ -43,11 +43,28 @@ pub(crate) fn copy_suffix(tag: &str, distinguisher: &str) -> String {
     format!("#{}{}", tag, distinguisher)
 }
 
+/// The tags the passes that copy code pass to `copy_suffix`, one for each pass. Two passes take
+/// different tags, so that the names their copies take differ.
+pub(crate) mod copy_tag {
+    /// The tag of the arms the case-of-case move of `simplify` copies into an inner match.
+    pub(crate) const CASE_OF_CASE: &str = "case";
+    /// The tag of the versions `borrow` makes of a function, one for each ownership of its
+    /// parameters.
+    pub(crate) const BORROW: &str = "borrow";
+    /// The tag of the clones `unique_check_elim` makes of a function, one for each uniqueness of
+    /// its inputs.
+    pub(crate) const UNIQUE_CHECK: &str = "u";
+    /// The tag of the clones `locality` makes of a function, one for each locality of its inputs.
+    pub(crate) const LOCALITY: &str = "l";
+    /// The tag of the fast and the slow version `bounds_check_elim::versioning` makes of a loop, and
+    /// of the variables the function choosing between them binds.
+    pub(crate) const LOOP_VERSION: &str = "ver";
+}
+
 /// Clone a function's parameters, capture, and body, giving every bound variable (parameters,
 /// capture, `let` bindings, destructure fields, match-arm payloads) its name followed by `suffix`,
-/// and rewriting every occurrence. Returns the renamed pieces together with the binder renaming, which
-/// callers use to remap side tables.
-pub(crate) fn fresh_rename_function(
+/// and rewriting every occurrence. Returns the renamed pieces together with the binder renaming.
+fn fresh_rename_function(
     params: &[RcVar],
     cap: &Option<RcVar>,
     body: &RcExprNode,
@@ -67,6 +84,42 @@ pub(crate) fn fresh_rename_function(
     let new_cap = cap.as_ref().map(|c| rename_var(c, &renaming));
     let new_body = rename_expr(body, &renaming);
     (new_params, new_cap, new_body, renaming)
+}
+
+/// A copy of `func` named `name` whose body is `body`, written in the names of `func`, with every
+/// variable it binds renamed by `fresh_rename_function` with `suffix` and its ownership annotation
+/// remapped through the same renaming.
+pub(crate) fn fresh_copy_of_function(
+    func: &RcFunc,
+    name: FuncRef,
+    body: &RcExprNode,
+    suffix: &str,
+) -> RcFunc {
+    let (params, capture, body, renaming) =
+        fresh_rename_function(&func.params, &func.capture, body, suffix);
+    let borrowed_units = func
+        .borrowed_units
+        .iter()
+        .map(|(n, unit)| {
+            // Every `borrowed_units` key is a parameter or capture name, and
+            // `fresh_rename_function` renames all of those, so the lookup always hits.
+            let renamed = renaming.get(n).cloned().unwrap_or_else(|| {
+                unreachable!(
+                    "borrowed_units key {:?} is not a renamed parameter/capture",
+                    n
+                )
+            });
+            (renamed, unit.clone())
+        })
+        .collect();
+    RcFunc {
+        name,
+        params,
+        capture,
+        body,
+        borrowed_units,
+        ..func.clone()
+    }
 }
 
 /// Assign `name` the fresh name `name` followed by `suffix`.

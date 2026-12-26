@@ -516,6 +516,12 @@ impl ObjectFieldType {
         value: Object<'c>,
         state: RcState,
     ) {
+        // A value that takes no memory has nothing to store and holds no reference. An array may have
+        // more slots of it than a loop could visit.
+        if occupies_no_storage(&value.ty, gc.type_env()) {
+            return;
+        }
+
         // One reference per slot, in a single reference-count add.
         gc.build_retain(value.clone(), count, state);
 
@@ -2056,6 +2062,45 @@ pub fn build_capacity_check<'c, 'm>(
     );
 }
 
+/// The size an array of `size` elements of type `elem_ty` has once `count` more, which its capacity
+/// has room for, are appended to it.
+///
+/// Elements of no size take no memory, so nothing bounds how many an array of them holds, and its
+/// size can pass the largest `I64`. The program is stopped there, which is what makes it an
+/// invariant that an array's size is non-negative. Elements that take memory run out of it first.
+///
+/// # Arguments
+/// * `count` — non-negative.
+pub fn build_grown_array_size<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    elem_ty: &Arc<TypeNode>,
+    size: IntValue<'c>,
+    count: IntValue<'c>,
+) -> IntValue<'c> {
+    let grown = gc
+        .builder()
+        .build_int_add(size, count, "grown_size")
+        .unwrap();
+    let elem_stride = make_array_storage_ty(elem_ty.clone())
+        .get_object_type(&vec![], gc.type_env())
+        .element_buffer_layout(gc)
+        .elem_stride;
+    if elem_stride == 0 && gc.config.runtime_check() {
+        let wrapped = gc
+            .builder()
+            .build_int_compare(IntPredicate::SLT, grown, size, "is_size_overflow")
+            .unwrap();
+        build_abort_if(
+            gc,
+            wrapped,
+            RUNTIME_ARRAY_SIZE_OVERFLOW,
+            &[grown.into()],
+            "size_overflow",
+        );
+    }
+    grown
+}
+
 /// Emit a call to the runtime function `func_name` with `args` for the case that `cond` holds, and
 /// leave the builder at the block reached when it does not.
 ///
@@ -2095,10 +2140,10 @@ pub(crate) fn build_abort_if<'c, 'm>(
 ///
 /// `idx` names a slot of the buffer, or the one past its last, and who owes that varies with the
 /// caller. An index the compiler itself counts runs to the number of elements. An index a program
-/// supplies is bounds-checked against the array's size on the way here, except through the
-/// `_unsafe_` primitives and in a build whose runtime checks are off, where the obligation is the
-/// Fix program's own -- the same obligation those two already carry for the read or the write that
-/// follows.
+/// supplies is bounds-checked against the array's size on the way here, except in three cases.
+/// Through the `_unsafe_` primitives and in a build whose runtime checks are off, the obligation is
+/// the Fix program's own -- the same obligation those two already carry for the read or the write
+/// that follows. Where bounds-check elimination proved the index in range, the proof meets it.
 pub fn build_gep_array_elem<'c, 'm>(
     gc: &Generator<'c, 'm>,
     elem_basic_ty: BasicTypeEnum<'c>,

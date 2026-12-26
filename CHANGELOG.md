@@ -10,6 +10,10 @@
 
 - #1224, #1227: At `-O max`, the default level, a deep tail recursion could overflow the stack if one arm of a `match` passed a value on and another arm made a tail call without using that value. This was a regression in 1.7.0.
 
+#### Std
+
+- #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.
+
 ## [1.7.0] - 2026-12-25
 
 ### Added

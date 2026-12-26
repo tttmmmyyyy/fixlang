@@ -179,6 +179,33 @@ mod integration_tests {
         );
     }
 
+    /// Whether an array element write checks at run time that the array is unique.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum UniqueCheck {
+        Kept,
+        Dropped,
+    }
+
+    /// Whether `line` binds the result of an `Array::set`, and if so, what became of its uniqueness
+    /// check. The operation prints as `array_set`, then `[in_range]` where its range check is
+    /// dropped, then `[unique]` where its uniqueness check is.
+    fn unique_check_of_set(line: &str) -> Option<UniqueCheck> {
+        let (_, op) = line.split_once("= array_set")?;
+        let op = op.strip_prefix("[in_range]").unwrap_or(op);
+        if op.starts_with("[unique](") {
+            Some(UniqueCheck::Dropped)
+        } else if op.starts_with('(') {
+            Some(UniqueCheck::Kept)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `dump` holds an `Array::set` whose uniqueness check is as `check` says.
+    fn sets_elements(dump: &str, check: UniqueCheck) -> bool {
+        dump.lines().any(|l| unique_check_of_set(l) == Some(check))
+    }
+
     /// A field read out of a boxed container is `unknown`. The borrow such a read takes rests on
     /// this: an operation that borrows an operand declares no leaf of its result as a pass-through
     /// of that operand, and for a boxed container that holds because every leaf is `unknown`. A
@@ -1024,7 +1051,7 @@ mod integration_tests {
             dump
         );
         assert!(
-            !dump.contains("array_set("),
+            !sets_elements(&dump, UniqueCheck::Kept),
             "every write after the copy should drop its check:\n{}",
             dump
         );
@@ -1135,7 +1162,7 @@ mod integration_tests {
             dump
         );
         assert!(
-            !dump.contains("array_set[unique]"),
+            !sets_elements(&dump, UniqueCheck::Dropped),
             "the set on an array read out of a global should not be proven unique:\n{}",
             dump
         );
@@ -1227,10 +1254,11 @@ mod integration_tests {
         for line in dump.lines() {
             if line.starts_with("fn ") {
                 current_fn = line;
-            } else if line.contains("array_set[unique]") {
-                fns_with_elided_set.push(current_fn);
-            } else if line.contains("array_set(") {
-                fns_with_checked_set.push(current_fn);
+            }
+            match unique_check_of_set(line) {
+                Some(UniqueCheck::Kept) => fns_with_checked_set.push(current_fn),
+                Some(UniqueCheck::Dropped) => fns_with_elided_set.push(current_fn),
+                None => {}
             }
         }
         assert!(

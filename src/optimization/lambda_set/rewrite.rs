@@ -726,7 +726,6 @@ impl<'a, 'e> Rewriter<'a, 'e> {
                 generic_name: original.generic_name.clone(),
                 ty,
                 expr: Some(expr),
-                inline_into_callers: false,
             });
         }
     }
@@ -773,7 +772,6 @@ impl<'a, 'e> Rewriter<'a, 'e> {
             generic_name: name,
             ty: func.type_.clone().unwrap(),
             expr: Some(func),
-            inline_into_callers: false,
         });
     }
 
