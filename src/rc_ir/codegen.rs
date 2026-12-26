@@ -457,18 +457,20 @@ impl<'c, 'm> Generator<'c, 'm> {
     }
 
     /// Whether the binding of `x` in tail position may fuse into the tail return, skipping a scoped
-    /// binding. It fuses for the compiler-introduced ANF temporaries, which carry no debug name; in
-    /// a debug build it does NOT fuse a binding that carries one, so a debugger can inspect that
-    /// value. Genuine tail calls and tail recursion go through unnamed temporaries, so they still
-    /// fuse in every build.
+    /// binding. It fuses for the compiler-introduced ANF temporaries, which carry no debug name;
+    /// where the debug information describes local variables, it does NOT fuse a binding that
+    /// carries one, so a debugger can inspect that value. Genuine tail calls and tail recursion go
+    /// through unnamed temporaries, so they still fuse in every build.
     fn binding_fuses_into_return(&self, x: &RcVar, k: &RcExprNode, tail: bool) -> bool {
-        tail && carries_var_to_return(k, &x.name) && !(self.has_di() && x.debug_name.is_some())
+        tail && carries_var_to_return(k, &x.name)
+            && !(self.config.describes_local_variables() && x.debug_name.is_some())
     }
 
-    /// Emit a debug local variable for the binding of `var` to `obj`, when debug info is enabled and
-    /// `var` carries a debug name. A debugger can then inspect the value under that name.
+    /// Emit a debug local variable for the binding of `var` to `obj`, when the debug information
+    /// describes local variables and `var` carries a debug name. A debugger can then inspect the
+    /// value under that name.
     fn emit_debug_local_variable(&mut self, var: &RcVar, obj: &Object<'c>) {
-        if self.has_di() {
+        if self.config.describes_local_variables() {
             if let Some(name) = &var.debug_name {
                 self.create_debug_local_variable(name, obj);
             }

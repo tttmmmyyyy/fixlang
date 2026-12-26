@@ -118,6 +118,14 @@ const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 2] = [
     "-spec-exec-max-speculation-cost=0",
 ];
 
+/// Options every build for WebAssembly hands LLVM's option parser, after
+/// `LLVM_OPTIONS_OF_EVERY_BUILD`.
+///
+/// `-fast-isel=false` makes `-O none` select instructions the way the other levels do. FastISel, the
+/// selector LLVM uses by default at its lowest level, compiles every tail call for WebAssembly as an
+/// ordinary call, and a deep tail recursion then overflows the stack.
+const LLVM_OPTIONS_OF_WASM_BUILD: [&str; 1] = ["-fast-isel=false"];
+
 /// The libraries a build for WebAssembly links by name: those Emscripten provides, whose names
 /// `emcc` accepts as `-l` options.
 const EMSCRIPTEN_LIBRARIES: [&str; 5] = ["c", "dl", "m", "pthread", "rt"];
@@ -703,7 +711,7 @@ pub struct Configuration {
     /// writes them. They reach settings the C API leaves out — among them the boundary a loop's
     /// code starts on, which moves how fast the CPU runs it. LLVM ignores an option it does not
     /// know, so a build that gives one has to check that the setting was made. LLVM reads them after
-    /// `LLVM_OPTIONS_OF_EVERY_BUILD`, so they override those.
+    /// the options the compiler gives by itself (`llvm_options`), so they override those.
     pub llvm_args: Vec<String>,
     /// The subcommand of the `fix` command this configuration was assembled for, which decides
     /// what the build produces and how the entry point is implemented.
@@ -1177,6 +1185,23 @@ impl Configuration {
         self.set_fix_opt_level(FixOptimizationLevel::None);
     }
 
+    /// Whether the debug information tells a debugger about the local variables of the program.
+    ///
+    /// On WebAssembly it does so only where no LLVM pass runs over the generated code, as at the
+    /// level `set_debug_info` chooses. The passes turn the stack slot of a variable into records of
+    /// the values the variable takes, and LLVM 22 and 23 move such a record from before a tail call
+    /// to behind it. The function then leaves by the tail call without giving its stack slots back,
+    /// so a deep tail recursion overruns the stack and overwrites other memory. LLVM 24 is free of
+    /// this, since it treats the tail call as the end of its block (`RET_CALL_RESULTS` in
+    /// `WebAssemblyInstrCall.td`).
+    pub fn describes_local_variables(&self) -> bool {
+        self.debug_info
+            && match self.target {
+                BuildTarget::Host => true,
+                BuildTarget::Wasm32Emscripten => self.llvm_passes().is_empty(),
+            }
+    }
+
     /// Works at optimization level `level`, or at the highest level the environment allows where
     /// that is lower.
     pub fn set_fix_opt_level(&mut self, level: FixOptimizationLevel) {
@@ -1352,10 +1377,16 @@ impl Configuration {
         self.backtrace && OS == "macos"
     }
 
-    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, then `llvm_args`.
+    /// The options handed to LLVM's option parser: `LLVM_OPTIONS_OF_EVERY_BUILD`, those specific to
+    /// the target, then `llvm_args`.
     pub fn llvm_options(&self) -> Vec<String> {
+        let target_options: &[&str] = match self.target {
+            BuildTarget::Host => &[],
+            BuildTarget::Wasm32Emscripten => &LLVM_OPTIONS_OF_WASM_BUILD,
+        };
         LLVM_OPTIONS_OF_EVERY_BUILD
             .iter()
+            .chain(target_options)
             .map(|option| option.to_string())
             .chain(self.llvm_args.iter().cloned())
             .collect()

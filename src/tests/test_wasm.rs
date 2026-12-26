@@ -69,6 +69,23 @@ fn assert_success(output: &Output, what: &str) {
     );
 }
 
+/// Fails the test unless `fix run <options> -O <level>`, run in `dir` for the WebAssembly target,
+/// succeeds and prints `expected` at each of `levels`.
+fn assert_run_prints_at_levels(dir: &Path, options: &[&str], levels: &[&str], expected: &str) {
+    for level in levels {
+        let args = [&["run"], options, &["-O", level]].concat();
+        let command = format!("fix {}", args.join(" "));
+        let output = fix_for_wasm(dir, &args, "");
+        assert_success(&output, &command);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{}",
+            command
+        );
+    }
+}
+
 /// The standard output of the JavaScript at `js`, run by Node in `dir`.
 fn node_stdout(dir: &Path, js: &str) -> String {
     let output = Command::new("node")
@@ -438,6 +455,169 @@ sum_and_count = |n| (
     let output = fix_for_wasm(dir.path(), &["run"], "");
     assert_success(&output, "fix run");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "32004000 8000\n");
+}
+
+/// A tail recursion a million calls deep finishes at every optimization level. The recursion goes
+/// through three functions calling one another, through a function read out of a struct with a
+/// result returned as a value and with one written through a pointer, and through the `bind` of
+/// `IO`. The step it recurses by comes from the command line, so no pass can work out the recursion
+/// while it compiles.
+#[test]
+fn test_a_tail_recursion_runs_in_constant_stack_at_every_level() {
+    let dir = project_with_main(
+        r#"module Main;
+
+is_multiple_of_three : I64 -> I64 -> Bool;
+is_multiple_of_three = |k, n| if n <= 0 { true } else { leaves_two(k, n - k) };
+
+leaves_one : I64 -> I64 -> Bool;
+leaves_one = |k, n| if n <= 0 { false } else { is_multiple_of_three(k, n - k) };
+
+leaves_two : I64 -> I64 -> Bool;
+leaves_two = |k, n| if n <= 0 { false } else { leaves_one(k, n - k) };
+
+type Counter a = box struct { f : Counter a -> Counter a -> I64 -> a };
+
+count : Counter a -> Counter a -> I64 -> a;
+count = |a, b, n| (a.@f)(a, b, n);
+
+count_down_by : I64 -> (I64 -> a) -> Counter a;
+count_down_by = |k, finish| Counter { f : |me, other, n|
+    if n <= 0 { finish(n) } else { count(other, me, n - k) }
+};
+
+count_in_io : I64 -> I64 -> I64 -> IO I64;
+count_in_io = |k, n, acc| (
+    if n <= 0 { pure(acc) };
+    let _ = *pure(0);
+    count_in_io(k, n - k, acc + 1)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    let n = 1000000 * k;
+    println(is_multiple_of_three(k, n - k).to_string);;
+    let narrow = count_down_by(k, |n| n + 7);
+    println(count(narrow, narrow, n).to_string);;
+    let wide = count_down_by(k, |n| (n, 1.5, "wide"));
+    let (a, b, c) = count(wide, wide, n);
+    println(a.to_string + " " + b.to_string + " " + c);;
+    println((*count_in_io(k, n, 0)).to_string)
+);
+"#,
+    );
+    assert_run_prints_at_levels(
+        dir.path(),
+        &[],
+        &["none", "basic", "max", "experimental"],
+        "true\n7\n0 1.5 wide\n1000000\n",
+    );
+}
+
+/// A tail recursion runs in constant stack in a build with debug information too. The program
+/// recurses through the `bind` of `IO`, whose continuation takes a value of no size.
+#[test]
+fn test_a_tail_recursion_runs_in_constant_stack_with_debug_information() {
+    let dir = project_with_main(
+        r#"module Main;
+
+count_in_io : I64 -> I64 -> I64 -> IO I64;
+count_in_io = |k, n, acc| (
+    if n <= 0 { pure(acc) };
+    let _ = *pure(0);
+    count_in_io(k, n - k, acc + 1)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    println((*count_in_io(k, 1000000 * k, 0)).to_string)
+);
+"#,
+    );
+    assert_run_prints_at_levels(
+        dir.path(),
+        &["-g"],
+        &["none", "basic", "max", "experimental"],
+        "1000000\n",
+    );
+}
+
+/// A tail call runs in constant stack when the function it calls takes more arguments than the one
+/// that makes it, however many they are.
+#[test]
+fn test_a_tail_call_passing_more_arguments_runs_in_constant_stack() {
+    let dir = project_with_main(
+        r#"module Main;
+
+few : I64 -> I64 -> I64 -> I64;
+few = |k, n, a| (
+    if n <= 0 { a };
+    many(k, n - k, a, n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7, n + 8)
+);
+
+many : I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64;
+many = |k, n, a, b, c, d, e, f, g, h, i, j| (
+    let sum = (a + b + 2 * c + 3 * d + 4 * e + 5 * f + 6 * g + 7 * h + 8 * i + 9 * j) % 1000003;
+    if n <= 0 { sum };
+    few(k, n - k, sum)
+);
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    println(few(k, 1000000 * k, 0).to_string)
+);
+"#,
+    );
+    // What `few` and `many` compute, in a loop.
+    let mut sum = 0i64;
+    let mut n = 1000000i64;
+    while n > 0 {
+        let weighted: i64 = (1..=8).map(|i| (i + 1) * (n + i)).sum();
+        sum = (sum + n + weighted) % 1000003;
+        n -= 2;
+    }
+    assert_run_prints_at_levels(dir.path(), &[], &["none", "max"], &format!("{}\n", sum));
+}
+
+/// Two functions calling each other in tail position run in constant stack when each takes a wide
+/// value in place, through the buffer its result is written to (`Generator::in_out_param_index`).
+#[test]
+fn test_mutual_tail_calls_with_a_wide_argument_run_in_constant_stack() {
+    let dir = project_with_main(
+        r#"module Main;
+
+type Wide = unbox struct { a : I64, b : I64, c : I64, d : I64, e : I64, f : I64, g : I64, h : I64 };
+
+rotate : I64 -> Wide -> Wide;
+rotate = |addend, w| Wide {
+    a : w.@b, b : w.@c, c : w.@d, d : w.@e, e : w.@f, f : w.@g, g : w.@h, h : w.@a + addend
+};
+
+even : I64 -> I64 -> Wide -> Wide;
+even = |k, n, w| if n <= 0 { w } else { odd(k, n - k, rotate(1, w)) };
+
+odd : I64 -> I64 -> Wide -> Wide;
+odd = |k, n, w| if n <= 0 { w } else { even(k, n - k, rotate(2, w)) };
+
+main : IO ();
+main = (
+    let k = (*IO::get_args).@size;
+    let w = even(k, 1000000 * k, Wide { a : 0, b : 1, c : 2, d : 3, e : 4, f : 5, g : 6, h : 7 });
+    println([w.@a, w.@b, w.@c, w.@d, w.@e, w.@f, w.@g, w.@h].to_string)
+);
+"#,
+    );
+    // A million steps rotate the eight fields 125000 times around, adding 1 to every other one
+    // and 2 to the rest each time.
+    assert_run_prints_at_levels(
+        dir.path(),
+        &[],
+        &["none", "max"],
+        "[125000, 250001, 125002, 250003, 125004, 250005, 125006, 250007]\n",
+    );
 }
 
 /// `fix run` runs the program in a directory whose `package.json` has Node read JavaScript files as
