@@ -3,7 +3,7 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::generator::{Generator, Object};
 use crate::optimization::lambda_set::BuiltinFlow;
-use crate::rc_ir::ast::{FieldPath, RcState, RcTarget, UniqueCheckOperand};
+use crate::rc_ir::ast::{FieldPath, KeptSize, RangeCheck, RcState, RcTarget, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -53,6 +53,19 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// (in the name, or in brackets), then every operand in parentheses. An op with no operand shows
     /// its literal there instead.
     fn name(&self) -> String;
+
+    /// Whether this op does nothing but compute its result: it has no effect and never stops the
+    /// program. A check a build makes only because an option asks for it
+    /// (`--check-integer-operations`) does not count here, since which of two errors stops the program
+    /// is left to the compiler. Releasing an operand may run code of the program all the same
+    /// (`TypeNode::release_may_run_code`).
+    ///
+    /// Bounds-check elimination makes checks across such an op and evaluates it a second time, so an op
+    /// that answers true wrongly changes what a program does. An op that answers false wrongly is
+    /// optimized less.
+    fn only_computes(&self) -> bool {
+        false
+    }
 
     /// Whether holding this op's result in several places costs no more than holding it in one,
     /// so that the optimizer may put a copy of the op wherever the value is named.
@@ -157,6 +170,30 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// no branch is never routed here.
     fn assuming_unique(&self) -> Box<dyn BuiltinOp> {
         unreachable!("assuming_unique called on an op that carries no uniqueness branch")
+    }
+
+    /// The indices this op checks against a size. Default: the op checks none.
+    ///
+    /// An index the check rejects stops the program at the op, or, in a build without runtime
+    /// checks, is undefined behavior. Readers may therefore take every declared index checked
+    /// against a non-negative size to be in `[0, size)` past the op.
+    fn range_checks(&self) -> Vec<RangeCheck> {
+        vec![]
+    }
+
+    /// This op with every check `range_checks` declares dropped. Only an op that declares a check is
+    /// asked for this, and every such op overrides it.
+    fn assuming_in_range(&self) -> Box<dyn BuiltinOp> {
+        unreachable!("assuming_in_range called on an op that declares no range check")
+    }
+
+    /// The arrays of this op's result that have the size of an array among its operands. Default:
+    /// none.
+    ///
+    /// Bounds-check elimination reads this to carry what it knows of one array's size over to the
+    /// other, which is what reaches an array a loop threads through its calls.
+    fn kept_sizes(&self) -> Vec<KeptSize> {
+        vec![]
     }
 
     /// The provenance of this op's result. Default: conservatively `Unknown` on every boxed leaf.

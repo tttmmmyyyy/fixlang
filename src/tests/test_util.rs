@@ -1,13 +1,14 @@
 use crate::{
     ast::type_env::TypeEnv,
     commands::run::{program_end_report, run},
-    configuration::{Configuration, DeprecationMode, OutputFileType},
+    configuration::{Configuration, DeprecationMode, OutputFileType, ValgrindTool},
     constants::COMPILER_TEST_WORKING_PATH,
     env_vars::MAX_OPT_LEVEL_VAR,
     error::{panic_if_err, panic_with_msg, Errors},
     generator::Generator,
     misc::{save_temporary_source, Map},
     parse::parser::check_grammar_accepts,
+    target_triple::BuildTarget,
 };
 use git2::{IndexAddOption, Repository, Signature};
 use inkwell::{context::Context, module::Module, targets::TargetMachine};
@@ -421,6 +422,9 @@ pub fn build_run_and_read_rc_ir(
 /// Builds the project in `project_dir` at the `max` optimization level with `--emit-rc-ir <filter>`,
 /// and returns the dump the build wrote to `dump_file` under `.fixlang/`. Fails the test when the
 /// build fails.
+///
+/// The dump comes back without the marker `[in_range]` of an operation whose range check is
+/// dropped, so that a test about another property of an operation finds it by one name.
 pub fn build_project_and_read_rc_ir(project_dir: &Path, filter: &str, dump_file: &str) -> String {
     let output = fix_command_at_opt_level("build", "max")
         .arg("--emit-rc-ir")
@@ -430,7 +434,7 @@ pub fn build_project_and_read_rc_ir(project_dir: &Path, filter: &str, dump_file:
         .expect("Failed to execute fix build --emit-rc-ir");
 
     assert_succeeded(&output, "fix build --emit-rc-ir should succeed.");
-    read_rc_ir_dump_file(project_dir, dump_file)
+    read_rc_ir_dump_file(project_dir, dump_file).replace("[in_range]", "")
 }
 
 /// Builds the project in `project_dir` at `opt_level` with the RC IR dumped, runs the program, and
@@ -926,7 +930,47 @@ fn run_sources(
         let saved_source = save_temporary_source(source, SOURCE_FILE_NAME)?;
         config.add_user_source_file(saved_source.file_path);
     }
+    fit_to_test_target(&mut config)?;
     run(config, false)
+}
+
+/// The environment variable naming the target `run_sources`, `test_files_in_directory` and the
+/// helpers over them build their programs for, as a target triple. Without it they build for the
+/// host. The `wasm` job of the CI sets it, over the test files `tools/wasm_test_modules.sh` lists.
+const TEST_TARGET_VAR: &str = "FIX_TEST_TARGET";
+
+/// The target `TEST_TARGET_VAR` names.
+fn test_target() -> BuildTarget {
+    match env::var(TEST_TARGET_VAR) {
+        Ok(triple) => panic_if_err(BuildTarget::from_triple(&triple)),
+        Err(_) => BuildTarget::Host,
+    }
+}
+
+/// Whether the programs of the tests are built for WebAssembly, where the calling test has nothing
+/// to check. The test returns at once when it is. `reason` says what the test needs that a build
+/// for WebAssembly lacks, and is printed for a reader of the test's output.
+///
+/// A test that reads the host's code generator inside the test process asks this too: LLVM takes its
+/// options once per process, and those of the two targets differ.
+pub fn skipped_on_wasm(reason: &str) -> bool {
+    let skipped = test_target() == BuildTarget::Wasm32Emscripten;
+    if skipped {
+        eprintln!("skipped on WebAssembly: {}", reason);
+    }
+    skipped
+}
+
+/// Points `config` at the target `TEST_TARGET_VAR` names. A setting the target does not support is
+/// an error, as it is for `fix build`, except for memcheck, which is turned off.
+fn fit_to_test_target(config: &mut Configuration) -> Result<(), Errors> {
+    let target = test_target();
+    if target == BuildTarget::Host {
+        return Ok(());
+    }
+    config.set_target(target);
+    config.set_valgrind(ValgrindTool::None);
+    config.finish_settings()
 }
 
 /// Compiles `source` under `config` and runs the resulting program. The outer `Result` reports the
@@ -1180,6 +1224,7 @@ pub fn test_files_in_directory(dir: &Path) {
             config.add_user_source_file(path.clone());
         }
         println!("[{}]:", path.to_string_lossy().to_string());
+        panic_if_err(fit_to_test_target(&mut config));
         let compile_result = run(config, false);
         let spawn_result = panic_if_err(compile_result);
         let output = spawn_result.unwrap();
@@ -1189,9 +1234,9 @@ pub fn test_files_in_directory(dir: &Path) {
     }
 }
 
-/// Compiles `c_src` with `gcc`, links the resulting object file into the Fix program `fix_src`, and
-/// runs it, failing the test unless it exits with code 0. `test_name` names the intermediate C and
-/// object files, so each test that calls this needs a name of its own.
+/// Compiles `c_src` with `compile_c_object`, links the resulting object file into the Fix program
+/// `fix_src`, and runs it, failing the test unless it exits with code 0. `test_name` names the
+/// intermediate C and object files, so each test that calls this needs a name of its own.
 pub fn test_source_with_c(fix_src: &str, c_src: &str, test_name: &str) {
     test_source_with_c_under(fix_src, c_src, test_name, Configuration::develop_mode());
 }
@@ -1219,8 +1264,9 @@ pub fn test_source_with_c_under(
     let _ = fs::remove_file(o_file_path);
 }
 
-/// Compiles the C source `c_src` with `gcc` into the object file `object`, writing the source beside
-/// it with the extension `.c`, and answers the object's path.
+/// Compiles the C source `c_src` for the target of the tests, with `gcc` or `emcc`, into the object
+/// file `object`, writing the source beside it with the extension `.c`, and answers the object's
+/// path.
 ///
 /// The object is optimized as a library a program links usually is. The bits a C function leaves
 /// above a narrow integer are what an optimized build leaves there: at `-O0`, gcc for AArch64 widens
@@ -1229,17 +1275,22 @@ pub fn test_source_with_c_under(
 pub fn compile_c_object(c_src: &str, object: &Path) -> PathBuf {
     let c_file_path = object.with_extension("c");
     fs::write(&c_file_path, c_src).unwrap();
-    let output = Command::new("gcc")
+    let compiler = match test_target() {
+        BuildTarget::Host => "gcc",
+        BuildTarget::Wasm32Emscripten => "emcc",
+    };
+    let output = Command::new(compiler)
         .arg("-O2")
         .arg("-c")
         .arg("-o")
         .arg(object)
         .arg(&c_file_path)
         .output()
-        .expect("Failed to run gcc.");
+        .unwrap_or_else(|e| panic!("Failed to run {}: {}", compiler, e));
     assert!(
         output.status.success(),
-        "gcc failed on {}:\n{}",
+        "{} failed on {}:\n{}",
+        compiler,
         c_file_path.display(),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1309,6 +1360,22 @@ pub fn run_fix(project_dir: &Path, args: &[&str]) -> Output {
         .current_dir(project_dir)
         .output()
         .expect("Failed to execute fix")
+}
+
+/// The value of a `preliminary_commands` field whose one command adds `line` to the file
+/// `logged_lines` reads, written as a TOML array literal.
+pub fn log_commands(line: &str) -> String {
+    format!("[[\"sh\", \"-c\", \"echo {} >> log.txt\"]]", line)
+}
+
+/// The lines the preliminary commands of `project_dir`, such as those of `log_commands`, added to its
+/// `log.txt`, in the order they ran. A command runs twice in a row (fixlang issue #667), so its
+/// repeated lines count as one.
+pub fn logged_lines(project_dir: &Path) -> Vec<String> {
+    let log = fs::read_to_string(project_dir.join("log.txt")).expect("Failed to read log.txt");
+    let mut lines: Vec<String> = log.lines().map(String::from).collect();
+    lines.dedup();
+    lines
 }
 
 /// A temporary directory holding a project whose `build` section lists `build_files` and whose

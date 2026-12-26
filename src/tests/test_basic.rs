@@ -1467,11 +1467,12 @@ pub fn test41_5() {
 }
 
 /// Verifies that a global function calling itself outside tail position computes the right
-/// result at a recursion depth of 10000.
+/// result at a recursion depth of 1000, which the call stack of Node holds in a WebAssembly program
+/// built at any optimization level.
 #[test]
 pub fn test42() {
     // Recursion function using global variable (not tail call).
-    let n = 10000;
+    let n = 1000;
     let source = format!(
         r#"
             module Main;             
@@ -3156,9 +3157,14 @@ main = (
 
 /// Verifies that `sort_stable_by` returns the sorted elements in the array the caller reads, over
 /// every size across the threshold at which the recursion stops splitting and on through several
-/// levels of merging, and over inputs that are randomly ordered, already sorted, reversed, and all
-/// of one key. The merge swaps the roles of two arrays at every level, so a size that splits in a
-/// way the merge does not expect leaves the result in the other array.
+/// levels of merging, and over inputs that are randomly ordered, already sorted, reversed, all of
+/// one key, strictly reversed, and in order but for the last element. The merge swaps the roles of
+/// two arrays at every level, so a size that splits in a way the merge does not expect leaves the
+/// result in the other array.
+///
+/// An array that is one run is sorted by a scan without a merge. Of the inputs, the strictly
+/// reversed one is a run to reverse, the reversed one holds equal keys, whose order a reversal would
+/// swap, and the last one leaves the run at its last element.
 #[test]
 pub fn test_sort_stable_over_sizes_and_orders() {
     let source = r#"
@@ -3210,6 +3216,8 @@ main = (
         check("sorted", n, arr.sort_stable_by(by_key));;
         check("reversed", n, arr.sort_stable_by(|((lhs, _), (rhs, _))| rhs < lhs));;
         check("one-key", n, arr.map(|(_, pos)| (0, pos)));;
+        check("strictly reversed", n, arr.map(|(_, pos)| (n - pos, pos)));;
+        check("last out of order", n, arr.map(|(_, pos)| (if pos == n - 1 { 0 } else { pos + 1 }, pos)));;
         pure()
     );;
     pure()
@@ -9962,8 +9970,8 @@ pub fn test_mutate_elements_repeated() {
         main: IO ();
         main = (
             let x = Array::fill(4, 0_U8);
-            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 1_I32, 4]);
-            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 2_I32, 2]);
+            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 1.c_int, 4.c_size_t]);
+            let (x, _) = x.mutate_elements(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 2.c_int, 2.c_size_t]);
             assert_eq(|_|"second write", x.@(0), 2_U8);;
             assert_eq(|_|"first write kept", x.@(3), 1_U8);;
             pure()
@@ -9982,8 +9990,8 @@ pub fn test_mutate_elements_io_repeated() {
         main: IO ();
         main = (
             let x = Array::fill(4, 0_U8);
-            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 1_I32, 4]);
-            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, I32, I64), ptr, 2_I32, 2]);
+            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 1.c_int, 4.c_size_t]);
+            let (x, _) = *x.mutate_elements_io(|ptr| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), ptr, 2.c_int, 2.c_size_t]);
             assert_eq(|_|"second write", x.@(0), 2_U8);;
             assert_eq(|_|"first write kept", x.@(3), 1_U8);;
             pure()

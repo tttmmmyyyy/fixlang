@@ -85,13 +85,16 @@
         - [Accessing elements of Fix's array from C](#accessing-elements-of-fixs-array-from-c)
     - [Multithreading](#multithreading)
         - [Checking for data races](#checking-for-data-races)
+    - [WebAssembly (Experimental)](#webassembly-experimental)
     - [`eval` syntax](#eval-syntax)
+    - [Runtime errors](#runtime-errors)
     - [Substitute Pattern](#substitute-pattern)
     - [Operator and Syntax Precedence](#operator-and-syntax-precedence)
 - [Compiler and Tool Features](#compiler-and-tool-features)
     - [Passing Arguments to Programs](#passing-arguments-to-programs)
     - [Project file](#project-file)
         - [About Duplicated Build Settings](#about-duplicated-build-settings)
+        - [Settings for each target](#settings-for-each-target)
     - [Managing dependencies](#managing-dependencies)
         - [Pinning to a specific commit or tag](#pinning-to-a-specific-commit-or-tag)
         - [Test dependencies](#test-dependencies)
@@ -2362,24 +2365,24 @@ Take the number of bytes to copy as an argument, and pass `sizeof(struct pair)` 
 type Pair = box struct { a : I64, b : F64 };
 
 // Fills the `struct pair` that `dst` points to.
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // Reads the `struct pair` that `src` points to.
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Managing External Resources in Fix
@@ -2570,6 +2573,33 @@ follows on Linux, where ThreadSanitizer requires address space layout randomizat
 setarch $(uname -m) -R ./a.out
 ```
 
+## WebAssembly (Experimental)
+
+Fix can build a program into WebAssembly, which runs in a web browser and in [Node](https://nodejs.org/). Give the target `wasm32-unknown-emscripten` with the `--target` compiler option or the `target` field of the project file:
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+The build needs [Emscripten](https://emscripten.org/) 7.0.5 or later, with `emcc` on the `PATH`. The built program runs in Chrome 112, Firefox 121, Safari 18.2 and Node 20, or later versions.
+
+`fix build` writes a `.wasm` file and the files that run it. Choose them with the `--wasm-output` option or the `wasm_output` field of the project file:
+
+- `js` (the default): JavaScript that runs in Node or in a web page that loads it. The program cannot see the files of the machine.
+- `node`: JavaScript that runs in Node alone. The program can read and write the files of the machine. Choose this for a program that reads the standard input as well.
+- `html`: the JavaScript of `js`, and an HTML page that runs it. Open the page through a web server, such as the one `python3 -m http.server` starts.
+
+For example, `fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html` writes `app.html`, `app.js` and `app.wasm`. Keep them in the same directory.
+
+`fix run` and `fix test` run the program in Node, as `node` builds it.
+
+A program built for WebAssembly has these limits:
+
+- It cannot use threads.
+- The C code it links has to be compiled with `emcc`. See [Settings for each target](#settings-for-each-target).
+- It can use up to 2 GiB of memory.
+- `long` and `size_t` of C are 32 bits wide. Write them as `CLong` and `CSizeT` in `FFI_CALL` and `FFI_EXPORT`, so that the program works on every target.
+
 ## `eval` syntax
 
 The expression `eval {expr0}; {expr1}` evaluates both `{expr0}` and `{expr1}`, and returns the value of `{expr1}`.
@@ -2609,6 +2639,19 @@ For code like this, there is no guarantee whether "evaluated" will be output eve
 The `--skip-eval` compiler option and the `skip_eval` field of the project file compile `eval {expr0}; {expr1}` as `{expr1}`, leaving `{expr0}` unevaluated.
 
 This is the setting for taking a debugging `eval` out of a build. Write `eval debug_println(...)` while developing, and turn this on to stop the output without editing the source.
+
+## Runtime errors
+
+Some operations, such as reading an array outside its range and `undefined`, print an error message and stop the program.
+
+Which error stops the program, and at which point, depends on the compiler's optimizations.
+
+- When a computation can fail with two or more errors, which of them stops the program is not guaranteed.
+- The program may stop before it reaches the operation that fails.
+- An error in a value that is not used may not happen (see [`eval` syntax](#eval-syntax)).
+- The order between a pure computation and an IO action is not guaranteed. What is guaranteed is the order among IO actions, and that an IO action using the value of a failed computation is not performed.
+
+A program that runs to its end without an error never stops with one.
 
 ## Substitute Pattern
 
@@ -2900,7 +2943,8 @@ A project file is a TOML file which contains information about a Fix project, su
 - Which Fix source files are included in the project,
 - Dependencies to the other Fix projects,
 - Non-Fix programs (such as object files, static or dynamic libraries) to be linked,
-- Commands to be executed before the compilation.
+- Commands to be executed before the compilation,
+- Commands to be executed by `fix clean`.
 
 The project file should have a name "fixproj.toml".
 Many features of the "fix" command look for the project file in the current directory, and use the information in it when they find one.
@@ -2917,6 +2961,7 @@ When building a Fix program, settings can be specified in the following location
 - Compiler options
 - `build.test` section of the project file ("fixproj.toml")
     - This only affects the `fix test` command.
+- The section of `build` for the target of the build, such as `build.native` (see [Settings for each target](#settings-for-each-target))
 - `build` section of the project file ("fixproj.toml")
 - `build` section of the dependent library's project file ("fixproj.toml")
 
@@ -2992,6 +3037,20 @@ The following table shows how each setting is handled.
             <td>Merge</td>
             <td>Affects</td>
             <td>Commands to be executed before compilation</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>Target triple to build the program for. Unset builds it for the machine the compiler runs on. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>Overwrite</td>
+            <td>Does not affect</td>
+            <td>What <code>fix build</code> writes beside the <code>.wasm</code> file for a WebAssembly target: <code>node</code>, <code>js</code> or <code>html</code>. See <a href="#webassembly-experimental">WebAssembly</a>.</td>
         </tr>
         <tr>
             <td>threaded</td>
@@ -3076,9 +3135,31 @@ The following table shows how each setting is handled.
 Note:
 The Fix build system compiles all the projects of a build as a single set of compilation units, so a setting such as the optimization level or the generation of debugging information takes one value across the whole build. The compiler options and the main project's project file decide that value.
 
+### Settings for each target
+
+A sub-section of `[build]` named after a target holds settings that only the builds for that target read. For example, these compile C code with a different compiler for each target:
+
+```toml
+[build.native]
+preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+objects = ["lib.native.o"]
+
+[build.wasm]
+preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+objects = ["lib.wasm.o"]
+```
+
+The sub-sections are:
+
+- `[build.native]`: read by a build for the machine the compiler runs on.
+- `[build.wasm]`: read by every build for WebAssembly.
+- `[build.wasm32-unknown-emscripten]`: read by a build for this target triple.
+
+They can have these fields: `preliminary_commands`, `objects`, `static_links`, `dynamic_links`, `library_paths` and `ld_flags`. The values are added after those of `[build]`.
+
 ## Security
 
-`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. Run them only when you trust the project and its dependencies.
+`fix build`, as well as `fix run`, `fix test` and `fix repl`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
 
 `fix check`, `fix deps add`, `fix deps install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server are specified to run no arbitrary code.
 

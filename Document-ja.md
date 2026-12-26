@@ -85,13 +85,16 @@
         - [CからFixの配列の要素にアクセスする](#cからfixの配列の要素にアクセスする)
     - [マルチスレッド](#マルチスレッド)
         - [データ競合の検査](#データ競合の検査)
+    - [WebAssembly（Experimental）](#webassemblyexperimental)
     - [`eval`構文](#eval構文)
+    - [実行時エラー](#実行時エラー)
     - [身代わりパターン](#身代わりパターン)
     - [演算子と構文の優先度](#演算子と構文の優先度)
 - [コンパイラとツールの機能](#コンパイラとツールの機能)
     - [プログラムへの引数の渡し方](#プログラムへの引数の渡し方)
     - [プロジェクトファイル](#プロジェクトファイル)
         - [ビルド設定の重複について](#ビルド設定の重複について)
+        - [ターゲットごとの設定](#ターゲットごとの設定)
     - [依存関係の管理](#依存関係の管理)
         - [特定のコミットやタグへのピン留め](#特定のコミットやタグへのピン留め)
         - [テスト用依存関係](#テスト用依存関係)
@@ -2468,24 +2471,24 @@ FFI_EXPORT[x, f]; // int f(int);
 type Pair = box struct { a : I64, b : F64 };
 
 // `dst`が指す`struct pair`を埋めます。
-write_pair : Ptr -> U64 -> IO ();
+write_pair : Ptr -> CSizeT -> IO ();
 write_pair = |dst, size| (
     let pair = Pair { a : 10, b : 0.5 };
-    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+    pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
     pure()
 );
-FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
 // `src`が指す`struct pair`を読みます。
-sum_pair : Ptr -> U64 -> IO F64;
+sum_pair : Ptr -> CSizeT -> IO F64;
 sum_pair = |src, size| (
     let pair = Pair { a : 0, b : 0.0 };
     let (pair, _) = *pair.mutate_boxed_io(|dst|
-        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+        FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
     );
-    pure $ pair.@a.to_F64 + pair.@b
+    pure $ pair.@a.f64 + pair.@b
 );
-FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 ```
 
 ### Fixで外部リソースを管理する
@@ -2677,6 +2680,33 @@ Fixの関数の呼び出しは、始まってから終わるまで同じスレ�
 setarch $(uname -m) -R ./a.out
 ```
 
+## WebAssembly（Experimental）
+
+Fixのプログラムは、WebAssemblyにビルドして、Webブラウザや[Node](https://nodejs.org/)で動かせます。`--target`コンパイラオプションまたはプロジェクトファイルの`target`フィールドで、ターゲット`wasm32-unknown-emscripten`を指定してください。
+
+```
+fix build --target wasm32-unknown-emscripten
+```
+
+ビルドには[Emscripten](https://emscripten.org/) 7.0.5以降が必要です。`emcc`がPATHにある状態にしてください。ビルドしたプログラムは、Chrome 112、Firefox 121、Safari 18.2、Node 20以降で動きます。
+
+`fix build`は、`.wasm`ファイルと、それを実行するためのファイルを書き出します。どのファイルを書き出すかは、`--wasm-output`オプションまたはプロジェクトファイルの`wasm_output`フィールドで選びます。
+
+- `js`（既定）: Nodeでも、読み込んだWebページでも動くJavaScriptです。プログラムからマシンのファイルは見えません。
+- `node`: Nodeだけで動くJavaScriptです。プログラムはマシンのファイルを読み書きできます。標準入力を読むプログラムでも、これを選んでください。
+- `html`: `js`のJavaScriptと、それを実行するHTMLのページです。ページは、`python3 -m http.server`などで立てたWebサーバを通して開いてください。
+
+たとえば`fix build --target wasm32-unknown-emscripten --wasm-output html -o app.html`は、`app.html`、`app.js`、`app.wasm`を書き出します。これらは同じディレクトリに置いてください。
+
+`fix run`と`fix test`は、`node`の形でビルドしたプログラムをNodeで実行します。
+
+WebAssembly向けのプログラムには、次の制限があります。
+
+- スレッドは使えません。
+- リンクするCのコードは、`emcc`でコンパイルする必要があります。[ターゲットごとの設定](#ターゲットごとの設定)を参照してください。
+- 使えるメモリは2 GiBまでです。
+- Cの`long`と`size_t`は32ビットです。どのターゲットでも動くように、`FFI_CALL`と`FFI_EXPORT`では`CLong`と`CSizeT`を使って書いてください。
+
 ## `eval`構文
 
 式`eval {expr0}; {expr1}`は、`{expr0}`と`{expr1}`の両方を評価し、`{expr1}`の値を返します。
@@ -2717,6 +2747,19 @@ truth : I64 = eval debug_println("evaluated"); 42;
 `--skip-eval`コンパイラオプション、またはプロジェクトファイルの`skip_eval`フィールドを指定すると、`eval {expr0}; {expr1}`は`{expr1}`としてコンパイルされます。すなわち、`{expr0}`は評価されません。
 
 これは、デバッグのために書いた`eval`をビルドから外すための設定です。開発中は`eval debug_println(...)`を書いておき、不要になったらこの設定を有効にすることで、ソースを書き換えずに出力を止められます。
+
+## 実行時エラー
+
+配列の範囲外の読み出しや`undefined`など、いくつかの操作はエラーメッセージを出力してプログラムを停止します。
+
+どのエラーで、どの時点で停止するかは、コンパイラの最適化によって変わります。
+
+- 1つの計算の中で2つ以上のエラーが起こりうるとき、そのどれで停止するかは保証されません。
+- 失敗する操作に達する前に停止することもあります。
+- 使われない値の中のエラーは、起きないことがあります（[`eval`構文](#eval構文)を参照）。
+- 純粋な計算とIOアクションの順序は保証されません。保証されるのは、IOアクションどうしの順序と、エラーになった値を使うIOアクションが実行されないことです。
+
+エラーなしで最後まで実行されるプログラムが、エラーで停止することはありません。
 
 ## 身代わりパターン
 
@@ -3008,6 +3051,7 @@ main = (
 - 他のFixプロジェクトへの依存関係
 - リンクされる非Fixプログラム（オブジェクトファイル、静的または動的ライブラリなど）
 - コンパイル前に実行されるコマンド
+- `fix clean` が実行するコマンド
 
 プロジェクトファイルの名前は"fixproj.toml"である必要があります。
 "fix"コマンドの多くの機能は、現在のディレクトリ内のプロジェクトファイルを読み取り、見つかった場合、その情報を使用します。
@@ -3024,6 +3068,7 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
 - コンパイラオプション
 - プロジェクトファイル（"fixproj.toml"）の`build.test`セクション
     - `fix test`コマンドの場合のみ影響します。
+- ビルドのターゲットに当てはまる、`build.native`などのセクション（[ターゲットごとの設定](#ターゲットごとの設定)を参照）
 - プロジェクトファイル（"fixproj.toml"）の`build`セクション
 - 依存ライブラリのプロジェクトファイル（"fixproj.toml"）の`build`セクション
 
@@ -3099,6 +3144,20 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
             <td>マージ</td>
             <td>影響する</td>
             <td>コンパイル前に実行するコマンド</td>
+        </tr>
+        <tr>
+            <td>target</td>
+            <td>--target</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>プログラムをビルドする対象のターゲットトリプル。指定しなければ、コンパイラを実行しているマシン向けにビルドします。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
+        </tr>
+        <tr>
+            <td>wasm_output</td>
+            <td>--wasm-output</td>
+            <td>上書き</td>
+            <td>影響しない</td>
+            <td>WebAssembly向けのビルドで、<code>fix build</code>が<code>.wasm</code>ファイルの隣に書き出すもの: <code>node</code>、<code>js</code>、<code>html</code>のいずれか。<a href="#webassemblyexperimental">WebAssembly</a>を参照してください。</td>
         </tr>
         <tr>
             <td>threaded</td>
@@ -3183,9 +3242,31 @@ Fixプログラムをビルドする際の設定は、以下の場所に記述�
 ノート：
 Fixのビルドシステムは、ビルドに含まれるすべてのプロジェクトを一つの翻訳単位の集合としてコンパイルします。そのため、最適化レベルやデバッグ情報の生成などの設定は、ビルド全体で一つの設定値が使用されます。その値を決めるのは、コンパイラオプションとメインプロジェクトのプロジェクトファイルです。
 
+### ターゲットごとの設定
+
+`[build]`の下の、ターゲットの名前をつけたセクションには、そのターゲット向けのビルドだけが読む設定を書きます。たとえば次の設定では、Cのコードをターゲットごとに別のコンパイラでコンパイルします。
+
+```toml
+[build.native]
+preliminary_commands = [["gcc", "-c", "lib.c", "-o", "lib.native.o"]]
+objects = ["lib.native.o"]
+
+[build.wasm]
+preliminary_commands = [["emcc", "-c", "lib.c", "-o", "lib.wasm.o"]]
+objects = ["lib.wasm.o"]
+```
+
+次のセクションがあります。
+
+- `[build.native]`: コンパイラを動かしているマシン向けのビルドが読みます。
+- `[build.wasm]`: WebAssembly向けのすべてのビルドが読みます。
+- `[build.wasm32-unknown-emscripten]`: このターゲットトリプル向けのビルドが読みます。
+
+書けるフィールドは、`preliminary_commands`、`objects`、`static_links`、`dynamic_links`、`library_paths`、`ld_flags`です。値は`[build]`の値の後ろに追加されます。
+
 ## セキュリティ
 
-`fix run` と `fix test` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
+`fix run`、`fix test`、`fix repl` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。`fix clean` も、プロジェクトの作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
 
 `fix check`、`fix deps add`、`fix deps install`、`fix deps update`、`fix docs`、`fix edit explicit-import` と言語サーバーは、任意のコードを実行しない仕様です。
 

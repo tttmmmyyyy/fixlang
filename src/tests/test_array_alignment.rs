@@ -40,9 +40,15 @@ mod tests {
         // An element count that puts an I64 storage over the threshold, so its elements are aligned.
         i64_count : I64;
         i64_count = {i64_count};
+
+        // An element count that puts a storage of pointers over the threshold, whether a pointer is
+        // 32 or 64 bits wide.
+        pointer_count : I64;
+        pointer_count = {pointer_count};
 "#,
             alignment = ARRAY_BUF_ALIGNMENT,
             i64_count = ARRAY_ALIGNED_ALLOC_THRESHOLD / 8 + 1,
+            pointer_count = ARRAY_ALIGNED_ALLOC_THRESHOLD / 4 + 1,
         )
     }
 
@@ -122,7 +128,7 @@ mod tests {
             assert_aligned("I64 fill", Array::fill(i64_count, 7));;
             assert_aligned("U8 fill", Array::fill(u8_count, 1_U8));;
             assert_aligned("F64 from_map", Array::from_map(i64_count, |i| i.to_F64));;
-            assert_aligned("boxed elements", Array::fill(i64_count, Box::make(1)));;
+            assert_aligned("boxed elements", Array::fill(pointer_count, Box::make(1)));;
             assert_aligned("string bytes", Iterator::range(0, u8_count).map(|_| 'a').to_array.push_back('\0').from_bytes.as_ok.get_bytes);;
             pure()
         );
@@ -240,10 +246,10 @@ main = (
         main : IO ();
         main = (
             let arr = Array::from_map(4, |i| Box::make(i));
-            let arr = arr.reserve(i64_count);
+            let arr = arr.reserve(pointer_count);
             assert_aligned("grown over the threshold", arr);;
             let arr = arr.set_capacity(4);
-            let arr = arr.reserve(2 * i64_count);
+            let arr = arr.reserve(2 * pointer_count);
             assert_aligned("grown over the threshold again", arr);;
             let arr = arr.set_capacity(4);
             assert_eq(|_|"the elements did not survive the moves", arr.map(|b| b.@value), [0, 1, 2, 3]);;

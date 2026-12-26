@@ -4,6 +4,41 @@
 
 ### Added
 
+#### Tool
+
+- #1237, #1238: The project file can hold settings that only the builds for one target read, in `[build.native]`, `[build.wasm]` or a section named after a target triple, such as `[build.wasm32-unknown-emscripten]`. See "Settings for each target" in `Document.md`.
+
+### Changed
+
+#### Tool
+
+- #1237, #1238: A build for WebAssembly (experimental) can now use `objects` and `preliminary_commands`, and any library in `static_links` and `dynamic_links`, so a project can link C code compiled with `emcc`.
+- #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
+- #1201: The compiler is now built against LLVM 23.1.x, where it used to be built against LLVM 22.1.x. Building it from source needs that release, with `LLVM_SYS_231_PREFIX` naming where it lives; the "Build from source" section of `Document.md` carries the commands for Linux and macOS.
+
+### Fixed
+
+#### Tool
+
+- #1201: Building some programs at `-O basic` or above no longer runs forever: LLVM 22, which the compiler used to be built against, looped forever on a pattern its own optimization produced.
+
+#### Std
+
+- #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.
+- #1231: Making an array whose elements take 4611686018427387904 bytes or more now always stops the program with an error. It used to crash, or to go on running where the optimizer removed the array.
+
+## [1.7.1] - 2026-12-25
+
+### Fixed
+
+#### Language
+
+- #1224, #1227: At `-O max`, the default level, a deep tail recursion could overflow the stack if one arm of a `match` passed a value on and another arm made a tail call without using that value. This was a regression in 1.7.0.
+
+## [1.7.0] - 2026-12-25
+
+### Added
+
 #### Language
 
 - #1078, #1098: The new pragma `TEST[f];` (Experimental) declares a global value `f` of type `IO ()` as a test, which `fix test` runs. `TEST[f, ignore];` makes `fix test` skip it.
@@ -14,7 +49,9 @@
 - #1078, #1098: New options of `fix test`: `--filter <text>` runs only the tests whose names contain `<text>`, `--exact` makes `--filter` match the full name, and `--test-threads <n>` sets how many tests run in parallel.
 - #1172, #1176: `fix test --show-output` also shows the output of the tests that pass, after all the tests have finished.
 - #1079, #1131, #1147, #1154: `fix repl` (experimental) starts a session that evaluates what you type: an expression is printed, or run when it is an `IO` action, and a global value definition, whose type may be left out, or an import statement holds for the inputs that follow. It loads the project of the current directory, or the one `repl_project` of `~/.fixconfig.toml` names. See "REPL (Experimental)" in `Document.md`.
+- #35, #1216: `fix build`, `fix run` and `fix test` build a program into WebAssembly (experimental) with `--target wasm32-unknown-emscripten`, or `target` in the project file. Tail call optimization is not supported yet there, so a deep tail recursion may overflow the stack. It needs Emscripten; see "WebAssembly (Experimental)" in `Document.md`.
 - #1174: New build option `--trace-uniqueness`, for compiler development: the built program counts how often each operation that writes into a value found the value unique and wrote in place, or found it shared and copied it, and appends the counts to the file the environment variable `FIX_UNIQUENESS_TRACE` names. `tools/uniqueness_trace/compare.py` compares the counts of one program built at two optimization levels.
+- #1208, #1213: `fix clean` now runs the commands listed in `cleanup_commands` of the `[clean]` section of the project file. Use it to remove the files that `preliminary_commands` write outside `.fixlang`. As a result, `fix clean` can now run code written by the authors of the project: run it only on a project you trust.
 
 #### Std
 
@@ -24,6 +61,7 @@
 
 #### Language
 
+- #1214, #1215: "Runtime errors" in `Document.md` now states what a runtime error, such as reading an array outside its range or `undefined`, promises. Which error stops the program, and at which point, depends on the compiler's optimizations, and a pure computation may run before or after an IO action written around it. IO actions keep their order, and a program that runs to its end without an error never stops with one.
 - #1154: A type signature whose opaque type variable stands only in an associated type or a trait constraint, as `?it` in `succ : [?it : Iterator, Item ?it = I64] I64 -> Item ?it;`, is now an error at the signature: no body can tell which type `?it` hides. It used to be reported at the body with ``Cannot infer the type of this expression``, and a trait member of such a type was accepted while the trait had no implementation.
 - #660, #1125: `FFI_EXPORT` of a function that takes or returns a boxed value is now reported as an error. Convert the value to a `Ptr` with `Std::FFI::boxed_to_retained_ptr` and back with `boxed_from_retained_ptr`.
 - #1104: In a multi-threaded build, a call of a Fix function has to run on one thread from its start to its end: a foreign function it calls, such as one of a coroutine library, must not resume it on another thread.
@@ -34,7 +72,6 @@
 - #1078, #1098: `fix test` now runs `Test::test` and the Fix examples in parallel, each in its own process, and shows the output of a test only if it fails. Tests no longer receive standard input. It is now an error if no tests are selected, if `-o` is given and more than one test is selected, or if a module is named `DocTest` or has a name starting with `DocTest.`.
 - #1079, #1131: When a signal ends the program, `fix run` now reports it in the words `fix test` uses, as in `The program ended with signal: 11 (SIGSEGV).`. It used to say `Program terminated by signal 11`.
 - #1028: In the language server, hover and go to definition on the parentheses or a comma of a tuple, or on `()`, now answer nothing. Hover there used to show `Std::Tuple2` or `()`.
-- #1201: The compiler is now built against LLVM 23.1.x, where it used to be built against LLVM 22.1.x. Building it from source needs that release, with `LLVM_SYS_231_PREFIX` naming where it lives; the "Build from source" section of `Document.md` carries the commands for Linux and macOS.
 
 ### Fixed
 
@@ -57,10 +94,11 @@
 - #1097, #1102: The type signature of a global value that uses type aliases now means the same as the one with the aliases expanded by hand. With `type Ignore a = I64;`, a use of `f : [?it : Iterator, Iterator::Item ?it = I64] Ignore a -> ?it` no longer fails with an unresolved type variable such as `#1`, and the body of `g : Ignore a -> I64` can no longer name `a`. A program that relied on an alias in an equality on an opaque type, such as `Rebuild ?c (Konst b x) = Array x` with `type Konst a b = a;`, can now fail to compile, as it does with `Rebuild ?c b = Array x`.
 - #337, #1117: A global value can now return the opaque type of a trait member called at one of the value's type variables, as in `outer : [a : Inner, ?x : Iterator, Item ?x = I64] a -> ?x; outer = |v| v.inner_iter;`, where `inner_iter` returns an opaque iterator. `fix check` accepted such a program, but building it stopped the compiler with `No matching OpaqueTyConResolution found for opaque tycon`.
 - #660, #1125: `FFI_EXPORT` of a value whose type holds an opaque type or an associated type, such as `f : [?a : ToString] I64 -> ?a`, is now reported as an error. Building such a program stopped the compiler with an internal error.
+- #1185, #1204: A trait member that returns an opaque type can now be implemented by an `impl` whose equality constraints introduce type variables that do not appear in the implemented type, such as `k` and `v` in `impl [i : Iterator, Item i = (k, v), k : ToString, v : ToString] Pairs i : Mk`. Calling such a member stopped the compiler with an internal error.
 
 #### Tool
 
-- #1201: Building some programs at `-O basic` or above no longer runs forever: LLVM 22, which the compiler used to be built against, looped forever on a pattern its own optimization produced.
+- #1216: An output path that names no file, such as `-o ..`, is now reported as an error naming the path.
 - #1133: In the language server, completion asked for before the first analysis of the project ends, or while every analysis fails, now answers an empty list marked incomplete, so that the editor asks again as you type and shows the candidates once an analysis succeeds. It used to answer a plain empty list, after which an editor could keep showing no candidates.
 - #1133: In the language server, document symbols and workspace symbols asked for before the first analysis ends are now answered as soon as it ends. They used to wait for the editor's next message.
 - #1133: The language server now answers requests sent after `shutdown` with `InvalidRequest`, and answers document symbol and workspace symbol requests still waiting for an analysis at `shutdown` with `RequestFailed`. It used to answer the former as usual and leave the latter unanswered.
@@ -81,6 +119,7 @@
 - #1129: In the language server, renaming a union now rewrites it in a pattern that writes it before a variant, as `U` in `U::v(n)`.
 - #1129: In the language server, renaming a trait started from an import item naming it now rewrites the trait where it is written as the namespace of its member, as `ToQ` in `ToQ::to_q`.
 - #1129: In the language server, renaming started on the module name of a qualified name, as `Main` in `Main::helper`, is now refused as the renaming of a module. It used to rename `helper`.
+- #687, #1213: An empty command in `preliminary_commands`, as in `preliminary_commands = [[]]`, is now reported as an error of the project file. It used to stop the compiler with an internal error.
 
 ## [1.6.1] - 2026-11-13
 

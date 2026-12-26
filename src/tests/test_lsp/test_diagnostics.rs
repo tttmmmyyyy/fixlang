@@ -453,7 +453,7 @@ mod tests {
         // during elaboration, later than the narrowing reads the parsed buffer — so the tolerant
         // run covers every value of the project, the broken implementation in `lib.fix` among
         // them.
-        let items = ctx.complete_with_timeout("main.fix", 7, 20, Duration::from_secs(60));
+        let items = ctx.complete("main.fix", 7, 20);
 
         // A dot completion ranks its candidates, and the tolerant re-check is what ranks them: a
         // reply whose candidates carry no sort key was answered without that run, and says

@@ -1,8 +1,9 @@
 use crate::commands::build::build;
-use crate::configuration::{Configuration, OutputFileType};
+use crate::configuration::{Configuration, OutputFileType, WasmOutput};
 use crate::constants::{DOT_FIXLANG, RUN_PATH};
 use crate::error::{panic_if_err, panic_with_msg, Errors};
-use crate::project_fs::remove_inside_dot_fixlang;
+use crate::project_fs::{remove_inside_dot_fixlang, replace_file};
+use crate::target_triple::BuildTarget;
 use rand::{thread_rng, Rng};
 use std::fs;
 use std::io;
@@ -28,7 +29,7 @@ pub fn run(
     inherit_streams: bool,
 ) -> Result<Result<Output, io::Error>, Errors> {
     let user_specified_out_path = config.out_file_path.take();
-    let executable = TemporaryExecutable::build(config)?;
+    let executable = TemporaryExecutable::build(config, user_specified_out_path.as_deref())?;
     let config = executable.config();
     let mut com = executable.command()?;
     for arg in &config.run_program_args {
@@ -46,21 +47,44 @@ pub fn run(
     Ok(output)
 }
 
-/// An executable built under `RUN_PATH`, which is removed when the value is dropped.
+/// The `package.json` put in `RUN_PATH`. Node reads a JavaScript file as a CommonJS script or as an
+/// ES module by the nearest `package.json` above it. The JavaScript of a program built for
+/// WebAssembly is a CommonJS script, and the project the program is built in may be a package of ES
+/// modules.
+const RUN_PACKAGE_JSON: &str = "{\"type\": \"commonjs\"}\n";
+
+/// Writes `RUN_PACKAGE_JSON` in `RUN_PATH`, which has to exist.
+fn write_run_package_json() -> Result<(), Errors> {
+    let path = PathBuf::from(RUN_PATH).join("package.json");
+    replace_file(&path, |tmp_path| fs::write(tmp_path, RUN_PACKAGE_JSON))
+        .map_err(|e| Errors::from_msg(format!("Failed to write \"{}\": {}", path.display(), e)))
+}
+
+/// An executable built in a directory of its own under `RUN_PATH`, which is removed when the value
+/// is dropped. The directory stays when it holds something else the build was asked to write, such
+/// as the LLVM IR of `--emit-llvm`.
 pub struct TemporaryExecutable {
-    /// The settings the executable was built with, whose output path is `path`.
+    /// The settings the executable was built with, whose output path is the executable, inside
+    /// `dir`.
     config: Configuration,
-    /// The path of the executable.
-    path: PathBuf,
-    /// Whether the executable was moved away from `path` to stay, which leaves nothing to remove.
-    kept: bool,
+    /// The directory the build wrote into: the files of the executable, and what else the settings
+    /// have the build write beside its output.
+    dir: PathBuf,
 }
 
 impl TemporaryExecutable {
-    /// Builds the program `config` describes as an executable under `RUN_PATH`. The output path
-    /// `config` names is replaced by a path of its own, so that builds running at the same time
-    /// write different files.
-    pub fn build(mut config: Configuration) -> Result<Self, Errors> {
+    /// Builds the program `config` describes as an executable in a new directory under `RUN_PATH`,
+    /// so that builds running at the same time write different files.
+    ///
+    /// # Arguments
+    /// * `kept_at` — the path `keep_at` will move the executable to, if it is to be kept. The
+    ///   executable is built under its file name. A program built for WebAssembly is several files,
+    ///   and its JavaScript names the `.wasm` file it loads, so the files are built under the names
+    ///   they keep.
+    ///
+    /// A program built for WebAssembly is run by Node, so it is built as `WasmOutput::Node`
+    /// whatever kind the settings name for `fix build`.
+    pub fn build(mut config: Configuration, kept_at: Option<&Path>) -> Result<Self, Errors> {
         // The kind of the output file describes what `fix build` produces, so the settings that name
         // a dynamic library reach `fix build` alone (`ProjectFile::set_config`,
         // `set_config_from_args`). A shared object put here would be handed to the operating system
@@ -72,19 +96,22 @@ impl TemporaryExecutable {
 
         fs::create_dir_all(DOT_FIXLANG)
             .expect(format!("Failed to create \"{}\" directory.", DOT_FIXLANG).as_str());
-        fs::create_dir_all(RUN_PATH)
-            .expect(format!("Failed to create \"{}\" directory.", RUN_PATH).as_str());
+        let dir = PathBuf::from(RUN_PATH).join(format!("a{}", thread_rng().gen::<u64>()));
+        fs::create_dir_all(&dir)
+            .expect(format!("Failed to create \"{}\" directory.", dir.display()).as_str());
 
-        let path = PathBuf::from(RUN_PATH).join(format!("a{}.out", thread_rng().gen::<u64>()));
-        config.out_file_path = Some(path.clone());
-        config.validate_run_settings()?;
-        // The value is made before the build, so that a build failing after it wrote the file
-        // removes it.
-        let executable = TemporaryExecutable {
-            config,
-            path,
-            kept: false,
+        if config.target() == BuildTarget::Wasm32Emscripten {
+            config.wasm_output = Some(WasmOutput::Node);
+            write_run_package_json()?;
+        }
+        let name = match kept_at.and_then(|path| path.file_name()) {
+            Some(name) => PathBuf::from(name),
+            None => PathBuf::from(config.default_output_file_name()),
         };
+        config.out_file_path = Some(dir.join(name));
+        // The value is made before the build, so that dropping it removes what a failed build left.
+        let executable = TemporaryExecutable { config, dir };
+        executable.config.validate_run_settings()?;
         build(&executable.config)?;
         Ok(executable)
     }
@@ -94,33 +121,52 @@ impl TemporaryExecutable {
         &self.config
     }
 
+    /// The path of the executable.
+    fn path(&self) -> &Path {
+        self.config
+            .out_file_path
+            .as_deref()
+            .expect("`build` names the path of the executable")
+    }
+
     /// The command that runs the executable with the run settings it was built with, from any
     /// directory.
     pub fn command(&self) -> Result<Command, Errors> {
         self.config
-            .program_run_command(&self.config.compilation_directory.join(&self.path))
+            .program_run_command(&self.config.compilation_directory.join(self.path()))
     }
 
-    /// Moves the executable to `out_path`, where it stays.
-    pub fn keep_at(mut self, out_path: &Path) {
-        if let Err(e) = fs::rename(&self.path, out_path) {
-            let _ = remove_inside_dot_fixlang(&self.path); // Ignore the error.
-            panic_with_msg(&format!(
-                "Failed to rename \"{}\" to \"{}\": {}",
-                self.path.display(),
-                out_path.display(),
-                e
-            ));
+    /// Moves the files of the executable to `out_path`, where they stay. `out_path` has the file
+    /// name of the `kept_at` given to `build`.
+    pub fn keep_at(self, out_path: &Path) {
+        assert_eq!(
+            self.path().file_name(),
+            out_path.file_name(),
+            "an executable is kept under the file name it was built under"
+        );
+        let sources = self.config.output_files(self.path());
+        let destinations = self.config.output_files(out_path);
+        for (source, destination) in sources.iter().zip(&destinations) {
+            if let Err(e) = fs::rename(source, destination) {
+                panic_with_msg(&format!(
+                    "Failed to rename \"{}\" to \"{}\": {}",
+                    source.display(),
+                    destination.display(),
+                    e
+                ));
+            }
         }
-        self.kept = true;
     }
 }
 
 impl Drop for TemporaryExecutable {
     fn drop(&mut self) {
-        if !self.kept {
-            let _ = remove_inside_dot_fixlang(&self.path); // Ignore the error.
+        // The errors are ignored: a file that was moved away or never written is missing, and a
+        // directory that holds something else is to stay.
+        for file in self.config.output_files(self.path()) {
+            let _ = remove_inside_dot_fixlang(&file);
         }
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 

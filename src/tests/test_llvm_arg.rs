@@ -49,41 +49,56 @@ mod tests {
         );
     "#;
 
-    /// The bytes of object code a build wrote, taken from the object files it left under
-    /// `dir`. That total is what says whether an option took effect.
+    /// The machine code a build generated, taken from the object files it left under `dir`: the
+    /// contents of their code sections, put together in an order that depends on the contents
+    /// alone. Comparing it says whether an option took effect.
     ///
-    /// The linked program says nothing: the compiler writes the runtime's C source under a name
-    /// carrying a number it mints per build, the name reaches the program's string table, and its
-    /// length reaches the program's size. Two builds of one source therefore come out at two sizes
-    /// often enough to measure -- four of ten at one size and six at another, for one program
-    /// measured here. The object files the Fix code compiles to carry no such name and come out at
-    /// one size over ten builds.
-    fn object_code_size(dir: &Path) -> u64 {
+    /// The contents are compared because two different codes can have one size: a section is padded
+    /// to the alignment of its functions, and which codes come out at one size varies with the CPU
+    /// the build compiles for. The code sections are taken rather than the whole object file
+    /// because the names in the file carry a hash of the build's options, `--llvm-arg` among them.
+    fn machine_code(dir: &Path) -> Vec<u8> {
         let units = dir.join(".fixlang").join("intermediate").join("units");
-        let mut total = 0;
+        let mut code_sections = vec![];
         for entry in fs::read_dir(&units).expect("Failed to read the directory of object files") {
-            let entry = entry.expect("Failed to read an object file");
-            if entry.path().extension().is_some_and(|ext| ext == "o") {
-                total += entry
-                    .metadata()
-                    .expect("Failed to read an object file")
-                    .len();
+            let path = entry.expect("Failed to read an object file").path();
+            if path.extension().is_some_and(|ext| ext == "o") {
+                let buffer =
+                    MemoryBuffer::create_from_file(&path).expect("Failed to read an object file");
+                let object = buffer
+                    .create_binary_file(None)
+                    .expect("Failed to parse an object file");
+                let mut sections = object
+                    .get_sections()
+                    .expect("an object file should have sections");
+                while let Some(section) = sections.next_section() {
+                    // ELF names a code section `.text` or `.text.<suffix>`, and Mach-O `__text`.
+                    let is_code = section.get_name().is_some_and(|name| {
+                        let name = name.to_bytes();
+                        name.starts_with(b".text") || name == b"__text"
+                    });
+                    if is_code {
+                        code_sections.push(section.get_contents().to_vec());
+                    }
+                }
             }
         }
+        code_sections.sort();
+        let code = code_sections.concat();
         assert!(
-            total > 0,
-            "the build wrote no object file under {:?}",
+            !code.is_empty(),
+            "the build wrote no machine code under {:?}",
             units
         );
-        total
+        code
     }
 
-    /// Builds `source` with `build_args` on the build command, and returns the bytes of object
-    /// code it wrote together with what the program prints. `description` names the program in a
+    /// Builds `source` with `build_args` on the build command, and returns the machine code
+    /// it generated together with what the program prints. `description` names the program in a
     /// failure.
-    fn build_and_run(source: &str, description: &str, build_args: &[&str]) -> (u64, String) {
+    fn build_and_run(source: &str, description: &str, build_args: &[&str]) -> (Vec<u8>, String) {
         let (temp_dir, program_path) = build_program(source, "max", build_args, None, description);
-        let size = object_code_size(temp_dir.path());
+        let code = machine_code(temp_dir.path());
         let output = Command::new(&program_path)
             .output()
             .expect("Failed to run the program");
@@ -93,17 +108,17 @@ mod tests {
             output.status,
             String::from_utf8_lossy(&output.stderr)
         );
-        (size, String::from_utf8_lossy(&output.stdout).to_string())
+        (code, String::from_utf8_lossy(&output.stdout).to_string())
     }
 
     /// Builds `ONE_LOOP` in `dir` with `build_args` written between the source and `-o`, and
-    /// answers the bytes of object code it wrote together with what it put on the error stream.
+    /// answers the machine code it generated together with what it put on the error stream.
     ///
     /// The options go before `-o`, so a `--llvm-arg` among them is followed by an option of the
     /// compiler's. Finding the program at the path after `-o` is what says that option was read as
     /// one: an argument taking several values at once would take `-o` and the path as two more of
     /// them and write the program elsewhere.
-    fn build_in(dir: &Path, program_name: &str, build_args: &[&str]) -> (u64, String) {
+    fn build_in(dir: &Path, program_name: &str, build_args: &[&str]) -> (Vec<u8>, String) {
         let program_path = dir.join(program_name);
         // Each build compiles the sources again, since what is being compared is what this set of
         // options makes of them rather than what the build before it left.
@@ -123,11 +138,11 @@ mod tests {
         );
         fs::metadata(&program_path)
             .expect("the build should write its program at the path after `-o`");
-        (object_code_size(dir), stderr)
+        (machine_code(dir), stderr)
     }
 
     /// An option `--llvm-arg` hands to LLVM reaches it: asking for a boundary at the head of every
-    /// basic block produces more object code, since each boundary is reached by padding. The
+    /// basic block produces more machine code, since each boundary is reached by padding. The
     /// program answers the same either way, which is what says the option moved the code rather
     /// than the computation.
     ///
@@ -139,19 +154,19 @@ mod tests {
     fn test_llvm_arg_reaches_llvm() {
         let (plain, plain_output) = build_and_run(ONE_LOOP, "a program of one loop", &[]);
         let (plain_again, _) = build_and_run(ONE_LOOP, "a program of one loop", &[]);
-        assert_eq!(
-            plain, plain_again,
-            "two builds of one source should compile to the same bytes of object code"
+        assert!(
+            plain == plain_again,
+            "two builds of one source should compile to the same machine code"
         );
 
         let (aligned, aligned_output) =
             build_and_run(ONE_LOOP, "a program of one loop", &[ALIGN_ALL_BLOCKS_TO_64]);
         assert!(
-            aligned > plain,
-            "asking for a 64-byte boundary at the head of every block should grow the object \
+            aligned.len() > plain.len(),
+            "asking for a 64-byte boundary at the head of every block should grow the machine \
              code, but it is {} bytes against {}",
-            aligned,
-            plain
+            aligned.len(),
+            plain.len()
         );
         assert_eq!(
             plain_output, aligned_output,
@@ -170,9 +185,9 @@ mod tests {
             "a program of one loop",
             &[OPTION_LLVM_DOES_NOT_HAVE],
         );
-        assert_eq!(
-            plain, with_unknown,
-            "an option LLVM does not know should leave the object code as it was"
+        assert!(
+            plain == with_unknown,
+            "an option LLVM does not know should leave the machine code as it was"
         );
     }
 
@@ -193,20 +208,20 @@ mod tests {
             build_in(dir, "after-space", &["--llvm-arg", "--align-all-blocks=6"]);
 
         assert!(
-            after_equals > plain,
-            "the option should reach LLVM, but the object code is {} bytes against {}",
-            after_equals,
-            plain
+            after_equals.len() > plain.len(),
+            "the option should reach LLVM, but the machine code is {} bytes against {}",
+            after_equals.len(),
+            plain.len()
         );
-        assert_eq!(
-            after_space, after_equals,
+        assert!(
+            after_space == after_equals,
             "a value written after a space should name the option a value written after `=` names"
         );
     }
 
     /// `--llvm-arg` may be written more than once, and every occurrence reaches LLVM. The
-    /// occurrence beside the one under test carries an option LLVM ignores, so the size of the
-    /// program answers for the other occurrence alone.
+    /// occurrence beside the one under test carries an option LLVM ignores, so the machine
+    /// code answers for the other occurrence alone.
     #[test]
     fn test_every_occurrence_of_the_option_reaches_llvm() {
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
@@ -215,10 +230,10 @@ mod tests {
         let (plain, _) = build_in(dir, "plain", &[]);
         let (alone, _) = build_in(dir, "alone", &[ALIGN_ALL_BLOCKS_TO_64]);
         assert!(
-            alone > plain,
-            "the option should reach LLVM on its own, but the object code is {} bytes against {}",
-            alone,
-            plain
+            alone.len() > plain.len(),
+            "the option should reach LLVM on its own, but the machine code is {} bytes against {}",
+            alone.len(),
+            plain.len()
         );
 
         let (second, _) = build_in(
@@ -226,8 +241,8 @@ mod tests {
             "second",
             &[OPTION_LLVM_DOES_NOT_HAVE, ALIGN_ALL_BLOCKS_TO_64],
         );
-        assert_eq!(
-            second, alone,
+        assert!(
+            second == alone,
             "the second of two occurrences should reach LLVM"
         );
 
@@ -236,8 +251,8 @@ mod tests {
             "first",
             &[ALIGN_ALL_BLOCKS_TO_64, OPTION_LLVM_DOES_NOT_HAVE],
         );
-        assert_eq!(
-            first, alone,
+        assert!(
+            first == alone,
             "the first of two occurrences should reach LLVM"
         );
     }
@@ -258,9 +273,9 @@ mod tests {
         let (with_bad_value, stderr) =
             build_in(dir, "bad-value", &["--llvm-arg=--align-all-blocks=six"]);
 
-        assert_eq!(
-            with_bad_value, plain,
-            "a value LLVM cannot read should leave the object code as it was"
+        assert!(
+            with_bad_value == plain,
+            "a value LLVM cannot read should leave the machine code as it was"
         );
         assert!(
             stderr.contains("LLVM: for the --align-all-blocks option"),
@@ -295,7 +310,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             (
-                object_code_size(dir),
+                machine_code(dir),
                 String::from_utf8_lossy(&output.stdout).to_string(),
             )
         };
@@ -303,11 +318,11 @@ mod tests {
         let (plain, plain_output) = run(&[]);
         let (aligned, aligned_output) = run(&[ALIGN_ALL_BLOCKS_TO_64]);
         assert!(
-            aligned > plain,
-            "asking a run for a 64-byte boundary at the head of every block should grow the object \
+            aligned.len() > plain.len(),
+            "asking a run for a 64-byte boundary at the head of every block should grow the machine \
              code it generates, but it is {} bytes against {}",
-            aligned,
-            plain
+            aligned.len(),
+            plain.len()
         );
         assert_eq!(
             plain_output, aligned_output,
@@ -341,8 +356,8 @@ mod tests {
     "#;
 
     /// An option `--llvm-arg` names is handed to LLVM after the ones every build hands it, so it
-    /// overrides them: turning `-no-phi-elim-live-out-early-exit` back off changes
-    /// the object code of a loop it acts on, and the program answers the same.
+    /// overrides them: turning `-no-phi-elim-live-out-early-exit` back off changes the machine code
+    /// of a loop it acts on, and the program answers the same.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_llvm_arg_overrides_an_option_every_build_hands_llvm() {
@@ -352,9 +367,9 @@ mod tests {
         let (default, default_output) = build(&[]);
         let (overridden, overridden_output) =
             build(&["--llvm-arg=-no-phi-elim-live-out-early-exit=false"]);
-        assert_ne!(
-            default, overridden,
-            "turning the option back off with `--llvm-arg` should change the object code"
+        assert!(
+            default != overridden,
+            "turning the option back off with `--llvm-arg` should change the machine code"
         );
         assert_eq!(
             default_output, overridden_output,

@@ -82,10 +82,6 @@ pub struct Symbol {
     /// failed, which `instantiate_symbols` reports as an error, so that no such symbol reaches code
     /// generation.
     pub expr: Option<Arc<ExprNode>>,
-    /// Whether the back end is asked to inline every call of this global. Everything that builds a
-    /// symbol leaves it `false`, so no request reaches the back end; the field and the path that
-    /// carries it to code generation are here for a pass that decides to make one.
-    pub inline_into_callers: bool,
 }
 
 /// A global value required at a type, whose symbol `instantiate_symbols` has yet to build.
@@ -1783,7 +1779,7 @@ impl Program {
         // The references in the body are instantiated before the resolution, which loses the
         // types the referenced values' type variables are given (`InstantiationRequest`).
         let expr = self.instantiate_expr(&expr, &mut tc)?;
-        let expr = resolve_opaque_tycon_in_expr(&expr, &self.opaque_types);
+        let expr = resolve_opaque_tycon_in_expr(&expr, &self.opaque_types, &mut tc);
         // Reduce associated types newly exposed by opaque-tycon resolution:
         // an opaque rhs may carry an `AssocTy` whose arguments only become
         // concrete here (e.g. `Item it` with `it := RangeIterator` becomes
@@ -1823,7 +1819,7 @@ impl Program {
         let mut args = Substitution::default();
         for tv in scm.ty.free_vars_vec() {
             let arg = tc.substitute_type(&type_from_tyvar(tv.clone()));
-            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types);
+            let arg = resolve_opaque_type_in_type(&arg, &self.opaque_types, &mut tc);
             assert!(args.merge(&Substitution::single(&tv.name, arg)));
         }
         args.substitute_type(&scm.ty)
@@ -1847,7 +1843,6 @@ impl Program {
                 generic_name: request.generic_name,
                 ty: request.ty,
                 expr,
-                inline_into_callers: false,
             };
             self.symbols.insert(sym.name.clone(), sym);
         }
@@ -2110,7 +2105,7 @@ impl Program {
         ty_before_resolution: &Arc<TypeNode>,
         tc: &mut TypeCheckContext,
     ) -> Result<FullName, Errors> {
-        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types);
+        let ty = resolve_opaque_type_in_type(ty_before_resolution, &self.opaque_types, tc);
         let ty = tc.substitute_and_reduce_type(&ty)?;
         let inst_name = self.determine_symbol_name(name, &ty)?;
         if !self.symbols.contains_key(&inst_name)

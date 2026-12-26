@@ -516,6 +516,12 @@ impl ObjectFieldType {
         value: Object<'c>,
         state: RcState,
     ) {
+        // A value that takes no memory has nothing to store and holds no reference. An array may have
+        // more slots of it than a loop could visit.
+        if occupies_no_storage(&value.ty, gc.type_env()) {
+            return;
+        }
+
         // One reference per slot, in a single reference-count add.
         gc.build_retain(value.clone(), count, state);
 
@@ -555,6 +561,43 @@ impl ObjectFieldType {
             &[idx.into(), len.into()],
             "out_of_range",
         );
+    }
+
+    /// Abort the program if `idx` plus any of `offsets` falls outside `[0, len)`, naming the first
+    /// that does.
+    ///
+    /// # Arguments
+    /// * `idx` — non-negative.
+    /// * `offsets` — holds 0, and none that gives a negative index without the sum wrapping around.
+    pub fn panic_if_any_out_of_range<'c, 'm>(
+        gc: &mut Generator<'c, 'm>,
+        len: IntValue<'c>,
+        idx: IntValue<'c>,
+        offsets: &[i64],
+    ) {
+        let i64_ty = gc.context.i64_type();
+        let plus = |gc: &Generator<'c, 'm>, offset: i64| {
+            let offset = i64_ty.const_int(offset as u64, true);
+            gc.builder().build_int_add(idx, offset, "index").unwrap()
+        };
+        let is_out_of_range = |gc: &Generator<'c, 'm>, index: IntValue<'c>| {
+            gc.builder()
+                .build_int_compare(IntPredicate::UGE, index, len, "is_out_of_range")
+                .unwrap()
+        };
+        let (&last, others) = offsets.split_last().expect("no index to check is given");
+        let largest = plus(gc, *offsets.iter().max().unwrap());
+        let is_any_out_of_range = is_out_of_range(gc, largest);
+        build_abort_if_with(gc, is_any_out_of_range, "out_of_range", |gc| {
+            let first = others.iter().rev().fold(plus(gc, last), |later, &offset| {
+                let index = plus(gc, offset);
+                gc.builder()
+                    .build_select(is_out_of_range(gc, index), index, later, "first")
+                    .unwrap()
+                    .into_int_value()
+            });
+            gc.call_runtime(RUNTIME_INDEX_OUT_OF_RANGE, &[first.into(), len.into()]);
+        });
     }
 
     /// Abort the program if the array size or capacity `size` is negative.
@@ -1137,11 +1180,12 @@ impl ObjectType {
         }
     }
 
-    /// The size of this object in bytes: a constant, except for an object that ends in an element
-    /// buffer, whose size takes a capacity the program computes at run time.
+    /// The size of this object in bytes, as an `i64`: a constant, except for an object that ends in
+    /// an element buffer, whose size takes a capacity the program computes at run time.
     ///
     /// The capacity is taken as one whose byte count fits in the address space;
-    /// `build_capacity_check` is what establishes that.
+    /// `build_capacity_check` is what establishes that. The count is computed in 64 bits whatever
+    /// the width of a pointer, and `build_size_t` converts it where the C allocator takes it.
     ///
     /// # Arguments
     /// * `array_capacity` - the number of elements the trailing element buffer is to hold, for an
@@ -1156,23 +1200,20 @@ impl ObjectType {
             // The size is the header -- the fields laid out ahead of the element buffer -- plus the
             // bytes the elements take.
             let layout = self.element_buffer_layout(gc);
-            let ptr_int_ty = gc.context.ptr_sized_int_type(&gc.target_data, None);
-            let cap = gc
-                .builder()
-                .build_int_cast(array_capacity, ptr_int_ty, "cap_as_ptr_int_ty")
-                .unwrap();
+            let i64_ty = gc.context.i64_type();
+            assert_eq!(array_capacity.get_type(), i64_ty, "a capacity is an `i64`");
             let elems_size = gc
                 .builder()
                 .build_int_mul(
-                    ptr_int_ty.const_int(layout.elem_stride, false),
-                    cap,
+                    i64_ty.const_int(layout.elem_stride, false),
+                    array_capacity,
                     "elems_size",
                 )
                 .unwrap();
             return gc
                 .builder()
                 .build_int_add(
-                    ptr_int_ty.const_int(layout.header_size, false),
+                    i64_ty.const_int(layout.header_size, false),
                     elems_size,
                     "size_with_elems",
                 )
@@ -1861,16 +1902,18 @@ pub fn build_array_value<'c, 'm>(
 ///
 /// We bypass inkwell's `build_malloc` / `build_array_malloc` because they declare `@malloc` with an
 /// i32 size parameter and truncate the size, which breaks allocations >= 4 GiB. Instead we call our
-/// own `@malloc(i64)` declaration registered in `runtime.rs`.
+/// own `@malloc(size_t)` declaration registered in `runtime.rs`, with the size converted by
+/// `build_size_t`.
 ///
 /// The result is used without a test for null, so an allocation the system cannot supply ends the
 /// program with SIGSEGV. That failure is deterministic because `create_obj` initializes the control
 /// block before it hands the object on: the first access to a block that was never allocated is
 /// within the header, at a fixed low address, and no capacity or index the program computed reaches
 /// it. Deferring that initialization would put a value the program chose into the faulting address
-/// and turn this into a wild write.
+/// and turn this into a wild write. On WebAssembly, where address 0 is memory the program can
+/// write, the link makes `malloc` abort the program instead of answering null (`wasm_link_flags`).
 fn build_malloc<'c, 'm>(
-    gc: &Generator<'c, 'm>,
+    gc: &mut Generator<'c, 'm>,
     sizeof: IntValue<'c>,
     name: &str,
 ) -> PointerValue<'c> {
@@ -1878,12 +1921,31 @@ fn build_malloc<'c, 'm>(
         .module
         .get_function(RUNTIME_MALLOC)
         .expect("malloc is not declared");
+    let sizeof = build_size_t(gc, sizeof);
     gc.builder()
         .build_call(malloc_fn, &[sizeof.into()], name)
         .unwrap()
         .try_as_basic_value()
         .unwrap_basic()
         .into_pointer_value()
+}
+
+/// `bytes`, a byte count of an allocation, as a `size_t` (`Generator::size_t_type`) to hand to the C
+/// allocator.
+///
+/// A byte count is computed in 64 bits, and the conversion keeps its low bits. An allocation's byte
+/// count is within the target's address space, since `build_capacity_check` bounds the capacity it
+/// comes from by that space, so the low bits are the whole count.
+pub fn build_size_t<'c, 'm>(gc: &mut Generator<'c, 'm>, bytes: IntValue<'c>) -> IntValue<'c> {
+    assert_eq!(
+        bytes.get_type(),
+        gc.context.i64_type(),
+        "a byte count is an `i64`"
+    );
+    let size_t_ty = gc.size_t_type();
+    gc.builder()
+        .build_int_cast_sign_flag(bytes, size_t_ty, false, "size_t")
+        .unwrap()
 }
 
 /// The number of bytes one element of `elem_ty` occupies in an element buffer.
@@ -1983,17 +2045,16 @@ pub fn build_array_storage_is_aligned<'c, 'm>(
 }
 
 /// Emit the check `capacity_check` asks for: the program aborts unless an `#ArrayStorage` holding
-/// `cap` elements of `elem_ty` fits in the address space.
+/// `cap` elements of `elem_ty` takes at most `BuildTarget::max_allocation_bytes`.
 ///
 /// Left unchecked, a capacity whose byte count wraps around asks `malloc` for a small block, gets
 /// one, and leaves an object claiming a capacity its block has no room for; the first write past the
 /// block corrupts the heap. The elements must therefore leave room for the header in front of them
 /// and for the padding that puts the element buffer on `ARRAY_BUF_ALIGNMENT`.
 ///
-/// The bound is the widest capacity whose byte count cannot wrap, and a constant, so the whole check
-/// is one unsigned comparison. A byte count within the bound that the system cannot supply is a
-/// separate matter: `malloc` answers null and the program faults on the store that initializes the
-/// object.
+/// The bound is the widest capacity whose byte count is within that limit, and a constant, so the
+/// whole check is one unsigned comparison. Such a byte count cannot wrap. One within the bound that
+/// the system cannot supply is a separate matter, which `build_malloc` describes.
 ///
 /// Every allocation given a capacity nothing has checked runs this, which is what makes it an
 /// invariant that an array's capacity field is within the bound. `capacity_check` says whether this
@@ -2016,10 +2077,10 @@ pub fn build_capacity_check<'c, 'm>(
     if layout.elem_stride == 0 {
         return;
     }
-    // The bound below is the widest byte count of a 64-bit address space, so it bounds a capacity
-    // of that width.
+    // The bound below comes from a byte count of 64 bits, so it bounds a capacity of that width.
     assert_eq!(cap.get_type().get_bit_width(), 64);
-    let max_cap = (u64::MAX - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
+    let max_bytes = gc.config.target().max_allocation_bytes();
+    let max_cap = (max_bytes - ARRAY_STORAGE_ALLOC_SLACK - layout.header_size) / layout.elem_stride;
     let is_capacity_overflow = gc
         .builder()
         .build_int_compare(
@@ -2038,6 +2099,45 @@ pub fn build_capacity_check<'c, 'm>(
     );
 }
 
+/// The size an array of `size` elements of type `elem_ty` has once `count` more, which its capacity
+/// has room for, are appended to it.
+///
+/// Elements of no size take no memory, so nothing bounds how many an array of them holds, and its
+/// size can pass the largest `I64`. The program is stopped there, which is what makes it an
+/// invariant that an array's size is non-negative. Elements that take memory run out of it first.
+///
+/// # Arguments
+/// * `count` — non-negative.
+pub fn build_grown_array_size<'c, 'm>(
+    gc: &mut Generator<'c, 'm>,
+    elem_ty: &Arc<TypeNode>,
+    size: IntValue<'c>,
+    count: IntValue<'c>,
+) -> IntValue<'c> {
+    let grown = gc
+        .builder()
+        .build_int_add(size, count, "grown_size")
+        .unwrap();
+    let elem_stride = make_array_storage_ty(elem_ty.clone())
+        .get_object_type(&vec![], gc.type_env())
+        .element_buffer_layout(gc)
+        .elem_stride;
+    if elem_stride == 0 && gc.config.runtime_check() {
+        let wrapped = gc
+            .builder()
+            .build_int_compare(IntPredicate::SLT, grown, size, "is_size_overflow")
+            .unwrap();
+        build_abort_if(
+            gc,
+            wrapped,
+            RUNTIME_ARRAY_SIZE_OVERFLOW,
+            &[grown.into()],
+            "size_overflow",
+        );
+    }
+    grown
+}
+
 /// Emit a call to the runtime function `func_name` with `args` for the case that `cond` holds, and
 /// leave the builder at the block reached when it does not.
 ///
@@ -2050,6 +2150,20 @@ pub(crate) fn build_abort_if<'c, 'm>(
     args: &[BasicMetadataValueEnum<'c>],
     bb_name: &str,
 ) {
+    build_abort_if_with(gc, cond, bb_name, |gc| {
+        gc.call_runtime(func_name, args);
+    });
+}
+
+/// Emit what `build_abort` emits, which ends the program, for the case that `cond` holds, and leave
+/// the builder at the block reached when it does not. `bb_name` names the blocks as it does in
+/// `build_abort_if`.
+fn build_abort_if_with<'c, 'm>(
+    gc: &Generator<'c, 'm>,
+    cond: IntValue<'c>,
+    bb_name: &str,
+    build_abort: impl FnOnce(&Generator<'c, 'm>),
+) {
     let current_func = gc.current_function();
     let abort_bb = gc
         .context
@@ -2061,7 +2175,7 @@ pub(crate) fn build_abort_if<'c, 'm>(
         .build_conditional_branch(cond, abort_bb, continue_bb)
         .unwrap();
     gc.builder().position_at_end(abort_bb);
-    gc.call_runtime(func_name, args);
+    build_abort(gc);
     gc.builder()
         .build_unconditional_branch(continue_bb)
         .unwrap();
@@ -2077,10 +2191,10 @@ pub(crate) fn build_abort_if<'c, 'm>(
 ///
 /// `idx` names a slot of the buffer, or the one past its last, and who owes that varies with the
 /// caller. An index the compiler itself counts runs to the number of elements. An index a program
-/// supplies is bounds-checked against the array's size on the way here, except through the
-/// `_unsafe_` primitives and in a build whose runtime checks are off, where the obligation is the
-/// Fix program's own -- the same obligation those two already carry for the read or the write that
-/// follows.
+/// supplies is bounds-checked against the array's size on the way here, except in three cases.
+/// Through the `_unsafe_` primitives and in a build whose runtime checks are off, the obligation is
+/// the Fix program's own -- the same obligation those two already carry for the read or the write
+/// that follows. Where bounds-check elimination proved the index in range, the proof meets it.
 pub fn build_gep_array_elem<'c, 'm>(
     gc: &Generator<'c, 'm>,
     elem_basic_ty: BasicTypeEnum<'c>,

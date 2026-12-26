@@ -246,7 +246,7 @@ namespace Array {
             let (parr, elm) = PunchedArray::_unsafe_punch_bounds_unchecked(idx, arr);
             fun(elm).map(|elm| parr._unsafe_plug_bounds_unchecked(elm))
         } else {
-            fun(arr.unsafe_get_bounds_unchecked(idx)).map(|elm| arr.set(idx, elm))
+            fun(arr.unsafe_get_bounds_unchecked(idx)).map(|elm| arr.unsafe_set_bounds_unchecked(idx, elm))
         }
     );
 
@@ -478,36 +478,33 @@ namespace Array {
     sort_by = |less_than, arr| (
         let n = arr.@size;
         if n <= 1 { arr };
-        // An array already in order, or in strictly reverse order, is finished by this one scan. On
-        // any other array the scan stops at the first element that breaks the run, which on an
-        // array in random order is one of the first few.
-        let descending = less_than((arr.@(1), arr.@(0)));
-        if _run_end_by(less_than, descending, 2, arr) == n {
-            if descending { arr.reverse } else { arr }
-        };
+        if arr._continues_run_by(less_than, false, 1) { arr };
+        if arr._continues_run_by(less_than, true, 1) { arr.reverse };
         let depth = loop((n, 0_U8), |(n, depth)| if n == 0 { break $ depth } else { continue $ (n/2, depth+1_U8) } );
         arr._introsort_by_internal(less_than, 0, n, depth)
     );
 
-    // Returns the index just past the run that starts at index 0 of `arr`, where the first `i`
-    // elements are known to be in the run. The run is strictly descending when `descending` holds,
-    // and nondescending otherwise.
+    // Whether each element of an array from position `i` on continues the run that the element before
+    // it is in. The run is strictly descending when `descending` holds, and nondescending otherwise.
+    // With `i` being 1, this is whether the whole array is one run.
     //
-    // The caller must keep `1 <= i <= arr.@size`: elements are read without checking an index
-    // against the size.
+    // The scan stops at the first element that breaks the run, which on an array in random order is
+    // one of the first few.
+    //
+    // The caller must keep `1 <= i <= arr.@size`.
     //
     // # Parameters
     // - `less_than`: A function that takes two elements and returns true if the first is
     //   less than the second.
-    // - `descending`: Whether the run is strictly descending.
-    // - `i`: The index of the next element to compare with the one before it.
-    // - `arr`: The array whose run is measured.
-    _run_end_by : ((a, a) -> Bool) -> Bool -> I64 -> Array a -> I64;
-    _run_end_by = |less_than, descending, i, arr| (
-        if i == arr.@size { i };
-        let falls = less_than((arr.unsafe_get_bounds_unchecked(i), arr.unsafe_get_bounds_unchecked(i - 1)));
-        if falls != descending { i };
-        _run_end_by(less_than, descending, i + 1, arr)
+    // - `descending`: The direction of the run.
+    // - `i`: The position of the first element to examine.
+    // - `arr`: The array to examine.
+    _continues_run_by : ((a, a) -> Bool) -> Bool -> I64 -> Array a -> Bool;
+    _continues_run_by = |less_than, descending, i, arr| (
+        if i == arr.@size { true };
+        let falls = less_than((arr.@(i), arr.@(i - 1)));
+        if falls != descending { false };
+        _continues_run_by(less_than, descending, i + 1, arr)
     );
 
     // Reverse an array.
@@ -702,6 +699,9 @@ namespace Array {
     sort_stable_by = |less_than, arr| (
         let n = arr.@size;
         if n <= _merge_sort_insertion_limit { arr._insertion_sort_by_ranged(less_than, 0, n) };
+        if arr._continues_run_by(less_than, false, 1) { arr };
+        // Reversing keeps the sort stable, because a strictly descending run holds no equal elements.
+        if arr._continues_run_by(less_than, true, 1) { arr.reverse };
         // The merge sort reads from one array and writes into the other, so it needs a second array
         // holding the same elements.
         let copy = arr.get_sub(0, n);
@@ -2101,8 +2101,8 @@ namespace Iterator {
     impl ArrayIterator a : Iterator {
         type Item (ArrayIterator a) = a;
         // Stop with `idx >= arr.@size` (not `idx == arr.@size`) so the loop guard is `idx < arr.@size`,
-        // the same condition as the bounds check inside `arr.@(idx)`. LLVM then proves the check
-        // redundant and vectorizes the read loop; see `RangeIterator` for the full rationale.
+        // the same condition as the bounds check inside `arr.@(idx)`. The compiler then proves the
+        // check redundant, and LLVM vectorizes the read loop; see `RangeIterator` for the full rationale.
         advance : ArrayIterator a -> Option (ArrayIterator a, a) = |ArrayIterator { arr : arr, idx : idx }| (
             if idx >= arr.@size { none() };
             let v = arr.@(idx);
@@ -2145,10 +2145,10 @@ namespace Iterator {
         type Item RangeIterator = I64;
         // Stop when `next` reaches `end` via `>=`, and let `range` pass `end` through unclamped
         // (below). The loop guard is then `next < end`, syntactically the same as the array bounds
-        // check `i < arr.@size` when iterating `range(0, arr.@size)`, so LLVM proves the per-element
-        // check redundant and vectorizes the loop. Testing `next == end` instead would force `range`
-        // to clamp `end` to `start` for empty ranges, and that clamp lowers to a `select` on the size
-        // that hides the equality and blocks the vectorization.
+        // check `i < arr.@size` when iterating `range(0, arr.@size)`, so the compiler proves the
+        // per-element check redundant, and LLVM vectorizes the loop. Testing `next == end` instead would
+        // force `range` to clamp `end` to `start` for empty ranges, and that clamp lowers to a `select`
+        // on the size that hides the equality and blocks the vectorization.
         advance = |RangeIterator { next : next, end : end }| (
             if next >= end { Option::none() }
             else { Option::some $ (RangeIterator { next: next + 1, end: end }, next) }

@@ -34,6 +34,8 @@ This project implements the Fix programming language compiler and related tools 
 
 - **Running many tests at once**: When running a large number of tests with `cargo test` (e.g. the full suite or many integration tests), use `--release` (i.e. `cargo test --release`). Debug builds of the `fix` compiler are slow to run, so release mode significantly reduces total test time.
 
+- **Running the tests on WebAssembly**: With `emcc` and `node` on the `PATH`, `FIX_TEST_TARGET=wasm32-unknown-emscripten cargo test --release -- $(tools/wasm_test_modules.sh)` runs the tests that build a program inside the test process (`test_source` and its siblings) with that program built for WebAssembly, as the `wasm` job of the CI does. A test of something WebAssembly lacks, such as threads, begins with `if skipped_on_wasm("...") { return; }`. Write a C function in a test's `FFI_CALL` with the C numeric types (`CInt`, `CSizeT`), whose widths follow the target.
+
 - **Failing tests**: Do NOT add `#[ignore]` to tests to bypass failures. Leaving failing tests in place and committing them is acceptable; hiding them with `#[ignore]` is not.
 
 - **Dead-code warnings**: Do NOT add `#[allow(dead_code)]` to silence the "never used" warning on items that will eventually be used in production code (e.g. a constant or function added in one step of a multi-step rollout that will be consumed in a later step). The warning is the reminder that the follow-up work is still pending; suppressing it loses that signal. Leave the warning in place and let the next step resolve it.

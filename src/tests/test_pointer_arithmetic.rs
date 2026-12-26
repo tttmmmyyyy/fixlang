@@ -214,9 +214,14 @@ const POINTER_ARITHMETIC_SOURCE: &str = r#"
         assert_eq(|_|"an offset and its opposite", nullptr.add_offset(16).add_offset(-16).to_string, "0000000000000000");;
         assert_eq(|_|"a distance forward", nullptr.add_offset(16).offset_from(nullptr), 16);;
         assert_eq(|_|"a distance backward", nullptr.offset_from(nullptr.add_offset(16)), -16);;
-        assert_eq(|_|"an offset that wraps at the top", nullptr.add_offset(I64::maximum).add_offset(1).to_string, "8000000000000000");;
-        assert_eq(|_|"an offset that wraps at the bottom", nullptr.add_offset(I64::minimum).add_offset(-1).to_string, "7fffffffffffffff");;
-        assert_eq(|_|"a distance that wraps", nullptr.add_offset(I64::maximum).offset_from(nullptr.add_offset(I64::minimum)), -1);;
+        // The offsets that reach the largest and the smallest signed number of the address's width.
+        let is_64_bit = 0.c_size_t.to_bytes.@size == 8;
+        let (top, bottom) = if is_64_bit { (I64::maximum, I64::minimum) } else { (I32::maximum.i64, I32::minimum.i64) };
+        let after_top = if is_64_bit { "8000000000000000" } else { "0000000080000000" };
+        let before_bottom = if is_64_bit { "7fffffffffffffff" } else { "000000007fffffff" };
+        assert_eq(|_|"an offset that wraps at the top", nullptr.add_offset(top).add_offset(1).to_string, after_top);;
+        assert_eq(|_|"an offset that wraps at the bottom", nullptr.add_offset(bottom).add_offset(-1).to_string, before_bottom);;
+        assert_eq(|_|"a distance that wraps", nullptr.add_offset(top).offset_from(nullptr.add_offset(bottom)), -1);;
 
         let arr = Array::from_map(4, |i| i * 100);
         let distance = arr.borrow_elements(|elements| elements.add_offset(24).offset_from(elements));

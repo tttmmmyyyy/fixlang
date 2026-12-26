@@ -10,6 +10,7 @@ use crate::{
     build::divide_program::{
         divide_among_units, divide_into_units, generated_code_hash, DividedProgram,
     },
+    build::duplicate_returns::duplicate_returns,
     configuration::{Configuration, OutputFileType},
     constants::{
         C_ENTRY_POINT_NAME, DOT_FIXLANG, GLOBAL_VAR_NAME_ARGC, GLOBAL_VAR_NAME_ARGV,
@@ -29,6 +30,7 @@ use crate::{
     rc_ir::{
         ast::RcProgram,
         borrow::{borrow_ify, cancel, param_ownership_shapes, sink_retains, split_rc_units},
+        bounds_check_elim::eliminate_bounds_checks,
         codegen::keep_initializers_out_of_shared_accessors,
         dead_code_elim,
         lend::lend_reads,
@@ -41,7 +43,7 @@ use crate::{
         simplify::simplify,
         unique_check_elim, validate,
     },
-    target_triple::build_target_triple,
+    target_triple::BuildTarget,
     tbaa::MemoryRegion,
     tool::stopwatch::StopWatch,
 };
@@ -82,9 +84,9 @@ fn validate_rc_ir(prog: &RcProgram, type_env: &TypeEnv, config: &Configuration, 
     }
 }
 
-/// Lower `symbols` to the RC IR and insert reference counting. Reference counting is what the
-/// lowered program needs to run at all; the optimizations over it are separate
-/// (`optimize_rc_program`).
+/// Lower `symbols` to the RC IR, run the optimizations that read the program before reference
+/// counting is in it (`simplify` and `eliminate_bounds_checks`, where `config` enables them), and
+/// insert reference counting. The optimizations over the reference counting are `optimize_rc_program`.
 ///
 /// # Arguments
 /// * `symbols` — the symbols of the whole program, which are lowered together.
@@ -107,15 +109,22 @@ fn lower_and_insert_rc(
         simplify(&mut prog, config);
         validate(&prog, "after simplify");
     }
+    // From here on, an operation that may stop the program and a call stand in for the checks dropped
+    // after them, so no later pass removes one or moves it later (`RcRhs::Builtin`, `RcRhs::App`).
+    if config.enable_bounds_check_elimination() {
+        eliminate_bounds_checks(&mut prog, type_env);
+        validate(&prog, "after eliminate_bounds_checks");
+    }
     insert_rc(&mut prog, type_env);
     prog
 }
 
 /// Normalize reference counting to unit granularity, then — at `Max` and above — optimize: borrow
-/// read-only parameters, cancel the reference counting a borrow makes net-zero, specialize functions
-/// by input uniqueness to elide unique checks, and move each remaining retain down to where each
-/// path needs it. Borrow-ification records each version's borrowed parameters on the functions
-/// (`RcFunc::borrowed_units`), which `param_ownership_shapes` reads back as the owned complement.
+/// read-only parameters, cancel the reference counting a borrow makes net-zero, specialize
+/// functions by input uniqueness to elide unique checks, and move each remaining retain down toward
+/// the nodes that consume or release its object. Borrow-ification records each version's borrowed
+/// parameters on the functions (`RcFunc::borrowed_units`), which `param_ownership_shapes` reads
+/// back as the owned complement.
 ///
 /// `before_sinking` is given the program the passes deciding uniqueness leave, just before
 /// `sink_retains` moves its retains. It is the last program whose provenance can be read
@@ -636,17 +645,22 @@ fn set_llvm_options(args: &[String]) {
     }
 }
 
-/// The LLVM target machine to compile for: the CPU `Configuration::target_cpu_name` and
-/// `Configuration::target_cpu_features` give, generating code at `opt_level`. A dynamic library is
-/// compiled position-independent.
+/// The LLVM target machine to compile for: the target `Configuration::target` names, with the CPU
+/// `Configuration::target_cpu_name` and `Configuration::target_cpu_features` give, generating code
+/// at `opt_level`. A dynamic library is compiled position-independent.
 pub(crate) fn get_target_machine(
     opt_level: OptimizationLevel,
     config: &Configuration,
 ) -> TargetMachine {
-    Target::initialize_native(&InitializationConfig::default())
-        .unwrap_or_else(|e| panic_with_msg(&format!("failed to initialize native: {}", e)));
+    match config.target() {
+        BuildTarget::Host => Target::initialize_native(&InitializationConfig::default())
+            .unwrap_or_else(|e| panic_with_msg(&format!("failed to initialize native: {}", e))),
+        BuildTarget::Wasm32Emscripten => {
+            Target::initialize_webassembly(&InitializationConfig::default())
+        }
+    }
     set_llvm_options(&config.llvm_options());
-    let triple = build_target_triple();
+    let triple = config.target().triple();
     let target = Target::from_triple(&triple)
         .unwrap_or_else(|e| panic_with_msg(&format!("failed to create target: {}", e)));
     let reloc_mode = if matches!(config.output_file_type, OutputFileType::DynamicLibrary) {
@@ -726,6 +740,9 @@ fn run_passes_or_panic(
 /// instruments it for the configured sanitizer, then verifies it again. A module LLVM rejects, or a
 /// pipeline it cannot build, aborts the compilation.
 ///
+/// On WebAssembly, `duplicate_returns` then puts a `ret` behind every call in tail position, where
+/// the backend compiles it as a jump. It runs last, so no pass gathers the returns again.
+///
 /// A sanitizer takes part on both sides of the pipeline, as it does in clang. Its attribute goes on
 /// the functions first. The attribute keeps the pipeline from speculatively moving a load ahead of
 /// the test that guards it, which is harmless to the program, but which the sanitizer would report
@@ -746,6 +763,11 @@ fn optimize_instrument_and_verify<'c>(
     run_passes_or_panic(module, &config.llvm_passes(), target_machine);
     if let Some((_, passes)) = instrumentation {
         run_passes_or_panic(module, passes, target_machine);
+    }
+    if config.target() == BuildTarget::Wasm32Emscripten {
+        // `duplicate_returns` takes a module without unreachable blocks.
+        run_passes_or_panic(module, &["unreachableblockelim"], target_machine);
+        duplicate_returns(module);
     }
     run_passes_or_panic(module, &["verify"], target_machine);
 }

@@ -495,7 +495,7 @@ mod runtime_tests {
     use super::CASES;
     use crate::configuration::Configuration;
     use crate::tests::test_util::{
-        build_library, run_source_capture, setup_case_projects, test_source,
+        build_library, run_source_capture, setup_case_projects, skipped_on_wasm, test_source,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -587,6 +587,9 @@ mod runtime_tests {
     /// with another binding reaching it.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let source = include_str!("test_locality/cases/published/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;
@@ -598,6 +601,9 @@ mod runtime_tests {
     /// that rebuilds it, and written through a pointer into a container.
     #[test]
     fn test_annotations_hold_where_a_value_handed_to_foreign_code_comes_back_unseen() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let source = include_str!("test_locality/cases/published_foreign/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;
@@ -608,6 +614,9 @@ mod runtime_tests {
     /// nothing into the threaded state itself and hands a value to another Fix image that does.
     #[test]
     fn test_annotations_hold_where_another_image_marks_a_handed_value_threaded() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let (_temp_dir, case_dir) = setup_case_projects(CASES, "handed_to_another_image");
         let library = build_library(&case_dir.join("marker"), "max", &[]);
 
@@ -622,6 +631,9 @@ mod runtime_tests {
     /// the value it is given, which reaches it from a call the analysis does not see.
     #[test]
     fn test_annotations_hold_where_a_destructor_packs_its_value() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
         let source = include_str!("test_locality/cases/published_unseen/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;

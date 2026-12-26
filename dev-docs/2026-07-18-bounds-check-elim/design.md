@@ -19,8 +19,8 @@ being a heap load, which is a representation problem, not an analysis one.
 
 The bespoke interprocedural range analysis (route A, Sections 5-6) was **not** built: the
 simplifier subsumed the read idioms, and the representation redesign covers the write idioms.
-It remains the fallback for checks neither reaches (indices unrelated to a size, non-loop
-checks).
+An interprocedural analysis over the RC IR came later, as `src/rc_ir/bounds_check_elim/`
+(`../2026-12-20-rc-ir-bounds-check-elim/correctness.md`).
 
 The sections below record the design exploration that led here.
 

@@ -37,16 +37,21 @@ static FIXRUNTIME_STOPS void fixruntime_stop_with_line(const char *format, ...)
 // as `fixruntime_stop_with_line` does, closing the report with a newline.
 #define fixruntime_stopf(format, ...) fixruntime_stop_with_line(format "\n", __VA_ARGS__)
 
-// The processor time the program has used so far, in the ticks C counts it in.
+// The processor time the program has used so far, in nanoseconds. On WebAssembly, whose hosts do not
+// tell a program its processor time, it is the time that has passed.
+//
+// `clock` counts in a `clock_t`, which holds no more than 35 minutes where `long` has 32 bits.
 int64_t fixruntime_clock()
 {
-    return (int64_t)clock();
+    struct timespec now;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
-// The seconds `clocks` ticks come to.
+// The seconds `clocks` nanoseconds come to.
 double fixruntime_clocks_to_sec(int64_t clocks)
 {
-    return (double)(clock_t)clocks / CLOCKS_PER_SEC;
+    return (double)clocks / 1e9;
 }
 
 // File handle resistant to being closed multiple times.

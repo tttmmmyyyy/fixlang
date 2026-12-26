@@ -17,8 +17,9 @@
 //! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
 //! operand names match its argument list; a closure value targets a closure-ABI function and
 //! stores the capture layout that function projects; the container of a `DestructureUnboxed` is an
-//! unboxed struct, and the node names each of its fields; and no `Release` names a value its read
-//! lends.
+//! unboxed struct, and the node names each of its fields; no `Release` names a value its read
+//! lends; and reference counting is never the only thing between a call and the return of its
+//! result, where it would take the call out of tail position.
 //!
 //! It also checks that types agree where two meet: every use of a variable carries the type its
 //! binding gives it, a move's result has the type of its source, a call's arguments and result have
@@ -35,7 +36,8 @@ use crate::ast::types::TypeNode;
 use crate::fixstd::builtin::{CaptureProjectOp, NoStorageValueOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+    for_each_node, returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcVar,
 };
 use crate::rc_ir::ownership::{names_every_field, rc_units};
 use std::sync::Arc;
@@ -89,6 +91,7 @@ pub fn validate(prog: &RcProgram, type_env: &TypeEnv, stage: &str) {
             &returned_var(&func.body).ty,
             "the function's result type and its body's",
         );
+        check_tail_calls(func, stage);
     }
     for g in &prog.globals {
         let mut v = Validator::new(
@@ -119,8 +122,8 @@ fn capture_layouts(prog: &RcProgram, stage: &str) -> Map<FuncRef, Vec<Arc<TypeNo
     let mut out = Map::default();
     for func in prog.funcs.values() {
         let mut layout: Option<Vec<Arc<TypeNode>>> = None;
-        for_each_rhs(&func.body, &mut |rhs| {
-            let RcRhs::Builtin(op, _) = rhs else {
+        for_each_node(&func.body, &mut |node| {
+            let RcExpr::Let(_, RcRhs::Builtin(op, _), _) = node.expr.as_ref() else {
                 return;
             };
             let Some(proj) = op.as_any().downcast_ref::<CaptureProjectOp>() else {
@@ -176,23 +179,76 @@ fn check_capture_projection(
     }
 }
 
-/// Apply `f` to every right-hand side of an expression, arms of a match included.
-fn for_each_rhs(node: &RcExprNode, f: &mut impl FnMut(&RcRhs)) {
+/// What a function does with the value of an expression, on the way from where the value is made to
+/// where the function returns. The order is by how much is done, so what two stretches of the way do
+/// together is the greater of the two.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WayToReturn {
+    /// Returns it, renamed at most: the expression is in tail position.
+    Direct,
+    /// Returns it after `Retain` and `Release` nodes alone.
+    CountsReferences,
+    /// Computes something first, or makes something else of the value.
+    Computes,
+}
+
+/// Panics where a call's result is returned after nothing but `Retain` and `Release` nodes.
+///
+/// Such a call would be a tail call without those nodes. With them it keeps its stack frame, and a
+/// deep recursion through it overflows the stack, while the program computes the right result at
+/// every depth the stack holds. A pass that counts references has to place the counting before
+/// such a call.
+fn check_tail_calls(func: &RcFunc, stage: &str) {
+    check_tail_calls_in(&func.body, WayToReturn::Direct, func, stage);
+}
+
+/// `check_tail_calls` over `node` and what follows it. `after` is the way of the value `node` ends
+/// in to the function's return.
+fn check_tail_calls_in(node: &RcExprNode, after: WayToReturn, func: &RcFunc, stage: &str) {
     grow_stack(|| match node.expr.as_ref() {
-        RcExpr::Let(_, rhs, k) => {
-            f(rhs);
-            if let RcRhs::Match(_, arms) = rhs {
-                for arm in arms {
-                    for_each_rhs(&arm.body, f);
+        RcExpr::Let(x, rhs, k) => {
+            match rhs {
+                RcRhs::App(callee, _) => {
+                    if way_to_return(&x.name, k, after) == WayToReturn::CountsReferences {
+                        panic!(
+                            "[RC IR validate] {}: reference counting stands between the call of `{}` and the return of its result `{}`, in `{}`",
+                            stage,
+                            callee.name.to_string(),
+                            x.name.to_string(),
+                            func.name.name.to_string(),
+                        );
+                    }
                 }
+                RcRhs::Match(_, arms) => {
+                    let after_match = way_to_return(&x.name, k, after);
+                    for arm in arms {
+                        check_tail_calls_in(&arm.body, after_match, func, stage);
+                    }
+                }
+                RcRhs::Var(..) | RcRhs::Closure(..) | RcRhs::Builtin(..) => {}
             }
-            for_each_rhs(k, f);
+            check_tail_calls_in(k, after, func, stage);
         }
-        RcExpr::Retain(_, _, _, k)
+        RcExpr::DestructureUnboxed(_, _, k)
+        | RcExpr::Retain(_, _, _, k)
         | RcExpr::Release(_, _, _, k)
-        | RcExpr::Eval(_, k)
-        | RcExpr::DestructureUnboxed(_, _, k) => for_each_rhs(k, f),
+        | RcExpr::Eval(_, k) => check_tail_calls_in(k, after, func, stage),
         RcExpr::Ret(_) => {}
+    })
+}
+
+/// The way of the variable named `x` through `k`, the continuation of its binding, to the function's
+/// return. `after` is the way of the value `k` ends in.
+fn way_to_return(x: &FullName, k: &RcExprNode, after: WayToReturn) -> WayToReturn {
+    grow_stack(|| match k.expr.as_ref() {
+        RcExpr::Ret(v) if v.name == *x => after,
+        RcExpr::Let(y, RcRhs::Var(v), k) if v.name == *x => way_to_return(&y.name, k, after),
+        RcExpr::Retain(_, _, _, k) | RcExpr::Release(_, _, _, k) => {
+            way_to_return(x, k, after).max(WayToReturn::CountsReferences)
+        }
+        RcExpr::Ret(_) | RcExpr::Let(..) | RcExpr::DestructureUnboxed(..) | RcExpr::Eval(..) => {
+            WayToReturn::Computes
+        }
     })
 }
 
@@ -819,7 +875,7 @@ impl<'a, 'b> Validator<'a, 'b> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate, Validator};
+    use super::{check_tail_calls, validate, Validator};
     use crate::ast::builtin_op::BuiltinOp;
     use crate::ast::name::FullName;
     use crate::ast::type_env::TypeEnv;
@@ -921,18 +977,7 @@ mod tests {
 
     /// A local variable of the given type, carrying no source location or debug name.
     fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar {
-            name: FullName::local(name),
-            ty,
-            source: None,
-            debug_name: None,
-            skip_null_check: false,
-        }
-    }
-
-    /// An expression node carrying no source span, so a failure message quotes no code.
-    fn node(expr: RcExpr) -> RcExprNode {
-        RcExprNode::new(expr, None)
+        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// A program with no functions and no globals, for a check that names none of its own.
@@ -954,19 +999,18 @@ mod tests {
         capture: Option<RcVar>,
         body: RcExprNode,
     ) -> RcFunc {
-        RcFunc {
-            name: FuncRef {
+        let ret_ty = fn_ty.get_lambda_dst();
+        RcFunc::new(
+            FuncRef {
                 name: FullName::local(name),
             },
-            ret_ty: fn_ty.get_lambda_dst(),
             fn_ty,
             params,
             capture,
+            ret_ty,
             body,
-            source: None,
-            borrowed_units: Set::default(),
-            inline_into_callers: false,
-        }
+            None,
+        )
     }
 
     /// Validate a program made of `funcs`, the first of which is its reachability root.
@@ -1023,12 +1067,102 @@ mod tests {
     #[test]
     fn accepts_well_formed() {
         // let x = p; ret x   (p is a parameter)
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("x"),
             RcRhs::Var(var("p")),
-            node(RcExpr::Ret(var("x"))),
+            RcExprNode::without_source(RcExpr::Ret(var("x"))),
         ));
         check(&body, &[var("p")]);
+    }
+
+    /// The type of a function that takes and gives a `Ptr`.
+    fn ptr_func_ty() -> Arc<TypeNode> {
+        type_arrow(ptr_var("p").ty, ptr_var("p").ty)
+    }
+
+    /// `let <result> = g(p); <k>`, where `g` is a closure.
+    fn call_then(result: &str, k: RcExprNode) -> RcExprNode {
+        RcExprNode::without_source(RcExpr::Let(
+            ptr_var(result),
+            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("p")]),
+            k,
+        ))
+    }
+
+    /// `check_tail_calls` over a function whose body is `body`.
+    fn check_tail_calls_of(body: RcExprNode) {
+        let f = func("f", ptr_func_ty(), vec![ptr_var("p")], None, body);
+        check_tail_calls(&f, "test");
+    }
+
+    /// `retain q; <k>`.
+    fn retain_then(k: RcExprNode) -> RcExprNode {
+        RcExprNode::without_source(RcExpr::Retain(boxed_var("q"), vec![], RcState::Unknown, k))
+    }
+
+    /// `let m = match p { _: <arm> }; <k>`.
+    fn match_then(arm: RcExprNode, k: RcExprNode) -> RcExprNode {
+        let arm = MatchArm {
+            tag: None,
+            binder: None,
+            body: arm,
+        };
+        RcExprNode::without_source(RcExpr::Let(
+            ptr_var("m"),
+            RcRhs::Match(ptr_var("p"), vec![arm]),
+            k,
+        ))
+    }
+
+    /// A retain between a call and the return of its result is caught, behind a rename as well: it
+    /// is all that keeps the call from being a tail call.
+    #[test]
+    #[should_panic(expected = "reference counting stands between the call")]
+    fn rejects_a_retain_behind_a_call_in_tail_position() {
+        // let x = g(p); let y = x; retain q; ret y
+        let renamed = RcExprNode::without_source(RcExpr::Let(
+            ptr_var("y"),
+            RcRhs::Var(ptr_var("x")),
+            retain_then(RcExprNode::without_source(RcExpr::Ret(ptr_var("y")))),
+        ));
+        check_tail_calls_of(call_then("x", renamed));
+    }
+
+    /// A retain behind a match in tail position is caught where an arm ends in a call: the retain
+    /// runs after the arm, so it stands behind the call too.
+    #[test]
+    #[should_panic(expected = "reference counting stands between the call")]
+    fn rejects_a_retain_behind_a_match_ending_in_a_call() {
+        // let m = match p { _: let x = g(p); ret x }; retain q; ret m
+        let arm = call_then("x", RcExprNode::without_source(RcExpr::Ret(ptr_var("x"))));
+        check_tail_calls_of(match_then(
+            arm,
+            retain_then(RcExprNode::without_source(RcExpr::Ret(ptr_var("m")))),
+        ));
+    }
+
+    /// A retain passes where it keeps no call from being a tail call: before the call, or behind a
+    /// call whose result another call takes.
+    #[test]
+    fn accepts_a_retain_beside_calls_of_which_the_last_is_a_tail_call() {
+        // let x = g(p); retain q; let y = g(x); ret y
+        let last = RcExprNode::without_source(RcExpr::Let(
+            ptr_var("y"),
+            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("x")]),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("y"))),
+        ));
+        check_tail_calls_of(call_then("x", retain_then(last)));
+    }
+
+    /// A retain between a call and the return of another value passes: the call computes something
+    /// the function does not return, so it is no tail call without the retain either.
+    #[test]
+    fn accepts_a_retain_behind_a_call_whose_result_is_not_returned() {
+        // let x = g(p); retain q; ret p
+        check_tail_calls_of(call_then(
+            "x",
+            retain_then(RcExprNode::without_source(RcExpr::Ret(ptr_var("p")))),
+        ));
     }
 
     /// A use of a name that neither a binding nor a global provides is caught — the shape a rewrite
@@ -1037,7 +1171,7 @@ mod tests {
     #[should_panic(expected = "use of unbound variable")]
     fn rejects_unbound_use() {
         // ret y   (y is never bound)
-        check(&node(RcExpr::Ret(var("y"))), &[]);
+        check(&RcExprNode::without_source(RcExpr::Ret(var("y"))), &[]);
     }
 
     /// A name bound a second time in one function is caught, so a name resolves its binding
@@ -1046,12 +1180,12 @@ mod tests {
     #[should_panic(expected = "duplicate binding")]
     fn rejects_duplicate_binding() {
         // let x = p; let x = p; ret x   (x bound twice)
-        let inner = node(RcExpr::Let(
+        let inner = RcExprNode::without_source(RcExpr::Let(
             var("x"),
             RcRhs::Var(var("p")),
-            node(RcExpr::Ret(var("x"))),
+            RcExprNode::without_source(RcExpr::Ret(var("x"))),
         ));
-        let body = node(RcExpr::Let(var("x"), RcRhs::Var(var("p")), inner));
+        let body = RcExprNode::without_source(RcExpr::Let(var("x"), RcRhs::Var(var("p")), inner));
         check(&body, &[var("p")]);
     }
 
@@ -1068,7 +1202,7 @@ mod tests {
                 type_func(vec![make_i64_ty()], make_i64_ty()),
                 vec![var("p")],
                 None,
-                node(RcExpr::Ret(var("p"))),
+                RcExprNode::without_source(RcExpr::Ret(var("p"))),
             )
         };
         validate_prog(vec![ret_p("f"), ret_p("g")]);
@@ -1079,10 +1213,10 @@ mod tests {
     #[test]
     fn accepts_use_of_a_global_name() {
         // let r = g; ret r   where g is a global
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::Var(var("g")),
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         check_with_globals(&body, &[], &[var("g")]);
     }
@@ -1098,7 +1232,7 @@ mod tests {
             type_arrow(make_i64_ty(), make_i64_ty()),
             vec![var("p")],
             None,
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         )]);
     }
 
@@ -1108,10 +1242,10 @@ mod tests {
     #[should_panic(expected = "match with no arms")]
     fn rejects_empty_match_arms() {
         // let m = match s {}; ret m   (s is a parameter; the match has no arms)
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var("s"), vec![]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var("s")]);
     }
@@ -1126,18 +1260,18 @@ mod tests {
             MatchArm {
                 tag: None,
                 binder: Some(var("c")),
-                body: node(RcExpr::Ret(var("c"))),
+                body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
             },
             MatchArm {
                 tag: Some(1),
                 binder: Some(var("p")),
-                body: node(RcExpr::Ret(var("p"))),
+                body: RcExprNode::without_source(RcExpr::Ret(var("p"))),
             },
         ];
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var("s"), arms),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var("s")]);
     }
@@ -1153,7 +1287,7 @@ mod tests {
             type_func(vec![make_i64_ty()], make_i64_ty()),
             vec![var("p")],
             Some(var("cap")),
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         )]);
     }
 
@@ -1164,10 +1298,10 @@ mod tests {
     fn rejects_builtin_operand_name_mismatch() {
         // let r = <nullptr op with no embedded operands>(x); ret r
         // The op's embedded operand names () disagree with the argument list (x).
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::Builtin(Box::new(NullPtrLitOp {}), vec![var("x")]),
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         check(&body, &[var("x")]);
     }
@@ -1179,14 +1313,14 @@ mod tests {
     fn rejects_a_release_of_a_lent_value() {
         // let x = <lending getter of field 0>(c); release x; ret x
         let read = StructGetOp::of_field(&FullName::local("c"), 0).lending();
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("x"),
             RcRhs::Builtin(read, vec![var("c")]),
-            node(RcExpr::Release(
+            RcExprNode::without_source(RcExpr::Release(
                 var("x"),
                 vec![],
                 RcState::Unknown,
-                node(RcExpr::Ret(var("x"))),
+                RcExprNode::without_source(RcExpr::Ret(var("x"))),
             )),
         ));
         check(&body, &[var("c")]);
@@ -1199,10 +1333,10 @@ mod tests {
     fn rejects_a_known_variant_read_outside_its_arm() {
         // let p = <read of variant 0, known>(u); ret p   (u is a parameter; no match selects it)
         let read = UnionAsOp::of_known_variant(&FullName::local("u"), 0);
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("p"),
             RcRhs::Builtin(Box::new(read), vec![var("u")]),
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         ));
         check(&body, &[var("u")]);
     }
@@ -1228,7 +1362,7 @@ mod tests {
         MatchArm {
             tag: None,
             binder: None,
-            body: node(RcExpr::Ret(ret)),
+            body: RcExprNode::without_source(RcExpr::Ret(ret)),
         }
     }
 
@@ -1242,16 +1376,16 @@ mod tests {
         let arm = MatchArm {
             tag: Some(1),
             binder: None,
-            body: node(RcExpr::Let(
+            body: RcExprNode::without_source(RcExpr::Let(
                 var("p"),
                 RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
-                node(RcExpr::Ret(var("p"))),
+                RcExprNode::without_source(RcExpr::Ret(var("p"))),
             )),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[boxed_union_var("u"), var("c")]);
     }
@@ -1266,14 +1400,14 @@ mod tests {
         let arm = MatchArm {
             tag: Some(0),
             binder: None,
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let after = node(RcExpr::Let(
+        let after = RcExprNode::without_source(RcExpr::Let(
             var("p"),
             RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         ));
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
             after,
@@ -1293,26 +1427,26 @@ mod tests {
         let inner_arm = MatchArm {
             tag: Some(1),
             binder: None,
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let after_inner = node(RcExpr::Let(
+        let after_inner = RcExprNode::without_source(RcExpr::Let(
             var("p"),
             RcRhs::Builtin(Box::new(read), vec![boxed_union_var("u")]),
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         ));
         let outer_arm = MatchArm {
             tag: Some(0),
             binder: None,
-            body: node(RcExpr::Let(
+            body: RcExprNode::without_source(RcExpr::Let(
                 var("i"),
                 RcRhs::Match(boxed_union_var("u"), vec![inner_arm, catch_all(var("c"))]),
                 after_inner,
             )),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![outer_arm, catch_all(var("c"))]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[boxed_union_var("u"), var("c")]);
     }
@@ -1328,12 +1462,12 @@ mod tests {
         let arm = MatchArm {
             tag: Some(0),
             binder: Some(var("p")),
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[boxed_union_var("u"), var("c")]);
     }
@@ -1350,13 +1484,13 @@ mod tests {
             .map(|tag| MatchArm {
                 tag: Some(tag),
                 binder: None,
-                body: node(RcExpr::Ret(var("c"))),
+                body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
             })
             .collect();
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var_of("s", either_ty()), arms),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("s", either_ty()), var("c")]);
     }
@@ -1372,14 +1506,14 @@ mod tests {
             cap_idx,
             cap_tys,
         });
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("c"),
             RcRhs::Builtin(proj, vec![read_var.clone()]),
-            node(RcExpr::Release(
+            RcExprNode::without_source(RcExpr::Release(
                 capture.clone(),
                 vec![],
                 RcState::Unknown,
-                node(RcExpr::Ret(var("c"))),
+                RcExprNode::without_source(RcExpr::Ret(var("c"))),
             )),
         ));
         func(
@@ -1394,7 +1528,7 @@ mod tests {
     /// A function `g` whose body builds a closure value targeting `f`, storing `stored`.
     fn closure_building_func(stored: RcVar) -> RcFunc {
         let closure_ty = type_arrow(make_i64_ty(), make_i64_ty());
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var_of("cl", closure_ty.clone()),
             RcRhs::Closure(
                 FuncRef {
@@ -1402,7 +1536,7 @@ mod tests {
                 },
                 vec![stored.clone()],
             ),
-            node(RcExpr::Ret(var_of("cl", closure_ty.clone()))),
+            RcExprNode::without_source(RcExpr::Ret(var_of("cl", closure_ty.clone()))),
         ));
         func(
             "g",
@@ -1445,7 +1579,8 @@ mod tests {
     #[should_panic(expected = "is used as a value")]
     fn rejects_a_borrowing_function_named_as_a_value() {
         // `g` returns `f` itself rather than calling it.
-        let body = node(RcExpr::Ret(var_of("f", type_func(vec![], make_i64_ty()))));
+        let body =
+            RcExprNode::without_source(RcExpr::Ret(var_of("f", type_func(vec![], make_i64_ty()))));
         let mut target = func(
             "f",
             type_func(vec![], make_i64_ty()),
@@ -1496,10 +1631,10 @@ mod tests {
     #[should_panic(expected = "a `DestructureUnboxed` of the unboxed")]
     fn rejects_destructure_of_an_unboxed_container_leaving_a_field_out() {
         // destructure p { 1 -> s }; ret s   (p : Test::Pair; field 0 is left out)
-        let body = node(RcExpr::DestructureUnboxed(
+        let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
             var_of("p", pair_ty()),
             vec![(1, var("s"))],
-            node(RcExpr::Ret(var("s"))),
+            RcExprNode::without_source(RcExpr::Ret(var("s"))),
         ));
         check(&body, &[var_of("p", pair_ty())]);
     }
@@ -1510,10 +1645,10 @@ mod tests {
     #[should_panic(expected = "a `DestructureUnboxed` takes the boxed")]
     fn rejects_destructure_unboxed_of_a_boxed_container() {
         // destructure a { 0 -> s }; ret s   (a is boxed)
-        let body = node(RcExpr::DestructureUnboxed(
+        let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
             boxed_var("a"),
             vec![(0, var("s"))],
-            node(RcExpr::Ret(var("s"))),
+            RcExprNode::without_source(RcExpr::Ret(var("s"))),
         ));
         check(&body, &[boxed_var("a")]);
     }
@@ -1528,10 +1663,10 @@ mod tests {
     #[should_panic(expected = "the type `p` is bound at and used at differ")]
     fn rejects_a_use_at_another_type_than_its_binding() {
         // let x = p; ret x   (p is bound as I64 and read as Ptr)
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             ptr_var("x"),
             RcRhs::Var(ptr_var("p")),
-            node(RcExpr::Ret(ptr_var("x"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("x"))),
         ));
         check(&body, &[var("p")]);
     }
@@ -1541,10 +1676,10 @@ mod tests {
     #[should_panic(expected = "a move's result type and its source's differ")]
     fn rejects_a_move_into_another_type() {
         // let x : Ptr = p; ret x   (p : I64)
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             ptr_var("x"),
             RcRhs::Var(var("p")),
-            node(RcExpr::Ret(ptr_var("x"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("x"))),
         ));
         check(&body, &[var("p")]);
     }
@@ -1555,10 +1690,10 @@ mod tests {
     fn rejects_a_call_with_an_argument_of_another_type() {
         // let r = f(q); ret r   (f : I64 -> I64, q : Ptr)
         let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::App(f.clone(), vec![ptr_var("q")]),
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         check(&body, &[f, ptr_var("q")]);
     }
@@ -1569,10 +1704,10 @@ mod tests {
     fn rejects_a_call_bound_at_another_type_than_its_result() {
         // let r : Ptr = f(p); ret r   (f : I64 -> I64)
         let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             ptr_var("r"),
             RcRhs::App(f.clone(), vec![var("p")]),
-            node(RcExpr::Ret(ptr_var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("r"))),
         ));
         check(&body, &[f, var("p")]);
     }
@@ -1585,12 +1720,12 @@ mod tests {
         let arm = MatchArm {
             tag: Some(0),
             binder: None,
-            body: node(RcExpr::Ret(ptr_var("q"))),
+            body: RcExprNode::without_source(RcExpr::Ret(ptr_var("q"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(ptr_var("q"))]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[boxed_union_var("u"), ptr_var("q")]);
     }
@@ -1603,12 +1738,12 @@ mod tests {
         let arm = MatchArm {
             tag: None,
             binder: Some(var("t")),
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var_of("s", pair_ty()), vec![arm]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("s", pair_ty()), var("c")]);
     }
@@ -1621,10 +1756,10 @@ mod tests {
     )]
     fn rejects_destructure_binding_a_field_at_another_type() {
         // destructure p { 0 -> a : I64, 1 -> s }; ret s   (field 0 of Test::Pair is Array I64)
-        let body = node(RcExpr::DestructureUnboxed(
+        let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
             var_of("p", pair_ty()),
             vec![(0, var("a")), (1, var("s"))],
-            node(RcExpr::Ret(var("s"))),
+            RcExprNode::without_source(RcExpr::Ret(var("s"))),
         ));
         check(&body, &[var_of("p", pair_ty())]);
     }
@@ -1637,7 +1772,7 @@ mod tests {
         let mut builder = closure_building_func(var_of("v", make_ptr_ty()));
         builder.fn_ty = type_func(vec![make_ptr_ty()], make_i64_ty());
         builder.ret_ty = make_i64_ty();
-        builder.body = node(RcExpr::Let(
+        builder.body = RcExprNode::without_source(RcExpr::Let(
             var("cl"),
             RcRhs::Closure(
                 FuncRef {
@@ -1645,7 +1780,7 @@ mod tests {
                 },
                 vec![var_of("v", make_ptr_ty())],
             ),
-            node(RcExpr::Ret(var("cl"))),
+            RcExprNode::without_source(RcExpr::Ret(var("cl"))),
         ));
         validate_prog(vec![
             builder,
@@ -1663,7 +1798,7 @@ mod tests {
             type_func(vec![make_i64_ty()], make_i64_ty()),
             vec![ptr_var("q")],
             None,
-            node(RcExpr::Ret(ptr_var("q"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("q"))),
         );
         validate_prog(vec![f]);
     }
@@ -1678,7 +1813,7 @@ mod tests {
             type_func(vec![make_ptr_ty()], make_i64_ty()),
             vec![ptr_var("q")],
             None,
-            node(RcExpr::Ret(ptr_var("q"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("q"))),
         );
         validate_prog(vec![f]);
     }
@@ -1689,10 +1824,10 @@ mod tests {
     #[should_panic(expected = "the global's type and its initializer's differ")]
     fn rejects_a_global_initializer_of_another_type() {
         // g : I64 = let r : Ptr = null; ret r
-        let init = node(RcExpr::Let(
+        let init = RcExprNode::without_source(RcExpr::Let(
             ptr_var("r"),
             RcRhs::Builtin(Box::new(NullPtrLitOp {}), vec![]),
-            node(RcExpr::Ret(ptr_var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("r"))),
         ));
         let prog = RcProgram {
             funcs: Map::default(),
@@ -1719,13 +1854,13 @@ mod tests {
             type_func(vec![make_i64_ty()], make_i64_ty()),
             vec![var("p")],
             None,
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         );
         let callee = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::App(callee, vec![var("q")]),
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         let g = func(
             "g",
@@ -1747,7 +1882,7 @@ mod tests {
             type_func(vec![make_ptr_ty()], make_i64_ty()),
             vec![ptr_var("q")],
             None,
-            node(RcExpr::Ret(ptr_var("q"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("q"))),
         );
         f.ret_ty = make_ptr_ty();
         validate_prog(vec![f]);
@@ -1762,17 +1897,17 @@ mod tests {
         let left = MatchArm {
             tag: Some(0),
             binder: Some(var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
         let arm = MatchArm {
             tag: Some(1),
             binder: Some(ptr_var("t")),
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var_of("e", either_ty()), vec![left, arm]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("e", either_ty()), var("c")]);
     }
@@ -1782,10 +1917,10 @@ mod tests {
     #[should_panic(expected = "the type of the callee `f`, `Std::I64`, is no function type")]
     fn rejects_a_call_of_a_value_of_no_function_type() {
         // let r = f(p); ret r   (f : I64)
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::App(var("f"), vec![var("p")]),
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         check(&body, &[var("f"), var("p")]);
     }
@@ -1811,12 +1946,12 @@ mod tests {
             type_func(vec![make_i64_ty()], make_i64_ty()),
             vec![var("p")],
             None,
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         );
-        let init = node(RcExpr::Let(
+        let init = RcExprNode::without_source(RcExpr::Let(
             ptr_var("a"),
             RcRhs::Builtin(Box::new(NullPtrLitOp {}), vec![]),
-            node(RcExpr::Ret(ptr_var("a"))),
+            RcExprNode::without_source(RcExpr::Ret(ptr_var("a"))),
         ));
         let prog = RcProgram {
             funcs: [(f.name.clone(), f)].into_iter().collect(),
@@ -1837,12 +1972,12 @@ mod tests {
         let arm = MatchArm {
             tag: Some(1),
             binder: Some(var("t")),
-            body: node(RcExpr::Ret(var("t"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("t"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var_of("e", either_ty()), vec![arm]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("e", either_ty())]);
     }
@@ -1857,18 +1992,18 @@ mod tests {
             MatchArm {
                 tag: Some(0),
                 binder: Some(var_of("a", type_tyapp(make_array_ty(), make_i64_ty()))),
-                body: node(RcExpr::Ret(var("c"))),
+                body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
             },
             MatchArm {
                 tag: Some(1),
                 binder: Some(var("t")),
-                body: node(RcExpr::Ret(var("t"))),
+                body: RcExprNode::without_source(RcExpr::Ret(var("t"))),
             },
         ];
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(var_of("s", pair_ty()), arms),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[var_of("s", pair_ty()), var("c")]);
     }
@@ -1881,12 +2016,12 @@ mod tests {
         let arm = MatchArm {
             tag: Some(7),
             binder: None,
-            body: node(RcExpr::Ret(var("c"))),
+            body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
             RcRhs::Match(boxed_union_var("u"), vec![arm, catch_all(var("c"))]),
-            node(RcExpr::Ret(var("m"))),
+            RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
         check(&body, &[boxed_union_var("u"), var("c")]);
     }
@@ -1899,13 +2034,13 @@ mod tests {
     )]
     fn rejects_destructure_of_a_union() {
         // destructure e { 0 -> l, 1 -> r }; ret r   (e : Test::Either)
-        let body = node(RcExpr::DestructureUnboxed(
+        let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
             var_of("e", either_ty()),
             vec![
                 (0, var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
                 (1, var("r")),
             ],
-            node(RcExpr::Ret(var("r"))),
+            RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
         check(&body, &[var_of("e", either_ty())]);
     }
@@ -1921,9 +2056,9 @@ mod tests {
             fty.clone(),
             vec![var("p")],
             None,
-            node(RcExpr::Ret(var("p"))),
+            RcExprNode::without_source(RcExpr::Ret(var("p"))),
         );
-        let body = node(RcExpr::Let(
+        let body = RcExprNode::without_source(RcExpr::Let(
             var_of("cl", fty.clone()),
             RcRhs::Closure(
                 FuncRef {
@@ -1931,7 +2066,7 @@ mod tests {
                 },
                 vec![],
             ),
-            node(RcExpr::Ret(var_of("cl", fty.clone()))),
+            RcExprNode::without_source(RcExpr::Ret(var_of("cl", fty.clone()))),
         ));
         let g = func(
             "g",

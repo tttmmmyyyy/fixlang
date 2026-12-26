@@ -1623,6 +1623,11 @@ impl TypeNode {
         self.expect_toplevel_tycon().is_signed_integer()
     }
 
+    /// Whether this type is `Std::I64`.
+    pub fn is_i64(&self) -> bool {
+        self.toplevel_tycon_is(&I64_TYPE)
+    }
+
     /// Whether this type is `Std::PunchedArray`, an array with one element moved out of it.
     pub fn is_punched_array(&self) -> bool {
         self.toplevel_tycon_is(&PUNCHED_ARRAY_TYPE)
@@ -1727,6 +1732,34 @@ impl TypeNode {
         self.unpunched_field_types(type_env)
             .iter()
             .all(|(_, field_ty)| field_ty.is_fully_unboxed(type_env))
+    }
+
+    /// Whether releasing a value of this type may run code of the program, as the release of the
+    /// last reference to a `Std::FFI::Destructor` does. The answer is `false` for a type that holds
+    /// nothing but fully unboxed values and arrays of them, nested arrays included, and `true` for
+    /// every other type.
+    ///
+    /// Deciding this walks the fields of unboxed types. The walk ends because no type reaches itself
+    /// that way (`Program::validate_layouts`). A type may reach itself through an array, so the walk
+    /// does not go on into the fields of an element.
+    pub fn release_may_run_code(&self, type_env: &TypeEnv) -> bool {
+        if self.is_array() {
+            let element = &self.collect_type_arguments()[0];
+            return if element.is_array() {
+                element.release_may_run_code(type_env)
+            } else {
+                !element.is_fully_unboxed(type_env)
+            };
+        }
+        if self.is_box(type_env) || self.is_arrow() {
+            return true;
+        }
+        if self.is_func() {
+            return false;
+        }
+        self.unpunched_field_types(type_env)
+            .iter()
+            .any(|(_, field_ty)| field_ty.release_may_run_code(type_env))
     }
 
     /// A node holding `ty`, written nowhere.
@@ -3065,10 +3098,101 @@ pub struct OpaqueTyConResolution {
     pub lhs: Arc<TypeNode>,
     /// The concrete type. E.g., `MapIterator (RangeIterator I64) a`.
     /// None until type-checking resolves it.
+    ///
+    /// It is written in the variables of the flattened scheme the definition was type-checked
+    /// against (see `Scheme::flattened`), so it may contain a variable such as `#app0` that stands
+    /// for an associated type application. Such a variable is unrelated to a variable of `lhs` of
+    /// the same name.
     pub rhs: Option<Arc<TypeNode>>,
+    /// The equalities the definition was type-checked under, filled in together with `rhs`. They
+    /// determine the type variables of `rhs` that `lhs` does not. For
+    /// `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose `lhs` is `?it (By i)`, the
+    /// equality `Item i = j` determines the `j` of the `rhs` `MapIterator i j String`.
+    pub equalities: Vec<Equality>,
     /// The source of the definition whose type-checking fills in `rhs`: the declaration of a
     /// simple value, and the member's name in the implementation for a trait member.
     pub src: Option<Span>,
+}
+
+impl OpaqueTyConResolution {
+    /// The concrete type this resolution gives an opaque type application, where `lhs_match` is
+    /// the match of the application against `lhs`.
+    ///
+    /// The type variables of `rhs` that `lhs_match` leaves open get the types `equalities` give
+    /// them, by unification in `tc`.
+    ///
+    /// # Examples
+    /// For the resolution of `impl [i : Iterator, Item i = j, j : ToString] By i : Mk`, whose `lhs`
+    /// is `?it (By i)` and whose `rhs` is `MapIterator i j String`, the match `i -> RangeIterator`
+    /// gives `MapIterator RangeIterator I64 String`, because `Item RangeIterator` is `I64`.
+    pub fn instantiate_rhs(
+        &self,
+        lhs_match: &Substitution,
+        tc: &mut TypeCheckContext,
+    ) -> Arc<TypeNode> {
+        let rhs = self
+            .rhs
+            .as_ref()
+            .expect("opaque type resolution rhs should be filled in by type-checking");
+        // The variables `build_opaque_resolutions` made for associated type applications in the
+        // lhs are used only for matching. The rhs and the equalities use the variables the
+        // flattened scheme made for its own applications, and the two sets of names may overlap.
+        let lhs_application_vars: Vec<Arc<TyVar>> = self
+            .lhs
+            .free_vars_vec()
+            .into_iter()
+            .filter(|tv| is_application_tyvar(&tv.name))
+            .collect();
+        let rhs_match = lhs_match.without(&lhs_application_vars);
+        let open_vars: Vec<Arc<TyVar>> = rhs
+            .free_vars_vec()
+            .into_iter()
+            .filter(|tv| rhs_match.replacement_of(&tv.name).is_none())
+            .collect();
+        if open_vars.is_empty() {
+            return rhs_match.substitute_type(rhs);
+        }
+
+        // An equality may contain a variable that appears in neither the lhs nor the rhs.
+        // Unifying the equalities determines it along with the rest.
+        let mut vars = open_vars;
+        for eq in &self.equalities {
+            eq.free_vars_to_vec(&mut vars);
+        }
+        let mut seen: Set<Name> = Set::default();
+        let vars: Vec<Arc<TyVar>> = vars
+            .into_iter()
+            .filter(|tv| {
+                rhs_match.replacement_of(&tv.name).is_none() && seen.insert(tv.name.clone())
+            })
+            .collect();
+        let mut sub = rhs_match;
+        assert!(sub.merge(&tc.instantiate_tyvars(&vars)));
+        for eq in &self.equalities {
+            let mut eq = eq.clone();
+            sub.substitute_equality(&mut eq);
+            if tc.unify(&eq.lhs(), &eq.value).is_err() {
+                panic!(
+                    "the equality `{}` fails where the lhs `{}` of its resolution matches",
+                    eq.to_string(),
+                    self.lhs.to_string()
+                );
+            }
+        }
+        let ty = tc.substitute_type(&sub.substitute_type(rhs));
+        let matched_vars = lhs_match.substitute_type(&self.lhs).free_vars();
+        for tv in ty.free_vars_vec() {
+            assert!(
+                matched_vars.contains_key(&tv.name),
+                "the type variable `{}` of the rhs `{}` is determined by neither the lhs `{}` nor \
+                 the equalities of its resolution",
+                tv.name,
+                rhs.to_string(),
+                self.lhs.to_string()
+            );
+        }
+        ty
+    }
 }
 
 #[cfg(test)]

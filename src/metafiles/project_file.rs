@@ -1,7 +1,7 @@
 use crate::{
     configuration::{
         BuildConfigType, Configuration, FixOptimizationLevel, LinkType, ListedSourceFile,
-        OutputFileType, ProjectSources, Sanitizer, ValgrindTool,
+        OutputFileType, ProjectSources, Sanitizer, ValgrindTool, WasmOutput,
     },
     constants::{
         PROJECT_FILE_PATH, SAMPLE_MAIN_FILE_PATH, SAMPLE_TEST_FILE_PATH, TRY_FIX_DEPS_UPDATE,
@@ -16,13 +16,14 @@ use crate::{
     metafiles::{config_file::ConfigFile, registry_file::RegistryFile},
     misc::{info_msg, to_absolute_path, warn_msg, Set},
     parse::sourcefile::{SourceFile, Span},
-    preliminary_command::PreliminaryCommand,
+    project_command::{CommandLine, ProjectCommand},
     project_fs::{
         resolve_guarding_project_links, write_file_guarding_project_links, DOT_FIXLANG_LINK_HINT,
     },
+    target_triple::BuildTarget,
 };
 use regex::Regex;
-use reqwest::Url;
+use reqwest::{blocking, Url};
 use semver::{BuildMetadata, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -81,21 +82,30 @@ pub struct ProjectFileBuild {
     objects: Vec<PathBuf>,
     /// The libraries the build links statically, each named as the linker's `-l` names it: `"abc"`
     /// links `libabc.a`.
-    static_links: Option<Vec<String>>,
+    #[serde(default)]
+    static_links: Vec<String>,
     /// The libraries the build links dynamically, each named as the linker's `-l` names it: `"xyz"`
     /// links `libxyz.so`.
-    dynamic_links: Option<Vec<String>>,
+    #[serde(default)]
+    dynamic_links: Vec<String>,
     /// The directories the linker searches for libraries, each resolved against the project
     /// directory.
-    library_paths: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    library_paths: Vec<PathBuf>,
     /// Further flags handed to the linker as they are written.
     #[serde(default)]
     ld_flags: Vec<String>,
     /// The commands run in the project directory before the Fix program is compiled, each written
     /// as a program followed by its arguments.
     #[serde(default)]
-    preliminary_commands: Vec<Vec<String>>,
+    preliminary_commands: Vec<CommandLine>,
 
+    /// The target triple to build the program for, from the set `BuildTarget::from_triple`
+    /// accepts. Unset builds it for the machine the compiler runs on.
+    target: Option<String>,
+    /// Name of what a build for a WebAssembly target writes beside the `.wasm` file, from the set
+    /// `WasmOutput::from_str` accepts. Unset writes the JavaScript alone.
+    wasm_output: Option<String>,
     /// Whether to build the program with thread-safe reference counting, which lets a value cross
     /// threads. Unset builds it with single-threaded reference counting.
     threaded: Option<bool>,
@@ -138,6 +148,88 @@ pub struct ProjectFileBuild {
     /// The `build.test` sub-section, which supplies the settings a `fix test` build reads beside
     /// the ones this `build` section gives.
     test: Option<ProjectFileBuildTest>,
+    /// The `build.native` sub-section, which a build for the machine the compiler runs on reads.
+    #[serde(default)]
+    native: ForeignCodeSettings,
+    /// The `build.wasm` sub-section, which every build for WebAssembly reads.
+    #[serde(default)]
+    wasm: ForeignCodeSettings,
+    /// The sub-section a build for `BuildTarget::Wasm32Emscripten` reads, named by its triple,
+    /// `WASM32_EMSCRIPTEN_TRIPLE`.
+    #[serde(default, rename = "wasm32-unknown-emscripten")]
+    wasm32_unknown_emscripten: ForeignCodeSettings,
+}
+
+impl ProjectFileBuild {
+    /// The sections a build for `target` reads for the settings of `ForeignCodeSettings`, in the
+    /// order their values are put together: this section, the sub-section of the group of targets
+    /// `target` belongs to, the one named by its triple, and for a test build `build.test`.
+    fn foreign_code_sections(
+        &self,
+        mode: BuildConfigType,
+        target: BuildTarget,
+    ) -> Vec<ForeignCodeSettings> {
+        let mut sections = vec![self.foreign_code_settings()];
+        match target {
+            BuildTarget::Host => sections.push(self.native.clone()),
+            BuildTarget::Wasm32Emscripten => {
+                sections.push(self.wasm.clone());
+                sections.push(self.wasm32_unknown_emscripten.clone());
+            }
+        }
+        if mode == BuildConfigType::Test {
+            sections.extend(self.test.iter().map(|test| test.foreign_code_settings()));
+        }
+        sections
+    }
+
+    /// The settings of `ForeignCodeSettings` written directly in this section.
+    fn foreign_code_settings(&self) -> ForeignCodeSettings {
+        ForeignCodeSettings {
+            objects: self.objects.clone(),
+            static_links: self.static_links.clone(),
+            dynamic_links: self.dynamic_links.clone(),
+            library_paths: self.library_paths.clone(),
+            ld_flags: self.ld_flags.clone(),
+            preliminary_commands: self.preliminary_commands.clone(),
+        }
+    }
+}
+
+/// The settings by which a build makes and links code written in other languages, as one section of
+/// the project file gives them. Each is a list, and the lists of the sections a build reads are put
+/// one after another.
+///
+/// The sub-sections of the `build` section named after a target or a group of targets hold these
+/// settings alone. The `build` and `build.test` sections hold them among others. Those two sections
+/// list the fields themselves, since `serde(flatten)` would report an error in a field at the head
+/// of the section.
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields, default)]
+pub struct ForeignCodeSettings {
+    /// The object files to link, each resolved against the project directory.
+    objects: Vec<PathBuf>,
+    /// The libraries to link statically, each named as the linker's `-l` names it.
+    static_links: Vec<String>,
+    /// The libraries to link dynamically, each named as the linker's `-l` names it.
+    dynamic_links: Vec<String>,
+    /// The directories the linker searches for libraries, each resolved against the project
+    /// directory.
+    library_paths: Vec<PathBuf>,
+    /// Further flags handed to the linker as they are written.
+    ld_flags: Vec<String>,
+    /// The commands run in the project directory before the Fix program is compiled.
+    preliminary_commands: Vec<CommandLine>,
+}
+
+impl ForeignCodeSettings {
+    /// The libraries this section links in the way `link_type` describes.
+    fn libraries(&self, link_type: LinkType) -> &[String] {
+        match link_type {
+            LinkType::Static => &self.static_links,
+            LinkType::Dynamic => &self.dynamic_links,
+        }
+    }
 }
 
 /// What a `cu_size` field of the project file is written as: a number of entries, or the word that
@@ -164,19 +256,22 @@ pub struct ProjectFileBuildTest {
     #[serde(default)]
     objects: Vec<PathBuf>,
     /// The libraries a test build links statically, added to the ones the `build` section gives.
-    static_links: Option<Vec<String>>,
+    #[serde(default)]
+    static_links: Vec<String>,
     /// The libraries a test build links dynamically, added to the ones the `build` section gives.
-    dynamic_links: Option<Vec<String>>,
+    #[serde(default)]
+    dynamic_links: Vec<String>,
     /// The directories the linker searches for libraries in a test build, added to the ones the
     /// `build` section gives.
-    library_paths: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    library_paths: Vec<PathBuf>,
     /// Further flags handed to the linker in a test build, added to the ones the `build` section
     /// gives.
     #[serde(default)]
     ld_flags: Vec<String>,
     /// The commands run before a test build compiles, added to the ones the `build` section gives.
     #[serde(default)]
-    preliminary_commands: Vec<Vec<String>>,
+    preliminary_commands: Vec<CommandLine>,
 
     /// Whether to build a test with thread-safe reference counting. A test is built with it when
     /// this section or the `build` section asks for it.
@@ -211,6 +306,20 @@ pub struct ProjectFileBuildTest {
 
     /// Whether `fix test` runs the built test program under valgrind's memcheck tool.
     memcheck: Option<bool>,
+}
+
+impl ProjectFileBuildTest {
+    /// The settings of `ForeignCodeSettings` this section gives.
+    fn foreign_code_settings(&self) -> ForeignCodeSettings {
+        ForeignCodeSettings {
+            objects: self.objects.clone(),
+            static_links: self.static_links.clone(),
+            dynamic_links: self.dynamic_links.clone(),
+            library_paths: self.library_paths.clone(),
+            ld_flags: self.ld_flags.clone(),
+            preliminary_commands: self.preliminary_commands.clone(),
+        }
+    }
 }
 
 /// One entry of the `dependencies` or `test_dependencies` section: a project this project builds
@@ -299,6 +408,16 @@ pub enum ProjectOrigin {
     Git { url: String, commit: String },
 }
 
+/// The `clean` section of the project file, holding the settings `fix clean` reads.
+#[derive(Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFileClean {
+    /// The commands `fix clean` runs in the project directory after it removes `.fixlang`, each
+    /// written as a program followed by its arguments.
+    #[serde(default)]
+    cleanup_commands: Vec<CommandLine>,
+}
+
 /// A project file (`fixproj.toml`): what the project is, how it is built, what it depends on, and
 /// what the loader that read it knows about where it came from.
 #[derive(Deserialize, Default, Clone)]
@@ -308,6 +427,9 @@ pub struct ProjectFile {
     pub general: ProjectFileGeneral,
     /// The `build` section, holding the settings a build reads.
     pub build: ProjectFileBuild,
+    /// The `clean` section, holding the settings `fix clean` reads.
+    #[serde(default)]
+    pub clean: ProjectFileClean,
     /// The `dependencies` entries: the projects every build of this one may use.
     #[serde(default)]
     pub dependencies: Vec<ProjectFileDependency>,
@@ -353,12 +475,7 @@ impl ProjectFile {
         let mut proj_file = ProjectFile::read_file(&proj_file_path)?;
         proj_file.check_fix_version_compatible()?;
         proj_file.role = ProjectFileRole::Root;
-        proj_file.source = Some(ProjectOrigin::Local(to_absolute_path(
-            proj_file
-                .path
-                .parent()
-                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
-        )?));
+        proj_file.source = Some(ProjectOrigin::Local(proj_file.absolute_project_dir()?));
         Ok(proj_file)
     }
 
@@ -569,6 +686,33 @@ impl ProjectFile {
         Ok(())
     }
 
+    /// The commands of the `clean` section's `cleanup_commands`, which run in the project
+    /// directory.
+    pub fn cleanup_commands(&self) -> Result<Vec<ProjectCommand>, Errors> {
+        self.commands_in_project_dir(&self.clean.cleanup_commands)
+    }
+
+    /// `commands`, each to run in the project directory.
+    fn commands_in_project_dir(
+        &self,
+        commands: &[CommandLine],
+    ) -> Result<Vec<ProjectCommand>, Errors> {
+        let work_dir = self.absolute_project_dir()?;
+        Ok(commands
+            .iter()
+            .map(|command| ProjectCommand::new(work_dir.clone(), command.clone()))
+            .collect())
+    }
+
+    /// The absolute path of the directory holding this project file.
+    fn absolute_project_dir(&self) -> Result<PathBuf, Errors> {
+        to_absolute_path(
+            self.path
+                .parent()
+                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
+        )
+    }
+
     /// Checks that every entry of `disable_cpu_features` is a valid regular expression.
     pub fn validate_disable_cpu_features(disable_cpu_features: &[String]) -> Result<(), Errors> {
         for feature in disable_cpu_features {
@@ -721,19 +865,40 @@ impl ProjectFile {
         })
     }
 
-    /// Links the libraries a `static_links` or `dynamic_links` field names, each bound to the
-    /// program in the way `link_type` describes.
-    fn link_libraries(
+    /// Adds to `config` the settings of `ForeignCodeSettings` this project file gives a build for
+    /// the target of `config`.
+    fn add_foreign_code_settings(
+        &self,
         config: &mut Configuration,
-        libraries: Option<&[String]>,
-        link_type: LinkType,
-    ) {
-        let Some(libraries) = libraries else {
-            return;
-        };
-        config
-            .linked_libraries
-            .extend(libraries.iter().map(|name| (name.clone(), link_type)));
+        mode: BuildConfigType,
+    ) -> Result<(), Errors> {
+        let sections = self.build.foreign_code_sections(mode, config.target());
+
+        // The linker reads the libraries in this order, the static ones of every section first.
+        for link_type in [LinkType::Static, LinkType::Dynamic] {
+            for section in &sections {
+                let libraries = section.libraries(link_type).iter().cloned();
+                config
+                    .linked_libraries
+                    .extend(libraries.map(|name| (name, link_type)));
+            }
+        }
+
+        for section in sections {
+            let objects = section.objects.iter();
+            config
+                .object_files
+                .extend(objects.map(|path| self.join_to_project_dir(path)));
+            let library_paths = section.library_paths.iter();
+            config
+                .library_search_paths
+                .extend(library_paths.map(|path| self.join_to_project_dir(path)));
+            config.ld_flags.extend(section.ld_flags);
+            config
+                .preliminary_commands
+                .extend(self.commands_in_project_dir(&section.preliminary_commands)?);
+        }
+        Ok(())
     }
 
     /// Updates a configuration from a project file.
@@ -782,118 +947,22 @@ impl ProjectFile {
             config.root_source_files.extend(self.get_files(mode));
         }
 
-        // Append object files.
-        config.object_files.append(
-            &mut self
-                .build
-                .objects
-                .iter()
-                .map(|p| self.join_to_project_dir(p))
-                .collect(),
-        );
-        if mode == BuildConfigType::Test {
-            config
-                .object_files
-                .append(&mut self.build.test.as_ref().map_or(vec![], |test| {
-                    test.objects
-                        .iter()
-                        .map(|p| self.join_to_project_dir(p))
-                        .collect()
-                }));
-        }
-
-        // Append static libraries.
-        Self::link_libraries(config, self.build.static_links.as_deref(), LinkType::Static);
-        if mode == BuildConfigType::Test {
-            Self::link_libraries(
-                config,
-                self.build
-                    .test
-                    .as_ref()
-                    .and_then(|test| test.static_links.as_deref()),
-                LinkType::Static,
+        // Set the target, which picks the sections read below. The root project sets it for the
+        // whole build, so it is configured before its dependencies.
+        if is_dependent_proj {
+            assert!(
+                config.is_target_set(),
+                "the dependency `{}` is configured before the root project",
+                self.general.name
             );
-        }
-
-        // Append dynamic libraries.
-        Self::link_libraries(
-            config,
-            self.build.dynamic_links.as_deref(),
-            LinkType::Dynamic,
-        );
-        if mode == BuildConfigType::Test {
-            Self::link_libraries(
-                config,
-                self.build
-                    .test
-                    .as_ref()
-                    .and_then(|test| test.dynamic_links.as_deref()),
-                LinkType::Dynamic,
-            );
-        }
-
-        // Append library search paths.
-        if let Some(lib_paths) = self.build.library_paths.as_ref() {
-            config.library_search_paths.append(
-                &mut lib_paths
-                    .iter()
-                    .map(|p| self.join_to_project_dir(p))
-                    .collect(),
-            );
-        }
-        if mode == BuildConfigType::Test {
-            if let Some(lib_paths) = self
-                .build
-                .test
-                .as_ref()
-                .and_then(|test| test.library_paths.as_ref())
-            {
-                config.library_search_paths.append(
-                    &mut lib_paths
-                        .iter()
-                        .map(|p| self.join_to_project_dir(p))
-                        .collect(),
-                );
-            }
-        }
-
-        // Add ld_flags.
-        config.ld_flags.append(&mut self.build.ld_flags.clone());
-        if mode == BuildConfigType::Test {
-            config.ld_flags.append(
-                &mut self
-                    .build
-                    .test
-                    .as_ref()
-                    .map_or(vec![], |test| test.ld_flags.clone()),
-            );
-        }
-
-        // Set preliminary commands.
-        let work_dir = to_absolute_path(
-            self.path
-                .parent()
-                .expect("ProjectFile::path always points to fixproj.toml inside a directory"),
-        )?;
-        for command in &self.build.preliminary_commands {
-            config.preliminary_commands.push(PreliminaryCommand {
-                work_dir: work_dir.clone(),
-                command: command.clone(),
+        } else {
+            config.set_target_if_unset(match &self.build.target {
+                Some(triple) => BuildTarget::from_triple(triple)?,
+                None => BuildTarget::Host,
             });
         }
-        if mode == BuildConfigType::Test {
-            for command in &self
-                .build
-                .test
-                .as_ref()
-                .map_or(vec![], |test| test.preliminary_commands.clone())
-            {
-                config.preliminary_commands.push(PreliminaryCommand {
-                    work_dir: work_dir.clone(),
-                    command: command.clone(),
-                });
-            }
-        }
+
+        self.add_foreign_code_settings(config, mode)?;
 
         // Set the memory check mode.
         if mode == BuildConfigType::Test {
@@ -907,6 +976,11 @@ impl ProjectFile {
         // From here on, only the settings in the project file of the root project are reflected.
         if is_dependent_proj {
             return Ok(());
+        }
+
+        // Set what a build for WebAssembly writes.
+        if let Some(wasm_output) = &self.build.wasm_output {
+            config.wasm_output = Some(WasmOutput::from_str(wasm_output)?);
         }
 
         // Set threaded-mode.
@@ -984,7 +1058,7 @@ impl ProjectFile {
         // test run leaves the output file of a build where it is.
         if config.subcommand.produces_output_file() {
             if let Some(output) = self.build.output.as_ref() {
-                config.out_file_path = Some(PathBuf::from(output));
+                config.set_out_file_path(PathBuf::from(output))?;
             }
             if let Some(output_file_type) = output_file_type {
                 config.output_file_type = output_file_type;
@@ -1453,7 +1527,7 @@ impl ProjectFile {
     pub fn retrieve_registry_file(loc: &str) -> Result<RegistryFile, Errors> {
         let reg_file_content = if Url::parse(loc).is_ok() {
             // The location is a URL.
-            let response = reqwest::blocking::get(loc).map_err(|e| {
+            let response = blocking::get(loc).map_err(|e| {
                 Errors::from_msg(format!(
                     "Failed to fetch registry file \"{}\": {:?}",
                     loc, e

@@ -612,7 +612,7 @@ impl Session {
     /// was started in, with an empty standard input and the terminal's outputs.
     fn build_and_run(&self, assembled: &Arc<Assembled>) -> Result<(), Errors> {
         let config = self.config_of(assembled, SubCommand::Run);
-        let status = TemporaryExecutable::build(config)?
+        let status = TemporaryExecutable::build(config, None)?
             .command()?
             .current_dir(&self.run_dir)
             .stdin(Stdio::null())
@@ -876,11 +876,11 @@ fn check_defines_only(program: &Program, value_count: usize) -> Result<(), Error
 /// parsed, and the defaults otherwise.
 fn read_base_config(loads_project: bool) -> Result<Configuration, Errors> {
     let mut config = if loads_project {
-        Configuration::of_project_in_current_dir(SubCommand::Run)?
+        Configuration::of_project_in_current_dir(SubCommand::Run, None)?
     } else {
         Configuration::release_mode(SubCommand::Run)?
     };
-    config.run_preliminary_commands()?;
+    config.finish_settings()?;
     let (parsed, mut errors) = parse_source_files(&config)?;
     errors.to_result()?;
     config.parsed_source_files = Arc::new(parsed.into_iter().collect());

@@ -182,7 +182,6 @@ impl LiftedFix {
             generic_name: self.func_name,
             ty: self.func_expr.type_.as_ref().unwrap().clone(),
             expr: Some(self.func_expr),
-            inline_into_callers: false,
         }
     }
 }
