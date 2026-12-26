@@ -69,12 +69,13 @@ pub(super) fn guard_of_loop_stopping_unless(
     let (Some(going_on_arm), None) = (arms_with_call.next(), arms_with_call.next()) else {
         return None;
     };
-    let Shape::Comparison(outcome) = walk.shape_of(scrutinee) else {
+    let scrutinee = walk.shape_of(scrutinee);
+    let Shape::Comparison(outcome) = &scrutinee else {
         return None;
     };
     let going_on_outcome = outcome.negated_unless(bool_arm_value(arms, going_on_arm)?);
 
-    walk.bind_payload(scrutinee, &arms[going_on_arm], &mut facts);
+    walk.bind_payload(&scrutinee, &arms[going_on_arm], &mut facts);
     for condition in conditions {
         let invariant = [going_on_outcome.clone(), failure_of(condition, known)];
         let mark = facts.mark();
