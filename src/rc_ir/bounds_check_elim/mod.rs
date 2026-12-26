@@ -44,11 +44,11 @@
 //! only by calling it by name, which nothing outside the program reaches. Every function that takes no
 //! capture has facts about its result.
 //!
-//! A value inside an unboxed union is there only where the union holds its variant, and so is a fact
-//! about it. Such a fact is kept with the variant (`shape::Variant`), and joins the others in the arm
-//! of a `match` that the variant selects, and past an operation that reads the variant's payload and
-//! stops the program where the union holds another. So an iterator returned in an `Option` keeps its
-//! counter in range from one element to the next.
+//! A value inside an unboxed union is there only where the union holds its variant, and a fact about
+//! it holds only there. Such a fact is kept with the variant (`shape::Variant`). It joins the others
+//! in the arm of a `match` that the variant selects, and past an operation that reads the variant's
+//! payload and stops the program where the union holds another variant. So an iterator returned in an
+//! `Option` keeps its counter in range from one element to the next.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
@@ -101,7 +101,8 @@ pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
 
 /// What the fixpoint finds of a program.
 struct Analysis {
-    /// What facts are stated of the inputs of each function whose every call the pass sees.
+    /// For each function whose every call the pass sees, the leaves of its inputs that facts are
+    /// stated of.
     input_subjects: Map<FuncRef, InputSubjects>,
     /// What holds of the inputs of each of those functions at every call of it.
     input_facts: Map<FuncRef, LeafFacts>,

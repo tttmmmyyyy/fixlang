@@ -28,6 +28,10 @@ pub(super) struct Leaf {
     pub(super) place: Place,
     /// How many steps of the path to the leaf lead to the payload of the innermost union it is in,
     /// or 0 where it is in none.
+    ///
+    /// # Examples
+    /// The `I64` in `(x, some((y, i)))` is at the path `[1, 1, 1]`, whose first 2 steps lead to the
+    /// payload `(y, i)`.
     pub(super) payload_depth: usize,
 }
 
@@ -54,8 +58,8 @@ impl Leaf {
     }
 }
 
-/// The place of the payload that both of two leaves are there with, one of which is there wherever
-/// the other is. `None` where both are outside every union.
+/// The place of the payload that has to be there for both of two leaves to be there, where one of
+/// the leaves is there wherever the other is. `None` where both are outside every union.
 fn payload_place_of_pair(a: &Leaf, b: &Leaf) -> Option<Place> {
     let (outer, inner) = if a.payload_depth <= b.payload_depth {
         (a, b)
@@ -85,13 +89,15 @@ struct Leaves {
 }
 
 impl Leaves {
-    /// Push the leaves at `position` of a value of type `ty`.
+    /// Push the leaves of a value of type `ty`, whose place has the position `position`
+    /// (`Place::position`).
     fn collect_at(&mut self, position: usize, ty: &Arc<TypeNode>, type_env: &TypeEnv) {
         let terms = InputTerms::default();
         self.collect(&input_shape(ty, position, &terms, type_env));
     }
 
-    /// Push the leaves of an input whose shape is `shape`, which `input_shape` built.
+    /// Push the leaves of a value whose shape is `shape`, which `input_shape` built with nothing
+    /// known of the inputs.
     fn collect(&mut self, shape: &Shape) {
         match shape {
             Shape::Int(Term::Value(Origin::Input(leaf))) => self.ints.push(leaf.clone()),
@@ -113,7 +119,7 @@ impl Leaves {
     }
 }
 
-/// What facts about a function's inputs are stated of.
+/// The leaves of a function's inputs that facts are stated of.
 #[derive(Clone)]
 pub(super) struct InputSubjects {
     /// How many parameters the function has.
@@ -123,7 +129,7 @@ pub(super) struct InputSubjects {
 }
 
 impl InputSubjects {
-    /// What facts about the parameters of `func` are stated of. `func` takes no capture.
+    /// The leaves of the parameters of `func` that facts are stated of. `func` takes no capture.
     pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> InputSubjects {
         InputSubjects {
             param_count: func.params.len(),
@@ -141,8 +147,8 @@ fn leaves_of_params(func: &RcFunc, type_env: &TypeEnv) -> Leaves {
     leaves
 }
 
-/// What facts about the result of `func` are stated of, which may relate it to the inputs, or `None`
-/// where `func` takes a capture or its result has no leaf.
+/// The leaves that facts about the result of `func` are stated of, those of the inputs it may be
+/// related to among them, or `None` where `func` takes a capture or its result has no leaf.
 ///
 /// A leaf of the inputs inside a union is left out: a fact relating it to a leaf of the result would
 /// hold only where that union holds its variant, which the result does not tell a caller.
@@ -159,8 +165,9 @@ pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<S
     Some(SubjectGroup::about(&result, &inputs))
 }
 
-/// How many facts about leaves inside unions are stated of the inputs of a function, or of its
-/// result, at most. Where there are more to state, none is.
+/// The most leaves and pairs of leaves inside unions (`SubjectGroup::count`) that facts are stated of
+/// for the inputs of one function, or for its result. Where there are more, no fact is stated of a
+/// leaf inside a union.
 ///
 /// Every call and every return is walked supposing each payload in turn to be there, under all the
 /// facts about it, so the cost of a walk grows faster than their number. That number grows with
@@ -183,9 +190,9 @@ pub(super) struct SubjectGroup {
 }
 
 impl SubjectGroup {
-    /// What facts about `leaves` are stated of, one for the leaves outside every union and one for
-    /// each payload that has leaves. A fact relates two leaves only where one is there whenever the
-    /// other is.
+    /// The groups that facts about `leaves` are stated of: one for the leaves outside every union,
+    /// and one for each payload that has leaves, unless these exceed `MAX_FACTS_INSIDE_UNIONS`. A
+    /// fact relates two leaves only where one is there whenever the other is.
     ///
     /// # Arguments
     /// * `others` — leaves outside every union that facts may relate `leaves` to. Of them alone
@@ -208,7 +215,7 @@ impl SubjectGroup {
         self.ints.len() + compared_pairs + self.array_pairs.len()
     }
 
-    /// What `about` answers where there is no limit to the number of facts.
+    /// The groups `about` describes, with those for payloads kept however many there are.
     fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<SubjectGroup> {
         let mut payload_places: Vec<Option<Place>> = vec![None];
         payload_places.extend(
@@ -327,8 +334,8 @@ impl LeafFacts {
     ) -> LeafFacts {
         let mut established = LeafFacts::none();
         for group in subjects {
-            // What is stated of these leaves is that it holds where the payload is there, so it is
-            // enough to show it supposing that.
+            // A fact about these leaves says only what holds where the payload is there, so it is
+            // enough to show it supposing the payload to be there.
             let mark = facts.mark();
             if let Some(place) = &group.payload_place {
                 suppose_held(shapes, place, facts);
@@ -340,7 +347,7 @@ impl LeafFacts {
     }
 
     /// Add to these what `facts` establish of `subjects`, the leaves of the values whose shapes are
-    /// `shapes`.
+    /// `shapes`. `facts` say already that the payload the leaves are in is there.
     fn add_established(&mut self, subjects: &SubjectGroup, shapes: &[Shape], facts: &Facts) {
         let zero = Term::Const(0);
         let from_zero = facts.upper_bounds(&zero);
@@ -445,8 +452,8 @@ impl LeafFacts {
     }
 }
 
-/// Add `stated` to `facts`, or, where they hold only where the payload at `payload_place` is there, to the
-/// variant in `shapes` that has the payload.
+/// Add `stated` to the variant in `shapes` that has the payload at `payload_place`, as facts that
+/// hold where the payload is there, or to `facts` where `payload_place` is `None`.
 fn add_stated(
     stated: impl IntoIterator<Item = Inequality>,
     payload_place: Option<Place>,

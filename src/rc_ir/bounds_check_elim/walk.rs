@@ -34,7 +34,7 @@ const MAX_ELEMENTS_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 
 /// What the returns of a function establish, as a walk of its body meets them.
 pub(super) struct ReturnedFacts<'a> {
-    /// What the facts are stated of.
+    /// The leaves the facts are stated of.
     subjects: &'a [SubjectGroup],
     /// The shapes of the parameters of the function.
     param_shapes: Vec<Shape>,
@@ -47,7 +47,8 @@ pub(super) struct ReturnedFacts<'a> {
 pub(super) struct BodyWalk<'a> {
     /// What is known of the program the body is in.
     program: ProgramFacts<'a>,
-    /// What facts are stated of the inputs of each function whose calls the walk records.
+    /// For each function whose calls the walk records, the leaves of its inputs that facts are stated
+    /// of.
     input_subjects: &'a Map<FuncRef, InputSubjects>,
     /// The shape of each variable bound so far.
     shapes: Map<FullName, Shape>,
@@ -426,8 +427,9 @@ impl<'a> BodyWalk<'a> {
         })
     }
 
-    /// Bind what `arm` of a `match` on a value of shape `scrutinee_shape` takes: the payload of its
-    /// variant, adding to `facts` what holds where the value holds the variant, or all of the value.
+    /// Bind the variable `arm` binds, in a `match` on a value of shape `scrutinee_shape`. An arm of a
+    /// variant binds the payload, and what holds where the value holds the variant is added to
+    /// `facts`. A catch-all arm binds the whole value.
     pub(super) fn bind_arm(&mut self, scrutinee_shape: &Shape, arm: &MatchArm, facts: &mut Facts) {
         let Some(binder) = &arm.binder else {
             return;
@@ -749,7 +751,7 @@ impl<'a> BodyWalk<'a> {
 }
 
 /// The shape of the payload of the variant `variant_index` of a union of shape `union`, which is
-/// known to hold that variant, adding to `facts` what holds for that.
+/// known to hold that variant, adding to `facts` what holds where it does.
 fn suppose_held_payload(union: &Shape, variant_index: usize, facts: &mut Facts) -> Shape {
     match union {
         Shape::Union(variants) => {

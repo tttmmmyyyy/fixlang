@@ -146,8 +146,8 @@ impl Shape {
     }
 }
 
-/// Each of `a`, the fields or the variants of a shape, merged by `merge` with the one of `b` in the
-/// same place, where `b` are those of another shape of a value of the same type.
+/// The fields or the variants `a` and `b` of the shapes of two values of one type, merged in pairs by
+/// `merge`: the first of `a` with the first of `b`, and so on.
 fn merge_parts<T>(a: Vec<T>, b: Vec<T>, merge: impl Fn(T, T) -> T) -> Vec<T> {
     assert_eq!(
         a.len(),
@@ -187,9 +187,11 @@ pub(super) enum LeafKind {
     Array,
 }
 
-/// The shape of a value of type `ty`, whose leaves have the shapes `shape_of_leaf` gives. It is
-/// given the path to the leaf, how much of the path leads to the payload the leaf is in
-/// (`Leaf::payload_depth`), and the kind of the leaf.
+/// The shape of a value of type `ty`, whose leaves have the shapes `shape_of_leaf` gives.
+///
+/// # Arguments
+/// * `shape_of_leaf` — takes the path to a leaf, how many steps of the path lead to the payload the
+///   leaf is in (`Leaf::payload_depth`), and the kind of the leaf.
 pub(super) fn shape_of_type(
     ty: &Arc<TypeNode>,
     shape_of_leaf: &impl Fn(&FieldPath, usize, LeafKind) -> Shape,

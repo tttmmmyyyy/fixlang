@@ -33,10 +33,11 @@
 //! the loop keeps across its calls of itself. Each is dropped where the rest prove as many checks,
 //! and those left are tested (`conditions_worth_testing`).
 //!
-//! What is left may be that an `I64` input is non-negative and nothing else, where the checks are
-//! proven below their bounds without a test. The back end can remove the other half of such a check
-//! on its own only where it sees the bound, and the pass may have proven it from the callers of the
-//! loop. So such a loop is split as any other is.
+//! The test may be of signs alone, that some `I64` inputs are non-negative. Without it, the pass
+//! proves the indices below their bounds, and what the checks lack is the proof that the indices are
+//! non-negative. The back end can reduce such a check to a test of the sign on its own only where it
+//! sees that the index is below the bound, and the pass may have proven that from the callers of the
+//! loop, which the back end does not see.
 //!
 //! What the test holds is mostly what a check demands of its index. Where it fails, an iteration
 //! that reaches the check then fails it. So where every iteration reaches the check, the slow
@@ -145,8 +146,8 @@ impl Condition {
     }
 }
 
-/// What facts are stated of the inputs of a loop, under its name alone, so that a walk of its body
-/// records its calls of itself and no other.
+/// The leaves of the inputs of a loop that facts are stated of, under the name of the loop alone, so
+/// that a walk of its body records its calls of itself and no other.
 type SubjectsOfItself = Map<FuncRef, InputSubjects>;
 
 /// Split every loop of `prog` that has a relation among its inputs worth testing on entry. Returns
@@ -290,9 +291,9 @@ fn conditions_worth_testing(
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
 ///
-/// Of a leaf the entry cannot read, only what `known` states is among the facts: an `I64` or an array
-/// inside a union, which would take another test, of the variant the union holds, and an array whose
-/// size it cannot read (`has_testable_size`).
+/// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
+/// an `I64` or an array inside a union, which would take another test, of the variant the union
+/// holds, and an array whose size the entry cannot read (`has_testable_size`).
 fn facts_a_test_may_add(
     func: &RcFunc,
     own_subjects: &SubjectsOfItself,
@@ -364,7 +365,7 @@ fn checks_kept_under_conditions(
     checks_entered_with(func, own_subjects, &kept, program)
 }
 
-/// The facts of `facts` a test can state, as conditions, in order.
+/// The facts of `facts` that a `Condition` can express, in order.
 fn conditions_of(facts: &LeafFacts) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = facts
         .lower_bounds
@@ -420,7 +421,8 @@ fn with_conditions(facts: &LeafFacts, conditions: &[Condition]) -> LeafFacts {
 }
 
 /// Whether the entry of `func` can read the size of the array at `array` of the inputs: it is in no
-/// union, and is an `Array`, whose size `ArrayGetSizeOp` reads, rather than a punched array.
+/// union, and is an `Array`, whose size `ArrayGetSizeOp` reads. No operation reads the size of a
+/// punched array.
 fn has_testable_size(func: &RcFunc, array: &Leaf, type_env: &TypeEnv) -> bool {
     !array.is_in_union() && type_at(func, &array.place, type_env).is_array()
 }

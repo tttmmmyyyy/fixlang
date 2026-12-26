@@ -909,8 +909,8 @@ fn test_loop_exchanging_arrays_beside_the_size_it_carries_reads_unchecked_once_t
 }
 
 /// A fold over `range(s, arr.@size)` reading `arr.@(k)`, where `s` is not known to be
-/// non-negative, is split by a test of that alone, and its fast version reads unchecked: the loop's
-/// guard already bounds the counter above.
+/// non-negative, is split by a test of the sign of its counter. Its fast version reads unchecked,
+/// since the loop's guard already bounds the counter above.
 #[test]
 fn test_loop_needing_only_a_non_negative_counter_reads_unchecked_once_tested() {
     let source = r#"
@@ -1754,9 +1754,10 @@ fn test_payload_never_returned_proves_nothing_in_another_arm() {
     );
 }
 
-/// The program whose loop passes itself an `Option` of an index to read at in the next iteration,
-/// over an array of the 6 elements from -2 to 3. The `Option` is `some(i)` after a positive element,
-/// which is at `i`, and `otherwise` after any other, an expression in the index `i` of the element.
+/// The program whose loop passes itself an `Option` of an index, and reads at that index in the next
+/// iteration. It goes over an array of the 6 elements from -2 to 3. After a positive element at `i`,
+/// it passes `some(i)`. After any other, it passes `otherwise`, an expression in the index `i` of the
+/// element.
 fn source_passing_on_an_option_of_an_index(otherwise: &str) -> String {
     r#"
         module Main;
