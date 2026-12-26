@@ -689,7 +689,8 @@ Type: `[a : Std::LessThan] Std::Array a -> Std::Array a`
 
 Stable sort by `LessThan` trait.
 
-Implemented by merge sort, which allocates an array as large as the one being sorted.
+Implemented by merge sort, which allocates an array as large as the one being sorted. An array
+already in order, or in strictly reverse order, is sorted by one scan without the allocation.
 
 ##### Parameters
 
@@ -701,7 +702,8 @@ Type: `((a, a) -> Std::Bool) -> Std::Array a -> Std::Array a`
 
 Stable sort by a "less than" comparator.
 
-Implemented by merge sort, which allocates an array as large as the one being sorted.
+Implemented by merge sort, which allocates an array as large as the one being sorted. An array
+already in order, or in strictly reverse order, is sorted by one scan without the allocation.
 
 ##### Parameters
 
