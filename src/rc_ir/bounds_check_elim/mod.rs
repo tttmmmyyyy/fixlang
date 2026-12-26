@@ -47,8 +47,8 @@
 //! A value inside an unboxed union is there only where the union holds its variant, and so is a fact
 //! about it. Such a fact is kept with the variant (`shape::Variant`), and joins the others in the arm
 //! of a `match` that the variant selects, and past an operation that reads the variant's payload and
-//! stops the program where the union holds another. So an iterator returned in an `Option` keeps its counter in
-//! range from one element to the next.
+//! stops the program where the union holds another. So an iterator returned in an `Option` keeps its
+//! counter in range from one element to the next.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
@@ -63,7 +63,7 @@
 //! Of the checks left, those of indices a constant apart that are made one after another are made at
 //! once (`merging`).
 
-use self::leaf_facts::{result_subjects, InputLeaves, LeafFacts, Subjects};
+use self::leaf_facts::{result_subjects, InputSubjects, LeafFacts, Subjects};
 use self::merging::{find_groups, prepend_check, CheckGroup, RemainingCheck};
 use self::walk::BodyWalk;
 use crate::ast::name::FullName;
@@ -88,8 +88,8 @@ mod walk;
 /// whose checks a test on entry would let it prove (`versioning`), and merge checks among those left
 /// (`merging`).
 ///
-/// `prog` must be generated with its range checks: the pass relies on an index out of range
-/// stopping the program.
+/// `prog` must be generated with its runtime checks: the pass relies on an index out of range, and on
+/// a read of a variant the union does not hold, stopping the program.
 pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
     let analysis = Analysis::of(prog, type_env);
     let split = versioning::split_loops(prog, type_env, &analysis);
@@ -101,8 +101,8 @@ pub fn eliminate_bounds_checks(prog: &mut RcProgram, type_env: &TypeEnv) {
 
 /// What the fixpoint finds of a program.
 struct Analysis {
-    /// The input leaves of each function whose every call the pass sees.
-    input_leaves: Map<FuncRef, InputLeaves>,
+    /// What facts are stated of the inputs of each function whose every call the pass sees.
+    input_subjects: Map<FuncRef, InputSubjects>,
     /// What holds of the inputs of each of those functions at every call of it.
     input_facts: Map<FuncRef, LeafFacts>,
     /// What holds of the result of each function at every return of it.
@@ -148,7 +148,8 @@ type GlobalSizes = Map<FullName, Vec<(FieldPath, i64)>>;
 /// What is known of a program that a walk over any body of it may use.
 #[derive(Clone, Copy)]
 struct ProgramFacts<'a> {
-    /// The types the pass reads a value's `ValueKind` and a struct's field types from.
+    /// The types the pass reads a value's `ValueKind`, a struct's field types and a union's payload
+    /// types from.
     type_env: &'a TypeEnv,
     /// What holds of the result of each function at every return of it.
     results: &'a Map<FuncRef, LeafFacts>,
@@ -175,16 +176,16 @@ impl Analysis {
         type_env: &TypeEnv,
         global_sizes: GlobalSizes,
     ) -> (Analysis, GlobalSizes) {
-        let input_leaves: Map<FuncRef, InputLeaves> = funcs_seen_at_every_call(prog)
+        let input_subjects: Map<FuncRef, InputSubjects> = funcs_seen_at_every_call(prog)
             .into_iter()
             .map(|fref| {
-                let leaves = InputLeaves::of(&prog.funcs[&fref], type_env);
-                (fref, leaves)
+                let subjects = InputSubjects::of(&prog.funcs[&fref], type_env);
+                (fref, subjects)
             })
             .collect();
-        let mut input_facts: Map<FuncRef, LeafFacts> = input_leaves
+        let mut input_facts: Map<FuncRef, LeafFacts> = input_subjects
             .iter()
-            .map(|(fref, leaves)| (fref.clone(), LeafFacts::every_candidate(&leaves.subjects)))
+            .map(|(fref, inputs)| (fref.clone(), LeafFacts::every_candidate(&inputs.subjects)))
             .collect();
         let result_subjects: Map<FuncRef, Vec<Subjects>> = prog
             .funcs
@@ -226,7 +227,7 @@ impl Analysis {
                 let walk = match bodies[i] {
                     Body::Init(global) => {
                         let (walk, sizes) =
-                            BodyWalk::over_init(&global.init, program, &input_leaves);
+                            BodyWalk::over_init(&global.init, program, &input_subjects);
                         if sizes.is_empty() {
                             found_sizes.remove(&global.symbol);
                         } else {
@@ -236,17 +237,12 @@ impl Analysis {
                     }
                     Body::Func(func) => {
                         let known = input_facts.get(&func.name);
-                        let mut walk = BodyWalk::new(program, &input_leaves);
+                        let mut walk = BodyWalk::new(program, &input_subjects);
                         let subjects = result_subjects.get(&func.name).map(Vec::as_slice);
                         walk.follow_func(func, known, subjects);
-                        if let Some(more) = walk.returned.take().and_then(|r| r.facts) {
-                            returned
-                                .entry(func.name.clone())
-                                .and_modify(|so_far| {
-                                    so_far.meet(&more);
-                                })
-                                .or_insert(more);
-                        }
+                        let established = walk.returned.take().and_then(|r| r.facts);
+                        let established = established.map(|facts| (func.name.clone(), facts));
+                        meet_all(&mut returned, established);
                         walk
                     }
                 };
@@ -275,7 +271,7 @@ impl Analysis {
             checks.extend(found);
         }
         let analysis = Analysis {
-            input_leaves,
+            input_subjects,
             input_facts,
             results,
             global_sizes,

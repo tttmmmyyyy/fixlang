@@ -2,7 +2,7 @@
 //! inputs.
 
 use super::facts::{Facts, Inequality, Origin, Outcome, Term};
-use super::leaf_facts::{Leaf, LeafFacts, PayloadPlace, EQ};
+use super::leaf_facts::{Leaf, LeafFacts, Place, EQ};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::Map;
@@ -57,8 +57,9 @@ pub(super) enum Shape {
     Struct(Vec<Shape>),
     /// An unboxed union, with what is known of it for each variant it may hold.
     Union(Vec<Variant>),
-    /// A value the pass knows nothing of. A struct's field may be `Opaque` whatever its type, and
-    /// the variable it is read out into takes the shape of a variable nothing is known of.
+    /// A value the pass knows nothing of. A field of a struct and the payload of a variant may be
+    /// `Opaque` whatever their types, and the variable they are read out into takes the shape of a
+    /// variable nothing is known of.
     Opaque,
 }
 
@@ -126,6 +127,17 @@ impl Shape {
         }
     }
 
+    /// The shape of field `i` of a struct, or of the payload of variant `i` of a union, or `None`
+    /// where nothing is known of the value.
+    fn part(&self, i: usize) -> Option<&Shape> {
+        match self {
+            Shape::Struct(fields) => Some(&fields[i]),
+            Shape::Union(variants) => Some(&variants[i].payload),
+            Shape::Opaque => None,
+            _ => unreachable!("an `I64`, an array or a comparison has no part"),
+        }
+    }
+
     /// This shape with `other`, a shape of the same value, in place of each part that is `Opaque`.
     pub(super) fn or(self, other: Shape) -> Shape {
         match (self, other) {
@@ -164,9 +176,9 @@ pub(super) fn input_shape(
     type_env: &TypeEnv,
 ) -> Shape {
     let shape_of_leaf = |path: &FieldPath, payload_depth, kind| {
+        let path = path.clone();
         let leaf = Leaf {
-            position,
-            path: path.clone(),
+            place: Place { position, path },
             payload_depth,
         };
         match kind {
@@ -313,44 +325,29 @@ fn keep_first(map: &mut Map<Leaf, Leaf>, key: &Leaf, array: &Leaf) {
 
 /// The shape at `leaf` of the values whose shapes are `shapes`, where the shapes reach that far.
 fn shape_at<'s>(shapes: &'s [Shape], leaf: &Leaf) -> Option<&'s Shape> {
-    let mut shape = &shapes[leaf.position];
-    for i in &leaf.path {
-        match shape {
-            Shape::Struct(fields) => shape = &fields[*i],
-            Shape::Union(variants) => shape = &variants[*i].payload,
-            Shape::Opaque => return None,
-            _ => unreachable!(
-                "the leaf {:?} is not under unboxed structs and unions",
-                leaf
-            ),
-        }
-    }
-    Some(shape)
+    let whole = &shapes[leaf.place.position];
+    let mut path = leaf.place.path.iter();
+    path.try_fold(whole, |shape, i| shape.part(*i))
 }
 
 /// Suppose that the values whose shapes are `shapes` hold the payload at `place`: add to `facts`
 /// what holds where every union on the way holds the variant that leads there.
-pub(super) fn suppose_held(shapes: &[Shape], place: &PayloadPlace, facts: &mut Facts) {
+pub(super) fn suppose_held(shapes: &[Shape], place: &Place, facts: &mut Facts) {
     let mut shape = &shapes[place.position];
     for i in &place.path {
-        match shape {
-            Shape::Struct(fields) => shape = &fields[*i],
-            Shape::Union(variants) => {
-                variants[*i].suppose_held(facts);
-                shape = &variants[*i].payload;
-            }
-            Shape::Opaque => return,
-            _ => unreachable!(
-                "the payload {:?} is not under unboxed structs and unions",
-                place
-            ),
+        if let Shape::Union(variants) = shape {
+            variants[*i].suppose_held(facts);
         }
+        let Some(part) = shape.part(*i) else {
+            return;
+        };
+        shape = part;
     }
 }
 
 /// The variant whose payload is at `place` in the values whose shapes are `shapes`, which reach that
 /// far.
-pub(super) fn variant_at<'s>(shapes: &'s mut [Shape], place: &PayloadPlace) -> &'s mut Variant {
+pub(super) fn variant_at<'s>(shapes: &'s mut [Shape], place: &Place) -> &'s mut Variant {
     let (last, above) = place.path.split_last().expect("a payload is in a union");
     let mut shape = &mut shapes[place.position];
     for i in above {

@@ -11,27 +11,24 @@ use crate::misc::{Map, Set};
 use crate::rc_ir::ast::{FieldPath, RcFunc};
 use std::sync::Arc;
 
+/// The place of a value in a function's inputs or result.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub(super) struct Place {
+    /// The position of the parameter the value is in, or the position after the last parameter for a
+    /// value in the result.
+    pub(super) position: usize,
+    /// The path to the value through unboxed structs and unions.
+    pub(super) path: FieldPath,
+}
+
 /// A leaf of a function's inputs or result, which is an `I64` or an array in them.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(super) struct Leaf {
-    /// The position of the parameter the leaf is in, or the position after the last parameter for a
-    /// leaf of the result.
-    pub(super) position: usize,
-    /// The path to the leaf through unboxed structs and unions.
-    pub(super) path: FieldPath,
-    /// How many steps of `path` lead to the payload of the innermost union the leaf is in, or 0
-    /// where it is in none.
+    /// Where the leaf is.
+    pub(super) place: Place,
+    /// How many steps of the path to the leaf lead to the payload of the innermost union it is in,
+    /// or 0 where it is in none.
     pub(super) payload_depth: usize,
-}
-
-/// The place of the payload of a variant in a function's inputs or result. `path` ends with the step
-/// into the variant.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) struct PayloadPlace {
-    /// The position, as in `Leaf`.
-    pub(super) position: usize,
-    /// The path to the payload through unboxed structs and unions.
-    pub(super) path: FieldPath,
 }
 
 impl Leaf {
@@ -42,15 +39,15 @@ impl Leaf {
 
     /// The place of the payload of the innermost union this leaf is in, or `None` where it is in
     /// none. The leaf is there only where the unions on the way hold the variants that lead to it.
-    pub(super) fn payload(&self) -> Option<PayloadPlace> {
-        self.is_in_union().then(|| PayloadPlace {
-            position: self.position,
-            path: self.path[..self.payload_depth].to_vec(),
+    pub(super) fn payload(&self) -> Option<Place> {
+        self.is_in_union().then(|| Place {
+            position: self.place.position,
+            path: self.place.path[..self.payload_depth].to_vec(),
         })
     }
 
     /// Whether this leaf is outside the payload at `place`, and there wherever that payload is.
-    fn is_around(&self, place: &PayloadPlace) -> bool {
+    fn is_around(&self, place: &Place) -> bool {
         self.payload().is_none_or(|own| {
             own.position == place.position && own != *place && place.path.starts_with(&own.path)
         })
@@ -59,7 +56,7 @@ impl Leaf {
 
 /// The place of the payload that both of two leaves are there with, one of which is there wherever
 /// the other is. `None` where both are outside every union.
-fn payload_of_pair(a: &Leaf, b: &Leaf) -> Option<PayloadPlace> {
+fn payload_of_pair(a: &Leaf, b: &Leaf) -> Option<Place> {
     let deeper = if a.payload_depth >= b.payload_depth {
         a
     } else {
@@ -106,19 +103,19 @@ impl Leaves {
     }
 }
 
-/// The leaves of a function's inputs that facts are stated about.
+/// What facts about a function's inputs are stated of.
 #[derive(Clone)]
-pub(super) struct InputLeaves {
+pub(super) struct InputSubjects {
     /// How many parameters the function has.
     pub(super) param_count: usize,
-    /// What facts about the inputs are stated of.
+    /// The groups of leaves the facts are stated of.
     pub(super) subjects: Vec<Subjects>,
 }
 
-impl InputLeaves {
-    /// The leaves of the parameters of `func`, which takes no capture.
-    pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
-        InputLeaves {
+impl InputSubjects {
+    /// What facts about the parameters of `func` are stated of. `func` takes no capture.
+    pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> InputSubjects {
+        InputSubjects {
             param_count: func.params.len(),
             subjects: Subjects::about(&leaves_of_params(func, type_env), &Leaves::default()),
         }
@@ -166,7 +163,7 @@ const MAX_FACTS_INSIDE_UNIONS: usize = 256;
 pub(super) struct Subjects {
     /// The place of that payload, or `None` where the leaves are outside every union, and so are
     /// always there.
-    payload: Option<PayloadPlace>,
+    payload: Option<Place>,
     /// The `I64` leaves whose lower bound it may state.
     ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
@@ -192,9 +189,18 @@ impl Subjects {
         subjects
     }
 
+    /// How many leaves and pairs of leaves facts are stated of.
+    fn count(&self) -> usize {
+        let compared = self.compared.iter();
+        let compared: usize = compared
+            .map(|(ints, arrays)| ints.len() * arrays.len())
+            .sum();
+        self.ints.len() + compared + self.array_pairs.len()
+    }
+
     /// What `about` answers where there is no limit to the number of facts.
     fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
-        let mut payloads: Vec<Option<PayloadPlace>> = vec![None];
+        let mut payloads: Vec<Option<Place>> = vec![None];
         payloads.extend(leaves.ints.iter().chain(&leaves.arrays).map(Leaf::payload));
         payloads.sort();
         payloads.dedup();
@@ -221,17 +227,6 @@ impl Subjects {
                 }
             })
             .collect()
-    }
-}
-
-impl Subjects {
-    /// How many leaves and pairs of leaves facts are stated of.
-    fn count(&self) -> usize {
-        let compared = self.compared.iter();
-        let compared: usize = compared
-            .map(|(ints, arrays)| ints.len() * arrays.len())
-            .sum();
-        self.ints.len() + compared + self.array_pairs.len()
     }
 }
 
@@ -370,7 +365,7 @@ impl LeafFacts {
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                let fact = at_most(&Term::Const(*lower_bound), &term, 0);
+                let fact = Inequality::less_eq(&Term::Const(*lower_bound), &term);
                 state(fact, int.payload(), shapes, facts);
             }
         }
@@ -382,13 +377,23 @@ impl LeafFacts {
             let size = Term::SizeOf(origin);
             let payload = payload_of_pair(int, array);
             if relations & EQ != 0 {
-                state(at_most(&size, &term, 0), payload.clone(), shapes, facts);
+                state(
+                    Inequality::less_eq(&size, &term),
+                    payload.clone(),
+                    shapes,
+                    facts,
+                );
             }
             if relations & LT != 0 {
-                state(at_most(&term, &size, -1), payload.clone(), shapes, facts);
+                state(
+                    Inequality::less(&term, &size),
+                    payload.clone(),
+                    shapes,
+                    facts,
+                );
             }
             if relations & LE != 0 {
-                state(at_most(&term, &size, 0), payload, shapes, facts);
+                state(Inequality::less_eq(&term, &size), payload, shapes, facts);
             }
         }
         for (a, b) in &self.same_sizes {
@@ -398,8 +403,18 @@ impl LeafFacts {
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
             let payload = payload_of_pair(a, b);
-            state(at_most(&a_size, &b_size, 0), payload.clone(), shapes, facts);
-            state(at_most(&b_size, &a_size, 0), payload, shapes, facts);
+            state(
+                Inequality::less_eq(&a_size, &b_size),
+                payload.clone(),
+                shapes,
+                facts,
+            );
+            state(
+                Inequality::less_eq(&b_size, &a_size),
+                payload,
+                shapes,
+                facts,
+            );
         }
     }
 
@@ -430,18 +445,9 @@ impl LeafFacts {
     }
 }
 
-/// The fact `lhs <= rhs + offset`.
-fn at_most(lhs: &Term, rhs: &Term, offset: i64) -> Inequality {
-    Inequality {
-        lhs: lhs.clone(),
-        rhs: rhs.clone(),
-        offset,
-    }
-}
-
 /// Add `fact` to `facts`, or, where it holds only where the payload at `payload` is there, to the
 /// variant in `shapes` that has the payload.
-fn state(fact: Inequality, payload: Option<PayloadPlace>, shapes: &mut [Shape], facts: &mut Facts) {
+fn state(fact: Inequality, payload: Option<Place>, shapes: &mut [Shape], facts: &mut Facts) {
     match payload {
         Some(place) => variant_at(shapes, &place).facts.push(fact),
         None => facts.add(&fact),

@@ -2,7 +2,7 @@
 //! and what its calls and returns establish.
 
 use super::facts::{Comparison, Facts, Origin, Outcome, Term};
-use super::leaf_facts::{InputLeaves, LeafFacts, Subjects};
+use super::leaf_facts::{InputSubjects, LeafFacts, Subjects};
 use super::merging::RemainingCheck;
 use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind, Variant};
 use super::{meet_all, CheckFindings, ProgramFacts};
@@ -47,11 +47,11 @@ pub(super) struct ReturnedFacts<'a> {
 pub(super) struct BodyWalk<'a> {
     /// What is known of the program the body is in.
     program: ProgramFacts<'a>,
-    /// The input leaves of each function whose calls the walk records.
-    input_leaves: &'a Map<FuncRef, InputLeaves>,
+    /// What facts are stated of the inputs of each function whose calls the walk records.
+    input_subjects: &'a Map<FuncRef, InputSubjects>,
     /// The shape of each variable bound so far.
     shapes: Map<FullName, Shape>,
-    /// The facts established by every call seen so far of each function among `input_leaves`.
+    /// The facts established by every call seen so far of each function among `input_subjects`.
     pub(super) observed_calls: Map<FuncRef, LeafFacts>,
     /// What was found of the range checks seen so far.
     pub(super) checks: CheckFindings,
@@ -67,10 +67,10 @@ impl<'a> BodyWalk<'a> {
     pub(super) fn over_func(
         func: &RcFunc,
         program: ProgramFacts<'a>,
-        input_leaves: &'a Map<FuncRef, InputLeaves>,
+        input_subjects: &'a Map<FuncRef, InputSubjects>,
         facts: Option<&LeafFacts>,
     ) -> BodyWalk<'a> {
-        let mut walk = BodyWalk::new(program, input_leaves);
+        let mut walk = BodyWalk::new(program, input_subjects);
         walk.follow_func(func, facts, None);
         walk
     }
@@ -80,9 +80,9 @@ impl<'a> BodyWalk<'a> {
     pub(super) fn over_init(
         init: &RcExprNode,
         program: ProgramFacts<'a>,
-        input_leaves: &'a Map<FuncRef, InputLeaves>,
+        input_subjects: &'a Map<FuncRef, InputSubjects>,
     ) -> (BodyWalk<'a>, Vec<(FieldPath, i64)>) {
-        let mut walk = BodyWalk::new(program, input_leaves);
+        let mut walk = BodyWalk::new(program, input_subjects);
         let mut facts = Facts::default();
         let shape = walk.follow(init, &mut facts);
         let mut sizes = vec![];
@@ -93,11 +93,11 @@ impl<'a> BodyWalk<'a> {
     /// A walk that has followed nothing yet.
     pub(super) fn new(
         program: ProgramFacts<'a>,
-        input_leaves: &'a Map<FuncRef, InputLeaves>,
+        input_subjects: &'a Map<FuncRef, InputSubjects>,
     ) -> BodyWalk<'a> {
         BodyWalk {
             program,
-            input_leaves,
+            input_subjects,
             shapes: Map::default(),
             observed_calls: Map::default(),
             checks: CheckFindings::default(),
@@ -731,20 +731,20 @@ impl<'a> BodyWalk<'a> {
         let fref = FuncRef {
             name: callee.name.clone(),
         };
-        let Some(leaves) = self.input_leaves.get(&fref) else {
+        let Some(inputs) = self.input_subjects.get(&fref) else {
             return;
         };
         // Code generation passes every parameter at a call, one argument each.
         assert_eq!(
             args.len(),
-            leaves.param_count,
+            inputs.param_count,
             "a call of `{}` passes {} arguments for its {} parameters",
             callee.name.to_string(),
             args.len(),
-            leaves.param_count
+            inputs.param_count
         );
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
-        let established = LeafFacts::established(&leaves.subjects, &arg_shapes, facts);
+        let established = LeafFacts::established(&inputs.subjects, &arg_shapes, facts);
         meet_all(&mut self.observed_calls, [(fref, established)]);
     }
 }

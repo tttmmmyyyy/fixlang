@@ -78,6 +78,27 @@ pub(super) struct Inequality {
     pub(super) offset: i64,
 }
 
+impl Inequality {
+    /// The fact `a < b`.
+    pub(super) fn less(a: &Term, b: &Term) -> Inequality {
+        Inequality::at_most(a, b, -1)
+    }
+
+    /// The fact `a <= b`.
+    pub(super) fn less_eq(a: &Term, b: &Term) -> Inequality {
+        Inequality::at_most(a, b, 0)
+    }
+
+    /// The fact `a <= b + c`.
+    pub(super) fn at_most(a: &Term, b: &Term, c: i64) -> Inequality {
+        Inequality {
+            lhs: a.clone(),
+            rhs: b.clone(),
+            offset: c,
+        }
+    }
+}
+
 /// The number `Facts` gives a term, which a proof compares in place of the names in the term. The
 /// only constant that has a number is 0.
 type TermId = usize;
