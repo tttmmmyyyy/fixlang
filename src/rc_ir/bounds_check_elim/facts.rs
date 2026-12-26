@@ -12,12 +12,16 @@ use crate::rc_ir::ast::FieldPath;
 pub(super) enum Origin {
     /// A leaf of the inputs of the function the value is read in.
     Input(Leaf),
-    /// The variable that binds the value, or a struct holding it, and the path to the value through
-    /// unboxed structs.
+    /// The variable that binds the value, or a struct or a union holding it, and the path to the
+    /// value through unboxed structs and unions.
     Variable(FullName, FieldPath),
 }
 
 /// An `I64` value, as facts are stated about it. Two values with equal terms are equal.
+///
+/// A term may be of a value inside a variant that the union does not hold. It then names no value,
+/// and the facts about it are kept with the variant (`Variant::facts`) until the union is known to
+/// hold the variant.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Term {
     /// A literal.
@@ -58,6 +62,28 @@ impl Outcome {
         Outcome {
             gives: self.gives == holds,
             ..self.clone()
+        }
+    }
+}
+
+/// The fact `lhs <= rhs + offset`.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Inequality {
+    /// The side that is at most the other.
+    pub(super) lhs: Term,
+    /// The term on the other side.
+    pub(super) rhs: Term,
+    /// The constant added to `rhs`.
+    pub(super) offset: i64,
+}
+
+impl Inequality {
+    /// The fact that holds nowhere, `0 <= 0 - 1`.
+    pub(super) fn contradiction() -> Inequality {
+        Inequality {
+            lhs: Term::Const(0),
+            rhs: Term::Const(0),
+            offset: -1,
         }
     }
 }
@@ -212,6 +238,11 @@ impl Facts {
     pub(super) fn add_equal(&mut self, a: &Term, b: &Term) {
         self.add_less_eq(a, b);
         self.add_less_eq(b, a);
+    }
+
+    /// Add `fact`.
+    pub(super) fn add(&mut self, fact: &Inequality) {
+        self.add_at_most(&fact.lhs, &fact.rhs, fact.offset);
     }
 
     /// Add that `a <= b + c`.

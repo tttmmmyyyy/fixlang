@@ -290,16 +290,29 @@ fn conditions_worth_testing(
 /// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
+///
+/// Of a leaf inside a union, only what `known` states is among the facts: reading the leaf would take
+/// another test, of the variant the union holds.
 fn facts_a_test_may_add(leaves: &InputLeaves, known: &LeafFacts) -> LeafFacts {
-    let mut facts = LeafFacts::every_candidate(&leaves.subjects());
+    let mut facts = LeafFacts::every_candidate(&leaves.subjects);
     // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
-    for (int, lower_bound) in facts.lower_bounds.iter_mut() {
-        *lower_bound = known.lower_bounds.get(int).copied().unwrap_or(0);
-    }
-    for (pair, relations) in facts.size_relations.iter_mut() {
-        let known_eq = known.size_relations.get(pair).copied().unwrap_or(0) & EQ != 0;
-        *relations = if known_eq { EQ | LE } else { LT | LE };
-    }
+    facts.lower_bounds.retain(|int, lower_bound| {
+        let known = known.lower_bounds.get(int).copied();
+        *lower_bound = known.unwrap_or(0);
+        known.is_some() || int.payload().is_none()
+    });
+    facts.size_relations.retain(|(int, array), relations| {
+        let known = known.size_relations.get(&(int.clone(), array.clone()));
+        let known = known.copied().unwrap_or(0);
+        *relations = if int.payload().is_some() || array.payload().is_some() {
+            known
+        } else if known & EQ != 0 {
+            EQ | LE
+        } else {
+            LT | LE
+        };
+        *relations != 0
+    });
     facts
 }
 
@@ -422,8 +435,8 @@ fn is_testable(condition: &Condition, func: &RcFunc, type_env: &TypeEnv) -> bool
 
 /// The type of the value at `leaf` of the inputs of `func`.
 fn leaf_type(func: &RcFunc, leaf: &Leaf, type_env: &TypeEnv) -> Arc<TypeNode> {
-    let mut ty = func.params[leaf.0].ty.clone();
-    for i in &leaf.1 {
+    let mut ty = func.params[leaf.position].ty.clone();
+    for i in &leaf.path {
         ty = ty.field_types(type_env)[*i].clone();
     }
     ty
@@ -663,15 +676,21 @@ impl<'a> EntryTest<'a> {
     }
 
     /// The variable holding the value at `leaf` of the inputs, taking apart the unboxed structs on
-    /// the way to it in the prelude where they are not taken apart yet.
+    /// the way to it in the prelude where they are not taken apart yet. The leaf is in no union.
     fn leaf_var(&mut self, leaf: &Leaf) -> RcVar {
+        assert!(leaf.payload().is_none(), "the test reads inside a union");
         if let Some(var) = self.leaf_vars.get(leaf) {
             return var.clone();
         }
-        let Some((_, above)) = leaf.1.split_last() else {
-            return self.func.params[leaf.0].clone();
+        let Some((_, above)) = leaf.path.split_last() else {
+            return self.func.params[leaf.position].clone();
         };
-        let container = self.leaf_var(&(leaf.0, above.to_vec()));
+        let leaf_at = |path| Leaf {
+            position: leaf.position,
+            path,
+            payload_depth: leaf.payload_depth,
+        };
+        let container = self.leaf_var(&leaf_at(above.to_vec()));
         let fields: Vec<(usize, RcVar)> = container
             .ty
             .unpunched_field_types(self.type_env)
@@ -681,7 +700,7 @@ impl<'a> EntryTest<'a> {
         for (i, field) in &fields {
             let mut path = above.to_vec();
             path.push(*i);
-            self.leaf_vars.insert((leaf.0, path), field.clone());
+            self.leaf_vars.insert(leaf_at(path), field.clone());
         }
         self.prelude
             .push(PendingBinding::DestructureUnboxed(container, fields, None));

@@ -1,20 +1,70 @@
 //! The facts the pass states of the leaves of a function's inputs and result, which the fixpoint finds
-//! (`LeafFacts`, `ResultFacts`), and the leaves they are stated of.
+//! (`LeafFacts`), and the leaves they are stated of.
 
-use super::facts::{Facts, Origin, Term, UpperBounds};
-use super::shape::{input_shape, int_term_at, size_origin_at, InputTerms, Shape};
+use super::facts::{Facts, Inequality, Origin, Term, UpperBounds};
+use super::shape::{
+    input_shape, int_term_at, size_origin_at, suppose_held, variant_at, InputTerms, Shape,
+};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::{Map, Set};
 use crate::rc_ir::ast::{FieldPath, RcFunc};
 use std::sync::Arc;
 
-/// A leaf of a function's inputs: the position of the parameter, and the path to the leaf through
-/// unboxed structs. A leaf of its result has the position after the last parameter.
-pub(super) type Leaf = (usize, FieldPath);
+/// A leaf of a function's inputs or result, which is an `I64` or an array in them.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub(super) struct Leaf {
+    /// The position of the parameter the leaf is in, or the position after the last parameter for a
+    /// leaf of the result.
+    pub(super) position: usize,
+    /// The path to the leaf through unboxed structs and unions.
+    pub(super) path: FieldPath,
+    /// How many steps of `path` lead to the payload of the innermost union the leaf is in, or 0
+    /// where it is in none.
+    pub(super) payload_depth: usize,
+}
+
+/// The place of the payload of a variant in a function's inputs or result. `path` ends with the step
+/// into the variant.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct PayloadPlace<'a> {
+    /// The position, as in `Leaf`.
+    pub(super) position: usize,
+    /// The path to the payload through unboxed structs and unions.
+    pub(super) path: &'a [usize],
+}
+
+impl Leaf {
+    /// The place of the payload of the innermost union this leaf is in, or `None` where it is in
+    /// none. The leaf is there only where the unions on the way hold the variants that lead to it.
+    pub(super) fn payload(&self) -> Option<PayloadPlace<'_>> {
+        (self.payload_depth > 0).then(|| PayloadPlace {
+            position: self.position,
+            path: &self.path[..self.payload_depth],
+        })
+    }
+
+    /// Whether this leaf is outside the payload at `place`, and there wherever that payload is.
+    fn is_around(&self, place: PayloadPlace) -> bool {
+        self.payload().is_none_or(|own| {
+            own.position == place.position && own != place && place.path.starts_with(own.path)
+        })
+    }
+}
+
+/// The place of the payload that both of two leaves are there with, one of which is there wherever
+/// the other is. `None` where both are outside every union.
+fn payload_of_pair<'a>(a: &'a Leaf, b: &'a Leaf) -> Option<PayloadPlace<'a>> {
+    let deeper = if a.payload_depth >= b.payload_depth {
+        a
+    } else {
+        b
+    };
+    deeper.payload()
+}
 
 /// Leaves that facts are stated about.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Leaves {
     /// The `I64` leaves.
     ints: Vec<Leaf>,
@@ -23,10 +73,10 @@ struct Leaves {
 }
 
 impl Leaves {
-    /// Push the leaves at position `i` of a value of type `ty`.
-    fn collect_at(&mut self, i: usize, ty: &Arc<TypeNode>, type_env: &TypeEnv) {
+    /// Push the leaves at `position` of a value of type `ty`.
+    fn collect_at(&mut self, position: usize, ty: &Arc<TypeNode>, type_env: &TypeEnv) {
         let terms = InputTerms::default();
-        self.collect(&input_shape(ty, &mut (i, vec![]), &terms, type_env));
+        self.collect(&input_shape(ty, position, &terms, type_env));
     }
 
     /// Push the leaves of an input whose shape is `shape`, which `input_shape` built.
@@ -35,8 +85,18 @@ impl Leaves {
             Shape::Int(Term::Value(Origin::Input(leaf))) => self.ints.push(leaf.clone()),
             Shape::Array(Origin::Input(leaf)) => self.arrays.push(leaf.clone()),
             Shape::Struct(fields) => fields.iter().for_each(|field| self.collect(field)),
+            Shape::Union(variants) => variants.iter().for_each(|v| self.collect(&v.payload)),
             Shape::Opaque => {}
             _ => unreachable!("`input_shape` builds no other shape"),
+        }
+    }
+
+    /// The leaves among these that `is_kept` answers `true` for.
+    fn filtered(&self, is_kept: impl Fn(&Leaf) -> bool) -> Leaves {
+        let filter = |leaves: &[Leaf]| leaves.iter().filter(|l| is_kept(l)).cloned().collect();
+        Leaves {
+            ints: filter(&self.ints),
+            arrays: filter(&self.arrays),
         }
     }
 }
@@ -46,86 +106,98 @@ impl Leaves {
 pub(super) struct InputLeaves {
     /// How many parameters the function has.
     pub(super) param_count: usize,
-    /// The leaves of the parameters.
-    leaves: Leaves,
+    /// What facts about the inputs are stated of.
+    pub(super) subjects: Vec<Subjects>,
 }
 
 impl InputLeaves {
     /// The leaves of the parameters of `func`, which takes no capture.
     pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> InputLeaves {
-        let mut leaves = Leaves::default();
-        for (i, param) in func.params.iter().enumerate() {
-            leaves.collect_at(i, &param.ty, type_env);
-        }
         InputLeaves {
             param_count: func.params.len(),
-            leaves,
-        }
-    }
-
-    /// What facts about the inputs are stated of.
-    pub(super) fn subjects(&self) -> Subjects<'_> {
-        Subjects {
-            ints: &self.leaves.ints,
-            compared: vec![(&self.leaves.ints, self.leaves.arrays.iter().collect())],
+            subjects: Subjects::about(&leaves_of_params(func, type_env), &Leaves::default()),
         }
     }
 }
 
-/// The leaves of a function's inputs and result that facts about the result are stated about.
-pub(super) struct ResultLeaves {
-    /// The leaves of the inputs.
-    inputs: Leaves,
-    /// The leaves of the result, at the position after the last parameter.
-    result: Leaves,
+/// The leaves of the parameters of `func`.
+fn leaves_of_params(func: &RcFunc, type_env: &TypeEnv) -> Leaves {
+    let mut leaves = Leaves::default();
+    for (i, param) in func.params.iter().enumerate() {
+        leaves.collect_at(i, &param.ty, type_env);
+    }
+    leaves
 }
 
-impl ResultLeaves {
-    /// The leaves of the inputs and the result of `func`, or `None` where `func` takes a capture or
-    /// its result has no leaf.
-    pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> Option<ResultLeaves> {
-        if func.takes_capture() {
-            return None;
-        }
-        let mut result = Leaves::default();
-        result.collect_at(func.params.len(), &func.ret_ty, type_env);
-        if result.ints.is_empty() && result.arrays.is_empty() {
-            return None;
-        }
-        Some(ResultLeaves {
-            inputs: InputLeaves::of(func, type_env).leaves,
-            result,
-        })
+/// What facts about the result of `func` are stated of, which may relate it to the inputs, or `None`
+/// where `func` takes a capture or its result has no leaf.
+///
+/// A leaf of the inputs inside a union is left out: a fact relating it to a leaf of the result would
+/// hold only where that union holds its variant, which the result does not tell a caller.
+pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<Subjects>> {
+    if func.takes_capture() {
+        return None;
     }
-
-    /// What facts about the result are stated of. Of the inputs alone nothing is stated.
-    pub(super) fn subjects(&self) -> Subjects<'_> {
-        let of_result: Vec<&Leaf> = self.result.arrays.iter().collect();
-        let of_either = self.inputs.arrays.iter().chain(&self.result.arrays);
-        Subjects {
-            ints: &self.result.ints,
-            compared: vec![
-                (&self.inputs.ints, of_result),
-                (&self.result.ints, of_either.collect()),
-            ],
-        }
+    let mut result = Leaves::default();
+    result.collect_at(func.params.len(), &func.ret_ty, type_env);
+    if result.ints.is_empty() && result.arrays.is_empty() {
+        return None;
     }
-
-    /// The pairs of an array leaf of the result and one of the inputs.
-    fn array_pairs(&self) -> impl Iterator<Item = (&Leaf, &Leaf)> {
-        self.result.arrays.iter().flat_map(|result_array| {
-            let arrays = self.inputs.arrays.iter();
-            arrays.map(move |input_array| (result_array, input_array))
-        })
-    }
+    let inputs = leaves_of_params(func, type_env).filtered(|leaf| leaf.payload().is_none());
+    Some(Subjects::about(&result, &inputs))
 }
 
-/// The leaves a `LeafFacts` may state facts of.
-pub(super) struct Subjects<'a> {
+/// The leaves a `LeafFacts` may state facts of, which are all there where some payload is.
+#[derive(Clone)]
+pub(super) struct Subjects {
+    /// The place of that payload, or `None` where the leaves are outside every union, and so are
+    /// always there.
+    payload: Option<(usize, FieldPath)>,
     /// The `I64` leaves whose lower bound it may state.
-    ints: &'a [Leaf],
+    ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
-    compared: Vec<(&'a [Leaf], Vec<&'a Leaf>)>,
+    compared: Vec<(Vec<Leaf>, Vec<Leaf>)>,
+    /// The pairs of array leaves it may state to have one size.
+    array_pairs: Vec<(Leaf, Leaf)>,
+}
+
+impl Subjects {
+    /// What facts about `leaves` are stated of, one for the leaves outside every union and one for
+    /// each payload that has leaves. A fact relates two leaves only where one is there whenever the
+    /// other is.
+    ///
+    /// # Arguments
+    /// * `others` — leaves outside every union that facts may relate `leaves` to. Of them alone
+    ///   nothing is stated.
+    fn about(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
+        let mut payloads: Vec<Option<PayloadPlace>> = vec![None];
+        payloads.extend(leaves.ints.iter().chain(&leaves.arrays).map(Leaf::payload));
+        payloads.sort();
+        payloads.dedup();
+        payloads
+            .into_iter()
+            .map(|payload| {
+                let own = leaves.filtered(|leaf| leaf.payload() == payload);
+                let mut around =
+                    leaves.filtered(|leaf| payload.is_some_and(|place| leaf.is_around(place)));
+                around.ints.extend(others.ints.iter().cloned());
+                around.arrays.extend(others.arrays.iter().cloned());
+                let array_pairs = own.arrays.iter().flat_map(|array| {
+                    let others = others.arrays.iter();
+                    others.map(move |other| (array.clone(), other.clone()))
+                });
+                Subjects {
+                    payload: payload.map(|place| (place.position, place.path.to_vec())),
+                    array_pairs: array_pairs.collect(),
+                    compared: vec![
+                        (around.ints, own.arrays.clone()),
+                        (own.ints.clone(), [own.arrays, around.arrays].concat()),
+                    ],
+                    ints: own.ints,
+                }
+            })
+            .collect()
+    }
 }
 
 /// The relations an `I64` leaf may bear to the size of an array leaf, one bit each.
@@ -154,8 +226,8 @@ fn lower_bound_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
 }
 
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
-/// result at every return of it.
-#[derive(Clone)]
+/// result at every return of it. A fact about a leaf inside a union holds where the leaf is there.
+#[derive(Clone, PartialEq)]
 pub(super) struct LeafFacts {
     /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
     /// `MAX_LOWER_BOUND` where it is no smaller than that.
@@ -163,22 +235,29 @@ pub(super) struct LeafFacts {
     /// The relations each `I64` leaf bears to the size of each array leaf, keyed by the two leaves.
     /// A pair absent from the map bears none.
     pub(super) size_relations: Map<(Leaf, Leaf), Relations>,
+    /// The pairs of an array leaf of the result and one of the inputs whose arrays have one size.
+    same_sizes: Set<(Leaf, Leaf)>,
 }
 
 impl LeafFacts {
     /// Every fact that can be stated of `subjects`, which is where the fixpoint starts.
-    pub(super) fn every_candidate(subjects: &Subjects) -> LeafFacts {
+    pub(super) fn every_candidate(subjects: &[Subjects]) -> LeafFacts {
         let mut every = LeafFacts::none();
-        for int in subjects.ints {
-            every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
-        }
-        for (ints, arrays) in &subjects.compared {
-            for int in *ints {
-                for array in arrays {
-                    let pair = (int.clone(), (*array).clone());
-                    every.size_relations.insert(pair, EQ | LT | LE);
+        for subjects in subjects {
+            for int in &subjects.ints {
+                every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
+            }
+            for (ints, arrays) in &subjects.compared {
+                for int in ints {
+                    for array in arrays {
+                        let pair = (int.clone(), array.clone());
+                        every.size_relations.insert(pair, EQ | LT | LE);
+                    }
                 }
             }
+            every
+                .same_sizes
+                .extend(subjects.array_pairs.iter().cloned());
         }
         every
     }
@@ -188,26 +267,52 @@ impl LeafFacts {
         LeafFacts {
             lower_bounds: Map::default(),
             size_relations: Map::default(),
+            same_sizes: Set::default(),
         }
     }
 
     /// What `facts` establish of `subjects`, the leaves of the values whose shapes are `shapes`.
-    pub(super) fn established(subjects: &Subjects, shapes: &[Shape], facts: &Facts) -> LeafFacts {
+    /// `facts` is left as it was found.
+    pub(super) fn established(
+        subjects: &[Subjects],
+        shapes: &[Shape],
+        facts: &mut Facts,
+    ) -> LeafFacts {
         let mut established = LeafFacts::none();
+        for subjects in subjects {
+            // What is stated of these leaves is that it holds where the payload is there, so it is
+            // enough to show it supposing that.
+            let mark = facts.mark();
+            if let Some((position, path)) = &subjects.payload {
+                let place = PayloadPlace {
+                    position: *position,
+                    path,
+                };
+                suppose_held(shapes, place, facts);
+            }
+            established.add_established(subjects, shapes, facts);
+            facts.retract_to(mark);
+        }
+        established
+    }
+
+    /// Add to these what `facts` establish of `subjects`, the leaves of the values whose shapes are
+    /// `shapes`.
+    fn add_established(&mut self, subjects: &Subjects, shapes: &[Shape], facts: &Facts) {
         let zero = Term::Const(0);
         let from_zero = facts.upper_bounds(&zero);
-        for int in subjects.ints {
+        for int in &subjects.ints {
             let term = int_term_at(shapes, int);
             if let Some(lower_bound) = term.and_then(|term| lower_bound_of(&term, &from_zero)) {
-                established.lower_bounds.insert(int.clone(), lower_bound);
+                self.lower_bounds.insert(int.clone(), lower_bound);
             }
         }
         for (ints, arrays) in &subjects.compared {
             let sizes: Vec<(&Leaf, Term)> = arrays
                 .iter()
-                .filter_map(|array| Some((*array, Term::SizeOf(size_origin_at(shapes, array)?))))
+                .filter_map(|array| Some((array, Term::SizeOf(size_origin_at(shapes, array)?))))
                 .collect();
-            for int in *ints {
+            for int in ints {
                 let Some(term) = int_term_at(shapes, int) else {
                     continue;
                 };
@@ -216,19 +321,26 @@ impl LeafFacts {
                     let relations = relations_of(&term, &upper_bounds, size, facts);
                     if relations != 0 {
                         let pair = (int.clone(), (*array).clone());
-                        established.size_relations.insert(pair, relations);
+                        self.size_relations.insert(pair, relations);
                     }
                 }
             }
         }
-        established
+        for (a, b) in &subjects.array_pairs {
+            let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
+            if origins.is_some_and(|(a, b)| facts.is_equal(&Term::SizeOf(a), &Term::SizeOf(b))) {
+                self.same_sizes.insert((a.clone(), b.clone()));
+            }
+        }
     }
 
-    /// Add to `facts` what these state of the leaves of the values whose shapes are `shapes`.
-    pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
+    /// Add what these state of the leaves of the values whose shapes are `shapes`: to `facts` where
+    /// the leaves are outside every union, and to the variant in `shapes` that has them otherwise.
+    pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                facts.add_less_eq(&Term::Const(*lower_bound), &term);
+                let fact = at_most(&Term::Const(*lower_bound), &term, 0);
+                state(fact, int.payload(), shapes, facts);
             }
         }
         for ((int, array), relations) in &self.size_relations {
@@ -237,21 +349,32 @@ impl LeafFacts {
                 continue;
             };
             let size = Term::SizeOf(origin);
+            let payload = payload_of_pair(int, array);
             if relations & EQ != 0 {
-                facts.add_less_eq(&size, &term);
+                state(at_most(&size, &term, 0), payload, shapes, facts);
             }
             if relations & LT != 0 {
-                facts.add_less(&term, &size);
+                state(at_most(&term, &size, -1), payload, shapes, facts);
             }
             if relations & LE != 0 {
-                facts.add_less_eq(&term, &size);
+                state(at_most(&term, &size, 0), payload, shapes, facts);
             }
+        }
+        for (a, b) in &self.same_sizes {
+            let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
+            let Some((a_origin, b_origin)) = origins else {
+                continue;
+            };
+            let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
+            let payload = payload_of_pair(a, b);
+            state(at_most(&a_size, &b_size, 0), payload, shapes, facts);
+            state(at_most(&b_size, &a_size, 0), payload, shapes, facts);
         }
     }
 
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
     pub(super) fn meet(&mut self, other: &LeafFacts) -> bool {
-        let before = (self.lower_bounds.clone(), self.size_relations.clone());
+        let before = self.clone();
         self.lower_bounds = self
             .lower_bounds
             .iter()
@@ -270,70 +393,27 @@ impl LeafFacts {
                 (kept != 0).then(|| (pair.clone(), kept))
             })
             .collect();
-        before.0 != self.lower_bounds || before.1 != self.size_relations
-    }
-}
-
-/// What holds of a function's result at every return of it.
-#[derive(Clone)]
-pub(super) struct ResultFacts {
-    /// What holds of the leaves of the result, and between them and the leaves of the inputs.
-    leaf_facts: LeafFacts,
-    /// The pairs of an array leaf of the result and one of the inputs whose arrays have one size.
-    same_sizes: Set<(Leaf, Leaf)>,
-}
-
-impl ResultFacts {
-    /// Every fact that can be stated about `leaves`, which is where the fixpoint starts.
-    pub(super) fn every_candidate(leaves: &ResultLeaves) -> ResultFacts {
-        let cloned = |(a, b): (&Leaf, &Leaf)| (a.clone(), b.clone());
-        ResultFacts {
-            leaf_facts: LeafFacts::every_candidate(&leaves.subjects()),
-            same_sizes: leaves.array_pairs().map(cloned).collect(),
-        }
-    }
-
-    /// Keep only the facts `other` also states. Returns whether a fact was dropped.
-    pub(super) fn meet(&mut self, other: &ResultFacts) -> bool {
-        let count = self.same_sizes.len();
         self.same_sizes
             .retain(|pair| other.same_sizes.contains(pair));
-        self.leaf_facts.meet(&other.leaf_facts) || self.same_sizes.len() != count
+        before != *self
     }
+}
 
-    /// What `facts` establish of a return where the inputs and then the result have the shapes
-    /// `shapes`.
-    pub(super) fn established(
-        leaves: &ResultLeaves,
-        shapes: &[Shape],
-        facts: &Facts,
-    ) -> ResultFacts {
-        let have_one_size = |a: &Leaf, b: &Leaf| {
-            let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
-            origins.is_some_and(|(a, b)| facts.is_equal(&Term::SizeOf(a), &Term::SizeOf(b)))
-        };
-        ResultFacts {
-            leaf_facts: LeafFacts::established(&leaves.subjects(), shapes, facts),
-            same_sizes: leaves
-                .array_pairs()
-                .filter(|(result_array, input_array)| have_one_size(result_array, input_array))
-                .map(|(result_array, input_array)| (result_array.clone(), input_array.clone()))
-                .collect(),
-        }
+/// The fact `lhs <= rhs + offset`.
+fn at_most(lhs: &Term, rhs: &Term, offset: i64) -> Inequality {
+    Inequality {
+        lhs: lhs.clone(),
+        rhs: rhs.clone(),
+        offset,
     }
+}
 
-    /// Add to `facts` what holds past a call where the arguments and then the result have the
-    /// shapes `shapes`.
-    pub(super) fn add_to(&self, shapes: &[Shape], facts: &mut Facts) {
-        self.leaf_facts.add_to(shapes, facts);
-        for (result_array, input_array) in &self.same_sizes {
-            let origins =
-                size_origin_at(shapes, result_array).zip(size_origin_at(shapes, input_array));
-            let Some((result_origin, input_origin)) = origins else {
-                continue;
-            };
-            facts.add_equal(&Term::SizeOf(result_origin), &Term::SizeOf(input_origin));
-        }
+/// Add `fact` to `facts`, or, where it holds only where the payload at `payload` is there, to the
+/// variant in `shapes` that has the payload.
+fn state(fact: Inequality, payload: Option<PayloadPlace>, shapes: &mut [Shape], facts: &mut Facts) {
+    match payload {
+        Some(place) => variant_at(shapes, place).facts.push(fact),
+        None => facts.add(&fact),
     }
 }
 

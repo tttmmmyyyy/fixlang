@@ -2,9 +2,9 @@
 //! and what its calls and returns establish.
 
 use super::facts::{Comparison, Facts, Origin, Outcome, Term};
-use super::leaf_facts::{InputLeaves, LeafFacts, ResultFacts, ResultLeaves};
+use super::leaf_facts::{InputLeaves, LeafFacts, Subjects};
 use super::merging::RemainingCheck;
-use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind};
+use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind, Variant};
 use super::{meet_all, CheckFindings, ProgramFacts};
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -14,7 +14,8 @@ use crate::fixstd::builtin::{
     integral_ty_range, ArrayAppendValueCapacityUncheckedOp, ArrayCheckRangeOp, ArrayCheckSizeOp,
     ArrayGetSizeOp, ArrayLitOp, ArrayUnsafeEmptyOp, BitwiseOp, BoolNegOp, CastIntegralOp,
     ConstantArrayLitOp, IntAddOp, IntDivOp, IntEqOp, IntLessThanOp, IntLessThanOrEqOp, IntLitOp,
-    IntRemOp, IntSubOp, MakeStructOp, ShiftOp, APPEND_VALUE_ARRAY_ARG, APPEND_VALUE_COUNT_ARG,
+    IntRemOp, IntSubOp, MakeStructOp, MakeUnionOp, ShiftOp, UnionAsOp, APPEND_VALUE_ARRAY_ARG,
+    APPEND_VALUE_COUNT_ARG,
 };
 use crate::misc::{grow_stack, Map, Set};
 use crate::object::occupies_no_storage;
@@ -33,12 +34,12 @@ const MAX_ELEMENTS_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 
 /// What the returns of a function establish, as a walk of its body meets them.
 pub(super) struct ReturnedFacts<'a> {
-    /// The leaves the facts are stated about.
-    leaves: &'a ResultLeaves,
+    /// What the facts are stated of.
+    subjects: &'a [Subjects],
     /// The shapes of the parameters of the function.
     param_shapes: Vec<Shape>,
     /// What every return seen so far establishes, or `None` where none has been seen.
-    pub(super) facts: Option<ResultFacts>,
+    pub(super) facts: Option<LeafFacts>,
 }
 
 /// A walk over a body under facts about its inputs, which follows the shape of each variable and
@@ -106,17 +107,17 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Walk the body of `func`, entered with `facts`, or with nothing known of its inputs where
-    /// `facts` is `None`. Where `result_leaves` are given, record what the returns establish of
+    /// `facts` is `None`. Where `result_subjects` are given, record what the returns establish of
     /// them.
     pub(super) fn follow_func(
         &mut self,
         func: &RcFunc,
         facts: Option<&LeafFacts>,
-        result_leaves: Option<&'a ResultLeaves>,
+        result_subjects: Option<&'a [Subjects]>,
     ) {
         let mut entry = self.enter(func, facts);
-        self.returned = result_leaves.map(|leaves| ReturnedFacts {
-            leaves,
+        self.returned = result_subjects.map(|subjects| ReturnedFacts {
+            subjects,
             param_shapes: func
                 .params
                 .iter()
@@ -132,20 +133,23 @@ impl<'a> BodyWalk<'a> {
         let terms = facts.map_or_else(InputTerms::default, InputTerms::under);
         let mut entry = Facts::default();
         let mut shapes = vec![];
-        let inputs = func.params.iter().chain(func.capture.iter());
-        for (i, var) in inputs.enumerate() {
-            let shape = input_shape(&var.ty, &mut (i, vec![]), &terms, self.program.type_env);
+        let inputs: Vec<&RcVar> = func.params.iter().chain(func.capture.iter()).collect();
+        for (i, var) in inputs.iter().enumerate() {
+            let shape = input_shape(&var.ty, i, &terms, self.program.type_env);
             self.add_size_limits(&var.ty, &shape, &mut entry);
-            self.shapes.insert(var.name.clone(), shape.clone());
             shapes.push(shape);
         }
         if let Some(facts) = facts {
-            facts.add_to(&shapes, &mut entry);
+            facts.add_to(&mut shapes, &mut entry);
+        }
+        for (var, shape) in inputs.into_iter().zip(shapes) {
+            self.shapes.insert(var.name.clone(), shape);
         }
         entry
     }
 
-    /// Add to `facts` how large each array in a value of type `ty` and shape `shape` can be.
+    /// Add to `facts` how large each array in a value of type `ty` and shape `shape` can be. An array
+    /// inside a variant a union does not hold can be given any size, so its limit is added as well.
     fn add_size_limits(&self, ty: &Arc<TypeNode>, shape: &Shape, facts: &mut Facts) {
         match shape {
             Shape::Array(origin) => {
@@ -159,6 +163,12 @@ impl<'a> BodyWalk<'a> {
             Shape::Struct(shapes) => {
                 for (i, field_ty) in ty.unpunched_field_types(self.program.type_env) {
                     self.add_size_limits(&field_ty, &shapes[i], facts);
+                }
+            }
+            Shape::Union(variants) => {
+                let payload_tys = ty.field_types(self.program.type_env);
+                for (payload_ty, variant) in payload_tys.iter().zip(variants) {
+                    self.add_size_limits(payload_ty, &variant.payload, facts);
                 }
             }
             Shape::Int(_) | Shape::Comparison(_) | Shape::Opaque => {}
@@ -175,14 +185,14 @@ impl<'a> BodyWalk<'a> {
 
     /// The shape of `var` where nothing is known of how it was made.
     fn unknown_shape(&self, var: &RcVar) -> Shape {
-        let shape_of_leaf = |path: &FieldPath, kind| {
+        let shape_of_leaf = |path: &FieldPath, _, kind| {
             let origin = Origin::Variable(var.name.clone(), path.clone());
             match kind {
                 LeafKind::Int => Shape::Int(Term::Value(origin)),
                 LeafKind::Array => Shape::Array(origin),
             }
         };
-        shape_of_type(&var.ty, &mut vec![], &shape_of_leaf, self.program.type_env)
+        shape_of_type(&var.ty, &shape_of_leaf, self.program.type_env)
     }
 
     /// The term of the `I64` variable `var`.
@@ -243,7 +253,7 @@ impl<'a> BodyWalk<'a> {
         };
         let mut shapes = returned.param_shapes.clone();
         shapes.push(result);
-        let established = ResultFacts::established(returned.leaves, &shapes, facts);
+        let established = LeafFacts::established(returned.subjects, &shapes, facts);
         match &mut returned.facts {
             Some(so_far) => {
                 so_far.meet(&established);
@@ -307,7 +317,7 @@ impl<'a> BodyWalk<'a> {
                         Shape::Struct(_) | Shape::Opaque | Shape::Array(_) => {
                             self.unknown_shape(field)
                         }
-                        Shape::Int(_) | Shape::Comparison(_) => {
+                        Shape::Int(_) | Shape::Comparison(_) | Shape::Union(_) => {
                             unreachable!("`{}` is not a struct", container.name.to_string())
                         }
                     };
@@ -364,8 +374,9 @@ impl<'a> BodyWalk<'a> {
         };
         if let Some(known) = self.program.results.get(&fref) {
             let mut shapes: Vec<Shape> = args.iter().map(|arg| self.shape_of(arg)).collect();
-            shapes.push(result.clone());
-            known.add_to(&shapes, facts);
+            shapes.push(result);
+            known.add_to(&mut shapes, facts);
+            return shapes.pop().unwrap();
         }
         result
     }
@@ -407,18 +418,28 @@ impl<'a> BodyWalk<'a> {
             if let (Some(outcome), Some(value)) = (&guard, bool_arm_value(arms, i)) {
                 facts.assume(&outcome.negated_unless(value));
             }
-            self.bind_payload(arm);
+            self.bind_payload(scrutinee, arm, facts);
             let answer = visit(self, arm, facts);
             facts.retract_to(mark);
             answer
         })
     }
 
-    /// Bind the payload `arm` takes to the shape of a value nothing is known of.
-    pub(super) fn bind_payload(&mut self, arm: &MatchArm) {
-        if let Some(binder) = &arm.binder {
-            self.bind_unknown(binder);
-        }
+    /// Bind what `arm` of a `match` on `scrutinee` takes: the payload of its variant, adding to
+    /// `facts` what holds where `scrutinee` holds the variant, or all of `scrutinee`.
+    pub(super) fn bind_payload(&mut self, scrutinee: &RcVar, arm: &MatchArm, facts: &mut Facts) {
+        let Some(binder) = &arm.binder else {
+            return;
+        };
+        let shape = match (arm.tag, self.shape_of(scrutinee)) {
+            (Some(tag), Shape::Union(mut variants)) => {
+                payload_of_held(variants.swap_remove(tag), facts)
+            }
+            (Some(_), _) => Shape::Opaque,
+            (None, shape) => shape,
+        };
+        let shape = shape.or(self.unknown_shape(binder));
+        self.shapes.insert(binder.name.clone(), shape);
     }
 
     /// The shape of the value `op` computes from `args`, adding to `facts` what holds once it is
@@ -499,6 +520,15 @@ impl<'a> BodyWalk<'a> {
                 return Shape::Struct(args.iter().map(|a| self.shape_of(a)).collect());
             }
         }
+        if let Some(make) = op.downcast_ref::<MakeUnionOp>() {
+            return self.made_union(x, make.variant_index(), &args[0]);
+        }
+        if let Some(read) = op.downcast_ref::<UnionAsOp>() {
+            // The read stops the program where the union holds another variant.
+            if let Shape::Union(mut variants) = self.shape_of(&args[0]) {
+                return payload_of_held(variants.swap_remove(read.variant_index()), facts);
+            }
+        }
         let comparison = if op.is::<IntLessThanOp>() {
             Some(Comparison::Less)
         } else if op.is::<IntLessThanOrEqOp>() {
@@ -527,6 +557,25 @@ impl<'a> BodyWalk<'a> {
             return Shape::Int(self.bind_arithmetic(x, op, args, facts));
         }
         self.unknown_shape(x)
+    }
+
+    /// The shape of the union `x` made to hold the variant `variant_index` with the payload
+    /// `payload`.
+    fn made_union(&self, x: &RcVar, variant_index: usize, payload: &RcVar) -> Shape {
+        let Shape::Union(variants) = self.unknown_shape(x) else {
+            return Shape::Opaque;
+        };
+        let variants = variants.into_iter().enumerate().map(|(i, variant)| {
+            if i == variant_index {
+                Variant {
+                    payload: self.shape_of(payload).or(variant.payload),
+                    facts: vec![],
+                }
+            } else {
+                Variant::never_held(variant.payload)
+            }
+        });
+        Shape::Union(variants.collect())
     }
 
     /// The shape of the array `x` made by appending copies of a value to an array
@@ -675,7 +724,7 @@ impl<'a> BodyWalk<'a> {
 
     /// Record what a call of `callee` with `args` establishes about the callee's inputs, where the
     /// callee is a function whose calls the walk records.
-    fn observe_call(&mut self, callee: &RcVar, args: &[RcVar], facts: &Facts) {
+    fn observe_call(&mut self, callee: &RcVar, args: &[RcVar], facts: &mut Facts) {
         let fref = FuncRef {
             name: callee.name.clone(),
         };
@@ -692,14 +741,21 @@ impl<'a> BodyWalk<'a> {
             leaves.param_count
         );
         let arg_shapes: Vec<Shape> = args.iter().map(|a| self.shape_of(a)).collect();
-        let established = LeafFacts::established(&leaves.subjects(), &arg_shapes, facts);
+        let established = LeafFacts::established(&leaves.subjects, &arg_shapes, facts);
         meet_all(&mut self.observed_calls, [(fref, established)]);
     }
 }
 
+/// The shape of the payload of `variant`, which the union it is about is known to hold, adding to
+/// `facts` what holds for that.
+fn payload_of_held(variant: Variant, facts: &mut Facts) -> Shape {
+    variant.facts.iter().for_each(|fact| facts.add(fact));
+    variant.payload
+}
+
 /// Push to `sizes` the path to each array in a value of shape `shape` that `facts` show not to be
 /// empty, with the largest size they show it to be no smaller than. The value is at `path` in the
-/// one `sizes` is about.
+/// one `sizes` is about. Arrays inside unions are left out.
 fn collect_sizes(
     shape: &Shape,
     path: &mut FieldPath,
@@ -721,7 +777,7 @@ fn collect_sizes(
                 path.pop();
             }
         }
-        Shape::Int(_) | Shape::Comparison(_) | Shape::Opaque => {}
+        Shape::Int(_) | Shape::Comparison(_) | Shape::Union(_) | Shape::Opaque => {}
     }
 }
 
