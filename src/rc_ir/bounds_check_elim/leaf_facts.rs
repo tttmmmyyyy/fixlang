@@ -199,10 +199,10 @@ impl Subjects {
     /// How many leaves and pairs of leaves facts are stated of.
     fn count(&self) -> usize {
         let compared = self.compared.iter();
-        let compared: usize = compared
+        let compared_pairs: usize = compared
             .map(|(ints, arrays)| ints.len() * arrays.len())
             .sum();
-        self.ints.len() + compared + self.array_pairs.len()
+        self.ints.len() + compared_pairs + self.array_pairs.len()
     }
 
     /// What `about` answers where there is no limit to the number of facts.
@@ -220,8 +220,8 @@ impl Subjects {
                 around.ints.extend(others.ints.iter().cloned());
                 around.arrays.extend(others.arrays.iter().cloned());
                 let array_pairs = own.arrays.iter().flat_map(|array| {
-                    let others = others.arrays.iter();
-                    others.map(move |other| (array.clone(), other.clone()))
+                    let other_arrays = others.arrays.iter();
+                    other_arrays.map(move |other| (array.clone(), other.clone()))
                 });
                 Subjects {
                     payload,
@@ -280,11 +280,11 @@ impl LeafFacts {
     /// Every fact that can be stated of `subjects`, which is where the fixpoint starts.
     pub(super) fn every_candidate(subjects: &[Subjects]) -> LeafFacts {
         let mut every = LeafFacts::none();
-        for subjects in subjects {
-            for int in &subjects.ints {
+        for group in subjects {
+            for int in &group.ints {
                 every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
             }
-            for (ints, arrays) in &subjects.compared {
+            for (ints, arrays) in &group.compared {
                 for int in ints {
                     for array in arrays {
                         let pair = (int.clone(), array.clone());
@@ -292,9 +292,7 @@ impl LeafFacts {
                     }
                 }
             }
-            every
-                .same_sizes
-                .extend(subjects.array_pairs.iter().cloned());
+            every.same_sizes.extend(group.array_pairs.iter().cloned());
         }
         every
     }
@@ -316,14 +314,14 @@ impl LeafFacts {
         facts: &mut Facts,
     ) -> LeafFacts {
         let mut established = LeafFacts::none();
-        for subjects in subjects {
+        for group in subjects {
             // What is stated of these leaves is that it holds where the payload is there, so it is
             // enough to show it supposing that.
             let mark = facts.mark();
-            if let Some(place) = &subjects.payload {
+            if let Some(place) = &group.payload {
                 suppose_held(shapes, place, facts);
             }
-            established.add_established(subjects, shapes, facts);
+            established.add_established(group, shapes, facts);
             facts.retract_to(mark);
         }
         established

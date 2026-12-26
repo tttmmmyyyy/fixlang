@@ -171,16 +171,17 @@ pub(super) fn split_loops(
     let mut funcs = vec![];
     for fref in loops {
         let func = &prog.funcs[fref];
-        let itself = [(fref.clone(), analysis.input_subjects[fref].clone())];
-        let itself: SubjectsOfItself = itself.into_iter().collect();
-        let Some(conditions) = conditions_worth_testing(func, &itself, analysis, type_env) else {
+        let own_subjects = [(fref.clone(), analysis.input_subjects[fref].clone())];
+        let own_subjects: SubjectsOfItself = own_subjects.into_iter().collect();
+        let Some(conditions) = conditions_worth_testing(func, &own_subjects, analysis, type_env)
+        else {
             continue;
         };
         let Split {
             dispatch,
             fast,
             slow,
-        } = split(func, &itself, &conditions, analysis, type_env);
+        } = split(func, &own_subjects, &conditions, analysis, type_env);
         for version in [&fast, &slow] {
             assert!(
                 !prog.funcs.contains_key(&version.name),
@@ -227,15 +228,15 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 /// fails on every such run, and sends it to the slow version.
 fn conditions_worth_testing(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     analysis: &Analysis,
     type_env: &TypeEnv,
 ) -> Option<Vec<Condition>> {
     let known = &analysis.input_facts[&func.name];
-    let start = facts_a_test_may_add(func, itself, known, type_env);
+    let start = facts_a_test_may_add(func, own_subjects, known, type_env);
     let program = analysis.program_facts(type_env);
-    let kept = kept_across_calls_of_itself(func, itself, start, program);
-    let gained: Set<FullName> = checks_entered_with(func, itself, &kept, program)
+    let kept = kept_across_calls_of_itself(func, own_subjects, start, program);
+    let gained: Set<FullName> = checks_entered_with(func, own_subjects, &kept, program)
         .proven
         .difference(&analysis.checks.proven)
         .cloned()
@@ -245,7 +246,7 @@ fn conditions_worth_testing(
     }
     let proves_gained = |conditions: &[Condition]| {
         gained.is_subset(
-            &checks_kept_under_conditions(func, itself, known, conditions, program).proven,
+            &checks_kept_under_conditions(func, own_subjects, known, conditions, program).proven,
         )
     };
     let mut conditions: Vec<Condition> = conditions_of(&kept)
@@ -255,7 +256,7 @@ fn conditions_worth_testing(
     if conditions.len() > MAX_CONDITIONS_TO_CHOOSE_FROM || !proves_gained(&conditions) {
         return None;
     }
-    let checked = BodyWalk::over_func(func, program, itself, Some(known)).checked_indices;
+    let checked = BodyWalk::over_func(func, program, own_subjects, Some(known)).checked_indices;
     let terms = InputTerms::under(known);
     // The sort is stable, and puts the conditions the key is false of first.
     conditions.sort_by_key(|condition| match condition {
@@ -294,24 +295,24 @@ fn conditions_worth_testing(
 /// size it cannot read (`has_testable_size`).
 fn facts_a_test_may_add(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     known: &LeafFacts,
     type_env: &TypeEnv,
 ) -> LeafFacts {
-    let mut facts = LeafFacts::every_candidate(&itself[&func.name].subjects);
+    let mut facts = LeafFacts::every_candidate(&own_subjects[&func.name].subjects);
     facts.lower_bounds.retain(|int, lower_bound| {
-        let known = known.lower_bounds.get(int).copied();
+        let known_bound = known.lower_bounds.get(int).copied();
         // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
-        *lower_bound = known.unwrap_or(0);
-        known.is_some() || !int.is_in_union()
+        *lower_bound = known_bound.unwrap_or(0);
+        known_bound.is_some() || !int.is_in_union()
     });
     facts.size_relations.retain(|(int, array), relations| {
-        let known = known.size_relations.get(&(int.clone(), array.clone()));
-        let known = known.copied().unwrap_or(0);
+        let known_relations = known.size_relations.get(&(int.clone(), array.clone()));
+        let known_relations = known_relations.copied().unwrap_or(0);
         let is_testable = !int.is_in_union() && has_testable_size(func, array, type_env);
         *relations = if !is_testable {
-            known
-        } else if known & EQ != 0 {
+            known_relations
+        } else if known_relations & EQ != 0 {
             EQ | LE
         } else {
             LT | LE
@@ -325,13 +326,13 @@ fn facts_a_test_may_add(
 /// entered with them: the largest such part of `start`.
 fn kept_across_calls_of_itself(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     start: LeafFacts,
     program: ProgramFacts,
 ) -> LeafFacts {
     let mut facts = start;
     loop {
-        let walk = BodyWalk::over_func(func, program, itself, Some(&facts));
+        let walk = BodyWalk::over_func(func, program, own_subjects, Some(&facts));
         if !facts.meet(&walk.observed_calls[&func.name]) {
             return facts;
         }
@@ -341,11 +342,11 @@ fn kept_across_calls_of_itself(
 /// What is found of the range checks of `func` where it is entered with `facts`.
 fn checks_entered_with(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     facts: &LeafFacts,
     program: ProgramFacts,
 ) -> CheckFindings {
-    BodyWalk::over_func(func, program, itself, Some(facts)).checks
+    BodyWalk::over_func(func, program, own_subjects, Some(facts)).checks
 }
 
 /// What is found of the range checks of the loop `func` that holds at every call of the loop by
@@ -353,14 +354,14 @@ fn checks_entered_with(
 /// of its inputs.
 fn checks_kept_under_conditions(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     known: &LeafFacts,
     conditions: &[Condition],
     program: ProgramFacts,
 ) -> CheckFindings {
     let entry = with_conditions(known, conditions);
-    let kept = kept_across_calls_of_itself(func, itself, entry, program);
-    checks_entered_with(func, itself, &kept, program)
+    let kept = kept_across_calls_of_itself(func, own_subjects, entry, program);
+    checks_entered_with(func, own_subjects, &kept, program)
 }
 
 /// The facts of `facts` a test can state, as conditions, in order.
@@ -451,7 +452,7 @@ struct Split {
 /// * `analysis` — the fixpoint over the program `func` is in.
 fn split(
     func: &RcFunc,
-    itself: &SubjectsOfItself,
+    own_subjects: &SubjectsOfItself,
     conditions: &[Condition],
     analysis: &Analysis,
     type_env: &TypeEnv,
@@ -469,7 +470,11 @@ fn split(
     };
     let program = analysis.program_facts(type_env);
     let fast = with_checks_rewritten(&checks_kept_under_conditions(
-        func, itself, known, conditions, program,
+        func,
+        own_subjects,
+        known,
+        conditions,
+        program,
     ));
     let fast = copy_calling_itself(&fast, "F");
     let as_before = with_checks_rewritten(&analysis.checks);

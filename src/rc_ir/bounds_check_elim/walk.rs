@@ -409,8 +409,8 @@ impl<'a> BodyWalk<'a> {
         facts: &mut Facts,
         visit: &mut impl FnMut(&mut BodyWalk<'a>, &MatchArm, &mut Facts) -> bool,
     ) -> bool {
-        let scrutinee = self.shape_of(scrutinee);
-        let guard = match &scrutinee {
+        let scrutinee_shape = self.shape_of(scrutinee);
+        let guard = match &scrutinee_shape {
             Shape::Comparison(outcome) => Some(outcome),
             _ => None,
         };
@@ -419,22 +419,27 @@ impl<'a> BodyWalk<'a> {
             if let (Some(outcome), Some(value)) = (guard, bool_arm_value(arms, i)) {
                 facts.assume(&outcome.negated_unless(value));
             }
-            self.bind_payload(&scrutinee, arm, facts);
+            self.bind_payload(&scrutinee_shape, arm, facts);
             let answer = visit(self, arm, facts);
             facts.retract_to(mark);
             answer
         })
     }
 
-    /// Bind what `arm` of a `match` on a value of shape `scrutinee` takes: the payload of its variant,
-    /// adding to `facts` what holds where the value holds the variant, or all of the value.
-    pub(super) fn bind_payload(&mut self, scrutinee: &Shape, arm: &MatchArm, facts: &mut Facts) {
+    /// Bind what `arm` of a `match` on a value of shape `scrutinee_shape` takes: the payload of its
+    /// variant, adding to `facts` what holds where the value holds the variant, or all of the value.
+    pub(super) fn bind_payload(
+        &mut self,
+        scrutinee_shape: &Shape,
+        arm: &MatchArm,
+        facts: &mut Facts,
+    ) {
         let Some(binder) = &arm.binder else {
             return;
         };
         let shape = match arm.tag {
-            Some(tag) => payload_of_held(scrutinee, tag, facts),
-            None => scrutinee.clone(),
+            Some(tag) => payload_of_held(scrutinee_shape, tag, facts),
+            None => scrutinee_shape.clone(),
         };
         let shape = shape.or(self.unknown_shape(binder));
         self.shapes.insert(binder.name.clone(), shape);
