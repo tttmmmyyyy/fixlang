@@ -431,12 +431,10 @@ impl<'a> BodyWalk<'a> {
         let Some(binder) = &arm.binder else {
             return;
         };
-        let shape = match (arm.tag, self.shape_of(scrutinee)) {
-            (Some(tag), Shape::Union(mut variants)) => {
-                payload_of_held(variants.swap_remove(tag), facts)
-            }
-            (Some(_), _) => Shape::Opaque,
-            (None, shape) => shape,
+        let shape = self.shape_of(scrutinee);
+        let shape = match arm.tag {
+            Some(tag) => payload_of_held(&shape, tag, facts),
+            None => shape,
         };
         let shape = shape.or(self.unknown_shape(binder));
         self.shapes.insert(binder.name.clone(), shape);
@@ -525,9 +523,7 @@ impl<'a> BodyWalk<'a> {
         }
         if let Some(read) = op.downcast_ref::<UnionAsOp>() {
             // The read stops the program where the union holds another variant.
-            if let Shape::Union(mut variants) = self.shape_of(&args[0]) {
-                return payload_of_held(variants.swap_remove(read.variant_index()), facts);
-            }
+            return payload_of_held(&self.shape_of(&args[0]), read.variant_index(), facts);
         }
         let comparison = if op.is::<IntLessThanOp>() {
             Some(Comparison::Less)
@@ -562,8 +558,11 @@ impl<'a> BodyWalk<'a> {
     /// The shape of the union `x` made to hold the variant `variant_index` with the payload
     /// `payload`.
     fn made_union(&self, x: &RcVar, variant_index: usize, payload: &RcVar) -> Shape {
-        let Shape::Union(variants) = self.unknown_shape(x) else {
-            return Shape::Opaque;
+        let variants = match self.unknown_shape(x) {
+            Shape::Union(variants) => variants,
+            // The union is boxed.
+            Shape::Opaque => return Shape::Opaque,
+            _ => unreachable!("`{}` is not a union", x.name.to_string()),
         };
         let variants = variants.into_iter().enumerate().map(|(i, variant)| {
             if i == variant_index {
@@ -749,11 +748,24 @@ impl<'a> BodyWalk<'a> {
     }
 }
 
-/// The shape of the payload of `variant`, which the union it is about is known to hold, adding to
-/// `facts` what holds for that.
-fn payload_of_held(variant: Variant, facts: &mut Facts) -> Shape {
-    variant.suppose_held(facts);
-    variant.payload
+/// The shape of the payload of the variant `variant_index` of a union of shape `union`, which is
+/// known to hold that variant, adding to `facts` what holds for that.
+fn payload_of_held(union: &Shape, variant_index: usize, facts: &mut Facts) -> Shape {
+    match union {
+        Shape::Union(variants) => {
+            let variant = &variants[variant_index];
+            variant.suppose_held(facts);
+            variant.payload.clone()
+        }
+        // A `Bool` known by a comparison, whose payload holds nothing, or a boxed union.
+        Shape::Comparison(_) | Shape::Opaque => Shape::Opaque,
+        Shape::Int(_) | Shape::Array(_) | Shape::Struct(_) => {
+            unreachable!(
+                "the variant {} is read of a value that is not a union",
+                variant_index
+            )
+        }
+    }
 }
 
 /// Push to `sizes` the path to each array in a value of shape `shape` that `facts` show not to be

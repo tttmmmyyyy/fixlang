@@ -111,18 +111,12 @@ impl Shape {
             (Shape::Int(a), Shape::Int(b)) if a == b => Shape::Int(a),
             (Shape::Array(a), Shape::Array(b)) if a == b => Shape::Array(a),
             (Shape::Comparison(a), Shape::Comparison(b)) if a == b => Shape::Comparison(a),
-            (Shape::Struct(a), Shape::Struct(b)) => Shape::Struct(
-                a.into_iter()
-                    .zip(b)
-                    .map(|(a, b)| a.in_common_with(b))
-                    .collect(),
-            ),
-            (Shape::Union(a), Shape::Union(b)) => Shape::Union(
-                a.into_iter()
-                    .zip(b)
-                    .map(|(a, b)| a.in_common_with(b))
-                    .collect(),
-            ),
+            (Shape::Struct(a), Shape::Struct(b)) => {
+                Shape::Struct(merge_parts(a, b, Shape::in_common_with))
+            }
+            (Shape::Union(a), Shape::Union(b)) => {
+                Shape::Union(merge_parts(a, b, Variant::in_common_with))
+            }
             _ => Shape::Opaque,
         }
     }
@@ -142,29 +136,25 @@ impl Shape {
     pub(super) fn or(self, other: Shape) -> Shape {
         match (self, other) {
             (Shape::Opaque, other) => other,
-            (Shape::Struct(a), Shape::Struct(b)) => {
-                assert_eq!(
-                    a.len(),
-                    b.len(),
-                    "shapes of one value differ in their fields"
-                );
-                Shape::Struct(a.into_iter().zip(b).map(|(a, b)| a.or(b)).collect())
-            }
-            (Shape::Union(a), Shape::Union(b)) => {
-                assert_eq!(
-                    a.len(),
-                    b.len(),
-                    "shapes of one value differ in their variants"
-                );
-                let filled = a.into_iter().zip(b).map(|(a, b)| Variant {
-                    payload: a.payload.or(b.payload),
-                    ..a
-                });
-                Shape::Union(filled.collect())
-            }
+            (Shape::Struct(a), Shape::Struct(b)) => Shape::Struct(merge_parts(a, b, Shape::or)),
+            (Shape::Union(a), Shape::Union(b)) => Shape::Union(merge_parts(a, b, |a, b| Variant {
+                payload: a.payload.or(b.payload),
+                ..a
+            })),
             (shape, _) => shape,
         }
     }
+}
+
+/// Each of `a`, the fields or the variants of a shape, merged by `merge` with the one of `b` in the
+/// same place, where `b` are those of another shape of a value of the same type.
+fn merge_parts<T>(a: Vec<T>, b: Vec<T>, merge: impl Fn(T, T) -> T) -> Vec<T> {
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "shapes of values of one type differ in their number of parts"
+    );
+    a.into_iter().zip(b).map(|(a, b)| merge(a, b)).collect()
 }
 
 /// The shape of the input at `position`, which has type `ty`, where the function is entered with the

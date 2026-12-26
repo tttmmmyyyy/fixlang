@@ -653,6 +653,11 @@ impl<'a> EntryTest<'a> {
             return var.clone();
         }
         let array = self.var_at(&leaf.place);
+        assert!(
+            array.ty.is_array(),
+            "the test of a loop reads the size of `{}`, which is no `Array`",
+            array.name.to_string()
+        );
         let size = self.mint("size", make_i64_ty());
         self.prelude.push(PendingBinding::Let(
             size.clone(),

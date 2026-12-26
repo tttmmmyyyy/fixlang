@@ -57,12 +57,19 @@ impl Leaf {
 /// The place of the payload that both of two leaves are there with, one of which is there wherever
 /// the other is. `None` where both are outside every union.
 fn payload_of_pair(a: &Leaf, b: &Leaf) -> Option<Place> {
-    let deeper = if a.payload_depth >= b.payload_depth {
-        a
+    let (outer, inner) = if a.payload_depth <= b.payload_depth {
+        (a, b)
     } else {
-        b
+        (b, a)
     };
-    deeper.payload()
+    let payload = inner.payload();
+    assert!(
+        outer.payload() == payload || payload.as_ref().is_some_and(|place| outer.is_around(place)),
+        "a fact relates {:?} and {:?}, neither of which is there wherever the other is",
+        a,
+        b
+    );
+    payload
 }
 
 /// Leaves that facts are stated about.
@@ -365,8 +372,8 @@ impl LeafFacts {
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                let fact = Inequality::less_eq(&Term::Const(*lower_bound), &term);
-                state(fact, int.payload(), shapes, facts);
+                let stated = [Inequality::less_eq(&Term::Const(*lower_bound), &term)];
+                state(stated, int.payload(), shapes, facts);
             }
         }
         for ((int, array), relations) in &self.size_relations {
@@ -375,26 +382,17 @@ impl LeafFacts {
                 continue;
             };
             let size = Term::SizeOf(origin);
-            let payload = payload_of_pair(int, array);
+            let mut stated = vec![];
             if relations & EQ != 0 {
-                state(
-                    Inequality::less_eq(&size, &term),
-                    payload.clone(),
-                    shapes,
-                    facts,
-                );
+                stated.push(Inequality::less_eq(&size, &term));
             }
             if relations & LT != 0 {
-                state(
-                    Inequality::less(&term, &size),
-                    payload.clone(),
-                    shapes,
-                    facts,
-                );
+                stated.push(Inequality::less(&term, &size));
             }
             if relations & LE != 0 {
-                state(Inequality::less_eq(&term, &size), payload, shapes, facts);
+                stated.push(Inequality::less_eq(&term, &size));
             }
+            state(stated, payload_of_pair(int, array), shapes, facts);
         }
         for (a, b) in &self.same_sizes {
             let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
@@ -402,19 +400,11 @@ impl LeafFacts {
                 continue;
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
-            let payload = payload_of_pair(a, b);
-            state(
+            let stated = [
                 Inequality::less_eq(&a_size, &b_size),
-                payload.clone(),
-                shapes,
-                facts,
-            );
-            state(
                 Inequality::less_eq(&b_size, &a_size),
-                payload,
-                shapes,
-                facts,
-            );
+            ];
+            state(stated, payload_of_pair(a, b), shapes, facts);
         }
     }
 
@@ -445,12 +435,17 @@ impl LeafFacts {
     }
 }
 
-/// Add `fact` to `facts`, or, where it holds only where the payload at `payload` is there, to the
+/// Add `stated` to `facts`, or, where they hold only where the payload at `payload` is there, to the
 /// variant in `shapes` that has the payload.
-fn state(fact: Inequality, payload: Option<Place>, shapes: &mut [Shape], facts: &mut Facts) {
+fn state(
+    stated: impl IntoIterator<Item = Inequality>,
+    payload: Option<Place>,
+    shapes: &mut [Shape],
+    facts: &mut Facts,
+) {
     match payload {
-        Some(place) => variant_at(shapes, &place).facts.push(fact),
-        None => facts.add(&fact),
+        Some(place) => variant_at(shapes, &place).facts.extend(stated),
+        None => stated.into_iter().for_each(|fact| facts.add(&fact)),
     }
 }
 
