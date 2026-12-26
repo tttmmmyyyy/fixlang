@@ -19,7 +19,7 @@ mod borrowed_union_field_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const BORROWED_UNION_FIELD_SOURCE: &str = r#"
@@ -150,9 +150,10 @@ main = (
     /// too often leaves the walk reading a freed value, which this catches without Valgrind.
     #[test]
     pub fn test_borrowed_union_field_correctness() {
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(BORROWED_UNION_FIELD_SOURCE, config);
+        test_source(
+            BORROWED_UNION_FIELD_SOURCE,
+            config_with_valgrind(ValgrindTool::None),
+        );
     }
 
     /// The boxed values the borrowed nodes carry are freed exactly once and none of them leaks,

@@ -22,7 +22,8 @@ use crate::generator::{
 use crate::misc::{grow_stack, Map};
 use crate::object::{create_obj, union_tag_value, ObjectFieldType};
 use crate::rc_ir::ast::{
-    only_returns, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcVar,
+    only_returns, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs,
+    RcVar,
 };
 use crate::rc_ir::ownership::{as_arg_projection, held_field_type, unit_step, UnitStep};
 use crate::tbaa::MemoryRegion;

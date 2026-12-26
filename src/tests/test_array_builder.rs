@@ -10,7 +10,7 @@ mod array_builder_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::{skipped_on_wasm, test_source},
+        tests::test_util::{config_with_valgrind, skipped_on_wasm, test_source},
     };
 
     /// Verifies the values `append`, `reserve`, `resize`, `push_back`, `get_sub` and
@@ -164,9 +164,7 @@ main : IO () = (
     pure()
 );
 "#;
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::MemCheck));
     }
 
     /// Verifies that the append primitives keep the reference-count state dispatch on a global

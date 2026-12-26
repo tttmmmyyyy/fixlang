@@ -51,9 +51,9 @@ use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    continuation_of, for_each_node, is_value_used, map_children, map_continuation, only_returns, FieldPath,
-    FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState,
-    RcVar, VarPath,
+    continuation_of, for_each_node, is_value_used, map_children, map_continuation, only_returns,
+    FieldPath, FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcState, RcVar, VarPath,
 };
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::ownership::{
@@ -1817,7 +1817,9 @@ impl RetainSinker<'_> {
                     node.source.clone(),
                 ))
             }
-            RcExpr::Let(x, rhs, _) if include_object(self.model.rhs_consumed_objects(rhs, &x.ty)) => {
+            RcExpr::Let(x, rhs, _)
+                if include_object(self.model.rhs_consumed_objects(rhs, &x.ty)) =>
+            {
                 Some(r.placed_before(node))
             }
             RcExpr::Let(..)

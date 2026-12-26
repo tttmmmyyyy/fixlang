@@ -11,7 +11,7 @@ mod union_catchall_match_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const UNION_CATCHALL_MATCH_SOURCE: &str = r#"
@@ -67,8 +67,9 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(UNION_CATCHALL_MATCH_SOURCE, config);
+        test_source(
+            UNION_CATCHALL_MATCH_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 }
