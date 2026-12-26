@@ -3164,7 +3164,7 @@ The sub-sections of a dependent library's project file are read in the same way,
 
 ## Security
 
-`fix build`, as well as `fix run` and `fix test`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
+`fix build`, as well as `fix run`, `fix test` and `fix repl`, can run code written by the authors of a project and its dependencies. `fix clean` can run code written by the authors of the project. Run them only when you trust the project and its dependencies.
 
 `fix check`, `fix deps add`, `fix deps install`, `fix deps update`, `fix docs`, `fix edit explicit-import` and the language server are specified to run no arbitrary code.
 
