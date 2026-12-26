@@ -75,7 +75,7 @@ pub(super) fn guard_of_loop_stopping_unless(
     };
     let going_on_outcome = outcome.negated_unless(bool_arm_value(arms, going_on_arm)?);
 
-    walk.bind_payload(&scrutinee_shape, &arms[going_on_arm], &mut facts);
+    walk.bind_arm(&scrutinee_shape, &arms[going_on_arm], &mut facts);
     for condition in conditions {
         let invariant = [going_on_outcome.clone(), failure_of(condition, known)];
         let mark = facts.mark();

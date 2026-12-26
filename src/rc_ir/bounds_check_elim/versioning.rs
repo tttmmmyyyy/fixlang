@@ -520,7 +520,7 @@ struct EntryTest<'a> {
     /// The bindings before the test, in order.
     prelude: Vec<PendingBinding>,
     /// The variable holding the value at each place of the inputs the test has read.
-    vars: Map<Place, RcVar>,
+    place_vars: Map<Place, RcVar>,
     /// The variable holding the size of the array at each leaf the test has read the size of.
     size_vars: Map<Leaf, RcVar>,
     /// How many variables the test has minted, which tells their names apart.
@@ -534,7 +534,7 @@ impl<'a> EntryTest<'a> {
             func,
             type_env,
             prelude: vec![],
-            vars: Map::default(),
+            place_vars: Map::default(),
             size_vars: Map::default(),
             minted: 0,
         }
@@ -679,7 +679,7 @@ impl<'a> EntryTest<'a> {
     /// The variable holding the value at `place` of the inputs, taking apart the unboxed structs on
     /// the way to it in the prelude where they are not taken apart yet. The place is in no union.
     fn var_at(&mut self, place: &Place) -> RcVar {
-        if let Some(var) = self.vars.get(place) {
+        if let Some(var) = self.place_vars.get(place) {
             return var.clone();
         }
         let Some((_, above)) = place.path.split_last() else {
@@ -704,11 +704,11 @@ impl<'a> EntryTest<'a> {
         for (i, field) in &fields {
             let mut path = above.to_vec();
             path.push(*i);
-            self.vars.insert(place_at(path), field.clone());
+            self.place_vars.insert(place_at(path), field.clone());
         }
         self.prelude
             .push(PendingBinding::DestructureUnboxed(container, fields, None));
-        self.vars[place].clone()
+        self.place_vars[place].clone()
     }
 
     /// A fresh variable of type `ty`, named after the first parameter of the loop, whose name no

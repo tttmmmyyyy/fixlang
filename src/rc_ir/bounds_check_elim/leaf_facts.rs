@@ -39,7 +39,7 @@ impl Leaf {
 
     /// The place of the payload of the innermost union this leaf is in, or `None` where it is in
     /// none. The leaf is there only where the unions on the way hold the variants that lead to it.
-    pub(super) fn payload(&self) -> Option<Place> {
+    pub(super) fn payload_place(&self) -> Option<Place> {
         self.is_in_union().then(|| Place {
             position: self.place.position,
             path: self.place.path[..self.payload_depth].to_vec(),
@@ -48,7 +48,7 @@ impl Leaf {
 
     /// Whether this leaf is outside the payload at `place`, and there wherever that payload is.
     fn is_around(&self, place: &Place) -> bool {
-        self.payload().is_none_or(|own| {
+        self.payload_place().is_none_or(|own| {
             own.position == place.position && own != *place && place.path.starts_with(&own.path)
         })
     }
@@ -56,20 +56,23 @@ impl Leaf {
 
 /// The place of the payload that both of two leaves are there with, one of which is there wherever
 /// the other is. `None` where both are outside every union.
-fn payload_of_pair(a: &Leaf, b: &Leaf) -> Option<Place> {
+fn payload_place_of_pair(a: &Leaf, b: &Leaf) -> Option<Place> {
     let (outer, inner) = if a.payload_depth <= b.payload_depth {
         (a, b)
     } else {
         (b, a)
     };
-    let payload = inner.payload();
+    let payload_place = inner.payload_place();
     assert!(
-        outer.payload() == payload || payload.as_ref().is_some_and(|place| outer.is_around(place)),
+        outer.payload_place() == payload_place
+            || payload_place
+                .as_ref()
+                .is_some_and(|place| outer.is_around(place)),
         "a fact relates {:?} and {:?}, neither of which is there wherever the other is",
         a,
         b
     );
-    payload
+    payload_place
 }
 
 /// Leaves that facts are stated about.
@@ -116,7 +119,7 @@ pub(super) struct InputSubjects {
     /// How many parameters the function has.
     pub(super) param_count: usize,
     /// The groups of leaves the facts are stated of.
-    pub(super) subjects: Vec<Subjects>,
+    pub(super) subjects: Vec<SubjectGroup>,
 }
 
 impl InputSubjects {
@@ -124,7 +127,7 @@ impl InputSubjects {
     pub(super) fn of(func: &RcFunc, type_env: &TypeEnv) -> InputSubjects {
         InputSubjects {
             param_count: func.params.len(),
-            subjects: Subjects::about(&leaves_of_params(func, type_env), &Leaves::default()),
+            subjects: SubjectGroup::about(&leaves_of_params(func, type_env), &Leaves::default()),
         }
     }
 }
@@ -143,7 +146,7 @@ fn leaves_of_params(func: &RcFunc, type_env: &TypeEnv) -> Leaves {
 ///
 /// A leaf of the inputs inside a union is left out: a fact relating it to a leaf of the result would
 /// hold only where that union holds its variant, which the result does not tell a caller.
-pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<Subjects>> {
+pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<SubjectGroup>> {
     if func.takes_capture() {
         return None;
     }
@@ -153,7 +156,7 @@ pub(super) fn result_subjects(func: &RcFunc, type_env: &TypeEnv) -> Option<Vec<S
         return None;
     }
     let inputs = leaves_of_params(func, type_env).filtered(|leaf| !leaf.is_in_union());
-    Some(Subjects::about(&result, &inputs))
+    Some(SubjectGroup::about(&result, &inputs))
 }
 
 /// How many facts about leaves inside unions are stated of the inputs of a function, or of its
@@ -167,10 +170,10 @@ const MAX_FACTS_INSIDE_UNIONS: usize = 256;
 
 /// The leaves a `LeafFacts` may state facts of, which are all there where some payload is.
 #[derive(Clone)]
-pub(super) struct Subjects {
+pub(super) struct SubjectGroup {
     /// The place of that payload, or `None` where the leaves are outside every union, and so are
     /// always there.
-    payload: Option<Place>,
+    payload_place: Option<Place>,
     /// The `I64` leaves whose lower bound it may state.
     ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
@@ -179,7 +182,7 @@ pub(super) struct Subjects {
     array_pairs: Vec<(Leaf, Leaf)>,
 }
 
-impl Subjects {
+impl SubjectGroup {
     /// What facts about `leaves` are stated of, one for the leaves outside every union and one for
     /// each payload that has leaves. A fact relates two leaves only where one is there whenever the
     /// other is.
@@ -187,11 +190,11 @@ impl Subjects {
     /// # Arguments
     /// * `others` — leaves outside every union that facts may relate `leaves` to. Of them alone
     ///   nothing is stated.
-    fn about(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
-        let mut subjects = Subjects::about_each_payload(leaves, others);
-        let inside_unions = subjects.iter().filter(|s| s.payload.is_some());
-        if inside_unions.map(Subjects::count).sum::<usize>() > MAX_FACTS_INSIDE_UNIONS {
-            subjects.retain(|s| s.payload.is_none());
+    fn about(leaves: &Leaves, others: &Leaves) -> Vec<SubjectGroup> {
+        let mut subjects = SubjectGroup::about_each_payload(leaves, others);
+        let inside_unions = subjects.iter().filter(|s| s.payload_place.is_some());
+        if inside_unions.map(SubjectGroup::count).sum::<usize>() > MAX_FACTS_INSIDE_UNIONS {
+            subjects.retain(|s| s.payload_place.is_none());
         }
         subjects
     }
@@ -206,25 +209,34 @@ impl Subjects {
     }
 
     /// What `about` answers where there is no limit to the number of facts.
-    fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<Subjects> {
-        let mut payloads: Vec<Option<Place>> = vec![None];
-        payloads.extend(leaves.ints.iter().chain(&leaves.arrays).map(Leaf::payload));
-        payloads.sort();
-        payloads.dedup();
-        payloads
+    fn about_each_payload(leaves: &Leaves, others: &Leaves) -> Vec<SubjectGroup> {
+        let mut payload_places: Vec<Option<Place>> = vec![None];
+        payload_places.extend(
+            leaves
+                .ints
+                .iter()
+                .chain(&leaves.arrays)
+                .map(Leaf::payload_place),
+        );
+        payload_places.sort();
+        payload_places.dedup();
+        payload_places
             .into_iter()
-            .map(|payload| {
-                let own = leaves.filtered(|leaf| leaf.payload() == payload);
-                let mut around = leaves
-                    .filtered(|leaf| payload.as_ref().is_some_and(|place| leaf.is_around(place)));
+            .map(|payload_place| {
+                let own = leaves.filtered(|leaf| leaf.payload_place() == payload_place);
+                let mut around = leaves.filtered(|leaf| {
+                    payload_place
+                        .as_ref()
+                        .is_some_and(|place| leaf.is_around(place))
+                });
                 around.ints.extend(others.ints.iter().cloned());
                 around.arrays.extend(others.arrays.iter().cloned());
                 let array_pairs = own.arrays.iter().flat_map(|array| {
                     let other_arrays = others.arrays.iter();
                     other_arrays.map(move |other| (array.clone(), other.clone()))
                 });
-                Subjects {
-                    payload,
+                SubjectGroup {
+                    payload_place,
                     array_pairs: array_pairs.collect(),
                     compared: vec![
                         (around.ints, own.arrays.clone()),
@@ -278,7 +290,7 @@ pub(super) struct LeafFacts {
 
 impl LeafFacts {
     /// Every fact that can be stated of `subjects`, which is where the fixpoint starts.
-    pub(super) fn every_candidate(subjects: &[Subjects]) -> LeafFacts {
+    pub(super) fn every_candidate(subjects: &[SubjectGroup]) -> LeafFacts {
         let mut every = LeafFacts::none();
         for group in subjects {
             for int in &group.ints {
@@ -309,7 +321,7 @@ impl LeafFacts {
     /// What `facts` establish of `subjects`, the leaves of the values whose shapes are `shapes`.
     /// `facts` is left as it was found.
     pub(super) fn established(
-        subjects: &[Subjects],
+        subjects: &[SubjectGroup],
         shapes: &[Shape],
         facts: &mut Facts,
     ) -> LeafFacts {
@@ -318,7 +330,7 @@ impl LeafFacts {
             // What is stated of these leaves is that it holds where the payload is there, so it is
             // enough to show it supposing that.
             let mark = facts.mark();
-            if let Some(place) = &group.payload {
+            if let Some(place) = &group.payload_place {
                 suppose_held(shapes, place, facts);
             }
             established.add_established(group, shapes, facts);
@@ -329,7 +341,7 @@ impl LeafFacts {
 
     /// Add to these what `facts` establish of `subjects`, the leaves of the values whose shapes are
     /// `shapes`.
-    fn add_established(&mut self, subjects: &Subjects, shapes: &[Shape], facts: &Facts) {
+    fn add_established(&mut self, subjects: &SubjectGroup, shapes: &[Shape], facts: &Facts) {
         let zero = Term::Const(0);
         let from_zero = facts.upper_bounds(&zero);
         for int in &subjects.ints {
@@ -371,7 +383,7 @@ impl LeafFacts {
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
                 let stated = [Inequality::less_eq(&Term::Const(*lower_bound), &term)];
-                state(stated, int.payload(), shapes, facts);
+                add_stated(stated, int.payload_place(), shapes, facts);
             }
         }
         for ((int, array), relations) in &self.size_relations {
@@ -390,7 +402,7 @@ impl LeafFacts {
             if relations & LE != 0 {
                 stated.push(Inequality::less_eq(&term, &size));
             }
-            state(stated, payload_of_pair(int, array), shapes, facts);
+            add_stated(stated, payload_place_of_pair(int, array), shapes, facts);
         }
         for (a, b) in &self.same_sizes {
             let origins = size_origin_at(shapes, a).zip(size_origin_at(shapes, b));
@@ -402,7 +414,7 @@ impl LeafFacts {
                 Inequality::less_eq(&a_size, &b_size),
                 Inequality::less_eq(&b_size, &a_size),
             ];
-            state(stated, payload_of_pair(a, b), shapes, facts);
+            add_stated(stated, payload_place_of_pair(a, b), shapes, facts);
         }
     }
 
@@ -433,15 +445,15 @@ impl LeafFacts {
     }
 }
 
-/// Add `stated` to `facts`, or, where they hold only where the payload at `payload` is there, to the
+/// Add `stated` to `facts`, or, where they hold only where the payload at `payload_place` is there, to the
 /// variant in `shapes` that has the payload.
-fn state(
+fn add_stated(
     stated: impl IntoIterator<Item = Inequality>,
-    payload: Option<Place>,
+    payload_place: Option<Place>,
     shapes: &mut [Shape],
     facts: &mut Facts,
 ) {
-    match payload {
+    match payload_place {
         Some(place) => variant_at(shapes, &place).facts.extend(stated),
         None => stated.into_iter().for_each(|fact| facts.add(&fact)),
     }

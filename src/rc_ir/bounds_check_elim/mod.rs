@@ -63,7 +63,7 @@
 //! Of the checks left, those of indices a constant apart that are made one after another are made at
 //! once (`merging`).
 
-use self::leaf_facts::{result_subjects, InputSubjects, LeafFacts, Subjects};
+use self::leaf_facts::{result_subjects, InputSubjects, LeafFacts, SubjectGroup};
 use self::merging::{find_groups, prepend_check, CheckGroup, RemainingCheck};
 use self::walk::BodyWalk;
 use crate::ast::name::FullName;
@@ -187,7 +187,7 @@ impl Analysis {
             .iter()
             .map(|(fref, inputs)| (fref.clone(), LeafFacts::every_candidate(&inputs.subjects)))
             .collect();
-        let result_subjects: Map<FuncRef, Vec<Subjects>> = prog
+        let result_subjects: Map<FuncRef, Vec<SubjectGroup>> = prog
             .funcs
             .iter()
             .filter_map(|(fref, func)| Some((fref.clone(), result_subjects(func, type_env)?)))

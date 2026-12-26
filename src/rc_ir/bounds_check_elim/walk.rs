@@ -2,7 +2,7 @@
 //! and what its calls and returns establish.
 
 use super::facts::{Comparison, Facts, Origin, Outcome, Term};
-use super::leaf_facts::{InputSubjects, LeafFacts, Subjects};
+use super::leaf_facts::{InputSubjects, LeafFacts, SubjectGroup};
 use super::merging::RemainingCheck;
 use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind, Variant};
 use super::{meet_all, CheckFindings, ProgramFacts};
@@ -35,7 +35,7 @@ const MAX_ELEMENTS_IN_MEMORY: i64 = MAX_ALLOCATION_BYTES as i64;
 /// What the returns of a function establish, as a walk of its body meets them.
 pub(super) struct ReturnedFacts<'a> {
     /// What the facts are stated of.
-    subjects: &'a [Subjects],
+    subjects: &'a [SubjectGroup],
     /// The shapes of the parameters of the function.
     param_shapes: Vec<Shape>,
     /// What every return seen so far establishes, or `None` where none has been seen.
@@ -113,7 +113,7 @@ impl<'a> BodyWalk<'a> {
         &mut self,
         func: &RcFunc,
         facts: Option<&LeafFacts>,
-        result_subjects: Option<&'a [Subjects]>,
+        result_subjects: Option<&'a [SubjectGroup]>,
     ) {
         let mut entry = self.enter(func, facts);
         self.returned = result_subjects.map(|subjects| ReturnedFacts {
@@ -419,7 +419,7 @@ impl<'a> BodyWalk<'a> {
             if let (Some(outcome), Some(value)) = (guard, bool_arm_value(arms, i)) {
                 facts.assume(&outcome.negated_unless(value));
             }
-            self.bind_payload(&scrutinee_shape, arm, facts);
+            self.bind_arm(&scrutinee_shape, arm, facts);
             let answer = visit(self, arm, facts);
             facts.retract_to(mark);
             answer
@@ -428,17 +428,12 @@ impl<'a> BodyWalk<'a> {
 
     /// Bind what `arm` of a `match` on a value of shape `scrutinee_shape` takes: the payload of its
     /// variant, adding to `facts` what holds where the value holds the variant, or all of the value.
-    pub(super) fn bind_payload(
-        &mut self,
-        scrutinee_shape: &Shape,
-        arm: &MatchArm,
-        facts: &mut Facts,
-    ) {
+    pub(super) fn bind_arm(&mut self, scrutinee_shape: &Shape, arm: &MatchArm, facts: &mut Facts) {
         let Some(binder) = &arm.binder else {
             return;
         };
         let shape = match arm.tag {
-            Some(tag) => payload_of_held(scrutinee_shape, tag, facts),
+            Some(tag) => suppose_held_payload(scrutinee_shape, tag, facts),
             None => scrutinee_shape.clone(),
         };
         let shape = shape.or(self.unknown_shape(binder));
@@ -528,7 +523,7 @@ impl<'a> BodyWalk<'a> {
         }
         if let Some(read) = op.downcast_ref::<UnionAsOp>() {
             // The read stops the program where the union holds another variant.
-            return payload_of_held(&self.shape_of(&args[0]), read.variant_index(), facts);
+            return suppose_held_payload(&self.shape_of(&args[0]), read.variant_index(), facts);
         }
         let comparison = if op.is::<IntLessThanOp>() {
             Some(Comparison::Less)
@@ -755,7 +750,7 @@ impl<'a> BodyWalk<'a> {
 
 /// The shape of the payload of the variant `variant_index` of a union of shape `union`, which is
 /// known to hold that variant, adding to `facts` what holds for that.
-fn payload_of_held(union: &Shape, variant_index: usize, facts: &mut Facts) -> Shape {
+fn suppose_held_payload(union: &Shape, variant_index: usize, facts: &mut Facts) -> Shape {
     match union {
         Shape::Union(variants) => {
             let variant = &variants[variant_index];
