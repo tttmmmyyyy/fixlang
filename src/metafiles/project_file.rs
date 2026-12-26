@@ -169,7 +169,7 @@ impl ProjectFileBuild {
         mode: BuildConfigType,
         target: BuildTarget,
     ) -> Vec<ForeignCodeSettings> {
-        let mut sections = vec![self.foreign_code()];
+        let mut sections = vec![self.foreign_code_settings()];
         match target {
             BuildTarget::Host => sections.push(self.native.clone()),
             BuildTarget::Wasm32Emscripten => {
@@ -178,13 +178,13 @@ impl ProjectFileBuild {
             }
         }
         if mode == BuildConfigType::Test {
-            sections.extend(self.test.iter().map(|test| test.foreign_code()));
+            sections.extend(self.test.iter().map(|test| test.foreign_code_settings()));
         }
         sections
     }
 
     /// The settings of `ForeignCodeSettings` written directly in this section.
-    fn foreign_code(&self) -> ForeignCodeSettings {
+    fn foreign_code_settings(&self) -> ForeignCodeSettings {
         ForeignCodeSettings {
             objects: self.objects.clone(),
             static_links: self.static_links.clone(),
@@ -304,7 +304,7 @@ pub struct ProjectFileBuildTest {
 
 impl ProjectFileBuildTest {
     /// The settings of `ForeignCodeSettings` this section gives.
-    fn foreign_code(&self) -> ForeignCodeSettings {
+    fn foreign_code_settings(&self) -> ForeignCodeSettings {
         ForeignCodeSettings {
             objects: self.objects.clone(),
             static_links: self.static_links.clone(),
@@ -861,7 +861,7 @@ impl ProjectFile {
 
     /// Adds to `config` the settings of `ForeignCodeSettings` this project file gives a build for
     /// the target of `config`.
-    fn add_foreign_code(
+    fn add_foreign_code_settings(
         &self,
         config: &mut Configuration,
         mode: BuildConfigType,
@@ -941,22 +941,22 @@ impl ProjectFile {
             config.root_source_files.extend(self.get_files(mode));
         }
 
-        // Settle the target first, since it picks the sections read below. The root project settles
-        // it for the whole build, so it is configured before its dependencies.
+        // Set the target first, since it picks the sections read below. The root project sets it for
+        // the whole build, so it is configured before its dependencies.
         if is_dependent_proj {
             assert!(
-                config.is_target_settled(),
+                config.is_target_set(),
                 "the dependency `{}` is configured before the root project",
                 self.general.name
             );
         } else {
-            config.settle_target(match &self.build.target {
+            config.set_target_if_unset(match &self.build.target {
                 Some(triple) => BuildTarget::from_triple(triple)?,
                 None => BuildTarget::Host,
             });
         }
 
-        self.add_foreign_code(config, mode)?;
+        self.add_foreign_code_settings(config, mode)?;
 
         // Set the memory check mode.
         if mode == BuildConfigType::Test {

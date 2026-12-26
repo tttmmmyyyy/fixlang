@@ -685,8 +685,8 @@ pub struct Configuration {
     /// program that is built, so the project being built decides it, as it does the optimization
     /// level.
     pub sanitizer: Sanitizer,
-    /// The target the program is built for. `None` stands for one no setting has settled yet, which
-    /// is the host unless a setting names another. `set_target` sets it, together with the C numeric
+    /// The target the program is built for. `None` stands for one that is not set yet, which is
+    /// the host unless a setting names another. `set_target` sets it, together with the C numeric
     /// types that follow from it.
     target: Option<BuildTarget>,
     /// What a build for a WebAssembly target writes, where the settings name it. `None` writes
@@ -1749,16 +1749,16 @@ impl Configuration {
         self.c_numeric_types = CNumericTypes::of_target(&target.to_string());
     }
 
-    /// Settles the target the program is built for: the one already set, or else `target`.
-    pub fn settle_target(&mut self, target: BuildTarget) {
+    /// Builds the program for `target`, unless a target is already set.
+    pub fn set_target_if_unset(&mut self, target: BuildTarget) {
         if self.target.is_none() {
             self.set_target(target);
         }
     }
 
-    /// Whether the target the program is built for is settled, so that settings read from here on
-    /// may depend on it.
-    pub fn is_target_settled(&self) -> bool {
+    /// Whether the target the program is built for is set, so that settings read from here on may
+    /// depend on it.
+    pub fn is_target_set(&self) -> bool {
         self.target.is_some()
     }
 

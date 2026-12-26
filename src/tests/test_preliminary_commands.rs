@@ -6,7 +6,7 @@
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_lsp::lsp_client::LspClient;
 use crate::tests::test_util::{
-    assert_failed, assert_failed_with, assert_succeeded, create_git_repo, log_command,
+    assert_failed, assert_failed_with, assert_succeeded, create_git_repo, log_commands,
     logged_lines, run_fix,
 };
 use std::fs;
@@ -470,15 +470,15 @@ fn a_native_build_reads_the_section_of_its_target() {
     write_project(
         dir.path(),
         "proj",
-        &log_command("build"),
-        &log_command("test"),
+        &log_commands("build"),
+        &log_commands("test"),
         &format!(
             "\n[build.native]\npreliminary_commands = {}\n\
              \n[build.wasm]\npreliminary_commands = {}\n\
              \n[build.wasm32-unknown-emscripten]\npreliminary_commands = {}\n",
-            log_command("native"),
-            log_command("wasm"),
-            log_command("triple"),
+            log_commands("native"),
+            log_commands("wasm"),
+            log_commands("triple"),
         ),
     );
     assert_succeeded(

@@ -6,7 +6,7 @@
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_util::{
-    assert_failed_with, fix_command, log_command, logged_lines, run_fix,
+    assert_failed_with, fix_command, log_commands, logged_lines, run_fix,
 };
 use std::env;
 use std::fs::{self, Permissions};
@@ -400,7 +400,7 @@ main = (
 #[test]
 fn test_the_target_of_the_project_file_picks_the_sections() {
     let dir = TempDir::new().unwrap();
-    let commands_field = |line: &str| format!("preliminary_commands = {}\n", log_command(line));
+    let commands_field = |line: &str| format!("preliminary_commands = {}\n", log_commands(line));
     let project_file = |name: &str, build_fields: &str| {
         format!(
             "[general]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n{build_fields}{}\n\

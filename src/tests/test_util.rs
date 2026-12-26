@@ -1360,11 +1360,11 @@ pub fn run_fix(project_dir: &Path, args: &[&str]) -> Output {
 
 /// The value of a `preliminary_commands` field whose one command adds `line` to the file
 /// `logged_lines` reads, written as a TOML array literal.
-pub fn log_command(line: &str) -> String {
+pub fn log_commands(line: &str) -> String {
     format!("[[\"sh\", \"-c\", \"echo {} >> log.txt\"]]", line)
 }
 
-/// The lines the commands of `log_command` wrote in `project_dir`, in the order they ran. A command
+/// The lines the commands of `log_commands` wrote in `project_dir`, in the order they ran. A command
 /// runs twice in a row (fixlang issue #667), so its repeated lines count as one.
 pub fn logged_lines(project_dir: &Path) -> Vec<String> {
     let log = fs::read_to_string(project_dir.join("log.txt")).expect("Failed to read log.txt");
