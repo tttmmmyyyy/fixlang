@@ -16,8 +16,8 @@ use crate::{
     target_triple::BuildTarget,
     tests::test_util::{
         assert_source_prints, compile_c_object, emitted_llvm_ir, fix_command,
-        run_source_assert_failed, standalone_generator, test_source, test_source_fail,
-        test_source_with_c, test_source_with_c_under, EmittedIr,
+        run_source_assert_failed, skipped_on_wasm, standalone_generator, test_source,
+        test_source_fail, test_source_with_c, test_source_with_c_under, EmittedIr,
     },
 };
 use inkwell::{attributes::AttributeLoc, context::Context, targets::TargetTriple};
@@ -147,6 +147,9 @@ pub fn test_export_scalar_types() {
 /// this test reads off the emitted IR.
 #[test]
 pub fn test_narrow_integer_extension_attribute_follows_the_host_abi() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let source = r#"
         module Main;
 
@@ -243,6 +246,9 @@ pub fn test_narrow_integer_extension_attribute_follows_the_host_abi() {
 /// a host of either architecture checks all three answers.
 #[test]
 pub fn test_narrow_integer_extension_follows_the_target_abi() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let config = Configuration::develop_mode();
     let signature = CSignature {
         param_tys: vec![tycon(U16_TYPE.to_fullname())],
@@ -501,6 +507,9 @@ pub fn test_c_numeric_types_of_the_host_agree_with_its_c_compiler() {
 /// The configuration is given each kind's C numeric types, so a host of either kind checks both.
 #[test]
 pub fn test_cchar_takes_the_sign_of_plain_char() {
+    if skipped_on_wasm("the C numeric types of other targets") {
+        return;
+    }
     for (triple, fix_type, value) in [
         ("x86_64-unknown-linux-gnu", "I8", -1),
         ("aarch64-unknown-linux-gnu", "U8", 255),
@@ -530,6 +539,9 @@ pub fn test_cchar_takes_the_sign_of_plain_char() {
 /// or an `unsigned char` accordingly, so a host of either kind checks both.
 #[test]
 pub fn test_ffi_call_returning_cchar_takes_the_sign_of_plain_char() {
+    if skipped_on_wasm("the C numeric types of other targets") {
+        return;
+    }
     for (triple, c_function, value) in [
         ("x86_64-unknown-linux-gnu", "c_signed_char", -56),
         ("aarch64-unknown-linux-gnu", "c_unsigned_char", 200),
@@ -888,6 +900,9 @@ fn names_of_runtime_functions_with_bodies(
 /// without it, a program exporting that name would have its own definition silently renamed.
 #[test]
 pub fn test_every_function_the_compiler_writes_a_body_for_is_refused_as_an_export() {
+    if skipped_on_wasm("the host's code generator") {
+        return;
+    }
     let base = panic_if_err(Configuration::check_mode());
     let program = panic_if_err(elaborate_via_config(&base));
     let type_env = program.type_env().clone();
@@ -987,6 +1002,9 @@ pub fn test_ffi_call_of_the_entry_point_at_another_signature_fails() {
 /// signature, although the runtime declares the same function.
 #[test]
 pub fn test_ffi_call_of_sched_yield_in_a_threaded_build() {
+    if skipped_on_wasm("threads") {
+        return;
+    }
     let source = r##"
         module Main;
 
@@ -1601,24 +1619,24 @@ pub fn test_export_aggregate_through_pointer() {
         type Pair = box struct { a : I64, b : F64 };
 
         // Fills the `struct pair` that `dst` points to.
-        write_pair : Ptr -> U64 -> IO ();
+        write_pair : Ptr -> CSizeT -> IO ();
         write_pair = |dst, size| (
             let pair = Pair { a : 10, b : 0.5 };
-            pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]);;
+            pair.borrow_boxed_io(|src| FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]);;
             pure()
         );
-        FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, uint64_t size);
+        FFI_EXPORT[write_pair, write_pair]; // void write_pair(struct pair* dst, size_t size);
 
         // Reads the `struct pair` that `src` points to.
-        sum_pair : Ptr -> U64 -> IO F64;
+        sum_pair : Ptr -> CSizeT -> IO F64;
         sum_pair = |src, size| (
             let pair = Pair { a : 0, b : 0.0 };
             let (pair, _) = *pair.mutate_boxed_io(|dst|
-                FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, U64), dst, src, size]
+                FFI_CALL_IO[Ptr memcpy(Ptr, Ptr, CSizeT), dst, src, size]
             );
-            pure $ pair.@a.to_F64 + pair.@b
+            pure $ pair.@a.f64 + pair.@b
         );
-        FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, uint64_t size);
+        FFI_EXPORT[sum_pair, sum_pair]; // double sum_pair(const struct pair* src, size_t size);
 
         main : IO ();
         main = (
@@ -1628,12 +1646,13 @@ pub fn test_export_aggregate_through_pointer() {
         );
     "##;
     let c_source = r##"
+        #include <stddef.h>
         #include <stdint.h>
 
         struct pair { int64_t a; double b; };
 
-        void write_pair(struct pair *dst, uint64_t size);
-        double sum_pair(const struct pair *src, uint64_t size);
+        void write_pair(struct pair *dst, size_t size);
+        double sum_pair(const struct pair *src, size_t size);
 
         int run_c() {
             struct pair p = {0, 0.0};

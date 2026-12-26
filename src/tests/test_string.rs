@@ -216,8 +216,10 @@ pub fn test_ptr_to_string() {
     main : IO ();
     main = (
         assert_eq(|_|"", nullptr.add_offset(3134905646).to_string, "00000000badadd2e");;
-        // Every hexadecimal digit, each in the place its value puts it: 0x0123456789abcdef.
-        assert_eq(|_|"", nullptr.add_offset(81985529216486895).to_string, "0123456789abcdef");;
+        // Every hexadecimal digit, each in the place its value puts it: 0x0123456789abcdef, or the
+        // low half of it where a pointer is 32 bits wide.
+        let expected = if 0.c_size_t.to_bytes.@size == 8 { "0123456789abcdef" } else { "0000000089abcdef" };
+        assert_eq(|_|"", nullptr.add_offset(81985529216486895).to_string, expected);;
         pure()
     );
     "#;
@@ -527,7 +529,7 @@ pub fn test_every_write_through_a_literals_bytes_lands_on_a_copy() {
 
         // Writes the byte 88 ('X') through the pointer the array lends.
         write_x : Ptr -> IO ();
-        write_x = |p| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), p, 88_I32, 1_U64].map(|_| ());
+        write_x = |p| FFI_CALL_IO[Ptr memset(Ptr, CInt, CSizeT), p, 88.c_int, 1.c_size_t].map(|_| ());
 
         main : IO ();
         main = (
