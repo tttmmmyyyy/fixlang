@@ -433,6 +433,9 @@ main = write_bytes(stdout, [65_U8, 255_U8, 0_U8, 66_U8, 128_U8, 10_U8, 67_U8]).t
 
 /// A recursion that is not a tail call goes as deep as an ordinary program needs: this one takes
 /// more than the 64 KiB of stack Emscripten gives a program by default.
+///
+/// Node limits the depth of the calls as well, by a stack of its own. The result is wide, so that
+/// the recursion takes the 64 KiB at a depth Node allows at every optimization level.
 #[test]
 fn test_a_recursion_has_the_stack_of_a_native_program() {
     let dir = project_with_main(
@@ -440,21 +443,21 @@ fn test_a_recursion_has_the_stack_of_a_native_program() {
 
 main : IO ();
 main = (
-    let (sum, count) = *pure(sum_and_count(8000));
+    let (sum, count, _, _, _, _, _, _) = *pure(sum_and_count(2000));
     println(sum.to_string + " " + count.to_string)
 );
 
-sum_and_count : I64 -> (I64, I64);
+sum_and_count : I64 -> (I64, I64, I64, I64, I64, I64, I64, I64);
 sum_and_count = |n| (
-    if n == 0 { (0, 0) };
-    let (sum, count) = sum_and_count(n - 1);
-    (sum + n, count + 1)
+    if n == 0 { (0, 0, 0, 0, 0, 0, 0, 0) };
+    let (sum, count, a, b, c, d, e, f) = sum_and_count(n - 1);
+    (sum + n, count + 1, f, a + n, b, c + n, d, e + n)
 );
 "#,
     );
     let output = fix_for_wasm(dir.path(), &["run"], "");
     assert_success(&output, "fix run");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "32004000 8000\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2001000 2000\n");
 }
 
 /// A tail recursion a million calls deep finishes at every optimization level. The recursion goes
