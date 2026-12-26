@@ -1841,9 +1841,9 @@ fn test_loop_reading_an_array_in_an_option_compiles() {
     );
 }
 
-/// Opening a union says nothing of the payload of a union inside it. `search` returns `some(none())`
-/// alone, so no return puts the facts about the inner `I64` to the test, and a read past the end in
-/// the arm of the outer `some` still stops.
+/// Opening a union says nothing of the payload of a union inside it. `search` returns `none()` or
+/// `some(none())`, so no return puts the facts about the inner `I64` to the test, and a read past the
+/// end in the arm of the outer `some` still stops.
 #[test]
 fn test_payload_of_an_inner_union_never_returned_proves_nothing_in_the_outer_arm() {
     let source = r#"
@@ -1875,7 +1875,7 @@ fn test_payload_of_an_inner_union_never_returned_proves_nothing_in_the_outer_arm
 /// An index a function returns in range in an `Option` is checked again once `mod_some` has changed
 /// it by a function picked at run time.
 #[test]
-fn test_index_changed_inside_an_option_by_mod_stops() {
+fn test_index_changed_inside_an_option_by_mod_some_stops() {
     let source = r#"
         module Main;
 
@@ -1901,76 +1901,82 @@ fn test_index_changed_inside_an_option_by_mod_stops() {
     );
 }
 
-/// The program that makes and takes apart a value of a type of unions nested `DEPTH` deep, each with
-/// `VARIANTS` variants, whose innermost payloads are `I64`s.
-fn source_of_nested_unions() -> String {
-    const DEPTH: usize = 5;
-    const VARIANTS: usize = 8;
+/// The program that makes and takes apart a value of a type of unions nested `depth` deep, each with
+/// `variants` variants, whose innermost payloads are `I64`s. Run with no argument, it prints 1: the
+/// outermost union holds its variant 1, and every union inside it holds its variant 0.
+fn source_of_nested_unions(depth: usize, variants: usize) -> String {
     let mut source = "module Main;\n".to_string();
-    for depth in 0..DEPTH {
-        let payload_ty = match depth {
+    for level in 0..depth {
+        let payload_ty = match level {
             0 => "I64".to_string(),
-            _ => format!("T{}", depth - 1),
+            _ => format!("T{}", level - 1),
         };
-        // An expression that applies the function for the unions one level in to `arg`.
-        let apply_inner = |function: &str, arg: &str| match depth {
+        // The application to `arg` of the function `prefix` names for the unions one level in, or
+        // `arg` itself at the innermost level, whose payloads are `I64`s.
+        let apply_inner = |prefix: &str, arg: &str| match level {
             0 => arg.to_string(),
-            _ => format!("{}{}({})", function, depth - 1, arg),
+            _ => format!("{}{}({})", prefix, level - 1, arg),
         };
         let each_variant = |text: &dyn Fn(usize) -> String, separator: &str| {
-            let texts: Vec<String> = (0..VARIANTS).map(text).collect();
+            let texts: Vec<String> = (0..variants).map(text).collect();
             texts.join(separator)
         };
-        source += &format!(
-            "type T{} = unbox union {{ {} }};\n",
-            depth,
-            each_variant(&|i| format!("v{}_{} : {}", depth, i, payload_ty), ", ")
+        let payloads = each_variant(&|i| format!("v{}_{} : {}", level, i, payload_ty), ", ");
+        let made = each_variant(
+            &|i| {
+                let payload = apply_inner("make", &format!("n / {}", variants));
+                let made = format!("v{}_{}({})", level, i, payload);
+                if i == variants - 1 {
+                    made
+                } else {
+                    format!("if n % {} == {} {{ {} }}", variants, i, made)
+                }
+            },
+            "; ",
         );
-        source += &format!(
-            "make{0} : I64 -> T{0};\nmake{0} = |n| ({1});\n",
-            depth,
-            each_variant(
-                &|i| {
-                    let payload = apply_inner("make", "n / 8");
-                    let made = format!("v{}_{}({})", depth, i, payload);
-                    match i {
-                        i if i == VARIANTS - 1 => made,
-                        _ => format!("if n % {} == {} {{ {} }}", VARIANTS, i, made),
-                    }
-                },
-                "; "
-            )
-        );
-        source += &format!(
-            "sum{0} : T{0} -> I64;\nsum{0} = |t| match t {{ {1} }};\n",
-            depth,
-            each_variant(
-                &|i| format!(
+        let summed = each_variant(
+            &|i| {
+                format!(
                     "v{}_{}(x) => {} * 3 + {}",
-                    depth,
+                    level,
                     i,
                     apply_inner("sum", "x"),
                     i
-                ),
-                ", "
-            )
+                )
+            },
+            ", ",
+        );
+        source += &format!("type T{} = unbox union {{ {} }};\n", level, payloads);
+        source += &format!(
+            "make{0} : I64 -> T{0};\nmake{0} = |n| ({1});\n",
+            level, made
+        );
+        source += &format!(
+            "sum{0} : T{0} -> I64;\nsum{0} = |t| match t {{ {1} }};\n",
+            level, summed
         );
     }
     source += &format!(
         "main : IO () = println(sum{0}(make{0}((*get_args).@size)).to_string);",
-        DEPTH - 1
+        depth - 1
     );
     source
 }
 
-/// A type of 5 levels of unions of 8 variants, which has 32768 `I64`s, compiles in time that does not
-/// grow with the square of that number.
+/// The bound on the instructions that building the program of deeply nested unions executes. The
+/// build executes about 16 billion on x86-64, and 843 billion where the leaves are grouped however
+/// many there are.
+const NESTED_UNIONS_MAX_INSTRUCTIONS: u64 = 100_000_000_000;
+
+/// A program with functions whose input or result has 32768 `I64`s inside unions, which is 5 levels
+/// of unions of 8 variants, builds in fewer instructions than work in the square of that number
+/// takes.
 #[test]
-fn test_deeply_nested_unions_compile_in_time() {
+fn test_deeply_nested_unions_build_in_bounded_work() {
     let printed = build_within_instructions_and_run(
-        &source_of_nested_unions(),
+        &source_of_nested_unions(5, 8),
         "max",
-        100_000_000_000,
+        NESTED_UNIONS_MAX_INSTRUCTIONS,
         "a type of 5 levels of unions of 8 variants",
     );
     assert_eq!(printed, "1");
