@@ -395,13 +395,14 @@ mod tests {
     use super::{RUNTIME_SOURCE, RUNTIME_SOURCE_PATH};
     use std::fs;
     use std::process::Command;
+    use tempfile::tempdir;
 
     /// Every name the runtime's objects define for the linker begins with `fixruntime_`, a prefix
     /// `FFI_EXPORT` rejects. So the runtime's names never meet a name a program or a library it
     /// links defines.
     #[test]
     fn test_runtime_defines_only_fixruntime_names() {
-        let build_dir = tempfile::tempdir().expect("failed to create a temporary directory");
+        let build_dir = tempdir().expect("failed to create a temporary directory");
         fs::write(build_dir.path().join(RUNTIME_SOURCE_PATH), RUNTIME_SOURCE).unwrap();
         let object = "runtime.o";
         let output = Command::new("gcc")

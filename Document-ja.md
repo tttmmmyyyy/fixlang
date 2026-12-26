@@ -3271,7 +3271,7 @@ objects = ["lib.wasm.o"]
 
 ## セキュリティ
 
-`fix run` と `fix test` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。`fix clean` も、プロジェクトの作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
+`fix run`、`fix test`、`fix repl` はもちろん、`fix build` も、プロジェクトとその依存の作者が書いた処理を実行し得ます。`fix clean` も、プロジェクトの作者が書いた処理を実行し得ます。よって、プロジェクトとその依存を信頼できるときだけ実行してください。
 
 `fix check`、`fix deps add`、`fix deps install`、`fix deps update`、`fix docs`、`fix edit explicit-import` と言語サーバーは、任意のコードを実行しない仕様です。
 

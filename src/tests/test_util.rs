@@ -1231,9 +1231,9 @@ pub fn test_files_in_directory(dir: &Path) {
     }
 }
 
-/// Compiles `c_src` with `compile_c_object`, links the resulting object file into the Fix program `fix_src`, and
-/// runs it, failing the test unless it exits with code 0. `test_name` names the intermediate C and
-/// object files, so each test that calls this needs a name of its own.
+/// Compiles `c_src` with `compile_c_object`, links the resulting object file into the Fix program
+/// `fix_src`, and runs it, failing the test unless it exits with code 0. `test_name` names the
+/// intermediate C and object files, so each test that calls this needs a name of its own.
 pub fn test_source_with_c(fix_src: &str, c_src: &str, test_name: &str) {
     test_source_with_c_under(fix_src, c_src, test_name, Configuration::develop_mode());
 }
@@ -1261,8 +1261,9 @@ pub fn test_source_with_c_under(
     let _ = fs::remove_file(o_file_path);
 }
 
-/// Compiles the C source `c_src` for the target of the tests, with `gcc` or `emcc`, into the object file `object`, writing the source beside
-/// it with the extension `.c`, and answers the object's path.
+/// Compiles the C source `c_src` for the target of the tests, with `gcc` or `emcc`, into the object
+/// file `object`, writing the source beside it with the extension `.c`, and answers the object's
+/// path.
 ///
 /// The object is optimized as a library a program links usually is. The bits a C function leaves
 /// above a narrow integer are what an optimized build leaves there: at `-O0`, gcc for AArch64 widens
@@ -1364,8 +1365,9 @@ pub fn log_commands(line: &str) -> String {
     format!("[[\"sh\", \"-c\", \"echo {} >> log.txt\"]]", line)
 }
 
-/// The lines the commands of `log_commands` wrote in `project_dir`, in the order they ran. A command
-/// runs twice in a row (fixlang issue #667), so its repeated lines count as one.
+/// The lines the preliminary commands of `project_dir`, such as those of `log_commands`, added to its
+/// `log.txt`, in the order they ran. A command runs twice in a row (fixlang issue #667), so its
+/// repeated lines count as one.
 pub fn logged_lines(project_dir: &Path) -> Vec<String> {
     let log = fs::read_to_string(project_dir.join("log.txt")).expect("Failed to read log.txt");
     let mut lines: Vec<String> = log.lines().map(String::from).collect();

@@ -274,8 +274,7 @@ fn a_failing_command_fails_the_build() {
 #[test]
 fn commands_run_in_the_order_the_project_file_lists_them() {
     let dir = TempDir::new().unwrap();
-    let log = dir.path().join("log");
-    let append = |word: &str| format!("[\"sh\", \"-c\", \"echo {} >> '{}'\"]", word, log.display());
+    let append = |word: &str| format!("[\"sh\", \"-c\", \"echo {} >> log.txt\"]", word);
     write_project(
         dir.path(),
         "proj",
@@ -287,15 +286,7 @@ fn commands_run_in_the_order_the_project_file_lists_them() {
         &run_fix(dir.path(), &["build"]),
         "`fix build` should succeed.",
     );
-    // Consecutive repeats are merged, since a command runs twice (#949): the order is what this
-    // test pins.
-    let mut lines: Vec<String> = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect();
-    lines.dedup();
-    assert_eq!(lines, ["first", "second"]);
+    assert_eq!(logged_lines(dir.path()), ["first", "second"]);
 }
 
 /// Verifies that the language server, elaborating a project with a git dependency, runs no command
