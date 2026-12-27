@@ -17,6 +17,10 @@
 
 ### Fixed
 
+#### Language
+
+- #1250: A type signature in an `impl` can now replace an associated type with the type the `impl` gives it, also when the member's type has an opaque type. For a member declared as `Entry c -> c -> ?it`, an `impl` with `type Entry MyArr = I64;` can write `I64 -> MyArr -> ?it`. It used to be reported as an error.
+
 #### Std
 
 - #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.

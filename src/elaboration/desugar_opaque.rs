@@ -1,57 +1,57 @@
-// Desugaring of opaque type variables in type signatures.
-//
-// Opaque types (written as `?name` in Fix) hide concrete return types behind generated TyCons.
-// This module runs before type-checking. `desugar_opaque_types` first relates each implementation
-// of a trait member to the member's declaration, reporting an implementation whose type signature
-// disagrees with the declaration. It then moves each trait constraint on an associated type of an
-// opaque type variable onto an opaque type variable of its own (`Item ?it : ToString` becomes
-// `Item ?it = ?#app0, ?#app0 : ToString`, see `Scheme::with_opaque_applications_named`), and
-// performs three steps. A report prints the TyCon of such a variable as the
-// associated type it stands for (see `OpaqueApplicationForms`).
-//
-// === Simple global value example ===
-//
-// Input: `repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it`
-//
-// Step 1: Generate TyCon `Std::repeat::?it` with kind `* -> *`, type args `[a]`.
-//
-// Step 2: Add global constraints:
-//   QualPredScheme { gen_vars: [a], pred: ?it a : Iterator }
-//   EqualityScheme { gen_vars: [a], eq: Item (?it a) = a }
-//
-// Step 3: Rewrite scheme and wrap definition:
-//   repeat : a -> I64 -> ?it a
-//   #wrap_opaque : [x : Iterator, Item x = a] (a -> I64 -> x) -> (a -> I64 -> ?it a)
-//   repeat = #wrap_opaque(|x, n| range(0, n).map(|_| x))
-//
-// === Trait member example ===
-//
-// Input: trait `c : ToIter` with member
-//   `to_iter : [?it : Iterator, Item ?it = Elem c] c -> ?it`
-//
-// Step 1: Generate TyCon `ToIter::to_iter::?it` with kind `* -> *`, type args `[c]`.
-//   (The TyCon's type args are the trait's type variables, where those of a global value are the
-//   other generalized variables of its scheme.)
-//
-// Step 2: Add global constraints:
-//   QualPredScheme { gen_vars: [c], pred_constraints: [], pred: ?it c : Iterator }
-//   EqualityScheme { gen_vars: [c], eq: Item (?it c) = Elem c }
-//   Note: `pred_constraints` is empty (no `c : ToIter` condition) because `?it c` only
-//   appears via `to_iter : [c : ToIter] c -> ?it c`, so `c : ToIter` is already guaranteed.
-//
-// Step 3: One #wrap_opaque is generated per method (shared across all impls):
-//   to_iter : [c : ToIter] c -> ?it c
-//   #wrap_opaque : [c : ToIter, x : Iterator, Item x = Elem c] (c -> x) -> (c -> ?it c)
-//   Each impl wraps its definition independently:
-//     impl Array a : ToIter { to_iter = #wrap_opaque(|arr| ArrayIterator { ... }); }
-//   The OpaqueTyConResolution lhs is specialized per impl (e.g., `?it (Array a)`),
-//   using a defn_to_impl substitution that maps `c -> Array a`.
-//
-// After type-checking, the concrete type behind `#wrap_opaque`'s domain variable is extracted
-// (see `fill_opaque_concrete_types` in typecheck.rs), and a concrete type written in terms of the
-// opaque TyCon it stands for is rejected (see `validate_opaque_types_are_acyclic`). During
-// instantiation, `#wrap_opaque` applications are removed and opaque TyCons are replaced with
-// concrete types (see `resolve_opaque_type_in_type`, `remove_opaque_wrapper_func`).
+//! Desugaring of opaque type variables in type signatures.
+//!
+//! Opaque types (written as `?name` in Fix) hide concrete return types behind generated TyCons.
+//! This module runs before type-checking. `desugar_opaque_types` first relates each implementation
+//! of a trait member to the member's declaration, reporting an implementation whose type signature
+//! disagrees with the declaration. It then moves each trait constraint on an associated type of an
+//! opaque type variable onto an opaque type variable of its own (`Item ?it : ToString` becomes
+//! `Item ?it = ?#app0, ?#app0 : ToString`, see `Scheme::with_opaque_applications_named`), and
+//! performs three steps. A report prints the TyCon of such a variable as the associated type it
+//! stands for (see `OpaqueApplicationForms`).
+//!
+//! === Simple global value example ===
+//!
+//! Input: `repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it`
+//!
+//! Step 1: Generate TyCon `Std::repeat::?it` with kind `* -> *`, type args `[a]`.
+//!
+//! Step 2: Add global constraints:
+//!   QualPredScheme { gen_vars: [a], pred: ?it a : Iterator }
+//!   EqualityScheme { gen_vars: [a], eq: Item (?it a) = a }
+//!
+//! Step 3: Rewrite scheme and wrap definition:
+//!   repeat : a -> I64 -> ?it a
+//!   #wrap_opaque : [x : Iterator, Item x = a] (a -> I64 -> x) -> (a -> I64 -> ?it a)
+//!   repeat = #wrap_opaque(|x, n| range(0, n).map(|_| x))
+//!
+//! === Trait member example ===
+//!
+//! Input: trait `c : ToIter` with member
+//!   `to_iter : [?it : Iterator, Item ?it = Elem c] c -> ?it`
+//!
+//! Step 1: Generate TyCon `ToIter::to_iter::?it` with kind `* -> *`, type args `[c]`.
+//!   (The TyCon's type args are the trait's type variables, where those of a global value are the
+//!   other generalized variables of its scheme.)
+//!
+//! Step 2: Add global constraints:
+//!   QualPredScheme { gen_vars: [c], pred_constraints: [], pred: ?it c : Iterator }
+//!   EqualityScheme { gen_vars: [c], eq: Item (?it c) = Elem c }
+//!   Note: `pred_constraints` is empty (no `c : ToIter` condition) because `?it c` only
+//!   appears via `to_iter : [c : ToIter] c -> ?it c`, so `c : ToIter` is already guaranteed.
+//!
+//! Step 3: One #wrap_opaque is generated per method (shared across all impls):
+//!   to_iter : [c : ToIter] c -> ?it c
+//!   #wrap_opaque : [c : ToIter, x : Iterator, Item x = Elem c] (c -> x) -> (c -> ?it c)
+//!   Each impl wraps its definition independently:
+//!     impl Array a : ToIter { to_iter = #wrap_opaque(|arr| ArrayIterator { ... }); }
+//!   The OpaqueTyConResolution lhs is specialized per impl (e.g., `?it (Array a)`),
+//!   using a defn_to_impl substitution that maps `c -> Array a`.
+//!
+//! After type-checking, the concrete type behind `#wrap_opaque`'s domain variable is extracted
+//! (see `fill_opaque_concrete_types` in typecheck.rs), and a concrete type written in terms of the
+//! opaque TyCon it stands for is rejected (see `validate_opaque_types_are_acyclic`). During
+//! instantiation, `#wrap_opaque` applications are removed and opaque TyCons are replaced with
+//! concrete types (see `resolve_opaque_type_in_type`, `remove_opaque_wrapper_func`).
 
 use crate::ast::equality::Equality;
 use crate::ast::expr::{expr_app, expr_array_lit, expr_var, Expr, ExprNode};
@@ -212,7 +212,7 @@ struct ImplCorrespondence {
 }
 
 impl Program {
-    /// For each trait member among `targets`, the types each of its implementations gives the type
+    /// For each trait member among `gv_names`, the types each of its implementations gives the type
     /// variables of the member's declaration, in the order of the implementations. An
     /// implementation whose type signature disagrees with the declaration is reported instead.
     ///
@@ -221,9 +221,9 @@ impl Program {
     /// declaration is made here for the same reason: the desugaring drops the constraints a
     /// signature puts on an opaque type variable, so `check_scheme_equivalent`, which compares the
     /// two during type-checking, would reach them with those constraints already gone.
-    fn relate_opaque_member_impls(
+    fn relate_opaque_member_impls<'a>(
         &self,
-        targets: &[(FullName, Vec<OpaqueInfo>)],
+        gv_names: impl Iterator<Item = &'a FullName>,
         config: &Configuration,
     ) -> Result<Map<FullName, Vec<ImplCorrespondence>>, Errors> {
         // The context is built for the first member that has an opaque type, so that a program
@@ -232,7 +232,7 @@ impl Program {
 
         let mut errors = Errors::empty();
         let mut correspondences = Map::default();
-        for (gv_name, opaque_infos) in targets {
+        for gv_name in gv_names {
             let gv = &self.global_values[gv_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
                 continue;
@@ -248,14 +248,7 @@ impl Program {
                     .expect(
                         "`TraitImpl::member_scheme_by_defn` builds the declaration with its type variables given types",
                     );
-                match relate_impl_signature(
-                    tc,
-                    gv.scm(),
-                    impl_,
-                    &defn_to_via_defn,
-                    opaque_infos,
-                    &gv.decl_src,
-                ) {
+                match relate_impl_signature(tc, impl_, &defn_to_via_defn, &gv.decl_src) {
                     Ok(defn_to_impl) => impl_correspondences.push(ImplCorrespondence {
                         defn_to_impl,
                         defn_to_via_defn,
@@ -297,10 +290,11 @@ impl Program {
     /// member's declaration, and leaves the program unchanged in that case.
     pub fn desugar_opaque_types(&mut self, config: &Configuration) -> Result<(), Errors> {
         let targets = self.global_values_with_opaque_types();
-        let mut correspondences = self.relate_opaque_member_impls(&targets, config)?;
+        let mut correspondences =
+            self.relate_opaque_member_impls(targets.iter().map(|(gv_name, _)| gv_name), config)?;
         self.name_opaque_applications();
 
-        // Step 1 & 2: Register opaque TyCons and add constraints to TraitEnv.
+        // Register opaque TyCons and add constraints to TraitEnv.
         for (gv_name, opaque_infos) in &targets {
             let scm = self.global_values.get(gv_name).unwrap().scm().clone();
 
@@ -310,7 +304,7 @@ impl Program {
             self.add_opaque_constraints(&scm, opaque_infos);
         }
 
-        // Step 3: Rewrite type signatures and generate #wrap_opaque GlobalValues.
+        // Rewrite type signatures and generate #wrap_opaque GlobalValues.
         for (gv_name, opaque_infos) in &targets {
             let gv = self.global_values.get(gv_name).unwrap();
             let scm = gv.scm().clone();
@@ -648,79 +642,40 @@ impl Program {
 /// type signature `impl_` writes that disagrees with the declaration is reported instead.
 ///
 /// # Arguments
-/// * `defn_scm` — the type of the member as the trait declares it, in the declaration's own names:
-///   `[c : ToIter] c -> ?it`.
-/// * `defn_to_via_defn` — the types `impl_.scm_via_defn` gives the type variables of `defn_scm`.
-/// * `opaque_infos` — the opaque type variables of the declaration.
+/// * `defn_to_via_defn` — the types `impl_.scm_via_defn` gives the type variables of the
+///   declaration.
 /// * `decl_src` — where the trait declares the member.
 fn relate_impl_signature(
     tc: &TypeCheckContext,
-    defn_scm: &Arc<Scheme>,
     impl_: &TraitMemberImpl,
     defn_to_via_defn: &Substitution,
-    opaque_infos: &[OpaqueInfo],
     decl_src: &Option<Span>,
 ) -> Result<Substitution, Errors> {
+    if let Some(via_defn_to_impl) = via_defn_to_impl_if_agreeing(tc, impl_)? {
+        // A signature that agrees with the declaration gives a type to each type variable of the
+        // declaration. A type variable that the declaration writes in its constraints alone gets
+        // its type through the constraints.
+        return Ok(defn_to_via_defn.followed_by(&via_defn_to_impl));
+    }
+
     let impl_src = impl_.first_lhs_src();
 
-    let via_defn_to_impl = via_defn_to_impl_if_agreeing(tc, impl_)?;
-    let signatures_agree = via_defn_to_impl.is_some();
-
-    // The desugaring reads the signature as the declared type with its type variables given types.
-    // An implementation that writes no signature is given the type built that way, so a type that
-    // has no such reading comes from a signature the implementation writes.
-    let Some(type_match) = Substitution::matching_no_kind_check(&defn_scm.ty, &impl_.scm.ty, &[])
-    else {
-        // The report says which of the two this signature is: one that describes values other than
-        // the declaration's, or one that describes the same values in another shape.
-        return Err(if signatures_agree {
-            signature_shape_error(&impl_.scm, &impl_.scm_via_defn, &impl_src, decl_src)
-        } else {
-            impl_signature_mismatch_error(&impl_.scm, &impl_.scm_via_defn, &impl_src, decl_src)
-        });
-    };
-
-    // Each opaque type of the declaration is written as an opaque type variable of the signature's
-    // own: the desugaring gives each opaque type of the declaration a TyCon of its own, which
-    // stands for one type this implementation returns.
-    let validate_written_type = |info: &OpaqueInfo, written: &Arc<TypeNode>| {
-        if written.is_opaque_tyvar() {
-            Ok(())
-        } else {
-            Err(non_opaque_type_for_opaque_type_error(
-                &info.tyvar,
-                written,
-                &impl_src,
-                decl_src,
-            ))
-        }
-    };
-    // The opaque types the type writes are checked first, since a concrete type written for one is
-    // reported better by what it is than as a disagreement.
-    for info in opaque_infos {
-        if let Some(written) = type_match.replacement_of(&info.tyvar.name) {
-            validate_written_type(info, written)?;
-        }
-    }
-
-    let Some(via_defn_to_impl) = via_defn_to_impl else {
-        return Err(impl_signature_mismatch_error(
-            &impl_.scm,
-            &impl_.scm_via_defn,
-            &impl_src,
-            decl_src,
+    // A signature has to write an opaque type variable where the declaration writes one. When it
+    // writes another type there, the report names that type, which tells the user more than a
+    // report that the two signatures disagree.
+    if let Some((opaque_var, written)) =
+        find_non_opaque_type_for_opaque_type(&impl_.scm_via_defn.ty, &impl_.scm.ty)
+    {
+        return Err(non_opaque_type_for_opaque_type_error(
+            opaque_var, written, &impl_src, decl_src,
         ));
-    };
-
-    // A signature that agrees with the declaration gives a type to each type variable of the
-    // declaration. One the declaration writes in its constraints alone gets its type through the
-    // constraints.
-    let defn_to_impl = defn_to_via_defn.followed_by(&via_defn_to_impl);
-    for info in opaque_infos {
-        let written = defn_to_impl.substitute_type(&type_from_tyvar(info.tyvar.clone()));
-        validate_written_type(info, &written)?;
     }
-    Ok(defn_to_impl)
+    Err(impl_signature_mismatch_error(
+        &impl_.scm,
+        &impl_.scm_via_defn,
+        &impl_src,
+        decl_src,
+    ))
 }
 
 /// The types the scheme of `impl_` gives the type variables of `impl_.scm_via_defn`, where the type
@@ -731,10 +686,12 @@ fn relate_impl_signature(
 /// implementation's choice, and the signature only restates what the declaration says about it, so
 /// a constraint on one has to agree with the declaration's. Each opaque type of the declaration is
 /// compared under the name the signature writes in its place, so a signature may name them as it
-/// likes, but may not write one opaque type for two of the declaration. Both schemes are compared
-/// as `Scheme::with_opaque_applications_named` gives them, so a trait constraint on an associated
-/// type of an opaque type agrees with the same constraint written on an opaque type that an
-/// equality gives the associated type.
+/// likes, but has to write a different opaque type variable for each. The answer thus gives each
+/// opaque type variable of the declaration an opaque type variable of its own.
+///
+/// Both schemes are compared as `Scheme::with_opaque_applications_named` gives them, so a trait
+/// constraint on an associated type of an opaque type agrees with the same constraint written on an
+/// opaque type that an equality gives the associated type.
 fn via_defn_to_impl_if_agreeing(
     tc: &TypeCheckContext,
     impl_: &TraitMemberImpl,
@@ -749,8 +706,6 @@ fn via_defn_to_impl_if_agreeing(
     let mut renaming = Substitution::default();
     let mut renamed_to: Vec<Name> = vec![];
     for tv in &scm_via_defn.opaque_vars() {
-        // An opaque type variable for which the signature writes a type other than an opaque type
-        // variable keeps its own name, and the comparison below then finds the two schemes apart.
         let written = via_defn_to_impl
             .replacement_of(&tv.name)
             .unwrap_or_else(|| {
@@ -759,16 +714,13 @@ fn via_defn_to_impl_if_agreeing(
                     tv.name
                 )
             });
-        let Type::TyVar(written_tv) = &written.ty else {
-            continue;
+        let written_name = match &written.ty {
+            Type::TyVar(var) if is_opaque_tyvar(&var.name) && !renamed_to.contains(&var.name) => {
+                &var.name
+            }
+            _ => return Ok(None),
         };
-        if !is_opaque_tyvar(&written_tv.name) {
-            continue;
-        }
-        if renamed_to.contains(&written_tv.name) {
-            return Ok(None);
-        }
-        renamed_to.push(written_tv.name.clone());
+        renamed_to.push(written_name.clone());
         assert!(renaming.merge(&Substitution::single(&tv.name, written.clone())));
     }
     let renamed_via_defn = renaming.substitute_scheme(&scm_via_defn);
@@ -784,30 +736,29 @@ fn via_defn_to_impl_if_agreeing(
     Ok(agrees.then_some(via_defn_to_impl))
 }
 
-/// The error reported where the type a signature writes is not the type of the declaration with its
-/// type variables replaced. A member whose type has an opaque type asks that of its
-/// implementations.
+/// The first opaque type variable of `declared` in whose place `written` has a type other than an
+/// opaque type variable, with that type.
 ///
-/// The type `Expected` names is the declaration's at the type the trait is implemented for, so it
-/// is the type to write here, up to the names of its type variables.
-fn signature_shape_error(
-    scm: &Arc<Scheme>,
-    scm_via_defn: &Arc<Scheme>,
-    impl_src: &Option<Span>,
-    decl_src: &Option<Span>,
-) -> Errors {
-    Errors::from_msg_srcs(
-        format!(
-            "Type signature in implementation is not the type of the trait definition with its type variables replaced.\n\
-             Expected: `{}`\n\
-             Found: `{}`\n\
-             HINT: write the expected type, renaming its type variables as you like, or leave the type signature out.\n\
-             NOTE: a member whose type has an opaque type asks this of the signature an implementation writes for it, down to an associated type application written as the definition writes it.",
-            scm_via_defn.ty.to_string(),
-            scm.ty.to_string(),
-        ),
-        &[impl_src, decl_src],
-    )
+/// The two types are compared part by part, as far down as both are type applications. Any other
+/// difference between them is ignored.
+///
+/// # Examples
+/// When `declared` is `Elem Src -> Src -> ?it` and `written` is `I64 -> Src -> RangeIterator`, the
+/// answer is `?it` with `RangeIterator`.
+fn find_non_opaque_type_for_opaque_type<'a>(
+    declared: &'a Arc<TypeNode>,
+    written: &'a Arc<TypeNode>,
+) -> Option<(&'a Arc<TyVar>, &'a Arc<TypeNode>)> {
+    match (&declared.ty, &written.ty) {
+        (Type::TyVar(var), _) if declared.is_opaque_tyvar() => {
+            (!written.is_opaque_tyvar()).then_some((var, written))
+        }
+        (Type::TyApp(declared_fun, declared_arg), Type::TyApp(written_fun, written_arg)) => {
+            find_non_opaque_type_for_opaque_type(declared_fun, written_fun)
+                .or_else(|| find_non_opaque_type_for_opaque_type(declared_arg, written_arg))
+        }
+        _ => None,
+    }
 }
 
 /// The error reported where a signature writes a type of its own in the place the declaration
@@ -1151,12 +1102,13 @@ fn rewrite_impl_scheme(
         // Look up the impl's name for this opaque tyvar.
         let impl_opaque_ty = defn_to_impl.substitute_type(&type_from_tyvar(info.tyvar.clone()));
         let impl_opaque_name = match &impl_opaque_ty.ty {
-            Type::TyVar(tv) => &tv.name,
+            Type::TyVar(tv) if is_opaque_tyvar(&tv.name) => &tv.name,
             // `relate_impl_signature` reports an implementation that writes anything but an
             // opaque type variable here.
             _ => panic!(
-                "Expected opaque tyvar `{}` to map to a tyvar in impl scheme",
-                info.tyvar.name
+                "Expected opaque tyvar `{}` to map to an opaque tyvar in impl scheme, but it maps to `{}`",
+                info.tyvar.name,
+                impl_opaque_ty.to_string()
             ),
         };
 
