@@ -336,9 +336,9 @@ ret:
 "#;
 
 /// The LLVM the compiler links finishes `correlated-propagation` on
-/// `SELF_REFERENCING_INSERTVALUE`. LLVM 22 loops forever there (llvm/llvm-project#187381), which
-/// left `-O basic` builds hanging (#1201). The pass runs on a thread of its own so that a hang
-/// fails the test rather than stalling the suite.
+/// `SELF_REFERENCING_INSERTVALUE`. An LLVM with the defect of llvm/llvm-project#187381 loops
+/// forever there, which hangs a build at `-O basic` or above (#1201). The pass runs on a thread of
+/// its own so that a hang fails the test rather than stalling the suite.
 #[test]
 fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
     let (sender, receiver) = mpsc::channel();

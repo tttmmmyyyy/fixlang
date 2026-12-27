@@ -120,7 +120,7 @@ mod tests {
     ///
     /// The places are every tracked file naming a release, except those
     /// `is_exempt_from_release_check` lets through, so a workflow or a tool added later is checked
-    /// without being listed here.
+    /// as well.
     #[test]
     fn test_every_place_naming_llvm_names_the_release_the_project_file_pins() {
         let (major, minor) = pinned_release();

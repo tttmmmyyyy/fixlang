@@ -2915,8 +2915,6 @@ pub fn add_offset_function() -> (Arc<ExprNode>, QualType) {
 /// A pointer is a number in Fix, and this is the difference of two such numbers: the two pointers
 /// may point into different objects, the result may be negative, and the difference wraps at the
 /// width of `I64`. An address narrower than `I64` is widened with zeros before the subtraction.
-/// `LLVMBuildPtrDiff2` serves C's subtraction of pointers, which subtracts at the width of the
-/// address, so the operation takes the addresses itself.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct OffsetFromOp {
     /// The local binding holding the pointer the distance is measured from.
@@ -2937,6 +2935,8 @@ impl BuiltinOp for OffsetFromOp {
             .get_scoped_obj_field(&self.ptr_name, 0)
             .into_pointer_value();
 
+        // `build_ptr_diff` would subtract at the width of the address, so the addresses are widened
+        // to `I64` before the subtraction.
         let origin_address = gc
             .builder()
             .build_ptr_to_int(origin, i64_ty, "origin_address@offset_from")

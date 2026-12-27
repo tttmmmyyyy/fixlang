@@ -534,7 +534,7 @@ mod tests {
     }
 
     /// The loops of a sieve: for each `p` from 2, the inner one marks the multiples of `p` below
-    /// 700000. The inner loop takes `p` at a step, so counting its iterations takes a division by a
+    /// 700000. The inner loop advances by `p`, so counting its iterations takes a division by a
     /// value known only at run time.
     const MARKING_THE_MULTIPLES_OF_EACH_NUMBER: &str = r#"
         define void @sieve(ptr %table) {

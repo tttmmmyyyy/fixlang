@@ -14,13 +14,13 @@
 
 - #1237, #1238: A build for WebAssembly (experimental) can now use `objects` and `preliminary_commands`, and any library in `static_links` and `dynamic_links`, so a project can link C code compiled with `emcc`.
 - #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
-- #1201: The compiler is now built against LLVM 23.1.x, where it used to be built against LLVM 22.1.x. Building it from source needs that release, with `LLVM_SYS_231_PREFIX` naming where it lives; the "Build from source" section of `Document.md` carries the commands for Linux and macOS.
+- #1201: Building the compiler from source now needs LLVM 23.1.x in place of 22.1.x, with `LLVM_SYS_231_PREFIX` set to the directory it is installed in. See "Build from source" in `Document.md`.
 
 ### Fixed
 
 #### Tool
 
-- #1201: Building some programs at `-O basic` or above no longer runs forever: LLVM 22, which the compiler used to be built against, looped forever on a pattern its own optimization produced.
+- #1201: Some programs used to make a build at `-O basic` or above run forever. They now build.
 
 #### Std
 

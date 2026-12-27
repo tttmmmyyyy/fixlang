@@ -119,14 +119,13 @@ pub(crate) fn llvm_passes_for_speed() -> Vec<String> {
 /// whose start LLVM cannot bound into `i != max(start, n)`. The rewritten loop computes the maximum
 /// each time it is entered, so where such a loop is the inner one, as in an iterator that skips
 /// elements or walks an array of arrays, the outer loop pays for it on every element. `indvars`
-/// rewrites the test when expanding `max(start, n) - start` costs at most the budget. LLVM 23 prices
-/// that expansion one lower than LLVM 22 did on x86-64 without AVX-512, which brings it within the
-/// default budget of 4 there; on x86-64 with AVX-512, AArch64 and WebAssembly it is within the
-/// default budget under both. Against the default, over the 125 cases of `benchmark/speedtest` run
-/// with `--langarena` on x86-64 without AVX-512, the option takes 0.43% off the instruction counts —
-/// `iter_flatten` 32.8%, `dyn_iter_bind` 18.2%, `Sort::Merge` 7.9%, `cp_z_algorithm` 7.8% — against
-/// 9.9% back on `iter_filter` and `iter_filter_map`, 5.8% on `sort_stable` and less on 4 more. Over
-/// 49 yukicoder solutions it takes 0.13% off, with none going up by more than 0.02%.
+/// rewrites the test when expanding `max(start, n) - start` costs at most the budget. On x86-64,
+/// AArch64 and WebAssembly that cost is within the default budget of 4. Against the default, over
+/// the 125 cases of `benchmark/speedtest` run with `--langarena` on x86-64 without AVX-512, the
+/// option takes 0.43% off the instruction counts — `iter_flatten` 32.8%, `dyn_iter_bind` 18.2%,
+/// `Sort::Merge` 7.9%, `cp_z_algorithm` 7.8% — against 9.9% back on `iter_filter` and
+/// `iter_filter_map`, 5.8% on `sort_stable` and less on 4 more. Over 49 yukicoder solutions it takes
+/// 0.13% off, with none going up by more than 0.02%.
 /// `test_indvars_keeps_an_exit_test_whose_count_needs_an_umax` checks that the option still has
 /// this effect. A budget of 2 goes too far: it leaves a loop whose count needs a division, such as
 /// the one marking the multiples in a sieve, without unrolling, and doubles the instruction count of
