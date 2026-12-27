@@ -3,11 +3,15 @@ use crate::configuration::{llvm_passes_for_speed, Configuration, FixOptimization
 use crate::generator::Generator;
 use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
 use inkwell::context::Context;
+use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::OptimizationLevel;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// A program small enough that the whole build is dominated by the pipeline under test, and whose
@@ -336,12 +340,12 @@ ret:
 /// fails the test rather than stalling the suite.
 #[test]
 fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
         let config = Configuration::develop_mode();
         let target_machine = get_target_machine(OptimizationLevel::Default, &config);
         let context = Context::create();
-        let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(
+        let buffer = MemoryBuffer::create_from_memory_range_copy(
             SELF_REFERENCING_INSERTVALUE.as_bytes(),
             "self_referencing_insertvalue",
         );
@@ -359,7 +363,7 @@ fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
         let _ = sender.send(result);
     });
     let result = receiver
-        .recv_timeout(std::time::Duration::from_secs(60))
+        .recv_timeout(Duration::from_secs(60))
         .expect("`correlated-propagation` should finish on a self-referencing `insertvalue`");
     result.expect("LLVM should run the pass");
 }
