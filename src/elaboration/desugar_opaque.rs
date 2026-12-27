@@ -212,7 +212,7 @@ struct ImplCorrespondence {
 }
 
 impl Program {
-    /// For each trait member among `targets`, the types each of its implementations gives the type
+    /// For each trait member among `members`, the types each of its implementations gives the type
     /// variables of the member's declaration, in the order of the implementations. An
     /// implementation whose type signature disagrees with the declaration is reported instead.
     ///
@@ -221,9 +221,9 @@ impl Program {
     /// declaration is made here for the same reason: the desugaring drops the constraints a
     /// signature puts on an opaque type variable, so `check_scheme_equivalent`, which compares the
     /// two during type-checking, would reach them with those constraints already gone.
-    fn relate_opaque_member_impls(
+    fn relate_opaque_member_impls<'a>(
         &self,
-        targets: &[(FullName, Vec<OpaqueInfo>)],
+        members: impl Iterator<Item = &'a FullName>,
         config: &Configuration,
     ) -> Result<Map<FullName, Vec<ImplCorrespondence>>, Errors> {
         // The context is built for the first member that has an opaque type, so that a program
@@ -232,7 +232,7 @@ impl Program {
 
         let mut errors = Errors::empty();
         let mut correspondences = Map::default();
-        for (gv_name, _) in targets {
+        for gv_name in members {
             let gv = &self.global_values[gv_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
                 continue;
@@ -290,7 +290,8 @@ impl Program {
     /// member's declaration, and leaves the program unchanged in that case.
     pub fn desugar_opaque_types(&mut self, config: &Configuration) -> Result<(), Errors> {
         let targets = self.global_values_with_opaque_types();
-        let mut correspondences = self.relate_opaque_member_impls(&targets, config)?;
+        let mut correspondences =
+            self.relate_opaque_member_impls(targets.iter().map(|(gv_name, _)| gv_name), config)?;
         self.name_opaque_applications();
 
         // Step 1 & 2: Register opaque TyCons and add constraints to TraitEnv.
@@ -663,7 +664,7 @@ fn relate_impl_signature(
     // type variable there. Another type written in that place is reported by what it is, which says
     // more than that the two signatures disagree.
     if let Some((opaque_var, written)) =
-        find_non_opaque_for_opaque(&impl_.scm_via_defn.ty, &impl_.scm.ty)
+        find_non_opaque_type_for_opaque_type(&impl_.scm_via_defn.ty, &impl_.scm.ty)
     {
         return Err(non_opaque_type_for_opaque_type_error(
             opaque_var, written, &impl_src, decl_src,
@@ -745,7 +746,7 @@ fn via_defn_to_impl_if_agreeing(
 /// # Examples
 /// For `declared` of `Elem Src -> Src -> ?it` and `written` of `I64 -> Src -> RangeIterator`, the
 /// answer is `?it` with `RangeIterator`.
-fn find_non_opaque_for_opaque<'a>(
+fn find_non_opaque_type_for_opaque_type<'a>(
     declared: &'a Arc<TypeNode>,
     written: &'a Arc<TypeNode>,
 ) -> Option<(&'a Arc<TyVar>, &'a Arc<TypeNode>)> {
@@ -754,8 +755,8 @@ fn find_non_opaque_for_opaque<'a>(
             (!written.is_opaque_tyvar()).then_some((var, written))
         }
         (Type::TyApp(declared_fun, declared_arg), Type::TyApp(written_fun, written_arg)) => {
-            find_non_opaque_for_opaque(declared_fun, written_fun)
-                .or_else(|| find_non_opaque_for_opaque(declared_arg, written_arg))
+            find_non_opaque_type_for_opaque_type(declared_fun, written_fun)
+                .or_else(|| find_non_opaque_type_for_opaque_type(declared_arg, written_arg))
         }
         _ => None,
     }

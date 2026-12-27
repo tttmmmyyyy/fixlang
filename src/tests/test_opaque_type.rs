@@ -1268,15 +1268,15 @@ pub fn test_opaque_impl_method_type_sig_writes_another_type_for_an_associated_ty
     );
 }
 
-/// The implementation is for `Named t`, whose `Elem` is `Elem t`. Where the declaration says that
+/// The implementation is for `Wrapper t`, whose `Elem` is `Elem t`. Where the declaration says that
 /// the elements of the iterator are `Elem c`, one signature says nothing of them, and the other says
 /// that they are of a type `e` it states nothing else about. Each has the type of the declaration
 /// and says something else about the opaque type.
 #[test]
-pub fn test_opaque_impl_method_type_sig_constrains_item_apart_from_an_associated_type() {
+pub fn test_opaque_impl_method_type_sig_leaves_item_unrelated_to_an_associated_type() {
     for signature in [
-        "[?jt : Iterator] Elem t -> Named t -> ?jt",
-        "[?jt : Iterator, Item ?jt = e] Elem t -> Named t -> ?jt",
+        "[?jt : Iterator] Elem t -> Wrapper t -> ?jt",
+        "[?jt : Iterator, Item ?jt = e] Elem t -> Wrapper t -> ?jt",
     ] {
         let source = format!(
             r##"
@@ -1294,16 +1294,16 @@ pub fn test_opaque_impl_method_type_sig_constrains_item_apart_from_an_associated
                 just = |x, _| Iterator::empty.push_front(x);
             }}
 
-            type Named t = box struct {{ v : t }};
+            type Wrapper t = box struct {{ v : t }};
 
-            impl [t : Coll] Named t : Coll {{
-                type Elem (Named t) = Elem t;
+            impl [t : Coll] Wrapper t : Coll {{
+                type Elem (Wrapper t) = Elem t;
                 just : {};
                 just = |x, _| Iterator::empty.push_front(x);
             }}
 
             main : IO ();
-            main = println(Coll::just("a", Named {{ v : ["b"] }}).to_array.to_string);
+            main = println(Coll::just("a", Wrapper {{ v : ["b"] }}).to_array.to_string);
         "##,
             signature
         );
