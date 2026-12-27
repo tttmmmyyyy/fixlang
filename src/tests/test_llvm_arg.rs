@@ -545,6 +545,76 @@ mod tests {
         );
     }
 
+    /// The loops of a sieve: for each `p` from 2, the inner one marks the multiples of `p` below
+    /// 700000. The inner loop takes `p` at a step, so counting its iterations takes a division by a
+    /// value known only at run time.
+    const MARKING_THE_MULTIPLES_OF_EACH_NUMBER: &str = r#"
+        define void @sieve(ptr %table) {
+        entry:
+          br label %next_number
+
+        next_number:
+          %p = phi i64 [ 2, %entry ], [ %p.next, %marked ]
+          %first = shl nuw nsw i64 %p, 1
+          br label %mark
+
+        mark:
+          %q = phi i64 [ %first, %next_number ], [ %q.next, %mark ]
+          %slot = getelementptr inbounds nuw i8, ptr %table, i64 %q
+          store i8 0, ptr %slot, align 1
+          %q.next = add nuw nsw i64 %q, %p
+          %past.the.end = icmp samesign ugt i64 %q.next, 699999
+          br i1 %past.the.end, label %marked, label %mark
+
+        marked:
+          %p.next = add nuw nsw i64 %p, 1
+          %done = icmp eq i64 %p.next, 837
+          br i1 %done, label %exit, label %next_number
+
+        exit:
+          ret void
+        }
+    "#;
+
+    /// `loop-unroll` unrolls the inner loop of `MARKING_THE_MULTIPLES_OF_EACH_NUMBER`, for which it
+    /// expands the iteration count before the loop. The expansion budget in
+    /// `LLVM_OPTIONS_OF_EVERY_BUILD` is low enough for
+    /// `test_indvars_keeps_an_exit_test_whose_count_needs_an_umax` and has to stay high enough for
+    /// this, so the test fails where LLVM prices the expansion beyond the budget.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_a_loop_whose_count_needs_a_division_is_unrolled() {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+        let context = Context::create();
+        let module = module_for_target(
+            &context,
+            &target_machine,
+            MARKING_THE_MULTIPLES_OF_EACH_NUMBER,
+        );
+        module
+            .run_passes("loop-unroll", &target_machine, PassBuilderOptions::create())
+            .expect("LLVM should run the pass");
+        let most_marks_in_a_block = module
+            .get_function("sieve")
+            .expect("the module should define `sieve`")
+            .get_basic_blocks()
+            .into_iter()
+            .map(|block| {
+                block
+                    .get_instructions()
+                    .filter(|instruction| instruction.get_opcode() == InstructionOpcode::Store)
+                    .count()
+            })
+            .max()
+            .expect("`sieve` should have a block");
+        assert!(
+            most_marks_in_a_block > 1,
+            "one iteration of the unrolled loop should mark several multiples:\n{}",
+            module.print_to_string()
+        );
+    }
+
     /// Two loops that push onto a buffer and grow it on the rare iteration that finds it full. The
     /// growing arm of `push_all` works out the new capacity with a `shl` and an `add`, each costing
     /// the target something; that of `push_all_doubling` has the grown buffer work out the capacity
