@@ -65,9 +65,10 @@ pub struct BodyGraph {
     /// Where each leaf of each binding may take objects from. A leaf with no entry takes none from
     /// anywhere else: a fresh object, or a value with no boxed leaf.
     ///
-    /// The empty path of an unboxed binding stands for the binding as a whole. Leaves that take
-    /// objects from every operand alike lead there, and the edges to the operands start there, so
-    /// there are as many edges as leaves on the two sides together, and not one for each pair.
+    /// Where the boxed leaves of a binding all lie below the empty path, an entry at the empty path
+    /// stands for the binding as a whole. The leaves given to `GraphBuilder::add_all` lead there, and
+    /// the edges to the sources start there. The number of edges then grows with the sum of the
+    /// leaves on the two sides, where an edge for each pair would make it grow with the product.
     preds: Map<FullName, Map<FieldPath, Vec<Pred>>>,
     /// The binding the body returns.
     ret: Option<RcVar>,
@@ -166,7 +167,16 @@ impl<'a> GraphBuilder<'a> {
     /// Record that each leaf of `x` at one of `paths` may take objects from every leaf of each of
     /// `sources`.
     fn add_all(&mut self, x: &RcVar, paths: &[FieldPath], sources: &[&RcVar]) {
+        if paths.is_empty() {
+            return;
+        }
         let whole = FieldPath::default();
+        // A second call for `x` would give the leaves of each call the sources of both.
+        assert!(
+            self.graph.preds_of(&x.name, &whole).is_empty(),
+            "the sources of `{}` are recorded twice",
+            x.name.to_string()
+        );
         for path in paths.iter().filter(|path| **path != whole) {
             self.add_leaf(&x.name, path, x, whole.clone());
         }
@@ -508,7 +518,9 @@ pub enum Reach {
     Within,
 }
 
-/// The leaves a walk back reached, each with how far the walk went on from it.
+/// The leaves a walk back reached, each with how far the walk went on from it. Beside the leaves of a
+/// binding, the empty path may be among them, which `BodyGraph::preds` uses for the leaves that share
+/// their edges. It says nothing of the binding's other leaves.
 pub type Reached = Map<(Body, FullName, FieldPath), Reach>;
 
 /// The value flow of a whole program, read backwards.

@@ -55,7 +55,9 @@ pub struct Unproved(Map<Body, UnprovedInBody>);
 /// The part of `Unproved` that lies in one body.
 #[derive(Default)]
 pub struct UnprovedInBody {
-    /// The leaves of each binding that may hold a published object.
+    /// The leaves of each binding that may hold a published object. A path here stands for the leaf at
+    /// that very path: the empty path of a binding whose leaves lie below it stands for none (see
+    /// `Reached`).
     pub leaves: Map<FullName, Set<FieldPath>>,
     /// The bindings holding a closure whose captured objects may leave the local state after the
     /// closure is made.
