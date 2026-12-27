@@ -1,5 +1,10 @@
 # threaded ビルドの locality 推論
 
+> クロージャが捕捉した値の扱いは、この文書を書いた後に変わった。クロージャの本体の関数も、捕捉
+> オブジェクトの locality ごとに複製する。その仕組みと正しさの論証は
+> `dev-docs/2026-12-27-closure-capture-locality/design.md` にある。 この文書の `publication.rs` にあたる
+> コードは、いまは `unproved.rs` と `value_flow.rs` にある。
+
 この文書は commit 802806e88 の時点のコードについて書いた。`design.md` は `config.threaded` が偽の
 ビルドを対象にしている。この文書はそれを threaded ビルドへ広げる仕組みと、その正しさの論証を
 述べる。`design.md` の束、転送の規則、手続き間の扱いはそのまま前提とする。
