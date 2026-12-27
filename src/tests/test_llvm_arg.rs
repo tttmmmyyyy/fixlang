@@ -15,6 +15,7 @@ mod tests {
         build_program, fix_build_source_command, fix_command_at_opt_level, module_for_target,
     };
     use inkwell::context::Context;
+    use inkwell::memory_buffer::MemoryBuffer;
     use inkwell::module::Module;
     use inkwell::passes::PassBuilderOptions;
     use inkwell::targets::FileType;
