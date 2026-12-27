@@ -10,7 +10,7 @@ once_cell = "1.13.0"
 # `clang_path` in `src/build/build.rs` reads (`LLVM_SYS_231_PREFIX`, whose name carries this same
 # version), the workflows that install it, and the installation instructions of both manuals -- and
 # `test_every_place_naming_llvm_names_the_release_the_project_file_pins` holds every tracked file
-# naming a release to this one.
+# naming a release to this one, outside the changelog and the development documents.
 inkwell = { version = "0.11.0", features = ["llvm23-1"] }
 either = "1.7.0"
 pest = "2.3.0"
