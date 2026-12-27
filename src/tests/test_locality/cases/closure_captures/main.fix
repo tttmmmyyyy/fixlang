@@ -1,0 +1,89 @@
+module Main;
+
+// Closures chosen at run time among more than lambda set specialization makes a union of, so each
+// stays a closure value and its function is reached by indirect calls alone.
+
+// A state behind closures: `step` advances it and `total` reads it. The type of `tag` tells apart the
+// steppers a global reaches, tagged with a `Bool`, from those no global does, tagged with an `I64`.
+type Stepper t = box struct { tag : t, step : I64 -> Stepper t, total : () -> I64 };
+
+// Built at run time: an array literal of numbers is a constant the whole program shares.
+built : I64 -> Array (Array I64);
+built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
+
+advance : I64 -> Array (Array I64) -> Array (Array I64);
+advance = |k, xs| range(0, k).fold(xs, |i, xs| xs.mod(i % 3, push_back(i)));
+
+sum_all : Array (Array I64) -> I64;
+sum_all = |xs| xs.to_iter.map(|x| x.to_iter.sum).sum;
+
+// The closures under test, which capture the state.
+stepper : t -> Array (Array I64) -> Stepper t;
+stepper = |tag, xs| Stepper {
+    tag : tag,
+    step : |k| stepper(tag, advance(k, xs)),
+    total : |_| sum_all(xs)
+};
+
+filler : t -> I64 -> Stepper t;
+filler = |tag, n| (table(tag).@(n % 36))(n);
+
+table : t -> Array (I64 -> Stepper t);
+table = |tag| [
+    |n| stepper(tag, built(n)),
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 1), total : |_| n * 1 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 2), total : |_| n * 2 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 3), total : |_| n * 3 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 4), total : |_| n * 4 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 5), total : |_| n * 5 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 6), total : |_| n * 6 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 7), total : |_| n * 7 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 8), total : |_| n * 8 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 9), total : |_| n * 9 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 10), total : |_| n * 10 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 11), total : |_| n * 11 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 12), total : |_| n * 12 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 13), total : |_| n * 13 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 14), total : |_| n * 14 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 15), total : |_| n * 15 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 16), total : |_| n * 16 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 17), total : |_| n * 17 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 18), total : |_| n * 18 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 19), total : |_| n * 19 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 20), total : |_| n * 20 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 21), total : |_| n * 21 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 22), total : |_| n * 22 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 23), total : |_| n * 23 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 24), total : |_| n * 24 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 25), total : |_| n * 25 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 26), total : |_| n * 26 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 27), total : |_| n * 27 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 28), total : |_| n * 28 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 29), total : |_| n * 29 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 30), total : |_| n * 30 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 31), total : |_| n * 31 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 32), total : |_| n * 32 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 33), total : |_| n * 33 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 34), total : |_| n * 34 },
+    |n| Stepper { tag : tag, step : |k| filler(tag, k + 35), total : |_| n * 35 }
+];
+
+// Made by the function an indirect call reaches, and marked global by this initializer.
+kept : Stepper Bool;
+kept = filler(true, 36);
+
+run : I64 -> Stepper t -> I64;
+run = |n, stepper| (
+    let first = (stepper.@step)(n + 3);
+    let second = (first.@step)(4);
+    (first.@total)() * 3 + (second.@total)() + (stepper.@total)()
+);
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@size;
+    println(filler(0, n - n).run(n).to_string);;
+    println(filler(0, n).run(n).to_string);;
+    println(kept.run(n).to_string);;
+    println(kept.run(n + 1).to_string)
+);

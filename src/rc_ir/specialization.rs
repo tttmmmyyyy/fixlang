@@ -214,9 +214,9 @@ pub fn callers_of(seeds: Set<FuncRef>, callees: &Map<FuncRef, Vec<FuncRef>>) -> 
 }
 
 /// The function a direct call names, when routing that call to a clone is possible: the callee
-/// resolves to a function of this program, it takes no capture (a closure is reached indirectly, so
-/// it keeps its single canonical version), and it is one the pass's gate passes — a function the key
-/// cannot change is the same under every key, so cloning it would only make redundant copies.
+/// resolves to a function of this program, it takes no capture (a direct call passes none, so it
+/// calls the canonical version), and it is one the pass's gate passes — a function the key cannot
+/// change is the same under every key, so cloning it would only make redundant copies.
 pub fn specializable_callee(
     prog: &RcProgram,
     callee: &RcVar,

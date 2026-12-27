@@ -10,9 +10,9 @@
 //! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
 //! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach, and
 //! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
-//! `publication::published_leaves` finds those bindings, and the walk proves nothing of them from
-//! where they are bound. A forward may-analysis over the value flow therefore decides the question,
-//! provided it distinguishes two facts about a value, because reference counting is *shallow*: a
+//! `publication::ValueFlow::published_leaves` finds those bindings, and the walk proves nothing of
+//! them from where they are bound. A forward may-analysis over the value flow therefore decides the
+//! question, provided it distinguishes two facts about a value, because reference counting is *shallow*: a
 //! retain touches only the root object, a release recurses into children only at zero and through a
 //! dispatching traverser, and `is_unique` reads only the root.
 //! So `DeepLocal ⊑ RootLocal ⊑ MayExt`: the root fact is what an annotation needs, and the deep
@@ -22,6 +22,14 @@
 //! and all, and reference counting skips it, so an operation on it is dropped whole. It holds
 //! whatever the inputs are, so it plays no part in specializing a clone on them. Only a body
 //! establishes it, for itself: a summary and an op's declaration never carry it.
+//!
+//! A closure carries its function and its capture together, so a function is specialized on the
+//! locality of its capture where the closure is made, and the closure is given that clone. The proof
+//! then outlives an indirect call, whose caller knows nothing of what the closure holds. A captured
+//! object can leave the local state after the closure is made in two ways: it joins the graph of a
+//! global value, which is marked global once the initializer returns, or it is published.
+//! `publication::ValueFlow::closures_leaving_local` finds the closures this may happen to, and they
+//! keep the canonical version of their function.
 //!
 //! Two layers carry those facts, mirroring the provenance / uniqueness pair. The symbolic layer
 //! (`ExtCond`, `LeafCond`, `ExtShape`) states, for a function or an op, the condition on its inputs
@@ -532,8 +540,8 @@ enum Mode<'a> {
         /// The clones named so far, which a routed call asks for its callee's version.
         clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
         /// The closures whose captured objects may leave the local state after the closure is made,
-        /// which keep the canonical version of their target. `None` where any closure may be one.
-        leaving: Option<&'a ClosuresLeavingLocal>,
+        /// which keep the canonical version of their target.
+        leaving: &'a ClosuresLeavingLocal,
         /// The body being walked.
         body: Body,
     },
@@ -736,15 +744,13 @@ impl<'a> Walk<'a> {
                         deep = deep.join(&leaf.deep);
                     }
                 }
-                let shape = ExtShape::uniform(
-                    &result.ty,
-                    self.type_env,
-                    LeafCond::new(ExtCond::bottom(), deep.clone()),
-                );
+                let capture = LeafCond::new(ExtCond::bottom(), deep);
+                let shape = ExtShape::uniform(&result.ty, self.type_env, capture.clone());
+                // A closure that captures nothing holds no capture object to prove anything of.
                 let target = if caps.is_empty() {
                     None
                 } else {
-                    self.route_closure(result, target, LeafCond::new(ExtCond::bottom(), deep))
+                    self.route_closure(result, target, capture)
                 };
                 (shape, target.map(Rewritten::Target))
             }
@@ -847,9 +853,6 @@ impl<'a> Walk<'a> {
         capture: LeafCond,
     ) -> Option<FuncRef> {
         let func = &self.prog.funcs[target];
-        let published = self
-            .published_here
-            .is_some_and(|leaves| leaves.contains_key(&closure.name));
         match &mut self.mode {
             Mode::Survey {
                 dependent_calls, ..
@@ -866,8 +869,7 @@ impl<'a> Walk<'a> {
                 leaving,
                 body,
             } => {
-                let leaves_local = leaving.map_or(true, |l| l.contains(body, &closure.name));
-                if published || leaves_local || !gate.contains(target) {
+                if !gate.contains(target) || leaving.contains(body, &closure.name) {
                     return None;
                 }
                 let mut key = canonical_key(func, self.type_env);
@@ -1131,7 +1133,7 @@ fn annotate<'a>(
     gate: &'a Set<FuncRef>,
     inputs: &'a [LocalityKey],
     clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
-    leaving: Option<&'a ClosuresLeavingLocal>,
+    leaving: &'a ClosuresLeavingLocal,
     body: Body,
 ) -> Walk<'a> {
     let mode = Mode::Clone {
@@ -1175,12 +1177,13 @@ fn clone_gate(
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-/// Nothing is proved of the `published` leaves.
+/// Nothing is proved of the `published` leaves, and nothing of the capture of a closure in `leaving`
+/// inside the function the closure carries.
 pub fn specialize(
     prog: &RcProgram,
     type_env: &TypeEnv,
     published: &PublishedLeaves,
-    leaving: Option<&ClosuresLeavingLocal>,
+    leaving: &ClosuresLeavingLocal,
 ) -> RcProgram {
     let summaries = summarize(prog, type_env, published);
     let gate = clone_gate(prog, type_env, published, &summaries);

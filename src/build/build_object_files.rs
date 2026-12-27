@@ -170,14 +170,14 @@ fn optimize_rc_program(
     // Where such an object may have come from a caller the analysis does not see, every operation
     // keeps the runtime dispatch.
     let flow = ValueFlow::new(&prog, type_env);
-    let leaving = flow.closures_leaving_local();
     let published = if config.threaded {
         flow.published_leaves()
     } else {
         Some(PublishedLeaves::none())
     };
     if let Some(published) = published {
-        prog = locality::specialize(&prog, type_env, &published, leaving.as_ref());
+        let leaving = flow.closures_leaving_local(&published);
+        prog = locality::specialize(&prog, type_env, &published, &leaving);
         validate(&prog, "after locality");
         prune(&mut prog, "after dce following locality");
     }

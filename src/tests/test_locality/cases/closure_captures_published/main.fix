@@ -1,0 +1,209 @@
+module Main;
+
+// Closures chosen at run time among more than lambda set specialization makes a union of, each
+// returned beside the value it captured, and marked threaded in several ways.
+
+type Holder = struct { rows : Array (Array I64), tag : I64 };
+
+// Built at run time: an array literal of numbers is a constant the whole program shares.
+built : I64 -> Array (Array I64);
+built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
+
+makers : Array (I64 -> (I64 -> I64, Array (Array I64)));
+makers = [
+    |n| (
+        let xs = built(n + 0);
+        let holder = Holder { rows : xs, tag : 0 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(0).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 1);
+        let holder = Holder { rows : xs, tag : 1 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(1).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 2);
+        let holder = Holder { rows : xs, tag : 2 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(2).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 3);
+        let holder = Holder { rows : xs, tag : 3 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(3).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 4);
+        let holder = Holder { rows : xs, tag : 4 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(4).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 5);
+        let holder = Holder { rows : xs, tag : 5 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(5).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 6);
+        let holder = Holder { rows : xs, tag : 6 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(6).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 7);
+        let holder = Holder { rows : xs, tag : 7 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(7).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 8);
+        let holder = Holder { rows : xs, tag : 8 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(8).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 9);
+        let holder = Holder { rows : xs, tag : 9 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(9).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 10);
+        let holder = Holder { rows : xs, tag : 10 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(10).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 11);
+        let holder = Holder { rows : xs, tag : 11 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(11).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 12);
+        let holder = Holder { rows : xs, tag : 12 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(12).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 13);
+        let holder = Holder { rows : xs, tag : 13 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(13).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 14);
+        let holder = Holder { rows : xs, tag : 14 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(14).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 15);
+        let holder = Holder { rows : xs, tag : 15 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(15).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 16);
+        let holder = Holder { rows : xs, tag : 16 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(16).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 17);
+        let holder = Holder { rows : xs, tag : 17 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(17).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 18);
+        let holder = Holder { rows : xs, tag : 18 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(18).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 19);
+        let holder = Holder { rows : xs, tag : 19 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(19).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 20);
+        let holder = Holder { rows : xs, tag : 20 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(20).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 21);
+        let holder = Holder { rows : xs, tag : 21 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(21).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 22);
+        let holder = Holder { rows : xs, tag : 22 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(22).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 23);
+        let holder = Holder { rows : xs, tag : 23 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(23).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 24);
+        let holder = Holder { rows : xs, tag : 24 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(24).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 25);
+        let holder = Holder { rows : xs, tag : 25 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(25).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 26);
+        let holder = Holder { rows : xs, tag : 26 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(26).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 27);
+        let holder = Holder { rows : xs, tag : 27 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(27).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 28);
+        let holder = Holder { rows : xs, tag : 28 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(28).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 29);
+        let holder = Holder { rows : xs, tag : 29 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(29).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 30);
+        let holder = Holder { rows : xs, tag : 30 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(30).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 31);
+        let holder = Holder { rows : xs, tag : 31 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(31).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 32);
+        let holder = Holder { rows : xs, tag : 32 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(32).@size), xs)
+    ),
+    |n| (
+        let xs = built(n + 33);
+        let holder = Holder { rows : xs, tag : 33 };
+        (|y| holder.@rows.to_iter.fold(y, |x, s| s + x.push_back(33).@size), xs)
+    )
+];
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@size;
+
+    // The closure itself.
+    let (f, xs) = (makers.@(n))(n);
+    let g = f.mark_threaded;
+    assert_eq(|_|"the closure marked", f(1) + g(1), 20);;
+    assert_eq(|_|"what it captured", xs.@(0).@(0), n + n);;
+
+    // The value the closure captured, through the binding returned beside it.
+    let (f, xs) = (makers.@(n + 1))(n);
+    let ys = xs.mark_threaded;
+    assert_eq(|_|"the captured value marked", f(1) + f(2), 21);;
+    assert_eq(|_|"the marked value", ys.@(1).@(0), n + n + 2);;
+
+    // A closure made here, among the same closures, and its captured value marked afterwards.
+    let rows = built(n);
+    let fs = makers.map(|make| make(n).@0).push_back(|y| rows.to_iter.fold(y, |x, s| s + x.push_back(9).@size));
+    let marked = rows.mark_threaded;
+    assert_eq(|_|"a closure made here", (fs.@(fs.@size - n))(1), 10);;
+    assert_eq(|_|"its captured value", marked.@(2).@(1), n + 3);;
+    pure()
+);

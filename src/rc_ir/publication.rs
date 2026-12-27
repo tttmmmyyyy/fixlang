@@ -34,6 +34,15 @@
 //! or written through a pointer into a container. Foreign code may also pass it on to another Fix
 //! image, which may mark it threaded. So every value handed over is reported, with whatever its
 //! objects came from.
+//!
+//! The walk back stops at the result of an indirect call, and at the result of an operation that may
+//! call a closure: it steps to the closure and the arguments, and leaves out what the function called
+//! made. No binding of that function outlives the call, so none is left to report. A closure made
+//! there does outlive it, together with what it captured.
+//!
+//! `ValueFlow::closures_leaving_local` follows the same edges for the closures: it finds the ones
+//! whose captured objects may leave the local state after the closure is made, by joining a global
+//! value's graph or by being published. This walk enters every function such a call may reach.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -56,7 +65,13 @@ pub enum Body {
 /// The leaves the analysis reports, by body and binding: the leaves locality inference proves
 /// nothing of.
 #[derive(Default)]
-pub struct PublishedLeaves(Map<Body, Map<FullName, Set<FieldPath>>>);
+pub struct PublishedLeaves {
+    /// The leaves, by body and binding.
+    leaves: Map<Body, Map<FullName, Set<FieldPath>>>,
+    /// Whether a published object may have been made by a function an indirect call reached, whose
+    /// bindings `leaves` leaves out.
+    made_out_of_sight: bool,
+}
 
 impl PublishedLeaves {
     /// No leaf is published: the answer for a program that marks nothing threaded and hands nothing
@@ -67,7 +82,7 @@ impl PublishedLeaves {
 
     /// The published leaves of each binding of `body`.
     pub fn in_body(&self, body: &Body) -> Option<&Map<FullName, Set<FieldPath>>> {
-        self.0.get(body)
+        self.leaves.get(body)
     }
 }
 
@@ -429,9 +444,7 @@ fn steps_back(
                 }
                 out.push(Step::Callee(callee.clone(), q.clone()));
             }
-            Pred::IndirectCall(ty, q) => {
-                out.push(Step::IndirectCallee(ty.clone(), q.clone()))
-            }
+            Pred::IndirectCall(ty, q) => out.push(Step::IndirectCallee(ty.clone(), q.clone())),
             Pred::CallInOperation => out.push(Step::AnyClosureTarget),
         }
     }
@@ -560,17 +573,37 @@ struct Reached {
     leaves: Map<(Body, FullName, FieldPath), Reach>,
     /// The functions whose capture the walk reached.
     captures: Set<FuncRef>,
+    /// Whether the walk came to the result of a call it does not enter.
+    passed_over_call: bool,
+}
+
+/// What a walk back is for, which decides the bindings it passes over and the calls it enters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// To find the bindings that still reach an object. It does not enter an indirect call.
+    Bindings,
+    /// To find the closures that reach an object. It passes over a binding whose value can hold no
+    /// closure, and enters every closure target an indirect call may reach.
+    Closures,
 }
 
 /// The closures whose captured objects may leave the local state after the closure is made: by
 /// joining a global value's graph, which is marked global once its initializer returns, or by an
 /// operation marking them threaded or handing them to foreign code.
-pub struct ClosuresLeavingLocal(Set<(Body, FullName)>);
+pub enum ClosuresLeavingLocal {
+    /// Any closure of the program may be one of them.
+    Any,
+    /// The closures bound to these names in these bodies.
+    Of(Set<(Body, FullName)>),
+}
 
 impl ClosuresLeavingLocal {
-    /// Whether the closure bound to `x` in `body` is one of them.
+    /// Whether the closure bound to `x` in `body` may be one of them.
     pub fn contains(&self, body: &Body, x: &FullName) -> bool {
-        self.0.contains(&(body.clone(), x.clone()))
+        match self {
+            ClosuresLeavingLocal::Any => true,
+            ClosuresLeavingLocal::Of(closures) => closures.contains(&(body.clone(), x.clone())),
+        }
     }
 }
 
@@ -611,14 +644,14 @@ impl<'a> ValueFlow<'a> {
     /// to foreign code, while the binding still reaches it. `None` where such an object may have
     /// come from a caller the analysis does not see, which leaves every binding unbounded.
     pub fn published_leaves(&self) -> Option<PublishedLeaves> {
-        let mut published = PublishedLeaves::none();
-        for (body, x, path) in self
-            .walk_back(self.published_operands(), false)?
-            .leaves
-            .into_keys()
-        {
+        let reached = self.walk_back(self.published_operands(), Purpose::Bindings)?;
+        let mut published = PublishedLeaves {
+            made_out_of_sight: reached.passed_over_call,
+            ..PublishedLeaves::none()
+        };
+        for (body, x, path) in reached.leaves.into_keys() {
             published
-                .0
+                .leaves
                 .entry(body)
                 .or_default()
                 .entry(x)
@@ -629,41 +662,47 @@ impl<'a> ValueFlow<'a> {
     }
 
     /// The closures whose captured objects may leave the local state after the closure is made.
-    /// `None` where such a closure may have come from a caller the analysis does not see, which
-    /// leaves every closure one of them.
-    pub fn closures_leaving_local(&self) -> Option<ClosuresLeavingLocal> {
+    ///
+    /// Locality inference proves nothing of a closure's capture where a captured value is one of
+    /// `published`, so a captured object that is published on its own, apart from the closure, needs
+    /// no answer here. That holds as long as `published` names the captured value, which it does not
+    /// where the value was made out of its sight.
+    pub fn closures_leaving_local(&self, published: &PublishedLeaves) -> ClosuresLeavingLocal {
+        if published.made_out_of_sight {
+            return ClosuresLeavingLocal::Any;
+        }
         let mut starts = self.published_operands();
         for g in &self.prog.globals {
             let body = Body::Global(g.symbol.clone());
             let ret = self.graphs[&body].returned();
             starts.push((body, ret));
         }
-        let reached = self.walk_back(starts, true)?;
+        let Some(reached) = self.walk_back(starts, Purpose::Closures) else {
+            return ClosuresLeavingLocal::Any;
+        };
         let mut leaving = Set::default();
         for (body, graph) in &self.graphs {
             for (x, f, _) in &graph.closures {
-                let holds_reached = boxed_leaf_paths(&x.ty, self.type_env)
-                    .into_iter()
-                    .any(|p| {
-                        reached
-                            .leaves
-                            .contains_key(&(body.clone(), x.name.clone(), p))
-                    });
+                let holds_reached = boxed_leaf_paths(&x.ty, self.type_env).into_iter().any(|p| {
+                    reached
+                        .leaves
+                        .contains_key(&(body.clone(), x.name.clone(), p))
+                });
                 if holds_reached || reached.captures.contains(f) {
                     leaving.insert((body.clone(), x.name.clone()));
                 }
             }
         }
-        Some(ClosuresLeavingLocal(leaving))
+        ClosuresLeavingLocal::Of(leaving)
     }
 
-    /// Follow the value flow back from every leaf of `starts`. With `closures_only`, a binding whose
-    /// value can hold no closure is passed over. `None` where the walk comes to a parameter whose
-    /// arguments the analysis does not see.
-    fn walk_back(&self, starts: Vec<(Body, &RcVar)>, closures_only: bool) -> Option<Reached> {
+    /// Follow the value flow back from every leaf of `starts`. `None` where the walk comes to a
+    /// parameter whose arguments the analysis does not see.
+    fn walk_back(&self, starts: Vec<(Body, &RcVar)>, purpose: Purpose) -> Option<Reached> {
         let mut reached = Reached {
             leaves: Map::default(),
             captures: Set::default(),
+            passed_over_call: false,
         };
         let leaves_of = |body: &Body, v: &RcVar| -> Vec<Visit> {
             local_leaf_paths(v, self.type_env)
@@ -711,7 +750,7 @@ impl<'a> ValueFlow<'a> {
             match visit {
                 Visit::Leaf(body, x, path, reach) => {
                     let graph = &self.graphs[&body];
-                    if closures_only && !graph.may_hold_closure.contains(&x) {
+                    if purpose == Purpose::Closures && !graph.may_hold_closure.contains(&x) {
                         continue;
                     }
                     let key = (body.clone(), x.clone(), path.clone());
@@ -735,6 +774,11 @@ impl<'a> ValueFlow<'a> {
                                 }
                             }
                             Step::Callee(callee, q) => stack.extend(result_of(&callee, q)),
+                            Step::IndirectCallee(..) | Step::AnyClosureTarget
+                                if purpose == Purpose::Bindings =>
+                            {
+                                reached.passed_over_call = true;
+                            }
                             Step::IndirectCallee(ty, q) => {
                                 for f in &targets {
                                     if self.prog.funcs[f].ret_ty == ty {
@@ -760,14 +804,12 @@ impl<'a> ValueFlow<'a> {
                     }
                     match &source {
                         Source::Param(f, i, path) => {
-                            if closures_only && !self.holds_closure[&self.prog.funcs[f].params[*i].ty]
+                            if purpose == Purpose::Closures
+                                && !self.holds_closure[&self.prog.funcs[f].params[*i].ty]
                             {
                                 continue;
                             }
                             if unseen.contains(f) {
-                                if std::env::var("CCL_LOG").is_ok() {
-                                    eprintln!("CCL: unbounded at parameter {} of {}", i, f.name.to_string());
-                                }
                                 return None;
                             }
                             for (body, args) in calls_of.get(f).into_iter().flatten() {
