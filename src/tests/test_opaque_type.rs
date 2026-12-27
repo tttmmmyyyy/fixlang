@@ -3523,6 +3523,32 @@ pub fn test_opaque_signature_swapping_the_names_of_opaque_types() {
     test_source(&source, Configuration::develop_mode());
 }
 
+/// The signature writes the equality between the associated types of two opaque types under other
+/// names than the declaration, and is accepted. A use site treats the two element types as one.
+#[test]
+pub fn test_opaque_signature_renaming_an_equality_between_two_opaque_types() {
+    let source = r#"
+        module Main;
+
+        trait c : Twins {
+            twins : [?a : Iterator, ?b : Iterator, Item ?a = Item ?b] c -> (?a, ?b);
+        }
+
+        impl I64 : Twins {
+            twins : [?x : Iterator, ?y : Iterator, Item ?x = Item ?y] I64 -> (?x, ?y);
+            twins = |n| (Iterator::range(0, n), [n].to_iter);
+        }
+
+        main : IO ();
+        main = (
+            let (xs, ys) = 3.twins;
+            assert_eq(|_|"", xs.append(ys).to_array.@size, 4);;
+            pure()
+        );
+    "#;
+    test_source(&source, Configuration::develop_mode());
+}
+
 /// A signature that renames two opaque types the declaration chains by an equality, `Item ?a = ?b`,
 /// agrees with the declaration.
 #[test]
