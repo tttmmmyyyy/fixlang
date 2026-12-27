@@ -1,4 +1,4 @@
-use crate::misc::{color_hint_labels, insert_to_map_vec, Map, Set};
+use crate::misc::{color_hint_labels, insert_to_map_vec, remove_hint_lines, Map, Set};
 use crate::parse::sourcefile::Span;
 use colored::{Color, Colorize};
 use serde_json::Value;
@@ -86,14 +86,14 @@ impl Errors {
             .filter(|err| err.severity == Severity::Error)
     }
 
-    /// The texts of the error diagnostics, without their labels, source locations and closing
-    /// periods, joined by "; ": what a sentence explaining a failure quotes.
+    /// The error diagnostics as `Error::text_to_quote` gives them, joined by "; ": what a sentence
+    /// explaining a failure quotes.
     ///
     /// # Examples
     /// Two diagnostics "Failed to open file." and "Not found." give `Failed to open file; Not found`.
     pub fn messages(&self) -> String {
         self.errors()
-            .map(|err| err.msg.trim_end().trim_end_matches('.'))
+            .map(|err| err.text_to_quote())
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -304,6 +304,18 @@ impl Error {
         self.srcs.append(&mut desc_srcs);
     }
 
+    /// The message without its hint lines and its closing period: what a sentence that explains a
+    /// failure by this diagnostic quotes.
+    ///
+    /// # Examples
+    /// "A command is empty.\nhint: Write the program to run." gives `A command is empty`.
+    pub fn text_to_quote(&self) -> String {
+        remove_hint_lines(&self.msg)
+            .trim_end()
+            .trim_end_matches('.')
+            .to_string()
+    }
+
     /// Renders this diagnostic as the compiler prints it: the severity label, the message, and
     /// then each attached location as its description followed by the quoted source with the
     /// span underlined in the severity's color.
@@ -358,4 +370,18 @@ pub fn panic_with_msg(msg: &str) -> ! {
 /// The value of a successful `res`. A failed one ends the process with its diagnostics printed.
 pub fn panic_if_err<T>(res: Result<T, Errors>) -> T {
     res.unwrap_or_else(|errs| panic_notrace(&errs.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Errors;
+
+    /// A sentence that quotes failures takes what each of them reports, without its hint.
+    #[test]
+    fn messages_leaves_out_hint_lines() {
+        let mut errors =
+            Errors::from_msg("A command is empty.\nhint: Write the program.".to_string());
+        errors.append(Errors::from_msg("Not found.".to_string()));
+        assert_eq!(errors.messages(), "A command is empty; Not found");
+    }
 }

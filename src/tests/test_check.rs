@@ -2,6 +2,7 @@
 mod integration_tests {
     use crate::tests::test_util::{copy_dir_recursive, fix_command};
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use tempfile::TempDir;
 
     fn get_test_cases_dir() -> PathBuf {
@@ -412,6 +413,34 @@ mod integration_tests {
             !stderr.contains("Use `new_b` instead."),
             "Inner call from `old_a` to `old_b` should be suppressed, got: {}",
             stderr
+        );
+    }
+
+    /// In a terminal, the label of a hint is cyan and bold.
+    #[test]
+    fn test_hint_label_is_colored_in_a_terminal() {
+        /// Runs the command in its arguments on a pseudo-terminal, copies what the terminal shows
+        /// to stdout, and exits with the status of the command.
+        const RUN_ON_PTY: &str = "import os, pty, sys; \
+             sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))";
+
+        let (_temp_dir, project_dir) = setup_test_env("pattern_field_warning_project");
+        let output = Command::new("python3")
+            .args(["-c", RUN_ON_PTY])
+            .arg(fix_command().get_program())
+            .arg("check")
+            .current_dir(&project_dir)
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR")
+            .stdin(Stdio::null())
+            .output()
+            .expect("Failed to run fix check on a pseudo-terminal");
+
+        let terminal = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            terminal.contains("\u{1b}[1;36mhint\u{1b}[0m: "),
+            "The label of the hint should be cyan and bold, got: {}",
+            terminal
         );
     }
 }

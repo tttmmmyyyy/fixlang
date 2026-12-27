@@ -504,12 +504,26 @@ pub fn warn_msg(msg: &str) {
 /// as an editor, and gets the color where it is printed.
 pub fn color_hint_labels(msg: &str) -> String {
     msg.split('\n')
-        .map(|line| match line.strip_prefix("hint:") {
+        .map(|line| match strip_hint_label(line) {
             Some(hint) => format!("{}:{}", "hint".cyan().bold(), hint),
             None => line.to_string(),
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `msg` without its hint lines: what the message reports, with no word on what to do about it.
+pub fn remove_hint_lines(msg: &str) -> String {
+    msg.split('\n')
+        .filter(|line| strip_hint_label(line).is_none())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What follows the label of `line` where `line` is a hint line, and `None` where it is another line
+/// of a message.
+fn strip_hint_label(line: &str) -> Option<&str> {
+    line.strip_prefix("hint:")
 }
 
 /// `text` cut short where it is too long for a report to carry, with an ellipsis marking the cut.

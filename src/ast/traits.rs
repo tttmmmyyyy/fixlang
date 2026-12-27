@@ -1098,7 +1098,7 @@ impl TraitEnv {
                     );
                     if inst_i.trait_id() == make_boxed_trait() {
                         msg +=
-                            " `Std::Boxed` is automatically implemented for all boxed types by compiler."
+                            " `Std::Boxed` is automatically implemented for all boxed types by the compiler."
                     }
                     errors.append(Errors::from_msg_srcs(
                         msg,
@@ -1284,7 +1284,7 @@ impl TraitEnv {
         // Check `Std::Boxed` is not implemented by user.
         if trait_id == &make_boxed_trait() && impl_.is_user_defined {
             return Err(Errors::from_msg_srcs(
-                        "Implementing `Std::Boxed` by hand is not allowed. It is automatically implemented for all boxed types by compiler.".to_string(),
+                        "Implementing `Std::Boxed` by hand is not allowed. It is automatically implemented for all boxed types by the compiler.".to_string(),
                         &[&impl_.source],
                     ));
         }
