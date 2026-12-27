@@ -57,6 +57,9 @@ This project implements the Fix programming language compiler and related tools 
   `idq_uops_not_delivered.core` beside it to tell the two apart — a cycle count that carries that
   counter with it is the front end being fed at another rate, which is what an address does, and
   one that leaves it where it was is the work.
+- **Sweep the placement of every case whose cycle count moved by more than 5%** before reporting it
+  as a gain or a regression. `benchmark/speedtest/placement_sweep.py --moved` picks those cases from
+  two rows of `log.csv` and says of each whether the placement alone could account for the move.
 - **Wall time says nothing the cycle count does not.** The two differ by a frequency that holds to
   within a percent where nothing else runs, so the address above reaches it just the same.
 - **The report covers every case measured, the neutral ones included.** Listing only what moved
