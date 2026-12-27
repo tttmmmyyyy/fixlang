@@ -1111,9 +1111,9 @@ pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_beside_a_reduced_
     );
 }
 
-/// The implementation is for `W t`, whose `Elem` is `Elem t`. One signature writes `Elem t` where
-/// the declaration writes `Elem c`, and the other writes a type variable that a constraint of the
-/// signature makes equal to `Elem t`.
+/// The implementations are for `Applied t` and `Named t`, whose `Elem` is `Elem t`. The signature
+/// for `Applied t` writes `Elem t` where the declaration writes `Elem c`, and the one for `Named t`
+/// writes a type variable that a constraint of the signature makes equal to `Elem t`.
 #[test]
 pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_to_that_of_a_type_variable() {
     let source = r##"
@@ -1231,8 +1231,8 @@ pub fn test_opaque_impl_method_type_sig_writes_an_associated_type_for_the_opaque
         errmsg
     );
     assert!(
-        errmsg.contains("iter : MyArr -> Iter MyArr;"),
-        "the report quotes the signature, but the message is:\n{}",
+        errmsg.contains(&"^".repeat("Iter MyArr".len())),
+        "the report underlines `Iter MyArr`, but the message is:\n{}",
         errmsg
     );
 }
@@ -1265,6 +1265,142 @@ pub fn test_opaque_impl_method_type_sig_writes_another_type_for_an_associated_ty
         &source,
         Configuration::develop_mode(),
         "Type signature in implementation does not match trait definition.",
+    );
+}
+
+/// The implementation is for `Named t`, whose `Elem` is `Elem t`. Where the declaration says that
+/// the elements of the iterator are `Elem c`, one signature says nothing of them, and the other says
+/// that they are of a type `e` it states nothing else about. Each has the type of the declaration
+/// and says something else about the opaque type.
+#[test]
+pub fn test_opaque_impl_method_type_sig_constrains_item_apart_from_an_associated_type() {
+    for signature in [
+        "[?jt : Iterator] Elem t -> Named t -> ?jt",
+        "[?jt : Iterator, Item ?jt = e] Elem t -> Named t -> ?jt",
+    ] {
+        let source = format!(
+            r##"
+            module Main;
+
+            import Std::* hiding Indexable::Elem;
+
+            trait c : Coll {{
+                type Elem c;
+                just : [?it : Iterator, Item ?it = Elem c] Elem c -> c -> ?it;
+            }}
+
+            impl Array a : Coll {{
+                type Elem (Array a) = a;
+                just = |x, _| Iterator::empty.push_front(x);
+            }}
+
+            type Named t = box struct {{ v : t }};
+
+            impl [t : Coll] Named t : Coll {{
+                type Elem (Named t) = Elem t;
+                just : {};
+                just = |x, _| Iterator::empty.push_front(x);
+            }}
+
+            main : IO ();
+            main = println(Coll::just("a", Named {{ v : ["b"] }}).to_array.to_string);
+        "##,
+            signature
+        );
+        test_source_fail(
+            &source,
+            Configuration::develop_mode(),
+            "Type signature in implementation does not match trait definition.",
+        );
+    }
+}
+
+/// The declaration writes an associated type of the opaque type itself, `Item ?it`, in the
+/// member's type. The implementation writes there the type its equality gives `Item ?jt`.
+#[test]
+pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_of_the_opaque_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Coll {
+            first : [?it : Iterator, Item ?it = I64] c -> (?it, Item ?it);
+        }
+
+        type MyArr = box struct { xs : Array I64 };
+
+        impl MyArr : Coll {
+            first : [?jt : Iterator, Item ?jt = I64] MyArr -> (?jt, I64);
+            first = |m| (m.@xs.to_iter, m.@xs.@(0));
+        }
+
+        main : IO ();
+        main = (
+            let (it, x) = MyArr { xs : [1, 2] }.first;
+            assert_eq(|_|"", it.push_front(x).to_array, [1, 1, 2]);;
+            pure()
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The declaration applies an associated type of kind `* -> *` to the opaque type, and the
+/// implementation writes `Option`, the type constructor it gives that associated type.
+#[test]
+pub fn test_opaque_impl_method_type_sig_reduces_a_higher_kinded_associated_type() {
+    let source = r##"
+        module Main;
+
+        trait c : Coll {
+            type F c : * -> *;
+            size : [?s : ToString] c -> F c ?s;
+        }
+
+        type MyArr = box struct { xs : Array I64 };
+
+        impl MyArr : Coll {
+            type F MyArr = Option;
+            size : [?q : ToString] MyArr -> Option ?q;
+            size = |m| some(m.@xs.@size);
+        }
+
+        main : IO ();
+        main = (
+            assert_eq(|_|"", Coll::size(MyArr { xs : [1, 2] }).as_some.to_string, "2");;
+            pure()
+        );
+    "##;
+    test_source(&source, Configuration::develop_mode());
+}
+
+/// The declaration applies an associated type of kind `* -> *` to the opaque type, and the
+/// implementation writes a concrete type in the place of the opaque type, under the type
+/// constructor it gives the associated type.
+#[test]
+pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_under_a_higher_kinded_associated_type(
+) {
+    let source = r##"
+        module Main;
+
+        trait c : Coll {
+            type F c : * -> *;
+            size : [?s : ToString] c -> F c ?s;
+        }
+
+        type MyArr = box struct { xs : Array I64 };
+
+        impl MyArr : Coll {
+            type F MyArr = Option;
+            size : MyArr -> Option I64;
+            size = |m| some(m.@xs.@size);
+        }
+
+        main : IO ();
+        main = println(Coll::size(MyArr { xs : [1, 2] }).as_some.to_string);
+    "##;
+    test_source_fail(
+        &source,
+        Configuration::develop_mode(),
+        "writes `Std::I64` where the trait definition writes the opaque type `?s`",
     );
 }
 
