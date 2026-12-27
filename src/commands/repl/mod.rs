@@ -143,7 +143,7 @@ fn start_default_session(
                 "{}",
                 color_hint_labels(&format!(
                     "The project in \"{}\" fails to load, so the REPL goes on without it.\n\
-                     hint: `fix check` in that directory shows why.",
+                     hint: Run `fix build` in that directory to see why.",
                     dir.to_string_lossy()
                 ))
             ),
