@@ -2914,7 +2914,7 @@ pub fn add_offset_function() -> (Arc<ExprNode>, QualType) {
 ///
 /// A pointer is a number in Fix, and this is the difference of two such numbers: the two pointers
 /// may point into different objects, the result may be negative, and the difference wraps at the
-/// width of `I64`.
+/// width of `I64`. An address narrower than `I64` is widened with zeros before the subtraction.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct OffsetFromOp {
     /// The local binding holding the pointer the distance is measured from.
@@ -2926,7 +2926,7 @@ pub struct OffsetFromOp {
 #[typetag::serde]
 impl BuiltinOp for OffsetFromOp {
     fn generate<'c, 'm>(&self, gc: &mut Generator<'c, 'm>, ty: &Arc<TypeNode>) -> Object<'c> {
-        let i8_ty = gc.context.i8_type();
+        let i64_ty = gc.context.i64_type();
 
         let origin = gc
             .get_scoped_obj_field(&self.origin_name, 0)
@@ -2935,10 +2935,19 @@ impl BuiltinOp for OffsetFromOp {
             .get_scoped_obj_field(&self.ptr_name, 0)
             .into_pointer_value();
 
-        // The element type fixes the unit the distance is counted in, and this answers in bytes.
+        // `build_ptr_diff` would subtract at the width of the address, so the addresses are widened
+        // to `I64` before the subtraction.
+        let origin_address = gc
+            .builder()
+            .build_ptr_to_int(origin, i64_ty, "origin_address@offset_from")
+            .unwrap();
+        let address = gc
+            .builder()
+            .build_ptr_to_int(ptr, i64_ty, "address@offset_from")
+            .unwrap();
         let distance = gc
             .builder()
-            .build_ptr_diff(i8_ty, ptr, origin, "ptr_diff@offset_from")
+            .build_int_sub(address, origin_address, "sub@offset_from")
             .unwrap();
 
         let obj = create_obj(ty.clone(), &vec![], None, gc, Some("alloca@offset_from"));

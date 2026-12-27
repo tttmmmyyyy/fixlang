@@ -13,7 +13,7 @@ BASE.lcov does not, in the files matching REGEX (default: the optimization passe
 Given the coverage of the generated programs as BASE and that of the test suite as OTHER, it lists
 the shapes the tests have and the generator does not write.
 
-`llvm-profdata` and `llvm-cov` are taken from `$LLVM_SYS_221_PREFIX/bin`.
+`llvm-profdata` and `llvm-cov` are taken from `$LLVM_SYS_231_PREFIX/bin`.
 """
 import argparse
 import collections
@@ -28,9 +28,9 @@ from gen import Gen
 
 
 def llvm_tool(name):
-    prefix = os.environ.get('LLVM_SYS_221_PREFIX')
+    prefix = os.environ.get('LLVM_SYS_231_PREFIX')
     if not prefix:
-        sys.exit('set LLVM_SYS_221_PREFIX to the LLVM installation holding %s' % name)
+        sys.exit('set LLVM_SYS_231_PREFIX to the LLVM installation holding %s' % name)
     return os.path.join(prefix, 'bin', name)
 
 

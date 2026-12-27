@@ -191,7 +191,6 @@ mem2reg
 memcpyopt
 mergefunc
 mergeicmps
-mergereturn
 mldst-motion
 move-auto-init
 nary-reassociate

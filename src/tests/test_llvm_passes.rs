@@ -1,13 +1,18 @@
 use crate::build::build_object_files::get_target_machine;
 use crate::configuration::{llvm_passes_for_speed, Configuration, FixOptimizationLevel};
 use crate::generator::Generator;
-use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
+use crate::tests::test_util::{
+    emitted_llvm_ir, fix_build_source_command, fix_command, module_for_target, EmittedIr,
+};
 use inkwell::context::Context;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::OptimizationLevel;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// A program small enough that the whole build is dominated by the pipeline under test, and whose
@@ -305,4 +310,55 @@ fn test_passes_optimizer_builds_only_existing_cases() {
             );
         }
     }
+}
+
+/// A function whose unreachable block holds an `insertvalue` taking itself as the aggregate it
+/// writes into, which the verifier accepts there and `jump-threading` produces. The `extractvalue`
+/// reads a position the `insertvalue` leaves unwritten, so a simplification walking the chain of
+/// aggregates to find the value at that position walks the same instruction again.
+const SELF_REFERENCING_INSERTVALUE: &str = r#"
+define i64 @f(i1 %c) {
+entry:
+  br i1 %c, label %exit, label %ret
+
+dead:
+  %agg = insertvalue [2 x i64] %agg, i64 0, 0
+  %v = extractvalue [2 x i64] %agg, 1
+  br label %exit
+
+exit:
+  %phi = phi i64 [ %v, %dead ], [ 0, %entry ]
+  ret i64 %phi
+
+ret:
+  ret i64 0
+}
+"#;
+
+/// The LLVM the compiler links finishes `correlated-propagation` on
+/// `SELF_REFERENCING_INSERTVALUE`. An LLVM with the defect of llvm/llvm-project#187381 loops
+/// forever there, which hangs a build at `-O basic` or above (#1201). The pass runs on a thread of
+/// its own so that a hang fails the test rather than stalling the suite.
+#[test]
+fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Default, &config);
+        let context = Context::create();
+        let module = module_for_target(&context, &target_machine, SELF_REFERENCING_INSERTVALUE);
+        let result = module
+            .run_passes(
+                "correlated-propagation",
+                &target_machine,
+                PassBuilderOptions::create(),
+            )
+            .map_err(|e| e.to_string());
+        // The receiver is gone only when the test has already failed on the deadline.
+        let _ = sender.send(result);
+    });
+    let result = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("`correlated-propagation` should finish on a self-referencing `insertvalue`");
+    result.expect("LLVM should run the pass");
 }

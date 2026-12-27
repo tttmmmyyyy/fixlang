@@ -115,7 +115,7 @@ fn predecessors_of_blocks<'c>(
                 Operand::Value(_) => None,
             })
             .collect();
-        let jumps = terminator.get_opcode() == InstructionOpcode::Br && successors.len() == 1;
+        let jumps = terminator.get_opcode() == InstructionOpcode::UncondBr;
         for successor in successors {
             predecessors
                 .entry(successor)

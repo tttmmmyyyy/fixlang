@@ -246,8 +246,9 @@ fn pointer_arithmetic_rc_ir(opt_level: &str) -> String {
 
 /// A pointer is a number, and the two primitives are arithmetic on that number:
 /// `Std::Ptr::add_offset` counts bytes from the address it is given, each way, and
-/// `Std::Ptr::offset_from` answers with the signed count between two addresses. Both wrap at the
-/// width of the address.
+/// `Std::Ptr::offset_from` answers with the signed count between two addresses. `add_offset`
+/// wraps at the width of the address, and `offset_from` at the width of `I64`, with a narrower
+/// address widened with zeros.
 #[test]
 pub fn test_pointer_arithmetic_counts_bytes_each_way() {
     test_source(POINTER_ARITHMETIC_SOURCE, Configuration::develop_mode());
