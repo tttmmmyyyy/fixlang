@@ -537,9 +537,11 @@ enum Mode<'a> {
         /// The locality of each input of the enclosing clone: the parameters, then the capture past
         /// them.
         inputs: &'a [LocalityKey],
-        /// The functions worth cloning (`clone_gate`); a call to one outside it stays as it is.
+        /// The functions worth cloning (`clone_gate`); a call to one outside it, or a closure
+        /// carrying one outside it, stays as it is.
         gate: &'a Set<FuncRef>,
-        /// The clones named so far, which a routed call asks for its callee's version.
+        /// The clones named so far, which a routed call or closure asks for the version of its
+        /// function.
         clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
     },
 }
