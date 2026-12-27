@@ -212,7 +212,7 @@ struct ImplCorrespondence {
 }
 
 impl Program {
-    /// For each trait member among `members`, the types each of its implementations gives the type
+    /// For each trait member among `gv_names`, the types each of its implementations gives the type
     /// variables of the member's declaration, in the order of the implementations. An
     /// implementation whose type signature disagrees with the declaration is reported instead.
     ///
@@ -223,7 +223,7 @@ impl Program {
     /// two during type-checking, would reach them with those constraints already gone.
     fn relate_opaque_member_impls<'a>(
         &self,
-        members: impl Iterator<Item = &'a FullName>,
+        gv_names: impl Iterator<Item = &'a FullName>,
         config: &Configuration,
     ) -> Result<Map<FullName, Vec<ImplCorrespondence>>, Errors> {
         // The context is built for the first member that has an opaque type, so that a program
@@ -232,7 +232,7 @@ impl Program {
 
         let mut errors = Errors::empty();
         let mut correspondences = Map::default();
-        for gv_name in members {
+        for gv_name in gv_names {
             let gv = &self.global_values[gv_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
                 continue;
