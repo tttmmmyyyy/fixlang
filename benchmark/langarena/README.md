@@ -61,6 +61,16 @@ address: it follows from the size of every function the linker placed first, so 
 redraws it. Read a cycle difference on those first five against the span above before reading it as
 the compiler, and see #654 for the measurement and #657 for what aligning the loop would buy.
 
+`../speedtest/placement_sweep.py` tells the two apart. It builds the programs with two compilers at
+the four placements there are, and says whether their cycle counts differ by more than the placement
+moves them. After two rows of `log.csv` are measured, this sweeps every program and every speedtest
+case whose cycle count moved by more than 5% between them:
+
+```
+cd ../speedtest && python3 placement_sweep.py --base ~/bin/fix-<base> --other ~/bin/fix-<other> \
+  --moved log.csv A:<base>:-1 B:<other>:-1
+```
+
 **The later of two runs comes out faster.** Of those fifty programs, 41 read fewer cycles the
 second time, by 0.35% on the average — so a comparison between two rows measured back to back is
 biased toward the second by about that much. Measure the first compiler again after the second and
