@@ -64,6 +64,10 @@ enum Pred {
 pub struct BodyGraph {
     /// Where each leaf of each binding may take objects from. A leaf with no entry takes none from
     /// anywhere else: a fresh object, or a value with no boxed leaf.
+    ///
+    /// The empty path of an unboxed binding stands for the binding as a whole. Leaves that take
+    /// objects from every operand alike lead there, and the edges to the operands start there, so
+    /// there are as many edges as leaves on the two sides together, and not one for each pair.
     preds: Map<FullName, Map<FieldPath, Vec<Pred>>>,
     /// The binding the body returns.
     ret: Option<RcVar>,
@@ -159,18 +163,16 @@ impl<'a> GraphBuilder<'a> {
         }
     }
 
-    /// Record that every leaf of `x` may take objects from every leaf of each of `sources`.
-    fn add_all(&mut self, x: &RcVar, sources: &[&RcVar]) {
-        for path in boxed_leaf_paths(&x.ty, self.type_env) {
-            self.add_all_at(x, &path, sources);
+    /// Record that each leaf of `x` at one of `paths` may take objects from every leaf of each of
+    /// `sources`.
+    fn add_all(&mut self, x: &RcVar, paths: &[FieldPath], sources: &[&RcVar]) {
+        let whole = FieldPath::default();
+        for path in paths.iter().filter(|path| **path != whole) {
+            self.add_leaf(&x.name, path, x, whole.clone());
         }
-    }
-
-    /// Record that the leaf `path` of `x` may take objects from every leaf of each of `sources`.
-    fn add_all_at(&mut self, x: &RcVar, path: &FieldPath, sources: &[&RcVar]) {
         for s in sources {
             for p in local_leaf_paths(s, self.type_env) {
-                self.add_leaf(&x.name, path, s, p);
+                self.add_leaf(&x.name, &whole, s, p);
             }
         }
     }
@@ -220,24 +222,26 @@ impl<'a> GraphBuilder<'a> {
             RcRhs::Builtin(op, args) => {
                 let arg_tys: Vec<_> = args.iter().map(|a| a.ty.clone()).collect();
                 let declared = op.result_locality(&x.ty, &arg_tys, self.type_env);
+                let mut from_all = vec![];
                 for path in boxed_leaf_paths(&x.ty, self.type_env) {
                     // `deep` covers `root`, so its atoms name every operand leaf the result leaf may
                     // hold objects of.
                     match &declared.leaf_at(&path).deep {
-                        ExtCond::Always => {
-                            let all: Vec<&RcVar> = args.iter().collect();
-                            self.add_all_at(x, &path, &all);
-                            // The value may be what the function the operation applied made.
-                            if op.applies_a_function_operand() {
-                                let pred = Pred::Indirect(IndirectStep::InOperation);
-                                self.graph.add(&x.name, &path, pred);
-                            }
-                        }
+                        ExtCond::Always => from_all.push(path),
                         ExtCond::IfAny(atoms) => {
                             for atom in atoms {
                                 self.add_leaf(&x.name, &path, &args[atom.input], atom.path.clone());
                             }
                         }
+                    }
+                }
+                if !from_all.is_empty() {
+                    let args: Vec<&RcVar> = args.iter().collect();
+                    self.add_all(x, &from_all, &args);
+                    // The value may be what the function the operation applied made.
+                    if op.applies_a_function_operand() {
+                        let pred = Pred::Indirect(IndirectStep::InOperation);
+                        self.graph.add(&x.name, &FieldPath::default(), pred);
                     }
                 }
                 if let Some(i) = op.published_operand() {
@@ -249,7 +253,7 @@ impl<'a> GraphBuilder<'a> {
                     .closures
                     .push((x.clone(), f.clone(), caps.clone()));
                 let caps: Vec<&RcVar> = caps.iter().collect();
-                self.add_all(x, &caps);
+                self.add_all(x, &boxed_leaf_paths(&x.ty, self.type_env), &caps);
             }
             RcRhs::App(callee, args) => {
                 let cref = FuncRef {
@@ -267,8 +271,9 @@ impl<'a> GraphBuilder<'a> {
                     // what it captured, or that it made.
                     let mut sources: Vec<&RcVar> = args.iter().collect();
                     sources.push(callee);
-                    self.add_all(x, &sources);
-                    for path in boxed_leaf_paths(&x.ty, self.type_env) {
+                    let paths = boxed_leaf_paths(&x.ty, self.type_env);
+                    self.add_all(x, &paths, &sources);
+                    for path in paths {
                         let step = IndirectStep::Returning(x.ty.clone(), path.clone());
                         let pred = Pred::Indirect(step);
                         self.graph.add(&x.name, &path, pred);
