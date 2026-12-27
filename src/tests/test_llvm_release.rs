@@ -13,6 +13,7 @@ mod tests {
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::LazyLock;
 
     /// An LLVM release as the places naming it write one: a major version, and the minor version
     /// where the place spells one out.
@@ -30,15 +31,10 @@ mod tests {
             .unwrap_or_else(|e| panic!("Failed to read {}: {}", path.display(), e))
     }
 
-    /// Every LLVM release `text` names, in the six ways this repository writes one.
-    ///
-    /// # Examples
-    /// The feature `llvm22-1`, the tag `llvmorg-22.1.8` and the prose `LLVM 22.1.x` each yield
-    /// `(22, Some(1))`; the Homebrew formula `llvm@22` yields `(22, None)`, since it names no minor
-    /// version.
-    fn releases_named_in(text: &str) -> Vec<Release> {
+    /// The six ways this repository writes an LLVM release.
+    static RELEASE_SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // The order of the alternatives decides nothing: the shapes do not overlap.
-        let shapes = [
+        [
             // inkwell's feature, as the project file writes it.
             r"llvm(?<major>\d+)-(?<minor>\d+)",
             // The prefix `llvm-sys` reads, whose digits are the major version and one minor digit.
@@ -50,11 +46,22 @@ mod tests {
             r"LLVM (?<major>\d+)\.(?<minor>\d+)\.x",
             // The Homebrew formula, which is named after the major version alone.
             r"llvm@(?<major>\d+)",
-        ];
+        ]
+        .iter()
+        .map(|shape| Regex::new(shape).expect("the shapes are written here"))
+        .collect()
+    });
+
+    /// Every LLVM release `text` names, in the shapes of `RELEASE_SHAPES`.
+    ///
+    /// # Examples
+    /// The feature `llvm22-1`, the tag `llvmorg-22.1.8` and the prose `LLVM 22.1.x` each yield
+    /// `(22, Some(1))`; the Homebrew formula `llvm@22` yields `(22, None)`, since it names no minor
+    /// version.
+    fn releases_named_in(text: &str) -> Vec<Release> {
         let mut releases = vec![];
-        for shape in shapes {
-            let regex = Regex::new(shape).expect("the shapes are written here");
-            for captures in regex.captures_iter(text) {
+        for shape in RELEASE_SHAPES.iter() {
+            for captures in shape.captures_iter(text) {
                 let major = captures["major"].parse().expect("the shape matches digits");
                 let minor = captures
                     .name("minor")
