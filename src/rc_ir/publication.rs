@@ -610,8 +610,9 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
     for (body, graph) in &graphs {
         published.extend(graph.published.iter().map(|v| (body.clone(), v)));
     }
-    // Where a closure that outlives its body in the graph of a global, or in a published one, is
-    // found from.
+    // The values the closures are looked for in. The published operands are among them in every build:
+    // an initializer may hand a closure to foreign code, take it back and return it, and the operand
+    // is all that shows the closure reaching the global.
     let mut closure_starts = published.clone();
     for g in &prog.globals {
         let body = Body::Global(g.symbol.clone());
@@ -641,9 +642,9 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
         here.leaves.entry(x).or_default().insert(path);
     }
     for (body, graph) in &graphs {
-        for (x, f, _) in &graph.closures {
+        for (x, _, _) in &graph.closures {
             let leaves_local = match &holding {
-                Some(reached) => flow.may_be_held(reached, body, x, f),
+                Some(reached) => flow.is_reached(reached, body, x),
                 None => true,
             };
             if leaves_local {
@@ -713,17 +714,15 @@ impl<'a> ValueFlow<'a> {
         )
     }
 
-    /// Whether the closure of `f` that `body` binds to `x` may be held where the walk for the
-    /// closures started, given the leaves that walk `reached`. A closure is held by the binding it is
-    /// made in, or by one an operation inside `f` rebuilds from the capture.
-    fn may_be_held(&self, reached: &Reached, body: &Body, x: &RcVar, f: &FuncRef) -> bool {
-        let is_reached = |body: &Body, v: &RcVar| {
-            boxed_leaf_paths(&v.ty, self.type_env)
-                .into_iter()
-                .any(|path| reached.contains_key(&(body.clone(), v.name.clone(), path)))
-        };
-        let capture = self.prog.funcs[f].capture.as_ref();
-        is_reached(body, x) || capture.is_some_and(|cap| is_reached(&Body::Func(f.clone()), cap))
+    /// Whether a walk that reached `reached` came to the closure that `body` binds to `x`.
+    ///
+    /// The walk comes to every closure its starts may hold, one rebuilt by an operation inside the
+    /// function it carries included: the walk enters that function from a call alone, and a call of a
+    /// closure value steps to that value as well.
+    fn is_reached(&self, reached: &Reached, body: &Body, x: &RcVar) -> bool {
+        boxed_leaf_paths(&x.ty, self.type_env)
+            .into_iter()
+            .any(|path| reached.contains_key(&(body.clone(), x.name.clone(), path)))
     }
 
     /// The visit of the leaf at `path` of the result of `callee`. `None` when the result is a global,
