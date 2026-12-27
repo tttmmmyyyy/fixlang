@@ -38,7 +38,7 @@ use crate::{
         lower::lower_program,
         print::{program_to_string_annotated, Annotations},
         provenance::analyze_program,
-        publication::{PublishedLeaves, ValueFlow},
+        publication::leaving_local,
         rc_insert::insert_rc,
         simplify::simplify,
         unique_check_elim, validate,
@@ -164,20 +164,10 @@ fn optimize_rc_program(
     prog = unique_check_elim::specialize(&prog, type_env);
     validate(&prog, "after specialize");
     prune(&mut prog, "after dce following specialize");
-    // In a threaded build, `Std::FFI::pack_for_thread` and `Std::mark_threaded` mark an object
-    // threaded while other bindings still reach it, and so may another Fix image given the object
-    // by `Std::FFI::boxed_to_retained_ptr`. Locality inference proves nothing of those bindings.
-    // Where such an object may have come from a caller the analysis does not see, every operation
-    // keeps the runtime dispatch.
-    let flow = ValueFlow::new(&prog, type_env);
-    let published = if config.threaded {
-        flow.published_leaves()
-    } else {
-        Some(PublishedLeaves::none())
-    };
-    if let Some(published) = published {
-        let leaving = flow.closures_leaving_local(&published);
-        prog = locality::specialize(&prog, type_env, &published, &leaving);
+    // Where an object an operation marks threaded may have come from a caller the analysis does not
+    // see, every operation keeps the runtime dispatch.
+    if let Some(leaving) = leaving_local(&prog, type_env, config.threaded) {
+        prog = locality::specialize(&prog, type_env, &leaving);
         validate(&prog, "after locality");
         prune(&mut prog, "after dce following locality");
     }

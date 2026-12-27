@@ -10,8 +10,8 @@
 //! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
 //! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach, and
 //! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
-//! `publication::ValueFlow::published_leaves` finds those bindings, and the walk proves nothing of
-//! them from where they are bound. A forward may-analysis over the value flow therefore decides the
+//! `publication::leaving_local` finds those bindings, and the walk proves nothing of them from where
+//! they are bound. A forward may-analysis over the value flow therefore decides the
 //! question, provided it distinguishes two facts about a value, because reference counting is *shallow*: a
 //! retain touches only the root object, a release recurses into children only at zero and through a
 //! dispatching traverser, and `is_unique` reads only the root.
@@ -28,8 +28,7 @@
 //! then outlives an indirect call, whose caller knows nothing of what the closure holds. A captured
 //! object can leave the local state after the closure is made in two ways: it joins the graph of a
 //! global value, which is marked global once the initializer returns, or it is published.
-//! `publication::ValueFlow::closures_leaving_local` finds the closures this may happen to, and they
-//! keep the canonical version of their function.
+//! `publication::leaving_local` finds the closures this may happen to as well, and they keep the canonical version of their function.
 //!
 //! Two layers carry those facts, mirroring the provenance / uniqueness pair. The symbolic layer
 //! (`ExtCond`, `LeafCond`, `ExtShape`) states, for a function or an op, the condition on its inputs
@@ -50,7 +49,7 @@ use crate::rc_ir::ast::{
     RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
-use crate::rc_ir::publication::{Body, ClosuresLeavingLocal, PublishedLeaves};
+use crate::rc_ir::publication::{Body, LeavingInBody, LeavingLocal};
 use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
 use std::sync::Arc;
@@ -460,16 +459,16 @@ impl LocalityKey {
         })
     }
 
-    /// The key of a value of type `ty` about which nothing is proved — what an input reached from
-    /// outside the analysis (an entry point, an indirect call, a call from outside this compilation
-    /// unit) carries, and the key of every function's canonical version.
+    /// The key of a value of type `ty` about which nothing is proved — what an input
+    /// carries that is reached from outside the analysis: a parameter at an entry point, at an
+    /// indirect call, or at a call from outside this compilation unit.
     pub fn all_may_ext(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> LocalityKey {
         LocalityKey(LeafKey::uniform(ty, type_env, Locality::MayExt))
     }
 }
 
-/// A clone's key holds one `LocalityKey` per parameter of its function, each of that parameter's
-/// shape, so the keys of one function spell strings that differ wherever the keys do.
+/// A clone's key holds one `LocalityKey` per input of its function, the parameters and then the
+/// capture past them, each of that input's shape, so the keys of one function spell strings that differ wherever the keys do.
 ///
 /// # Examples
 /// Take a function `f` whose first parameter has one boxed leaf and whose second has two. The key
@@ -498,16 +497,16 @@ struct Walk<'a> {
     summaries: &'a Map<FuncRef, ExtShape>,
     /// The symbolic locality of every local binding the walk has passed.
     env: Map<FullName, ExtShape>,
-    /// The leaves an operation may mark threaded while a binding still reaches them, in every body.
-    published: &'a PublishedLeaves,
-    /// The published leaves of each binding of the body being walked.
-    published_here: Option<&'a Map<FullName, Set<FieldPath>>>,
+    /// The leaves and the closures nothing may be proved of, in every body.
+    leaving: &'a LeavingLocal,
+    /// The part of `leaving` that lies in the body being walked.
+    leaving_here: Option<&'a LeavingInBody>,
     /// What this walk does besides computing shapes.
     mode: Mode<'a>,
 }
 
-/// What the walk replaces in a `let`'s right-hand side: a call's callee, routed to a clone, or an
-/// operation, annotated as acting on local objects.
+/// What the walk replaces in a `let`'s right-hand side: a call's callee or a closure's
+/// target, routed to a clone, or an operation, annotated as acting on local objects.
 enum Rewritten {
     /// The clone of the callee the call is routed to.
     Callee(RcVar),
@@ -529,8 +528,8 @@ enum Mode<'a> {
         /// its arguments, and the target of a closure, by its capture.
         dependent_calls: Vec<FuncRef>,
     },
-    /// Annotate the reference-counting nodes and route the direct calls, under inputs the enclosing
-    /// clone's key makes concrete.
+    /// Annotate the reference-counting nodes, and route the direct calls and the closures made, under
+    /// inputs the enclosing clone's key makes concrete.
     Clone {
         /// The locality of each input of the enclosing clone: the parameters, then the capture past
         /// them.
@@ -539,11 +538,6 @@ enum Mode<'a> {
         gate: &'a Set<FuncRef>,
         /// The clones named so far, which a routed call asks for its callee's version.
         clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
-        /// The closures whose captured objects may leave the local state after the closure is made,
-        /// which keep the canonical version of their target.
-        leaving: &'a ClosuresLeavingLocal,
-        /// The body being walked.
-        body: Body,
     },
 }
 
@@ -552,7 +546,7 @@ impl<'a> Walk<'a> {
     fn new(
         prog: &'a RcProgram,
         type_env: &'a TypeEnv,
-        published: &'a PublishedLeaves,
+        leaving: &'a LeavingLocal,
         summaries: &'a Map<FuncRef, ExtShape>,
         mode: Mode<'a>,
     ) -> Self {
@@ -561,8 +555,8 @@ impl<'a> Walk<'a> {
             type_env,
             summaries,
             env: Map::default(),
-            published,
-            published_here: None,
+            leaving,
+            leaving_here: None,
             mode,
         }
     }
@@ -571,7 +565,7 @@ impl<'a> Walk<'a> {
     /// the input they are. Returns the shape of the body's value and the body, rewritten in clone
     /// mode and unchanged in survey mode.
     fn walk_func(&mut self, func: &RcFunc) -> (ExtShape, RcExprNode) {
-        self.published_here = self.published.in_body(&Body::Func(func.name.clone()));
+        self.leaving_here = self.leaving.in_body(&Body::Func(func.name.clone()));
         for (i, p) in func.params.iter().enumerate() {
             let shape = ExtShape::identity(&p.ty, self.type_env, i);
             self.bind(&p.name, shape);
@@ -585,14 +579,14 @@ impl<'a> Walk<'a> {
 
     /// Walk a global's initializer, which takes no input.
     fn walk_global(&mut self, global: &RcGlobalInit) -> RcExprNode {
-        self.published_here = self.published.in_body(&Body::Global(global.symbol.clone()));
+        self.leaving_here = self.leaving.in_body(&Body::Global(global.symbol.clone()));
         self.walk(&global.init).1
     }
 
     /// Bind `var` to `shape`, proving nothing of the leaves an operation may mark threaded while
     /// `var` still reaches them.
     fn bind(&mut self, var: &FullName, shape: ExtShape) {
-        let shape = match self.published_here.and_then(|leaves| leaves.get(var)) {
+        let shape = match self.leaving_here.and_then(|here| here.leaves.get(var)) {
             Some(paths) => shape.unproved_at(paths),
             None => shape,
         };
@@ -852,6 +846,12 @@ impl<'a> Walk<'a> {
         target: &FuncRef,
         capture: LeafCond,
     ) -> Option<FuncRef> {
+        if self
+            .leaving_here
+            .is_some_and(|here| here.closures.contains(&closure.name))
+        {
+            return None;
+        }
         let func = &self.prog.funcs[target];
         match &mut self.mode {
             Mode::Survey {
@@ -866,10 +866,8 @@ impl<'a> Walk<'a> {
                 inputs,
                 gate,
                 clones,
-                leaving,
-                body,
             } => {
-                if !gate.contains(target) || leaving.contains(body, &closure.name) {
+                if !gate.contains(target) {
                     return None;
                 }
                 let mut key = canonical_key(func, self.type_env);
@@ -877,10 +875,8 @@ impl<'a> Walk<'a> {
                     .capture
                     .as_ref()
                     .expect("the target of a closure takes a capture");
-                *key.last_mut().unwrap() = LocalityKey(
-                    LeafMap::uniform(&cap.ty, self.type_env, capture)
-                        .to_key(|cond| cond.resolve(inputs)),
-                );
+                *key.last_mut().unwrap() =
+                    ExtShape::uniform(&cap.ty, self.type_env, capture).resolve(inputs);
                 Some(clones.request(target, key))
             }
         }
@@ -1056,26 +1052,27 @@ fn canonical_key(func: &RcFunc, type_env: &TypeEnv) -> Vec<LocalityKey> {
 fn survey<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    published: &'a PublishedLeaves,
+    leaving: &'a LeavingLocal,
     summaries: &'a Map<FuncRef, ExtShape>,
 ) -> Walk<'a> {
     let mode = Mode::Survey {
         has_dependent_site: false,
         dependent_calls: vec![],
     };
-    Walk::new(prog, type_env, published, summaries, mode)
+    Walk::new(prog, type_env, leaving, summaries, mode)
 }
 
 /// What a survey of `func`'s body reports to the clone gate: whether some site's answer depends on
-/// the inputs, and which direct callees the body hands an input-dependent leaf to.
+/// the inputs, and which functions the body hands an input-dependent leaf to, by a
+/// direct call or as the capture of a closure.
 fn survey_gate_material(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    published: &PublishedLeaves,
+    leaving: &LeavingLocal,
     summaries: &Map<FuncRef, ExtShape>,
     func: &RcFunc,
 ) -> (bool, Vec<FuncRef>) {
-    let mut walk = survey(prog, type_env, published, summaries);
+    let mut walk = survey(prog, type_env, leaving, summaries);
     walk.walk_func(func);
     match walk.mode {
         Mode::Survey {
@@ -1098,7 +1095,7 @@ fn survey_gate_material(
 fn summarize(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    published: &PublishedLeaves,
+    leaving: &LeavingLocal,
 ) -> Map<FuncRef, ExtShape> {
     let mut summaries: Map<FuncRef, ExtShape> = prog
         .funcs
@@ -1109,7 +1106,7 @@ fn summarize(
         let mut changed = false;
         let mut next = summaries.clone();
         for func in prog.funcs.values() {
-            let (result, _) = survey(prog, type_env, published, &summaries).walk_func(func);
+            let (result, _) = survey(prog, type_env, leaving, &summaries).walk_func(func);
             let merged = summaries[&func.name].join(&result);
             if merged != summaries[&func.name] {
                 next.insert(func.name.clone(), merged);
@@ -1123,35 +1120,31 @@ fn summarize(
     }
 }
 
-/// A walk that annotates the reference-counting nodes and routes the direct calls, under inputs the
-/// enclosing clone's key made concrete.
+/// A walk that annotates the reference-counting nodes, and routes the direct calls and the closures
+/// made, under inputs the enclosing clone's key made concrete.
 fn annotate<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    published: &'a PublishedLeaves,
+    leaving: &'a LeavingLocal,
     summaries: &'a Map<FuncRef, ExtShape>,
     gate: &'a Set<FuncRef>,
     inputs: &'a [LocalityKey],
     clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
-    leaving: &'a ClosuresLeavingLocal,
-    body: Body,
 ) -> Walk<'a> {
     let mode = Mode::Clone {
         inputs,
         gate,
         clones,
-        leaving,
-        body,
     };
-    Walk::new(prog, type_env, published, summaries, mode)
+    Walk::new(prog, type_env, leaving, summaries, mode)
 }
 
 // --- phase 2: cloning by input locality ---------------------------------------------------------
 
 /// The functions worth cloning: those whose own reference-counting sites are annotated differently
 /// under different input localities, and those that hand an input-dependent leaf to such a function
-/// through a direct call. A least fixed point over the direct-call graph, as
-/// `funcs_reaching_unique_check` is.
+/// through a direct call, or as the capture of a closure carrying it. A least fixed point over the
+/// graph of those calls and closures.
 ///
 /// Closing it transitively is what keeps a forwarding function — one that counts no reference
 /// itself — from staying canonical, which would make it derive its callee's key from inputs proving
@@ -1159,14 +1152,14 @@ fn annotate<'a>(
 fn clone_gate(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    published: &PublishedLeaves,
+    leaving: &LeavingLocal,
     summaries: &Map<FuncRef, ExtShape>,
 ) -> Set<FuncRef> {
     let mut gated: Set<FuncRef> = Set::default();
     let mut dependent_calls: Map<FuncRef, Vec<FuncRef>> = Map::default();
     for func in prog.funcs.values() {
         let (has_dependent_site, calls) =
-            survey_gate_material(prog, type_env, published, summaries, func);
+            survey_gate_material(prog, type_env, leaving, summaries, func);
         if has_dependent_site {
             gated.insert(func.name.clone());
         }
@@ -1177,16 +1170,11 @@ fn clone_gate(
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-/// Nothing is proved of the `published` leaves, and nothing of the capture of a closure in `leaving`
-/// inside the function the closure carries.
-pub fn specialize(
-    prog: &RcProgram,
-    type_env: &TypeEnv,
-    published: &PublishedLeaves,
-    leaving: &ClosuresLeavingLocal,
-) -> RcProgram {
-    let summaries = summarize(prog, type_env, published);
-    let gate = clone_gate(prog, type_env, published, &summaries);
+/// Nothing is proved of the leaves in `leaving`, nor of the capture of a closure in it inside the
+/// function the closure carries.
+pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, leaving: &LeavingLocal) -> RcProgram {
+    let summaries = summarize(prog, type_env, leaving);
+    let gate = clone_gate(prog, type_env, leaving, &summaries);
     let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new(copy_tag::LOCALITY);
 
     // Keep every function's canonical version, which receives every path into this compilation unit.
@@ -1197,18 +1185,8 @@ pub fn specialize(
     // A global initializer takes no argument, so its body resolves against no inputs.
     let mut globals: Vec<RcGlobalInit> = vec![];
     for g in prog.globals.iter() {
-        let init = annotate(
-            prog,
-            type_env,
-            published,
-            &summaries,
-            &gate,
-            &[],
-            &mut clones,
-            leaving,
-            Body::Global(g.symbol.clone()),
-        )
-        .walk_global(g);
+        let init =
+            annotate(prog, type_env, leaving, &summaries, &gate, &[], &mut clones).walk_global(g);
         globals.push(g.with_init(init));
     }
 
@@ -1219,13 +1197,11 @@ pub fn specialize(
         let body = annotate(
             prog,
             type_env,
-            published,
+            leaving,
             &summaries,
             &gate,
             &key,
             &mut clones,
-            leaving,
-            Body::Func(fref.clone()),
         )
         .walk_func(&func)
         .1;
