@@ -5,7 +5,10 @@
 mod tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
-        tests::test_util::{deprecation_report, run_source_capture, test_source, test_source_fail},
+        tests::test_util::{
+            config_with_valgrind, deprecation_report, run_source_capture, test_source,
+            test_source_fail,
+        },
     };
 
     /// The definitions the tests share: checks comparing with `to_string` and with `format`, a user
@@ -74,8 +77,7 @@ check_write_format : [args : FormatArgs] String -> String -> args -> String -> I
     /// output and `stderr` to the standard error. The program runs without valgrind, whose report
     /// would go to the standard error as well.
     fn assert_writes(source: &str, stdout: &str, stderr: &str) {
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
+        let config = config_with_valgrind(ValgrindTool::None);
         let output = run_source_capture(source, config);
         let written_stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let written_stderr = String::from_utf8_lossy(&output.stderr).to_string();

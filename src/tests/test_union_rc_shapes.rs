@@ -7,15 +7,13 @@ mod union_rc_shapes_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     /// Compile and run a source with Valgrind switched off, leaving the program's own assertions to
     /// decide the outcome.
     fn test_source_without_valgrind(source: &str) {
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::None));
     }
 
     /// Matching a union built on the spot lets the simplifier replace the match with the arm it

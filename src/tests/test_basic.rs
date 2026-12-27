@@ -8,10 +8,10 @@ use crate::{
     error::panic_if_err,
     misc::{function_name, number_to_varname},
     tests::test_util::{
-        assert_grammar_accepts, assert_grammar_rejects, emitted_llvm_ir, fix_command,
-        generated_llvm_ir_modules, integer_operations_checked_config, run_source_assert_failed,
-        run_source_capture, runtime_checked_config, test_files_in_directory, test_source,
-        test_source_fail, test_source_with_c, EmittedIr,
+        assert_grammar_accepts, assert_grammar_rejects, config_with_valgrind, emitted_llvm_ir,
+        fix_command, generated_llvm_ir_modules, integer_operations_checked_config,
+        run_source_assert_failed, run_source_capture, runtime_checked_config,
+        test_files_in_directory, test_source, test_source_fail, test_source_with_c, EmittedIr,
     },
 };
 use rand::{thread_rng, Rng};
@@ -9060,9 +9060,7 @@ pub fn test_iterator_filtermap() {
         pure()
     );
     "##;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::None);
-    test_source(&source, config);
+    test_source(&source, config_with_valgrind(ValgrindTool::None));
 }
 
 /// Verifies that a pipeline of `product` and `filter_map` finds the one Pythagorean triple
@@ -13890,8 +13888,7 @@ main = (
 );
     "##;
     // Run without valgrind so the program's own stderr is not mixed with the valgrind report.
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::None);
+    let config = config_with_valgrind(ValgrindTool::None);
     let output = run_source_capture(&source, config);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -13926,8 +13923,7 @@ main = (
     pure()
 );
     "##;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::None);
+    let config = config_with_valgrind(ValgrindTool::None);
     let output = run_source_capture(&source, config);
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ab\n\nc d\n");
     assert_eq!(String::from_utf8_lossy(&output.stderr), "xy\n\n");
@@ -13953,8 +13949,7 @@ main = (
     "##,
             call
         );
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
+        let config = config_with_valgrind(ValgrindTool::None);
         let output = run_source_capture(&source, config);
         assert_eq!(
             output.status.code(),

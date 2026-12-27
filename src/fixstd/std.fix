@@ -510,7 +510,7 @@ namespace Array {
     // Reverse an array.
     //
     // # Parameters
-    // - `array` - The array to be reversed.
+    // - `arr`: The array to be reversed.
     reverse : Array a -> Array a;
     reverse = |arr| (
         let n = arr.@size;
@@ -595,11 +595,11 @@ namespace Array {
 
     // Insertion sort for the specified range in an array.
     //
-    // # parameters
+    // # Parameters
     // - `less_than`: A function that takes two elements and returns true if the first is
     //   less than the second.
-    // - `start`
-    // - `end`
+    // - `start`: The starting index of the range to sort.
+    // - `end`: The ending index of the range to sort.
     // - `arr`: An array of elements to be sorted.
     _insertion_sort_by_ranged : ((a, a) -> Bool) -> I64 -> I64 -> Array a -> Array a;
     _insertion_sort_by_ranged = |less_than, start, end, arr| (
@@ -678,16 +678,16 @@ namespace Array {
     // # Parameters
     // - `arr`: An array of elements to be sorted.
     sort_stable : [a : LessThan] Array a -> Array a;
-    sort_stable = |arr| arr.sort_stable_by(|(lhs, rhs)| lhs < rhs);    
+    sort_stable = |arr| arr.sort_stable_by(|(lhs, rhs)| lhs < rhs);
 
     // Stable sort by a "less than" comparator.
     //
     // Implemented by merge sort, which allocates an array as large as the one being sorted.
     //
     // # Parameters
-    // 
-    // * `less_than` - The comparator function.
-    // * `array` - The array to be sorted.
+    // - `less_than`: A function that takes two elements and returns true if the first is
+    //   less than the second.
+    // - `arr`: An array of elements to be sorted.
     //
     // # Examples
     // ```fix

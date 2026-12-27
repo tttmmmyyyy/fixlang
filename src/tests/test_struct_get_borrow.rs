@@ -17,7 +17,7 @@ mod struct_get_borrow_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const STRUCT_GET_BORROW_SOURCE: &str = r#"
@@ -124,9 +124,10 @@ main = (
     /// through instead, which these assertions catch without Valgrind.
     #[test]
     pub fn test_struct_get_borrow_correctness() {
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(STRUCT_GET_BORROW_SOURCE, config);
+        test_source(
+            STRUCT_GET_BORROW_SOURCE,
+            config_with_valgrind(ValgrindTool::None),
+        );
     }
 
     /// The container a read borrows is freed exactly once and leaks nothing, and a field read out
@@ -270,9 +271,10 @@ main = (
     /// read that failed to carry a reference out would read a freed value here.
     #[test]
     pub fn test_borrowed_container_correctness() {
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(BORROWED_CONTAINER_SOURCE, config);
+        test_source(
+            BORROWED_CONTAINER_SOURCE,
+            config_with_valgrind(ValgrindTool::None),
+        );
     }
 
     /// The same source under Valgrind MemCheck and the develop-mode checks, which is where

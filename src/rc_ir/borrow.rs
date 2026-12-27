@@ -51,9 +51,9 @@ use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    continuation_of, for_each_node, is_value_used, map_children, map_continuation, FieldPath,
-    FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState,
-    RcVar, VarPath,
+    continuation_of, for_each_node, is_value_used, map_children, map_continuation, only_returns,
+    FieldPath, FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcState, RcVar, VarPath,
 };
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::ownership::{
@@ -555,12 +555,12 @@ fn tail_result_vars(body: &RcExprNode) -> Set<FullName> {
 
 /// Collect the tail-position `App` and `Match` bindings of a subtree into `out`. `in_tail` says
 /// whether the subtree itself sits in tail position: a binding is in tail position when its
-/// continuation does nothing but return it (`trivially_returns`) and the subtree holding it is too,
+/// continuation does nothing but return it (`only_returns`) and the subtree holding it is too,
 /// and a match arm inherits the tail position of the match.
 fn mark_tail(node: &RcExprNode, in_tail: bool, out: &mut Set<FullName>) {
     match node.expr.as_ref() {
         RcExpr::Let(x, rhs, k) => {
-            let is_tail = in_tail && trivially_returns(k, &x.name);
+            let is_tail = in_tail && only_returns(k, &x.name);
             match rhs {
                 RcRhs::App(..) if is_tail => {
                     out.insert(x.name.clone());
@@ -584,22 +584,6 @@ fn mark_tail(node: &RcExprNode, in_tail: bool, out: &mut Set<FullName>) {
         | RcExpr::DestructureUnboxed(_, _, k)
         | RcExpr::Eval(_, k) => mark_tail(k, in_tail, out),
         RcExpr::Ret(_) => {}
-    }
-}
-
-/// Whether a continuation does nothing but rename `x` and return it — the tail chain a real operation
-/// (a retain, release, or any non-rename binding) would break.
-fn trivially_returns(k: &RcExprNode, x: &FullName) -> bool {
-    match k.expr.as_ref() {
-        RcExpr::Ret(v) => v.name == *x,
-        RcExpr::Let(s, RcRhs::Var(y), k2) if y.name == *x => trivially_returns(k2, &s.name),
-        // A binding of anything but a rename of `x`, and every other construct, is a real operation
-        // that breaks the chain.
-        RcExpr::Let(..)
-        | RcExpr::Retain(..)
-        | RcExpr::Release(..)
-        | RcExpr::DestructureUnboxed(..)
-        | RcExpr::Eval(..) => false,
     }
 }
 
@@ -1795,13 +1779,13 @@ impl RetainSinker<'_> {
 
     /// One node of a retain's way down.
     fn sink_inner(&self, r: &SinkingRetain, node: &RcExprNode) -> Option<RcExprNode> {
-        let consumes = |objects: Vec<VarPath>| objects.contains(&r.object);
+        let include_object = |objects: Vec<VarPath>| objects.contains(&r.object);
         match node.expr.as_ref() {
             RcExpr::Ret(_) => None,
             RcExpr::Release(v, path, _, k) => {
                 // A release whose object is path-dependent is a drop of the other objects it may
                 // be.
-                if consumes(self.model.other_objects(v, path)) {
+                if include_object(self.model.other_objects(v, path)) {
                     return Some(r.placed_before(node));
                 }
                 let un_bumped = self.model.acted_references(v, path);
@@ -1833,7 +1817,9 @@ impl RetainSinker<'_> {
                     node.source.clone(),
                 ))
             }
-            RcExpr::Let(x, rhs, _) if consumes(self.model.rhs_consumed_objects(rhs, &x.ty)) => {
+            RcExpr::Let(x, rhs, _)
+                if include_object(self.model.rhs_consumed_objects(rhs, &x.ty)) =>
+            {
                 Some(r.placed_before(node))
             }
             RcExpr::Let(..)

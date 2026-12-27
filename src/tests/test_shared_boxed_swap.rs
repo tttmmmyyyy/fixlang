@@ -10,7 +10,7 @@ mod shared_boxed_swap_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const SHARED_BOXED_SWAP_SOURCE: &str = r#"
@@ -52,8 +52,9 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(SHARED_BOXED_SWAP_SOURCE, config);
+        test_source(
+            SHARED_BOXED_SWAP_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 }

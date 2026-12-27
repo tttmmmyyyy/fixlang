@@ -10,7 +10,7 @@ mod float_text_buffer_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::{test_source, test_source_fail},
+        tests::test_util::{config_with_valgrind, test_source, test_source_fail},
     };
 
     /// Writes the widest text each of the functions can produce -- the least value of each
@@ -59,9 +59,7 @@ main : IO () = (
     pure()
 );
 "#;
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::MemCheck));
     }
 
     /// A buffer shorter than the most bytes a writer of a number's text can write stops the program
