@@ -3,20 +3,20 @@
 //! dispatch and increment or decrement the count directly.
 //!
 //! Exactly seven operations take an object out of the local state: reading a global (whose
-//! initializer marks its whole result graph global), evaluating a string literal or an array literal
-//! of numbers (whose storage is a constant the program's data holds, marked global where it stands),
-//! `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr` and
-//! `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a shared
-//! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
-//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach, and
-//! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
-//! `publication::leaving_local` finds those bindings, and the walk proves nothing of them from where
-//! they are bound. A forward may-analysis over the value flow therefore decides the
-//! question, provided it distinguishes two facts about a value, because reference counting is *shallow*: a
+//! initializer marks its whole result graph global), evaluating a string literal or an array
+//! literal of numbers (whose storage is a constant the program's data holds, marked global where it
+//! stands), `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr`
+//! and `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a
+//! shared container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
+//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach,
+//! and so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
+//! `publication::leaving_local` finds those bindings, and the walk proves nothing of them from
+//! where they are bound. A forward may-analysis over the value flow therefore decides the question,
+//! provided it distinguishes two facts about a value, because reference counting is *shallow*: a
 //! retain touches only the root object, a release recurses into children only at zero and through a
-//! dispatching traverser, and `is_unique` reads only the root.
-//! So `DeepLocal ⊑ RootLocal ⊑ MayExt`: the root fact is what an annotation needs, and the deep
-//! fact is what reading out of a container needs.
+//! dispatching traverser, and `is_unique` reads only the root. So `DeepLocal ⊑ RootLocal ⊑ MayExt`:
+//! the root fact is what an annotation needs, and the deep fact is what reading out of a container
+//! needs.
 //!
 //! A third fact runs the other way: a value read out of a global's graph is certainly global, root
 //! and all, and reference counting skips it, so an operation on it is dropped whole. It holds
@@ -24,11 +24,12 @@
 //! establishes it, for itself: a summary and an op's declaration never carry it.
 //!
 //! A closure carries its function and its capture together, so a function is specialized on the
-//! locality of its capture where the closure is made, and the closure is given that clone. The proof
-//! then outlives an indirect call, whose caller knows nothing of what the closure holds. A captured
-//! object can leave the local state after the closure is made in two ways: it joins the graph of a
-//! global value, which is marked global once the initializer returns, or it is published.
-//! `publication::leaving_local` finds the closures this may happen to as well, and they keep the canonical version of their function.
+//! locality of its capture where the closure is made, and the closure is given that clone. The
+//! proof then outlives an indirect call, whose caller knows nothing of what the closure holds. A
+//! captured object can leave the local state after the closure is made in two ways: it joins the
+//! graph of a global value, which is marked global once the initializer returns, or it is
+//! published. `publication::leaving_local` finds the closures this may happen to as well, and they
+//! keep the canonical version of their function.
 //!
 //! Two layers carry those facts, mirroring the provenance / uniqueness pair. The symbolic layer
 //! (`ExtCond`, `LeafCond`, `ExtShape`) states, for a function or an op, the condition on its inputs
@@ -49,9 +50,10 @@ use crate::rc_ir::ast::{
     RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
-use crate::rc_ir::publication::{Body, LeavingInBody, LeavingLocal};
+use crate::rc_ir::publication::{LeavingInBody, LeavingLocal};
 use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
+use crate::rc_ir::value_flow::Body;
 use std::sync::Arc;
 
 /// What is proved about one boxed leaf, once the enclosing function's inputs are concrete. A

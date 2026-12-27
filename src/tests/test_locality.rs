@@ -553,6 +553,16 @@ mod runtime_tests {
     /// How many of the `global_reads` programs are compiled and run at once.
     const GLOBAL_READS_WORKERS: usize = 6;
 
+    /// Run `source` as a threaded build in development mode, where the target has threads.
+    fn test_threaded_source(source: &str) {
+        if skipped_on_wasm("threads") {
+            return;
+        }
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
     /// Verifies that the annotations on a program walking all three doors out of the local state
     /// hold at run time — a global read directly, out of a container and out of a global struct, and
     /// a value rebuilt from a retained pointer.
@@ -634,13 +644,7 @@ mod runtime_tests {
     /// with another binding reaching it.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!("test_locality/cases/published/main.fix"));
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where a value handed to
@@ -648,13 +652,9 @@ mod runtime_tests {
     /// that rebuilds it, and written through a pointer into a container.
     #[test]
     fn test_annotations_hold_where_a_value_handed_to_foreign_code_comes_back_unseen() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published_foreign/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/published_foreign/main.fix"
+        ));
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where the program puts
@@ -678,23 +678,9 @@ mod runtime_tests {
     /// the value it is given, which reaches it from a call the analysis does not see.
     #[test]
     fn test_annotations_hold_where_a_destructor_packs_its_value() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published_unseen/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
-    }
-
-    /// Run `source` as a threaded build in development mode, where the target has threads.
-    fn test_threaded_source(source: &str) {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/published_unseen/main.fix"
+        ));
     }
 
     /// Verifies that the annotations inside the functions closures carry hold at run time, where the

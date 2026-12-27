@@ -26,3 +26,4 @@ pub mod specialization;
 pub mod test_program;
 pub mod unique_check_elim;
 pub mod validate;
+pub mod value_flow;
