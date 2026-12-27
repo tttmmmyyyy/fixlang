@@ -115,20 +115,23 @@ pub(crate) fn llvm_passes_for_speed() -> Vec<String> {
 /// `test_speculative_execution_hoists_only_what_costs_nothing` checks that the option still has
 /// this effect.
 ///
-/// `-scev-cheap-expansion-budget=3` keeps `indvars` from rewriting the exit test `i <u n` of a
-/// loop whose start LLVM cannot bound into `i != umax(start, n)`. Such a loop is the one an
-/// iterator runs to skip elements, and the element it reads is bounds-checked against the same
-/// `n`: while the exit test stays `i <u n`, the check repeats it and is folded away, and once the
-/// test is rewritten, the check runs on every element. `indvars` rewrites the test when expanding
-/// `umax(start, n) - start` costs at most the budget, and LLVM 23 prices that expansion one lower
-/// than LLVM 22 did, which brings it within the default budget of 4. Against the default, over the
-/// 124 cases of `benchmark/speedtest` run with `--langarena`, the option takes 1.70% off the
-/// instruction counts — `iter_flatten` 37.1%, `iter_filter` 29.0%, `dyn_iter_branch` 22.2%,
-/// `nbody` 13.4%, `Sort::Merge` 10.3%, 20 cases in all — against 14.4% back on `Etc::GameOfLife`,
-/// 4.2% on `sort_stable` and less on 7 more. Over 49 yukicoder solutions it takes 0.13% off, with
-/// none going up. A budget of 2 goes too far, doubling the instruction count of `prime_table`.
+/// `-scev-cheap-expansion-budget=3` keeps `indvars` from rewriting the exit test `i < n` of a loop
+/// whose start LLVM cannot bound into `i != max(start, n)`. The rewritten loop computes the maximum
+/// each time it is entered, so where such a loop is the inner one, as in an iterator that skips
+/// elements or walks an array of arrays, the outer loop pays for it on every element. `indvars`
+/// rewrites the test when expanding `max(start, n) - start` costs at most the budget. LLVM 23 prices
+/// that expansion one lower than LLVM 22 did on x86-64 without AVX-512, which brings it within the
+/// default budget of 4 there; on x86-64 with AVX-512, AArch64 and WebAssembly it is within the
+/// default budget under both. Against the default, over the 125 cases of `benchmark/speedtest` run
+/// with `--langarena` on x86-64 without AVX-512, the option takes 0.43% off the instruction counts —
+/// `iter_flatten` 32.8%, `dyn_iter_bind` 18.2%, `Sort::Merge` 7.9%, `cp_z_algorithm` 7.8% — against
+/// 9.9% back on `iter_filter` and `iter_filter_map`, 5.8% on `sort_stable` and less on 4 more. Over
+/// 49 yukicoder solutions it takes 0.13% off, with none going up by more than 0.02%.
 /// `test_indvars_keeps_an_exit_test_whose_count_needs_an_umax` checks that the option still has
-/// this effect.
+/// this effect. A budget of 2 goes too far: it leaves a loop whose count needs a division, such as
+/// the one marking the multiples in a sieve, without unrolling, and doubles the instruction count of
+/// `prime_table`. `test_a_loop_whose_count_needs_a_division_is_unrolled` checks that the budget
+/// stays above that.
 const LLVM_OPTIONS_OF_EVERY_BUILD: [&str; 3] = [
     "-no-phi-elim-live-out-early-exit",
     "-spec-exec-max-speculation-cost=0",
