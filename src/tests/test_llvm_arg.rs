@@ -498,6 +498,18 @@ mod tests {
         );
     }
 
+    /// The module the textual IR `ir` holds, after LLVM's optimizer has run the pipeline `passes` on
+    /// it for the machine the tests run on, with the options every build hands LLVM.
+    fn module_after_passes<'ctx>(context: &'ctx Context, ir: &str, passes: &str) -> Module<'ctx> {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+        let module = module_for_target(context, &target_machine, ir);
+        module
+            .run_passes(passes, &target_machine, PassBuilderOptions::create())
+            .expect("LLVM should run the passes");
+        module
+    }
+
     /// A loop counting `i` up from an unknown start while `i <u 1000000`, with a second exit in its
     /// body, the shape of a loop that skips elements until one passes a test. LLVM can count its
     /// iterations only as `umax(start, 1000000) - start`.
@@ -526,17 +538,9 @@ mod tests {
     /// renames or drops the option, which LLVM otherwise does silently.
     #[test]
     fn test_indvars_keeps_an_exit_test_whose_count_needs_an_umax() {
-        let config = Configuration::develop_mode();
-        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let module = module_for_target(&context, &target_machine, COUNTED_LOOP_WITH_A_SECOND_EXIT);
-        module
-            .run_passes(
-                "loop(indvars)",
-                &target_machine,
-                PassBuilderOptions::create(),
-            )
-            .expect("LLVM should run the pass");
+        let module =
+            module_after_passes(&context, COUNTED_LOOP_WITH_A_SECOND_EXIT, "loop(indvars)");
         let ir = module.print_to_string().to_string();
         assert!(
             !ir.contains("llvm.umax"),
@@ -584,17 +588,9 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_a_loop_whose_count_needs_a_division_is_unrolled() {
-        let config = Configuration::develop_mode();
-        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let module = module_for_target(
-            &context,
-            &target_machine,
-            MARKING_THE_MULTIPLES_OF_EACH_NUMBER,
-        );
-        module
-            .run_passes("loop-unroll", &target_machine, PassBuilderOptions::create())
-            .expect("LLVM should run the pass");
+        let module =
+            module_after_passes(&context, MARKING_THE_MULTIPLES_OF_EACH_NUMBER, "loop-unroll");
         let most_marks_in_a_block = module
             .get_function("sieve")
             .expect("the module should define `sieve`")

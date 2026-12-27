@@ -10,6 +10,7 @@
 mod tests {
     use regex::Regex;
     use std::fs;
+    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -90,7 +91,7 @@ mod tests {
     /// The files git tracks, as paths relative to the root of the repository.
     fn tracked_files() -> Vec<String> {
         let output = Command::new("git")
-            .arg("ls-files")
+            .args(["ls-files", "-z"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
             .expect("Failed to run `git ls-files`");
@@ -101,7 +102,7 @@ mod tests {
         );
         String::from_utf8(output.stdout)
             .expect("git prints the paths of this repository in UTF-8")
-            .lines()
+            .split_terminator('\0')
             .map(str::to_string)
             .collect()
     }
@@ -120,9 +121,11 @@ mod tests {
             if records_the_past(&relative_path) {
                 continue;
             }
-            // A file that is not text names no release.
-            let Ok(text) = fs::read_to_string(repository_path(&relative_path)) else {
-                continue;
+            let text = match fs::read_to_string(repository_path(&relative_path)) {
+                Ok(text) => text,
+                // A file that is not text names no release.
+                Err(e) if e.kind() == ErrorKind::InvalidData => continue,
+                Err(e) => panic!("Failed to read {}: {}", relative_path, e),
             };
             let named_releases = releases_named_in(&text);
             if named_releases.is_empty() {
