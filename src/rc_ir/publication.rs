@@ -422,7 +422,7 @@ enum Step {
 }
 
 /// A step into the functions a closure value may carry.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum IndirectStep {
     /// Into every closure target returning this type, at the leaf at the path of its result: an
     /// indirect call.
@@ -606,23 +606,21 @@ fn body_graphs(prog: &RcProgram, type_env: &TypeEnv) -> Map<Body, BodyGraph> {
 /// by joining a global value's graph, and no binding outside that graph reaches it afterwards.
 pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Option<LeavingLocal> {
     let graphs = body_graphs(prog, type_env);
-    let mut published: Vec<(Body, &RcVar)> = vec![];
-    for (body, graph) in &graphs {
-        published.extend(graph.published.iter().map(|v| (body.clone(), v)));
-    }
+    let operands: Vec<(Body, &RcVar)> = graphs
+        .iter()
+        .flat_map(|(body, graph)| graph.published.iter().map(|v| (body.clone(), v)))
+        .collect();
     // The values the closures are looked for in. The published operands are among them in every build:
     // an initializer may hand a closure to foreign code, take it back and return it, and the operand
     // is all that shows the closure reaching the global.
-    let mut closure_starts = published.clone();
+    let mut closure_starts = operands.clone();
     for g in &prog.globals {
         let body = Body::Global(g.symbol.clone());
         let ret = graphs[&body].returned();
         closure_starts.push((body, ret));
     }
     closure_starts.retain(|(body, v)| graphs[body].may_hold_closure.contains(&v.name));
-    if !threaded {
-        published.clear();
-    }
+    let published = if threaded { operands } else { vec![] };
     let mut leaving = LeavingLocal::default();
     if published.is_empty() && closure_starts.is_empty() {
         return Some(leaving);
@@ -754,8 +752,9 @@ impl<'a> ValueFlow<'a> {
     }
 
     /// Follow the value flow back from every leaf of `starts`, through the bindings `follows` accepts.
-    /// The walk goes on from an indirect call to the visits `at_indirect_call` answers. `None` where
-    /// the walk comes to a parameter whose arguments the analysis does not see.
+    /// The walk goes on from an indirect call to the visits `at_indirect_call` answers, which it asks
+    /// once for each distinct step. `None` where the walk comes to a parameter whose arguments the
+    /// analysis does not see.
     fn walk_back(
         &self,
         starts: Vec<(Body, &RcVar)>,
@@ -774,6 +773,7 @@ impl<'a> ValueFlow<'a> {
         }
         let mut reached = Reached::default();
         let mut seen_sources: Set<Source> = Set::default();
+        let mut seen_indirect: Set<IndirectStep> = Set::default();
         while let Some(visit) = stack.pop() {
             match visit {
                 Visit::Leaf(body, x, path, reach) => {
@@ -793,7 +793,11 @@ impl<'a> ValueFlow<'a> {
                             Step::Source(s) if reach == Reach::Out => stack.push(Visit::Source(s)),
                             Step::Source(_) => {}
                             Step::Callee(callee, q) => stack.extend(self.result_of(&callee, q)),
-                            Step::Indirect(call) => stack.extend(at_indirect_call(call)),
+                            Step::Indirect(call) => {
+                                if seen_indirect.insert(call.clone()) {
+                                    stack.extend(at_indirect_call(call));
+                                }
+                            }
                         }
                     }
                 }

@@ -687,6 +687,16 @@ mod runtime_tests {
         test_source(source, config);
     }
 
+    /// Run `source` as a threaded build in development mode, where the target has threads.
+    fn test_threaded_source(source: &str) {
+        if skipped_on_wasm("threads") {
+            return;
+        }
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
     /// Verifies that the annotations inside the functions closures carry hold at run time, where the
     /// closures stay closure values and where a global holds one an indirect call made.
     #[test]
@@ -718,26 +728,18 @@ mod runtime_tests {
     /// binding of the captured value.
     #[test]
     fn test_annotations_inside_closures_hold_where_a_capture_is_packed() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/closure_captures_packed/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/closure_captures_packed/main.fix"
+        ));
     }
 
     /// Verifies that the annotations inside the functions closures carry hold at run time where a
     /// closure value returns a closure beside the value it holds, and that value alone is packed.
     #[test]
     fn test_annotations_inside_closures_hold_where_a_value_returned_beside_one_is_packed() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/closure_captures_beside/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/closure_captures_beside/main.fix"
+        ));
     }
 
     /// Verifies the programs under `test_locality/global_reads`, each reading globals in a shape

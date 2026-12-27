@@ -822,7 +822,6 @@ impl<'a> Walk<'a> {
                 inputs,
                 gate,
                 clones,
-                ..
             } => {
                 specializable_callee(self.prog, callee, gate)?;
                 let key: Vec<LocalityKey> = arg_shapes.iter().map(|s| s.resolve(inputs)).collect();
@@ -852,7 +851,6 @@ impl<'a> Walk<'a> {
         {
             return None;
         }
-        let func = &self.prog.funcs[target];
         match &mut self.mode {
             Mode::Survey {
                 dependent_calls, ..
@@ -870,6 +868,7 @@ impl<'a> Walk<'a> {
                 if !gate.contains(target) {
                     return None;
                 }
+                let func = &self.prog.funcs[target];
                 let mut key = canonical_key(func, self.type_env);
                 let cap = func
                     .capture
