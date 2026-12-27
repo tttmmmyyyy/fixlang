@@ -1,9 +1,10 @@
 use crate::build::build_object_files::get_target_machine;
 use crate::configuration::{llvm_passes_for_speed, Configuration, FixOptimizationLevel};
 use crate::generator::Generator;
-use crate::tests::test_util::{emitted_llvm_ir, fix_build_source_command, fix_command, EmittedIr};
+use crate::tests::test_util::{
+    emitted_llvm_ir, fix_build_source_command, fix_command, module_for_target, EmittedIr,
+};
 use inkwell::context::Context;
-use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::OptimizationLevel;
 use std::fs;
@@ -345,13 +346,7 @@ fn test_llvm_finishes_on_a_self_referencing_insertvalue() {
         let config = Configuration::develop_mode();
         let target_machine = get_target_machine(OptimizationLevel::Default, &config);
         let context = Context::create();
-        let buffer = MemoryBuffer::create_from_memory_range_copy(
-            SELF_REFERENCING_INSERTVALUE.as_bytes(),
-            "self_referencing_insertvalue",
-        );
-        let module = context
-            .create_module_from_ir(buffer)
-            .expect("the test's IR should parse");
+        let module = module_for_target(&context, &target_machine, SELF_REFERENCING_INSERTVALUE);
         let result = module
             .run_passes(
                 "correlated-propagation",

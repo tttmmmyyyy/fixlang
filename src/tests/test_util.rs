@@ -11,7 +11,9 @@ use crate::{
     target_triple::BuildTarget,
 };
 use git2::{IndexAddOption, Repository, Signature};
-use inkwell::{context::Context, module::Module, targets::TargetMachine};
+use inkwell::{
+    context::Context, memory_buffer::MemoryBuffer, module::Module, targets::TargetMachine,
+};
 use std::{
     env,
     ffi::OsString,
@@ -1606,4 +1608,20 @@ pub fn standalone_generator<'c, 'm>(
         Default::default(),
         Default::default(),
     )
+}
+
+/// The module the textual IR `ir` holds, set to the triple and the data layout of
+/// `target_machine`, which LLVM's code generation and its cost model read off the module.
+pub fn module_for_target<'ctx>(
+    context: &'ctx Context,
+    target_machine: &TargetMachine,
+    ir: &str,
+) -> Module<'ctx> {
+    let buffer = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "test_ir");
+    let module = context
+        .create_module_from_ir(buffer)
+        .expect("the test's IR should parse");
+    module.set_triple(&target_machine.get_triple());
+    module.set_data_layout(&target_machine.get_target_data().get_data_layout());
+    module
 }

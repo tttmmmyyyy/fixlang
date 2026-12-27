@@ -12,13 +12,12 @@ mod tests {
     use crate::configuration::Configuration;
     use crate::misc::{Map, Set};
     use crate::tests::test_util::{
-        build_program, fix_build_source_command, fix_command_at_opt_level,
+        build_program, fix_build_source_command, fix_command_at_opt_level, module_for_target,
     };
     use inkwell::context::Context;
-    use inkwell::memory_buffer::MemoryBuffer;
     use inkwell::module::Module;
     use inkwell::passes::PassBuilderOptions;
-    use inkwell::targets::{FileType, TargetMachine};
+    use inkwell::targets::FileType;
     use inkwell::values::InstructionOpcode;
     use inkwell::OptimizationLevel;
     use std::fs;
@@ -458,22 +457,6 @@ mod tests {
             .count()
     }
 
-    /// The module the textual IR `ir` holds, set to the triple and the data layout of
-    /// `target_machine`, which LLVM's code generation and its cost model read off the module.
-    fn module_for_target<'ctx>(
-        context: &'ctx Context,
-        target_machine: &TargetMachine,
-        ir: &str,
-    ) -> Module<'ctx> {
-        let buffer = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "test_ir");
-        let module = context
-            .create_module_from_ir(buffer)
-            .expect("the test's IR should parse");
-        module.set_triple(&target_machine.get_triple());
-        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
-        module
-    }
-
     /// The copy of a value leaving a loop is made once, on the edge out of the loop: the loop of
     /// `VALUE_LEAVING_A_LOOP` keeps the two copies its `or` needs and no third. This is what
     /// `LLVM_OPTIONS_OF_EVERY_BUILD` asks of LLVM, so the test fails where LLVM renames or drops the
@@ -589,8 +572,11 @@ mod tests {
     #[test]
     fn test_a_loop_whose_count_needs_a_division_is_unrolled() {
         let context = Context::create();
-        let module =
-            module_after_passes(&context, MARKING_THE_MULTIPLES_OF_EACH_NUMBER, "loop-unroll");
+        let module = module_after_passes(
+            &context,
+            MARKING_THE_MULTIPLES_OF_EACH_NUMBER,
+            "loop-unroll",
+        );
         let most_marks_in_a_block = module
             .get_function("sieve")
             .expect("the module should define `sieve`")
@@ -704,17 +690,8 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_speculative_execution_hoists_only_what_costs_nothing() {
-        let config = Configuration::develop_mode();
-        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let module = module_for_target(&context, &target_machine, RARE_GROWTH_IN_A_LOOP);
-        module
-            .run_passes(
-                "speculative-execution",
-                &target_machine,
-                PassBuilderOptions::create(),
-            )
-            .expect("LLVM should run the pass");
+        let module = module_after_passes(&context, RARE_GROWTH_IN_A_LOOP, "speculative-execution");
         let costly = grow_block_opcodes(&module, "push_all");
         assert!(
             costly.contains(&InstructionOpcode::Shl) && costly.contains(&InstructionOpcode::Add),
