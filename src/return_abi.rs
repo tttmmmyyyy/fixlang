@@ -60,7 +60,7 @@ const CCC: u32 = 0;
 /// tail call stays a jump whenever the callee's stack-argument area fits in the caller's own. Two
 /// properties make `tailcc` the wrong choice there. A callee under it pops its own argument area,
 /// and a call to such a function at `CodeGenOpt::None` reloads the caller's frame before restoring
-/// the stack pointer, reading the wrong addresses (LLVM 17 through 22). And the convention has to be
+/// the stack pointer, reading the wrong addresses (since LLVM 17). And the convention has to be
 /// uniform, since a tail call between two conventions becomes an ordinary call in both directions.
 /// WebAssembly keeps the C convention as well: its backend does not implement `tailcc`, and a tail
 /// call there is a jump whatever the number of its arguments.
