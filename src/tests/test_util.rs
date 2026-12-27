@@ -10,6 +10,7 @@ use crate::{
     parse::parser::check_grammar_accepts,
     target_triple::BuildTarget,
 };
+use colored::control;
 use git2::{IndexAddOption, Repository, Signature};
 use inkwell::{context::Context, module::Module, targets::TargetMachine};
 use std::{
@@ -1155,6 +1156,8 @@ pub fn deprecation_report(source: &str) -> String {
 ///   - the `io::Error` string if the child process couldn't even spawn;
 ///   - the captured stderr from the child process otherwise.
 fn run_sources_assert_failed(sources: &[&str], config: Configuration) -> String {
+    // The callers compare the message as plain text, also where the tests run in a terminal.
+    control::set_override(false);
     let compile_result = run_sources(sources, config);
     match compile_result {
         Err(errs) => errs.to_string(),

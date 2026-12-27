@@ -12160,7 +12160,7 @@ pub fn test_type_wildcard_outside_an_annotation_is_error() {
         test_source_fail(
             &source,
             Configuration::develop_mode(),
-            &format!("{}\nHINT: To leave a type unnamed in a signature or an `impl`, write a type variable such as `a`; in a type definition, also declare it as a parameter, as in `type S a = ...`.\n\n{} in ", message, span),
+            &format!("{}\nhint: To leave a type unnamed in a signature or an `impl`, write a type variable such as `a`; in a type definition, also declare it as a parameter, as in `type S a = ...`.\n\n{} in ", message, span),
         );
     }
 }

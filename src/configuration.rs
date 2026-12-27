@@ -143,7 +143,7 @@ fn check_node() -> Result<(), Errors> {
                 .map_err(|e| {
                     format!(
                         "Failed to run `{}`: {}.\n\
-                         HINT: A program built for WebAssembly runs in Node. Install Node so that \
+                         hint: A program built for WebAssembly runs in Node. Install Node so that \
                          `{}` is on the `PATH`.",
                         NODE, e, NODE
                     )
@@ -1177,7 +1177,7 @@ impl Configuration {
             let name = Path::new(named.file_name().unwrap_or(named.as_os_str()));
             return Err(Errors::from_msg(format!(
                 "The output file `{}` has the name of another file the build writes beside it.\n\
-                 HINT: Name the output file `{}`.",
+                 hint: Name the output file `{}`.",
                 name.display(),
                 name.with_extension(self.wasm_output().extension())
                     .display()

@@ -34,14 +34,14 @@ pub fn check_dot_fixlang_is_not_symlink() -> Result<(), Errors> {
     if Path::new(DOT_FIXLANG).is_symlink() {
         return Err(Errors::from_msg(format!(
             "\"{}\" is a symbolic link. Fix keeps the files it builds and installs in the directory \"{}\" of the project.\n\
-             HINT: `fix clean` removes the link, leaving what it points to.",
+             hint: `fix clean` removes the link, leaving what it points to.",
             DOT_FIXLANG, DOT_FIXLANG
         )));
     }
     Ok(())
 }
 
-/// The `HINT:` line of an error that refuses a symbolic link under `.fixlang`, a directory that fix
+/// The `hint:` line of an error that refuses a symbolic link under `.fixlang`, a directory that fix
 /// creates again when it is missing.
 pub const DOT_FIXLANG_LINK_HINT: &str =
     "`fix clean` removes the directory \".fixlang\", the link included, and fix creates it again.";
@@ -78,7 +78,7 @@ pub fn remove_inside_dot_fixlang(path: &Path) -> Result<(), Errors> {
     };
     let Some(entry) = entry.filter(|entry| entry.starts_with(&dot_fixlang)) else {
         return Err(Errors::from_msg(format!(
-            "Refused to remove \"{}\", which lies outside \"{}\", where a symbolic link under it leads.\nHINT: {}",
+            "Refused to remove \"{}\", which lies outside \"{}\", where a symbolic link under it leads.\nhint: {}",
             path.to_string_lossy(),
             dot_fixlang.to_string_lossy(),
             DOT_FIXLANG_LINK_HINT
@@ -171,7 +171,7 @@ pub fn replace_file<T>(path: &Path, write: impl FnOnce(&Path) -> io::Result<T>) 
 /// `create_dir_all` makes of them. The result is an absolute path.
 ///
 /// # Arguments
-/// * `hint` — the `HINT:` line of the error that refuses a link: what the user can do about a link
+/// * `hint` — the `hint:` line of the error that refuses a link: what the user can do about a link
 ///   at the place the caller writes, such as `DOT_FIXLANG_LINK_HINT` for a place under `.fixlang`.
 ///
 /// # Examples
@@ -206,7 +206,7 @@ pub fn resolve_guarding_project_links(path: &Path, hint: &str) -> Result<PathBuf
                 if resolved.starts_with(&project) && !target.starts_with(&project) {
                     return Err(Errors::from_msg(format!(
                         "Refused to write \"{}\": \"{}\" is a symbolic link in the project leading outside it, to \"{}\".\n\
-                         HINT: {}",
+                         hint: {}",
                         path.to_string_lossy(),
                         next.to_string_lossy(),
                         target.to_string_lossy(),
@@ -222,7 +222,7 @@ pub fn resolve_guarding_project_links(path: &Path, hint: &str) -> Result<PathBuf
 
 /// Creates the directory at `path` and its missing ancestors, and returns the absolute path of the
 /// directory, with symbolic links resolved. Fails when `path` follows a symbolic link in the project
-/// directory (the current directory) to a place outside it, with `hint` as the `HINT:` line, as
+/// directory (the current directory) to a place outside it, with `hint` as the `hint:` line, as
 /// `resolve_guarding_project_links` does.
 pub fn create_dir_guarding_project_links(path: &Path, hint: &str) -> Result<PathBuf, Errors> {
     let dir = resolve_guarding_project_links(path, hint)?;
@@ -241,7 +241,7 @@ pub fn create_dir_guarding_project_links(path: &Path, hint: &str) -> Result<Path
 /// when `path` follows a symbolic link in the project directory (the current directory) to a place
 /// outside it. A symbolic link at `path` itself is replaced by the new file, and what it pointed to
 /// is kept. Returns the absolute path of the file written, with symbolic links resolved. Panics
-/// when `path` names no file, as `..` does. `hint` is the `HINT:` line of a refusal, as in
+/// when `path` names no file, as `..` does. `hint` is the `hint:` line of a refusal, as in
 /// `resolve_guarding_project_links`.
 pub fn write_file_guarding_project_links(
     path: &Path,

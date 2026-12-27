@@ -36,7 +36,7 @@ impl BuildTarget {
         } else {
             Err(Errors::from_msg(format!(
                 "The target `{}` is not supported.\n\
-                 HINT: The supported target is `{}`. Leave the target unset to build for this \
+                 hint: The supported target is `{}`. Leave the target unset to build for this \
                  machine.",
                 triple, WASM32_EMSCRIPTEN_TRIPLE
             )))

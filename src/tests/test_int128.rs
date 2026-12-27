@@ -211,7 +211,7 @@ pub fn test_ffi_call_rejects_a_128_bit_type() {
         );
     "#,
         Configuration::develop_mode(),
-        "FFI does not support the 128-bit integer type `I128`.\nHINT: pass the value as two `U64`s, its low and its high 64 bits.",
+        "FFI does not support the 128-bit integer type `I128`.\nhint: Pass the value as two `U64`s, its low and its high 64 bits.",
     );
     test_source_fail(
         r#"
@@ -240,7 +240,7 @@ pub fn test_ffi_export_rejects_a_128_bit_type() {
         main = pure();
     "#,
         Configuration::develop_mode(),
-        "FFI does not support the 128-bit integer type `Std::U128`.\nHINT: pass the value as two `U64`s, its low and its high 64 bits.",
+        "FFI does not support the 128-bit integer type `Std::U128`.\nhint: Pass the value as two `U64`s, its low and its high 64 bits.",
     );
 }
 
@@ -342,7 +342,7 @@ pub fn test_ffi_call_rejects_a_128_bit_variadic_argument() {
         main = println(FFI_CALL[CInt printf(Ptr, ...), nullptr, 1_U128].to_string);
     "#,
         Configuration::develop_mode(),
-        "FFI does not support the 128-bit integer type `Std::U128`.\nHINT: pass the value as two `U64`s, its low and its high 64 bits.",
+        "FFI does not support the 128-bit integer type `Std::U128`.\nhint: Pass the value as two `U64`s, its low and its high 64 bits.",
     );
 }
 

@@ -14,8 +14,13 @@
 
 - #1237, #1238: A build for WebAssembly (experimental) can now use `objects` and `preliminary_commands`, and any library in `static_links` and `dynamic_links`, so a project can link C code compiled with `emcc`.
 - #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
+- #1256: The label of a hint in an error or a warning is now written `hint:` instead of `HINT:`, and is shown in color in a terminal. The `NOTE:` label is no longer used there.
 
 ### Fixed
+
+#### Language
+
+- #1250: A type signature in an `impl` can now replace an associated type with the type the `impl` gives it, also when the member's type has an opaque type. For a member declared as `Entry c -> c -> ?it`, an `impl` with `type Entry MyArr = I64;` can write `I64 -> MyArr -> ?it`. It used to be reported as an error.
 
 #### Std
 
