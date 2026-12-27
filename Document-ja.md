@@ -163,8 +163,8 @@ cargo install --locked --path .
 **インストール**:
 
 ```sh
-brew install llvm openssl
-export LLVM_SYS_231_PREFIX=$(brew --prefix llvm)
+brew install llvm@23 openssl
+export LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)
 export OPENSSL_DIR=$(brew --prefix openssl)
 git clone https://github.com/tttmmmyyyy/fixlang.git && cd fixlang
 cargo install --locked --path .

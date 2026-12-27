@@ -36,8 +36,8 @@ jobs:
             LLVM_PATH="${GITHUB_WORKSPACE}/llvm"
             echo "LLVM_SYS_231_PREFIX=$LLVM_PATH" >> $GITHUB_ENV
           elif [[ "${{ runner.os }}" == "macOS" ]]; then
-            brew install llvm
-            echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm)" >> $GITHUB_ENV
+            brew install llvm@23
+            echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> $GITHUB_ENV
           fi
 
       - name: Install dependencies
