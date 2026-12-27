@@ -464,6 +464,18 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that a function which only hands its parameter to a closure is cloned for that
+    /// parameter, so that the closure carries the clone for what the caller passed. Leaving such a
+    /// function canonical would lose the proof inside the closure.
+    #[test]
+    fn test_a_function_making_a_closure_is_cloned_for_what_the_closure_holds() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "closure_captures_carried");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        let row = binding_vars(&dump, "row");
+        assert_op_state(&dump, "array_get", &row[0], "local");
+    }
+
     /// Verifies that a threaded build proves the locality of what nothing puts into the threaded
     /// state, and proves nothing of what `pack_for_thread` does.
     #[test]
@@ -683,16 +695,46 @@ mod runtime_tests {
         test_source(source, Configuration::develop_mode());
     }
 
-    /// Verifies that the annotations inside the functions closures carry hold at run time where
-    /// what a closure holds is marked threaded after the closure is made: through the closure,
-    /// through another binding of the captured value, and through a value the function an indirect
-    /// call reached returned beside the closure.
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// global holds the closure: one its initializer hands to foreign code and takes back, one made by
+    /// the function an operation applies, and ones put into a struct and taken out of it.
     #[test]
-    fn test_annotations_inside_closures_hold_where_a_capture_is_marked_threaded() {
+    fn test_annotations_inside_closures_a_global_holds_hold_at_run_time() {
+        let source = include_str!("test_locality/cases/closure_captures_held/main.fix");
+        test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// global holds a closure that came through a parameter whose callers the analysis does not see.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_closure_comes_from_an_unseen_caller() {
+        let source = include_str!("test_locality/cases/closure_captures_unseen/main.fix");
+        test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where what a
+    /// closure holds is packed for a thread: through the closure where it is made, through a parameter,
+    /// as the payload a `match` takes out, and as a value another closure captures, and through the
+    /// binding of the captured value.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_capture_is_packed() {
         if skipped_on_wasm("threads") {
             return;
         }
-        let source = include_str!("test_locality/cases/closure_captures_published/main.fix");
+        let source = include_str!("test_locality/cases/closure_captures_packed/main.fix");
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// closure value returns a closure beside the value it holds, and that value alone is packed.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_value_returned_beside_one_is_packed() {
+        if skipped_on_wasm("threads") {
+            return;
+        }
+        let source = include_str!("test_locality/cases/closure_captures_beside/main.fix");
         let mut config = Configuration::develop_mode();
         config.threaded = true;
         test_source(source, config);

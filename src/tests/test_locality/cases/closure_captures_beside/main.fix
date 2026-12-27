@@ -1,0 +1,31 @@
+module Main;
+
+// A closure value makes a closure and returns it beside the array the closure holds, and `main` packs
+// the array. No binding `main` can see tells which closure holds that array, so nothing is proved of
+// what any closure holds. In development mode, an operation annotated local checks that its object is
+// local, so a closure the analysis missed stops the program there.
+//
+// `main` packs no closure: packing one would lead the analysis to the closures of its type by itself.
+
+// Built at run time: an array literal of numbers is a constant the whole program shares.
+built : I64 -> Array (Array I64);
+built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
+
+count : Array (Array I64) -> I64 -> I64;
+count = |rows, y| rows.to_iter.fold(y, |x, s| s + x.push_back(y).@size);
+
+// `x`, passed through an operation, so that a closure it is stays a closure value.
+through_operation : a -> a;
+through_operation = |x| Box::make(0).mutate_boxed(|_| pure(x)).@1;
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@size;
+    let make = through_operation(|n| let rows = built(n); (|y| count(rows, y), rows));
+    let (f, rows) = make(n);
+    let ptr = *FFI::pack_for_thread(rows);
+    assert_eq(|_|"the closure", f(1) + f(2), 21);;
+    let back : Array (Array I64) = *FFI::unpack_from_thread(ptr);
+    assert_eq(|_|"the array taken back", back.@(0).@(1), n + 1);;
+    pure()
+);

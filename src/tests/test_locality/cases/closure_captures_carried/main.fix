@@ -1,0 +1,24 @@
+module Main;
+
+// Built at run time: an array literal of numbers is a constant the whole program shares.
+built : I64 -> Array (Array I64);
+built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
+
+// `x`, passed through an operation, so that a closure it is stays a closure value.
+through_operation : a -> a;
+through_operation = |x| Box::make(0).mutate_boxed(|_| pure(x)).@1;
+
+// A closure over `rows`, made after `k` calls. Recursive, so that it stays a function of its own. It
+// counts no reference itself: it hands `rows` to the closure alone.
+reader_after : I64 -> Array (Array I64) -> (I64 -> I64);
+reader_after = |k, rows| (
+    if k == 0 { through_operation(|y| let row = rows.@(y); row.push_back(y).@size + rows.@size) };
+    reader_after(k - 1, rows)
+);
+
+main : IO ();
+main = (
+    let n = (*IO::get_args).@size;
+    let reader = reader_after(n + 2, built(n));
+    println((reader(1) + reader(2)).to_string)
+);
