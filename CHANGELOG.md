@@ -19,7 +19,7 @@
 
 #### Language
 
-- When a trait member's type has an opaque type, the type signature in an `impl` can now write the type an associated type is given in place of the associated type, as in `I64 -> MyArr -> ?it` for `Elem c -> c -> ?it` where `Elem MyArr` is `I64`. It used to be reported as an error.
+- A type signature in an `impl` can now replace an associated type with the type the `impl` gives it, also when the member's type has an opaque type. For a member declared as `Elem c -> c -> ?it`, an `impl` with `type Elem MyArr = I64;` can write `I64 -> MyArr -> ?it`. It used to be reported as an error.
 
 #### Std
 

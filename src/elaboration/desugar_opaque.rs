@@ -653,16 +653,16 @@ fn relate_impl_signature(
 ) -> Result<Substitution, Errors> {
     if let Some(via_defn_to_impl) = via_defn_to_impl_if_agreeing(tc, impl_)? {
         // A signature that agrees with the declaration gives a type to each type variable of the
-        // declaration. One the declaration writes in its constraints alone gets its type through
-        // the constraints.
+        // declaration. A type variable that the declaration writes in its constraints alone gets
+        // its type through the constraints.
         return Ok(defn_to_via_defn.followed_by(&via_defn_to_impl));
     }
 
     let impl_src = impl_.first_lhs_src();
 
-    // The implementation chooses the type an opaque type hides, and its signature writes an opaque
-    // type variable there. Another type written in that place is reported by what it is, which says
-    // more than that the two signatures disagree.
+    // A signature has to write an opaque type variable where the declaration writes one. When it
+    // writes another type there, the report names that type, which tells the user more than a
+    // report that the two signatures disagree.
     if let Some((opaque_var, written)) =
         find_non_opaque_type_for_opaque_type(&impl_.scm_via_defn.ty, &impl_.scm.ty)
     {
@@ -686,9 +686,8 @@ fn relate_impl_signature(
 /// implementation's choice, and the signature only restates what the declaration says about it, so
 /// a constraint on one has to agree with the declaration's. Each opaque type of the declaration is
 /// compared under the name the signature writes in its place, so a signature may name them as it
-/// likes, but may not write one opaque type for two of the declaration, nor another type for one.
-/// The answer thus gives each opaque type variable of the declaration an opaque type variable of
-/// its own.
+/// likes, but has to write a different opaque type variable for each. The answer thus gives each
+/// opaque type variable of the declaration an opaque type variable of its own.
 ///
 /// Both schemes are compared as `Scheme::with_opaque_applications_named` gives them, so a trait
 /// constraint on an associated type of an opaque type agrees with the same constraint written on an
@@ -740,11 +739,11 @@ fn via_defn_to_impl_if_agreeing(
 /// The first opaque type variable of `declared` in whose place `written` has a type other than an
 /// opaque type variable, with that type.
 ///
-/// The places of the two types correspond as far down as both are type applications. What the types
-/// write elsewhere may differ.
+/// The two types are compared part by part, as far down as both are type applications. Any other
+/// difference between them is ignored.
 ///
 /// # Examples
-/// For `declared` of `Elem Src -> Src -> ?it` and `written` of `I64 -> Src -> RangeIterator`, the
+/// When `declared` is `Elem Src -> Src -> ?it` and `written` is `I64 -> Src -> RangeIterator`, the
 /// answer is `?it` with `RangeIterator`.
 fn find_non_opaque_type_for_opaque_type<'a>(
     declared: &'a Arc<TypeNode>,

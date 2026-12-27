@@ -720,7 +720,7 @@ pub fn test_opaque_member_with_a_type_variable_of_its_constraints_alone() {
 // ============================================================
 
 /// The implementation writes the type of the iterator it returns where the declaration writes
-/// the opaque type.
+/// the opaque type. The report names both types.
 #[test]
 pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type() {
     let source = r##"
@@ -1022,9 +1022,9 @@ pub fn test_opaque_impl_method_type_sig_writes_two_opaque_types_in_the_other_ord
     test_source(&source, Configuration::develop_mode());
 }
 
-/// Each implementation writes the type `Elem` gives it where the declaration writes `Elem c`: in
-/// the type and in the equality at once, in one of the two alone, and with a type variable for the
-/// element type.
+/// Each implementation writes the type it gives `Elem` where the declaration writes `Elem c`, and
+/// is accepted. The implementations do so both in the type and in the equality, in only one of the
+/// two, and with a type variable as the element type.
 #[test]
 pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type() {
     let source = r##"
@@ -1080,7 +1080,8 @@ pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type() {
 }
 
 /// The implementation writes the type of the iterator it returns where the declaration writes the
-/// opaque type, beside the type `Elem` gives it written where the declaration writes `Elem c`.
+/// opaque type, and the type it gives `Elem` where the declaration writes `Elem c`. The report is
+/// about the opaque type alone.
 #[test]
 pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_beside_a_reduced_associated_type() {
     let source = r##"
@@ -1113,7 +1114,8 @@ pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_beside_a_reduced_
 
 /// The implementations are for `Applied t` and `Named t`, whose `Elem` is `Elem t`. The signature
 /// for `Applied t` writes `Elem t` where the declaration writes `Elem c`, and the one for `Named t`
-/// writes a type variable that a constraint of the signature makes equal to `Elem t`.
+/// writes a type variable that a constraint of the signature makes equal to `Elem t`. Both are
+/// accepted.
 #[test]
 pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_to_that_of_a_type_variable() {
     let source = r##"
@@ -1158,8 +1160,9 @@ pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_to_that_of_a_
 }
 
 /// The declaration writes two opaque types beside an associated type, and the implementation
-/// writes a concrete type for one of them. The report names that one, whichever of the two it is
-/// and whether the signature writes the associated type or the type it is given.
+/// writes a concrete type for one of them. The report names that opaque type, whether it is the
+/// first or the second, and whether the signature writes the associated type or the type the
+/// implementation gives it.
 #[test]
 pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_for_one_of_two_opaque_types() {
     let cases = [
@@ -1237,7 +1240,8 @@ pub fn test_opaque_impl_method_type_sig_writes_an_associated_type_for_the_opaque
     );
 }
 
-/// The implementation writes `String` where the declaration writes `Elem c`, which it gives `I64`.
+/// The implementation writes `String` where the declaration writes `Elem c`, though it gives
+/// `Elem` the type `I64`. The signature is reported as one that disagrees with the declaration.
 #[test]
 pub fn test_opaque_impl_method_type_sig_writes_another_type_for_an_associated_type() {
     let source = r##"
@@ -1268,10 +1272,10 @@ pub fn test_opaque_impl_method_type_sig_writes_another_type_for_an_associated_ty
     );
 }
 
-/// The implementation is for `Wrapper t`, whose `Elem` is `Elem t`. Where the declaration says that
-/// the elements of the iterator are `Elem c`, one signature says nothing of them, and the other says
-/// that they are of a type `e` it states nothing else about. Each has the type of the declaration
-/// and says something else about the opaque type.
+/// The implementation is for `Wrapper t`, whose `Elem` is `Elem t`. The declaration says that the
+/// elements of the iterator are of type `Elem c`. One signature leaves out their type, and the other
+/// gives it as a type variable `e` that nothing relates to `Elem t`. Each is reported, though its
+/// type agrees with the declaration's, because its constraints on the opaque type do not.
 #[test]
 pub fn test_opaque_impl_method_type_sig_leaves_item_unrelated_to_an_associated_type() {
     for signature in [
@@ -1316,7 +1320,8 @@ pub fn test_opaque_impl_method_type_sig_leaves_item_unrelated_to_an_associated_t
 }
 
 /// The declaration writes an associated type of the opaque type itself, `Item ?it`, in the
-/// member's type. The implementation writes there the type its equality gives `Item ?jt`.
+/// member's type. The implementation writes there the type its equality gives `Item ?jt`, and is
+/// accepted.
 #[test]
 pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_of_the_opaque_type() {
     let source = r##"
@@ -1344,7 +1349,8 @@ pub fn test_opaque_impl_method_type_sig_reduces_an_associated_type_of_the_opaque
 }
 
 /// The declaration applies an associated type of kind `* -> *` to the opaque type, and the
-/// implementation writes `Option`, the type constructor it gives that associated type.
+/// implementation writes `Option`, the type constructor it gives that associated type. The
+/// signature is accepted.
 #[test]
 pub fn test_opaque_impl_method_type_sig_reduces_a_higher_kinded_associated_type() {
     let source = r##"
@@ -1373,8 +1379,8 @@ pub fn test_opaque_impl_method_type_sig_reduces_a_higher_kinded_associated_type(
 }
 
 /// The declaration applies an associated type of kind `* -> *` to the opaque type, and the
-/// implementation writes a concrete type in the place of the opaque type, under the type
-/// constructor it gives the associated type.
+/// implementation applies the type constructor it gives the associated type to a concrete type. The
+/// report names the concrete type and the opaque type.
 #[test]
 pub fn test_opaque_impl_method_type_sig_writes_a_concrete_type_under_a_higher_kinded_associated_type(
 ) {
