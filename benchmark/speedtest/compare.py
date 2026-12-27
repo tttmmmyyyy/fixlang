@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Compares the instruction counts of rows of `log.csv`, the record the speedtest harness appends a
-row to per run.
+"""Compares the instruction or cycle counts of rows of `log.csv`, the record the speedtest harness
+appends a row to per run.
 
-Usage: compare.py LOG_CSV BASE OTHER... [--threshold PERCENT]
+Usage: compare.py LOG_CSV BASE OTHER... [--metric inst|cycles] [--threshold PERCENT]
 
 Each row is named `LABEL:COMMIT:INDEX`: `COMMIT` is the first column of the row (the commit the
 measured compiler reports), and `INDEX` picks one of the rows of that commit, counted as a Python
 index (`-1` the last, `-2` the one before it), since one compiler is often measured more than once.
 The first row named is the base. For each other row, the script prints the geometric mean of the
-ratios of its instruction counts to the base's, and how many cases moved beyond the threshold
+ratios of its counts to the base's, and how many cases moved beyond the threshold
 (0.1% by default), over the cases both rows measured. Then it lists every case that moved in some
-row, with its change in each row.
+row, with its change in each row. The counts are the instruction counts, unless `--metric cycles`
+asks for the cycle counts.
 
 An A-B-A measurement names the two runs of the base compiler and the run of the changed one:
 
@@ -26,17 +27,19 @@ import math
 import sys
 
 
-def instruction_counts(header, row):
-    """The instruction count of each case a row measured, by case name."""
+def counts_of_row(header, row, metric):
+    """The count of each case a row measured, by case name. `metric` is what the names of the
+    columns to read end in, `inst` or `cycles`."""
+    suffix = "-" + metric
     counts = {}
     for i, name in enumerate(header):
-        if name.endswith("-inst") and i < len(row) and row[i]:
-            counts[name[: -len("-inst")]] = float(row[i])
+        if name.endswith(suffix) and i < len(row) and row[i]:
+            counts[name[: -len(suffix)]] = float(row[i])
     return counts
 
 
-def pick(rows, spec):
-    """The label and the instruction counts of the row `spec` (`LABEL:COMMIT:INDEX`) names."""
+def pick(rows, spec, metric):
+    """The label and the counts of the row `spec` (`LABEL:COMMIT:INDEX`) names."""
     try:
         label, commit, index = spec.split(":")
         index = int(index)
@@ -48,13 +51,14 @@ def pick(rows, spec):
         row = of_commit[index]
     except IndexError:
         sys.exit(f"`{commit}` has {len(of_commit)} rows, so index {index} names none")
-    return label, instruction_counts(header, row)
+    return label, counts_of_row(header, row, metric)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("log_csv")
     parser.add_argument("rows", nargs="+", metavar="LABEL:COMMIT:INDEX")
+    parser.add_argument("--metric", choices=["inst", "cycles"], default="inst")
     parser.add_argument("--threshold", type=float, default=0.1, metavar="PERCENT")
     args = parser.parse_args()
     if len(args.rows) < 2:
@@ -62,7 +66,7 @@ def main():
 
     with open(args.log_csv, newline="") as f:
         rows = list(csv.reader(f))
-    picked = [pick(rows, spec) for spec in args.rows]
+    picked = [pick(rows, spec, args.metric) for spec in args.rows]
     (base_label, base), others = picked[0], picked[1:]
     cases = [c for c in base if all(c in counts for _, counts in others)]
     limit = args.threshold / 100
