@@ -1,4 +1,4 @@
-use crate::misc::{insert_to_map_vec, Map, Set};
+use crate::misc::{color_hint_labels, insert_to_map_vec, Map, Set};
 use crate::parse::sourcefile::Span;
 use colored::{Color, Colorize};
 use serde_json::Value;
@@ -312,7 +312,7 @@ impl Error {
         let (label, underline_color) = self.severity.label_and_underline_color();
         rendered += &label;
         rendered += ": ";
-        rendered += &self.msg;
+        rendered += &color_hint_labels(&self.msg);
         rendered += "\n";
         for (src_desc, src) in &self.srcs {
             if src_desc.len() > 0 {

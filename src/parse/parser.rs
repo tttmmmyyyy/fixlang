@@ -876,7 +876,7 @@ fn reject_underscore_capital_value_names(
         errors.append(Errors::from_msg_srcs(
             format!(
                 "A value, a field or a variant cannot be named `{}`: `_` followed by a capital letter starts the name of a type, a trait, a namespace or a module.\n\
-                 HINT: write a lowercase letter or another `_` after the leading `_`, as in `_{}`.",
+                 hint: Write a lowercase letter or another `_` after the leading `_`, as in `_{}`.",
                 name, name
             ),
             &[&Some(Span::from_pair(source, &pair))],
@@ -1058,7 +1058,7 @@ fn parse_module_items<'a>(
     for span in take(&mut ctx.misplaced_type_wildcards) {
         errors.append(Errors::from_msg_srcs(
             "A type wildcard `_` stands for a type to be inferred, and is written only in the type annotation of an expression or a pattern.\n\
-             HINT: To leave a type unnamed in a signature or an `impl`, write a type variable such as `a`; in a type definition, also declare it as a parameter, as in `type S a = ...`."
+             hint: To leave a type unnamed in a signature or an `impl`, write a type variable such as `a`; in a type definition, also declare it as a parameter, as in `type S a = ...`."
                 .to_string(),
             &[&Some(span)],
         ));
@@ -1637,7 +1637,7 @@ fn parse_test_statement(pair: Pair<Rule>, ctx: &mut ParseContext) -> Result<Test
             return Err(Errors::from_msg_srcs(
                 format!(
                     "`{}` is not a valid mark for `TEST`.\n\
-                     HINT: To skip the test, write `{}`.",
+                     hint: To skip the test, write `{}`.",
                     mark.as_str(),
                     TEST_IGNORE_MARK
                 ),

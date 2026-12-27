@@ -2149,27 +2149,27 @@ pub fn test_trait_constraint_on_an_associated_type_of_an_opaque_type_given_anoth
             "Item ?out = Item it, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
              because the equality constraint `Std::Iterator::Item ?out = Std::Iterator::Item it` \
-             already gives `Std::Iterator::Item ?out` its type.\nHINT: Write \
+             already gives `Std::Iterator::Item ?out` its type.\nhint: Write \
              `Std::Iterator::Item it : Std::ToString` instead.",
         ),
         (
             "Item ?out = a, Item it = a, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
              because the equality constraint `Std::Iterator::Item ?out = a` already gives \
-             `Std::Iterator::Item ?out` its type.\nHINT: Write `a : Std::ToString` instead.",
+             `Std::Iterator::Item ?out` its type.\nhint: Write `a : Std::ToString` instead.",
         ),
         (
             "Item ?out = I64, Item ?out : ToString",
             "The trait constraint `Std::Iterator::Item ?out : Std::ToString` is not allowed, \
              because the equality constraint `Std::Iterator::Item ?out = Std::I64` already gives \
-             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
+             `Std::Iterator::Item ?out` its type.\nhint: Remove the trait constraint.",
         ),
         (
             "Item ?out = Array I64, Item (Item ?out) : ToString",
             "The trait constraint `Std::Iterator::Item (Std::Iterator::Item ?out) : Std::ToString` \
              is not allowed, because the equality constraint \
              `Std::Iterator::Item ?out = Std::Array Std::I64` already gives \
-             `Std::Iterator::Item ?out` its type.\nHINT: Remove the trait constraint.",
+             `Std::Iterator::Item ?out` its type.\nhint: Remove the trait constraint.",
         ),
     ];
     for (constraints, message) in cases {
@@ -2662,7 +2662,7 @@ pub fn test_hint_for_a_constraint_on_a_higher_arity_associated_type_of_an_opaque
     test_source_fail(
         &source,
         Configuration::develop_mode(),
-        "HINT: Write `a : Std::ToString` instead.",
+        "hint: Write `a : Std::ToString` instead.",
     );
 }
 

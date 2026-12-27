@@ -7,7 +7,7 @@ use crate::configuration::FixOptimizationLevel;
 use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
-use crate::misc::to_absolute_path;
+use crate::misc::{color_hint_labels, to_absolute_path};
 use crate::project_fs::check_dot_fixlang_is_not_symlink;
 use input::{parse_input, Input};
 use reedline::{
@@ -140,17 +140,23 @@ fn start_default_session(
         match start_session(Some(dir), opt_level, run_dir) {
             Ok(session) => return session,
             Err(_) => eprintln!(
-                "The project in \"{}\" fails to load, so the REPL goes on without it.\n\
-                 HINT: `fix check` in that directory shows why.",
-                dir.to_string_lossy()
+                "{}",
+                color_hint_labels(&format!(
+                    "The project in \"{}\" fails to load, so the REPL goes on without it.\n\
+                     hint: `fix check` in that directory shows why.",
+                    dir.to_string_lossy()
+                ))
             ),
         }
     }
     eprintln!("No project is loaded, so only `Std` is available.");
     if fix_config.repl_project.is_none() {
         eprintln!(
-            "HINT: To load a project wherever the REPL is started, name its directory in \
-             \"~/.fixconfig.toml\": `repl_project = \"/path/to/project\"`."
+            "{}",
+            color_hint_labels(
+                "hint: To load a project wherever the REPL is started, name its directory in \
+                 \"~/.fixconfig.toml\": `repl_project = \"/path/to/project\"`."
+            )
         );
     }
     panic_if_err(start_session(None, opt_level, run_dir))

@@ -1098,7 +1098,7 @@ impl TraitEnv {
                     );
                     if inst_i.trait_id() == make_boxed_trait() {
                         msg +=
-                            " NOTE: `Std::Boxed` is automatically implemented for all boxed types by compiler."
+                            " `Std::Boxed` is automatically implemented for all boxed types by compiler."
                     }
                     errors.append(Errors::from_msg_srcs(
                         msg,

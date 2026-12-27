@@ -494,7 +494,22 @@ pub fn info_msg(msg: &str) {
 
 /// Prints `msg` to standard error under a `warning` label.
 pub fn warn_msg(msg: &str) {
-    eprintln!("{}: {}", "warning".yellow().bold(), msg);
+    eprintln!("{}: {}", "warning".yellow().bold(), color_hint_labels(msg));
+}
+
+/// `msg` with the `hint` label of each of its hint lines colored, for printing to a terminal.
+///
+/// A hint line starts with `hint:` and says what the user can do about what the message reports.
+/// A message carries the label as plain text, since it also goes where a color has no meaning, such
+/// as an editor, and gets the color where it is printed.
+pub fn color_hint_labels(msg: &str) -> String {
+    msg.split('\n')
+        .map(|line| match line.strip_prefix("hint:") {
+            Some(hint) => format!("{}:{}", "hint".cyan().bold(), hint),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `text` cut short where it is too long for a report to carry, with an ellipsis marking the cut.

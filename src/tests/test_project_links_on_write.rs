@@ -16,8 +16,8 @@ mod integration_tests {
     /// project.
     const REFUSED: &str = "is a symbolic link in the project leading outside it";
 
-    /// The start of the `HINT:` line of a refusal of a symbolic link under `.fixlang`.
-    const FIX_CLEAN_HINT: &str = "HINT: `fix clean` removes the directory \".fixlang\"";
+    /// The start of the `hint:` line of a refusal of a symbolic link under `.fixlang`.
+    const FIX_CLEAN_HINT: &str = "hint: `fix clean` removes the directory \".fixlang\"";
 
     /// A temporary directory holding a project `proj`, whose `Main` module documents its `main`,
     /// and a directory `victim` beside it holding the file `data.txt`.
@@ -338,7 +338,7 @@ mod integration_tests {
         );
         assert_failed_with(
             &output,
-            "HINT: Run `fix deps add` in the project the link leads to.",
+            "hint: Run `fix deps add` in the project the link leads to.",
             "the refusal should point at the project the link leads to.",
         );
         assert_eq!(

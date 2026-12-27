@@ -533,7 +533,7 @@ pub fn non_c_scalar_msg(ty: &Arc<TypeNode>, msg_head: String, advice: &str) -> S
 pub fn unsupported_128_bit_integer_msg(ty_name: &str) -> String {
     format!(
         "FFI does not support the 128-bit integer type `{}`.\n\
-         HINT: pass the value as two `U64`s, its low and its high 64 bits.",
+         hint: Pass the value as two `U64`s, its low and its high 64 bits.",
         ty_name
     )
 }

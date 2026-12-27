@@ -14,6 +14,7 @@
 
 - #1237, #1238: A build for WebAssembly (experimental) can now use `objects` and `preliminary_commands`, and any library in `static_links` and `dynamic_links`, so a project can link C code compiled with `emcc`.
 - #35, #1225: On WebAssembly (experimental), tail calls no longer consume stack, at every optimization level, so a deep tail recursion runs as it does in a native program. The built program needs Chrome 112, Firefox 121, Safari 18.2, Node 20, or later versions. A build with `--ld-flags=-sASYNCIFY` no longer links; use `-sJSPI` instead.
+- The label of a hint in an error or a warning is now written `hint:` instead of `HINT:`, and is shown in color in a terminal. The `NOTE:` label is no longer used there.
 
 ### Fixed
 
