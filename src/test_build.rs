@@ -278,7 +278,7 @@ pub fn check_doc_test_module_names_are_free(program: &Program) -> Result<(), Err
         Some(module) => Err(Errors::from_msg_srcs(
             format!(
                 "The module name `{}` is reserved by `fix test`.\n\
-                 HINT: Choose a name that is not `{}` and does not start with `{}.`.",
+                 hint: Choose a name that is not `{}` and does not start with `{}.`.",
                 module.name, DOC_TEST_MODULE_NAME, DOC_TEST_MODULE_NAME
             ),
             &[&Some(module.source.clone())],

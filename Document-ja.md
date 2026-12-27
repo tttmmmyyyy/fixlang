@@ -1809,7 +1809,7 @@ type Lazy a = () -> a;
 Fixにおける`Iterator`はトレイトであり、多数の型が`Iterator`を実装しています。
 したがって「イテレータ」という特定の型は存在せず、イテレータを生成する各関数は異なる型のイテレータを生成します。
 
-たとえば、`Array a`から`to_iter`により作成されたイテレータの型は`ArrayIterator a`ですが、`range`により作成されるイテレータの型は`CountUpIterator`です。
+たとえば、`Array a`から`to_iter`により作成されたイテレータの型は`ArrayIterator a`ですが、`range`により作成されるイテレータの型は`RangeIterator`です。
 
 このイテレータの設計は、パフォーマンスの向上に大いに貢献しています。
 これは、イテレータの型から`advance`関数（`Iterator`トレイトのメソッド）の実装が一意に決定されるため、コンパイラは`advance`関数をインライン化するなどの最適化を行うことができるためです。
@@ -1819,8 +1819,8 @@ Fixにおける`Iterator`はトレイトであり、多数の型が`Iterator`を
 ```
 // if の分岐で異なる型のイテレータを返しているため、戻り値の型を書けない
 make_iter = |flag| (
-    if flag { Iterator::range(0, 10) }       // CountUpIterator I64
-    else { Iterator::count_up(0).take(10) }  // TakeIterator (CountUpIterator I64)
+    if flag { Iterator::range(0, 10) }       // RangeIterator
+    else { Iterator::count_up(0).take(10) }  // TakeIterator CountUpIterator
 );
 ```
 
@@ -1871,7 +1871,7 @@ repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it;
 repeat = |x, n| Iterator::range(0, n).map(|_| x);
 ```
 
-この例では、`repeat`関数が返すイテレータの具体的な型（`MapIterator (CountUpIterator I64) I64 a`のような複雑な型）を書く代わりに、`?it`という不透明型を使用しています。
+この例では、`repeat`関数が返すイテレータの具体的な型（`MapIterator RangeIterator I64 a`のような複雑な型）を書く代わりに、`?it`という不透明型を使用しています。
 型制約`[?it : Iterator, Item ?it = a]`は、`?it`が`Iterator`トレイトを実装し、その要素の型が`a`であることを宣言しています。
 
 呼び出し側は、`?it`の値をトレイトのメソッドを通じて操作します。
@@ -1940,8 +1940,8 @@ safe_div = |x, y| if y == 0 { none() } else { some(x / y) };
 // これはコンパイルエラーになります
 choose_iter : [?it : Iterator, Item ?it = I64] Bool -> ?it;
 choose_iter = |flag| (
-    if flag { Iterator::range(0, 10) }       // CountUpIterator I64
-    else { count_up(0).take(10) }            // TakeIterator (CountUpIterator I64)
+    if flag { Iterator::range(0, 10) }       // RangeIterator
+    else { count_up(0).take(10) }            // TakeIterator CountUpIterator
 );
 ```
 

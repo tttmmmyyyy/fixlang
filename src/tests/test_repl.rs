@@ -1465,7 +1465,7 @@ Input1::sum(4)
             stderr.contains(
                 "A type signature cannot declare the type of `y`, \
                  `[?a : Std::Iterator] Std::Iterator::Item ?a`: Type variable `?a` is not fixed \
-                 by this type signature, which makes it ambiguous. NOTE: `?a` must appear outside \
+                 by this type signature, which makes it ambiguous. `?a` must appear outside \
                  of any associated type application."
             ),
             "{}",
@@ -2046,7 +2046,7 @@ Input1::sum(4)
         assert!(
             stderr
                 .lines()
-                .any(|line| line.starts_with("HINT:") && line.contains("repl_project")),
+                .any(|line| line.starts_with("hint:") && line.contains("repl_project")),
             "{}",
             stderr
         );

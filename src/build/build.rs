@@ -52,7 +52,7 @@ pub fn check_emcc_version() -> Result<(), Errors> {
     CHECKED
         .get_or_init(|| {
             let install_hint = format!(
-                "HINT: Install Emscripten {} or later with emsdk, and run `emsdk_env.sh` so that \
+                "hint: Install Emscripten {} or later with emsdk, and run `emsdk_env.sh` so that \
                  `{}` is on the `PATH`.",
                 MIN_EMCC_VERSION, EMCC
             );
@@ -328,7 +328,7 @@ pub fn build(config: &Configuration) -> Result<(), Errors> {
         }
         Errors::from_msg(format!(
             "{}.\n\
-             HINT: If the linker does not accept an object file or a library, compile it with \
+             hint: If the linker does not accept an object file or a library, compile it with \
              `{}`. See \"Settings for each target\" in Document.md.",
             errors.messages(),
             EMCC

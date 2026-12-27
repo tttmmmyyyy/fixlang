@@ -464,7 +464,7 @@ fn test_output_option_keeps_the_executable_of_one_test() {
     assert!(
         !output.status.success()
             && stderr.contains("`-o` requires exactly one test, but 3 tests are selected.")
-            && stderr.contains("HINT: Select one by name, for example: `fix test --filter Lib::double_is_even --exact -o")
+            && stderr.contains("hint: Select one by name, for example: `fix test --filter Lib::double_is_even --exact -o")
             && !stderr.contains(" ... "),
         "`-o` with several tests is an error, and no test runs\n{}",
         streams(&output)

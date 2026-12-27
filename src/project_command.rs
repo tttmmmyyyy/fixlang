@@ -35,7 +35,7 @@ impl<'de> Deserialize<'de> for CommandLine {
                 }
                 if argv.is_empty() {
                     return Err(A::Error::custom(
-                        "a command is empty.\nHINT: Write the program to run followed by its arguments, as in `[\"make\", \"lib.o\"]`.",
+                        "a command is empty.\nhint: Write the program to run followed by its arguments, as in `[\"make\", \"lib.o\"]`.",
                     ));
                 }
                 Ok(CommandLine(argv))

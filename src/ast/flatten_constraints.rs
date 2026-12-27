@@ -253,7 +253,7 @@ impl Scheme {
                             let msg = format!(
                                 "The trait constraint `{}` is not allowed, because the equality \
                                  constraint `{}` already gives `{}` its type.\n\
-                                 HINT: {}",
+                                 hint: {}",
                                 pred.to_string(),
                                 equality.to_string(),
                                 written_application.to_string(),
