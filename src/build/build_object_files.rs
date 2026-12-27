@@ -38,7 +38,7 @@ use crate::{
         lower::lower_program,
         print::{program_to_string_annotated, Annotations},
         provenance::analyze_program,
-        publication::{published_leaves, PublishedLeaves},
+        publication::{PublishedLeaves, ValueFlow},
         rc_insert::insert_rc,
         simplify::simplify,
         unique_check_elim, validate,
@@ -169,13 +169,15 @@ fn optimize_rc_program(
     // by `Std::FFI::boxed_to_retained_ptr`. Locality inference proves nothing of those bindings.
     // Where such an object may have come from a caller the analysis does not see, every operation
     // keeps the runtime dispatch.
+    let flow = ValueFlow::new(&prog, type_env);
+    let leaving = flow.closures_leaving_local();
     let published = if config.threaded {
-        published_leaves(&prog, type_env)
+        flow.published_leaves()
     } else {
         Some(PublishedLeaves::none())
     };
     if let Some(published) = published {
-        prog = locality::specialize(&prog, type_env, &published);
+        prog = locality::specialize(&prog, type_env, &published, leaving.as_ref());
         validate(&prog, "after locality");
         prune(&mut prog, "after dce following locality");
     }
