@@ -772,7 +772,7 @@ fn non_opaque_type_for_opaque_type_error(
     Errors::from_msg_srcs(
         format!(
             "Type signature in implementation writes `{}` where the trait definition writes the opaque type `{}`.\n\
-             HINT: write an opaque type variable here too, which the compiler resolves to the type this implementation's body returns.",
+             hint: Write an opaque type variable here too.",
             written.to_string(),
             opaque_var.name,
         ),

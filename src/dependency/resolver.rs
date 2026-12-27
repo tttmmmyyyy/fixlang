@@ -466,6 +466,7 @@ mod tests {
     use crate::configuration::BuildConfigType;
     use crate::error::Errors;
     use crate::misc::Map;
+    use colored::control;
     use semver::{Version, VersionReq};
     use std::cell::Cell;
 
@@ -547,6 +548,8 @@ mod tests {
         package_retriever: PackageRetriever<'_>,
         versions_retriever: VersionRetriever<'_>,
     ) -> Result<Vec<(PackageName, SourcedVersion)>, String> {
+        // The tests compare the message as plain text, also where they run in a terminal.
+        control::set_override(false);
         resolve_dependency(
             (
                 &ROOT.to_string(),
@@ -858,7 +861,7 @@ mod tests {
              be used.\n\
              So, because \"root\" requires \"web\" ^1.0.0, the requirements of \"root\" cannot be \
              satisfied.\n\
-             HINT: Use a newer Fix, or require versions that support Fix 1.6.1."
+             hint: Use a newer Fix, or require versions that support Fix 1.6.1."
         );
     }
 
@@ -917,7 +920,7 @@ mod tests {
              requires \"d\" from https://example.com/other/d.git, \"root\" cannot use \"x\".\n\
              So, because \"root\" also requires \"x\", the requirements of \"root\" cannot be \
              satisfied.\n\
-             HINT: Every requirement on one project must name the same source."
+             hint: Every requirement on one project must name the same source."
         );
     }
 
@@ -1156,7 +1159,7 @@ mod tests {
              Because \"root\" requires \"x\" and no version of \"x\" supports Fix 1.6.1 (1.0.0 \
              requires Fix ^1.7.0, 1.1.0 requires Fix ^1.8.0, 1.2.0 requires Fix ^1.9.0, 1.3.0 \
              requires Fix ^1.9.0), the requirements of \"root\" cannot be satisfied.\n\
-             HINT: Use a newer Fix, or require versions that support Fix 1.6.1."
+             hint: Use a newer Fix, or require versions that support Fix 1.6.1."
         );
     }
 
@@ -1240,7 +1243,7 @@ mod tests {
              \"x\" indirectly requires \"d\" from https://example.com/other/d.git.\n\
              So, because \"root\" requires \"d\" =1.0.0 from https://example.com/d.git and \"x\", \
              the requirements of \"root\" cannot be satisfied.\n\
-             HINT: Every requirement on one project must name the same source."
+             hint: Every requirement on one project must name the same source."
         );
     }
     /// A conclusion that a package needs one of several others names them as alternatives.
@@ -1318,8 +1321,8 @@ mod tests {
         }
         let message = resolve(&registry, &[("y", "*")]).unwrap_err();
         assert!(
-            message.contains("HINT: Use a newer Fix")
-                && !message.contains("HINT: Every requirement on one project must name the same"),
+            message.contains("hint: Use a newer Fix")
+                && !message.contains("hint: Every requirement on one project must name the same"),
             "{}",
             message
         );

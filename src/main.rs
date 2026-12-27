@@ -801,7 +801,7 @@ Consecutive line comments immediately preceding an entity declaration in the sou
             if config.target() == BuildTarget::Host {
                 return Err(Errors::from_msg(format!(
                     "`--wasm-output` is given to a build for this machine.\n\
-                     HINT: Add `--target {}` to build for WebAssembly.",
+                     hint: Add `--target {}` to build for WebAssembly.",
                     WASM32_EMSCRIPTEN_TRIPLE
                 )));
             }

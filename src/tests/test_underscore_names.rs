@@ -191,7 +191,7 @@ main : IO () = (
                 message.contains(&format!(
                     "A value, a field or a variant cannot be named `{}`: `_` followed by a capital \
                      letter starts the name of a type, a trait, a namespace or a module.\n\
-                     HINT: write a lowercase letter or another `_` after the leading `_`, as in \
+                     hint: Write a lowercase letter or another `_` after the leading `_`, as in \
                      `_{}`.",
                     name, name
                 )),

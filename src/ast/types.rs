@@ -2904,7 +2904,7 @@ pub fn unfixed_type_variable_error(
     Errors::from_msg_srcs(
         format!(
             "Type variable `{}` is not fixed by this type signature, which makes it ambiguous. \
-             NOTE: `{}` must appear {}.",
+             `{}` must appear {}.",
             tyvar_name, tyvar_name, where_it_must_appear,
         ),
         &[src],

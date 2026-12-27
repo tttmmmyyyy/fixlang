@@ -225,7 +225,7 @@ mod integration_tests {
         );
         assert_failed_with(
             &output,
-            "HINT: `fix clean` removes the directory \".fixlang\"",
+            "hint: `fix clean` removes the directory \".fixlang\"",
             "the refusal should point at `fix clean`.",
         );
         assert_victim_kept(&root);

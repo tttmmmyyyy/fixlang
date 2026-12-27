@@ -319,7 +319,7 @@ fn check_meanings_kept(
             .expect("`error_count` counts the errors `deferred_errors` holds");
         return Err(format!(
             "Cannot rename: the program would have more errors: {}.",
-            first.msg.trim_end_matches('.')
+            first.text_to_quote()
         ));
     }
 

@@ -310,7 +310,7 @@ fn collect_requirements<'t>(
 
 /// The message of a failed resolution: the explanation of `tree`, which derives that the
 /// requirements of the root project conflict, preceded by the version of the running compiler when
-/// a version is left out for rejecting it, and followed by a `HINT:` line for each kind of conflict
+/// a version is left out for rejecting it, and followed by a `hint:` line for each kind of conflict
 /// the user can act on.
 ///
 /// # Examples
@@ -339,12 +339,12 @@ pub(super) fn explain(
     ));
     if rejects_the_compiler {
         lines.push(format!(
-            "HINT: Use a newer Fix, or require versions that support Fix {}.",
+            "hint: Use a newer Fix, or require versions that support Fix {}.",
             provider.compiler_version
         ));
     }
     if requires_one_project_from_two_sources(tree) {
-        lines.push("HINT: Every requirement on one project must name the same source.".to_string());
+        lines.push("hint: Every requirement on one project must name the same source.".to_string());
     }
     lines.join("\n")
 }

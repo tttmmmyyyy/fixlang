@@ -2697,10 +2697,10 @@ impl Program {
             let pronoun = if missing.len() == 1 { "it" } else { "them" };
             let mut err = Error::warning_from_msg_srcs(
                 format!(
-                    "This pattern leaves out the {} of struct `{}`.\n\
-                     HINT: add {} to the pattern, or write `_` after the fields to leave out the \
-                     rest.\n\
-                     NOTE: a future version of Fix will report this as an error.",
+                    "This pattern leaves out the {} of struct `{}`. A future version of Fix will \
+                     report this as an error.\n\
+                     hint: Add {} to the pattern, or write `_` after the fields to leave out the \
+                     rest.",
                     describe_field_names(&missing),
                     tc.to_string(),
                     pronoun,
