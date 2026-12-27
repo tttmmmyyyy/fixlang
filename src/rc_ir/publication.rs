@@ -111,13 +111,13 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
     }
     for (body, graph) in &graphs {
         for (x, _, _) in &graph.closures {
-            let leaves_local = match &holding {
+            let may_leave = match &holding {
                 Some(reached) => boxed_leaf_paths(&x.ty, type_env)
                     .into_iter()
                     .any(|path| reached.contains_key(&(body.clone(), x.name.clone(), path))),
                 None => true,
             };
-            if leaves_local {
+            if may_leave {
                 let here = leaving.0.entry(body.clone()).or_default();
                 here.closures.insert(x.name.clone());
             }

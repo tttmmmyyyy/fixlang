@@ -740,13 +740,13 @@ impl<'a> Walk<'a> {
                         deep = deep.join(&leaf.deep);
                     }
                 }
-                let capture = LeafCond::new(ExtCond::bottom(), deep);
-                let shape = ExtShape::uniform(&result.ty, self.type_env, capture.clone());
+                let capture_cond = LeafCond::new(ExtCond::bottom(), deep);
+                let shape = ExtShape::uniform(&result.ty, self.type_env, capture_cond.clone());
                 // A closure that captures nothing holds no capture object to prove anything of.
                 let target = if caps.is_empty() {
                     None
                 } else {
-                    self.route_closure(result, target, capture)
+                    self.route_closure(result, target, capture_cond)
                 };
                 (shape, target.map(Rewritten::Target))
             }
@@ -836,7 +836,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The version of `target` the closure bound to `closure` carries: the clone for the locality of
-    /// the capture object, whose condition is `capture`. A closure value is called only with the
+    /// the capture object, whose condition is `capture_cond`. A closure value is called only with the
     /// capture it was made with, so what holds of the capture where the closure is made holds at
     /// every call, as long as nothing takes the captured objects out of the local state in between.
     /// The parameters come from callers the analysis does not see, so the clone proves nothing of
@@ -845,7 +845,7 @@ impl<'a> Walk<'a> {
         &mut self,
         closure: &RcVar,
         target: &FuncRef,
-        capture: LeafCond,
+        capture_cond: LeafCond,
     ) -> Option<FuncRef> {
         if self
             .leaving_here
@@ -857,7 +857,7 @@ impl<'a> Walk<'a> {
             Mode::Survey {
                 dependent_calls, ..
             } => {
-                if capture.depends_on_inputs() {
+                if capture_cond.depends_on_inputs() {
                     dependent_calls.push(target.clone());
                 }
                 None
@@ -877,7 +877,7 @@ impl<'a> Walk<'a> {
                     .as_ref()
                     .expect("the target of a closure takes a capture");
                 *key.last_mut().unwrap() =
-                    ExtShape::uniform(&cap.ty, self.type_env, capture).resolve(inputs);
+                    ExtShape::uniform(&cap.ty, self.type_env, capture_cond).resolve(inputs);
                 Some(clones.request(target, key))
             }
         }
