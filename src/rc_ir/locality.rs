@@ -10,7 +10,7 @@
 //! shared container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
 //! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach,
 //! and so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
-//! `publication::leaving_local` finds those bindings, and the walk proves nothing of them from
+//! `unproved::find_unproved` finds those bindings, and the walk proves nothing of them from
 //! where they are bound. A forward may-analysis over the value flow therefore decides the question,
 //! provided it distinguishes two facts about a value, because reference counting is *shallow*: a
 //! retain touches only the root object, a release recurses into children only at zero and through a
@@ -28,7 +28,7 @@
 //! proof then outlives an indirect call, whose caller knows nothing of what the closure holds. A
 //! captured object can leave the local state after the closure is made in two ways: it joins the
 //! graph of a global value, which is marked global once the initializer returns, or it is
-//! published. `publication::leaving_local` finds the closures this may happen to as well, and they
+//! published. `unproved::find_unproved` finds the closures this may happen to as well, and they
 //! keep the canonical version of their function.
 //!
 //! Two layers carry those facts, mirroring the provenance / uniqueness pair. The symbolic layer
@@ -50,9 +50,9 @@ use crate::rc_ir::ast::{
     RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
-use crate::rc_ir::publication::{LeavingInBody, LeavingLocal};
 use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
+use crate::rc_ir::unproved::{Unproved, UnprovedInBody};
 use crate::rc_ir::value_flow::Body;
 use std::sync::Arc;
 
@@ -500,9 +500,9 @@ struct Walk<'a> {
     /// The symbolic locality of every local binding the walk has passed.
     env: Map<FullName, ExtShape>,
     /// The leaves and the closures nothing may be proved of, in every body.
-    leaving: &'a LeavingLocal,
-    /// The part of `leaving` that lies in the body being walked.
-    leaving_here: Option<&'a LeavingInBody>,
+    unproved: &'a Unproved,
+    /// The part of `unproved` that lies in the body being walked.
+    unproved_here: Option<&'a UnprovedInBody>,
     /// What this walk does besides computing shapes.
     mode: Mode<'a>,
 }
@@ -528,7 +528,7 @@ enum Mode<'a> {
         has_dependent_site: bool,
         /// The functions this body hands an input-dependent leaf to: the callee of a direct call, by
         /// its arguments, and the target of a closure, by its capture.
-        dependent_calls: Vec<FuncRef>,
+        dependent_funcs: Vec<FuncRef>,
     },
     /// Annotate the reference-counting nodes, and route the direct calls and the closures made, under
     /// inputs the enclosing clone's key makes concrete.
@@ -548,7 +548,7 @@ impl<'a> Walk<'a> {
     fn new(
         prog: &'a RcProgram,
         type_env: &'a TypeEnv,
-        leaving: &'a LeavingLocal,
+        unproved: &'a Unproved,
         summaries: &'a Map<FuncRef, ExtShape>,
         mode: Mode<'a>,
     ) -> Self {
@@ -557,8 +557,8 @@ impl<'a> Walk<'a> {
             type_env,
             summaries,
             env: Map::default(),
-            leaving,
-            leaving_here: None,
+            unproved,
+            unproved_here: None,
             mode,
         }
     }
@@ -567,7 +567,7 @@ impl<'a> Walk<'a> {
     /// the input they are. Returns the shape of the body's value and the body, rewritten in clone
     /// mode and unchanged in survey mode.
     fn walk_func(&mut self, func: &RcFunc) -> (ExtShape, RcExprNode) {
-        self.leaving_here = self.leaving.in_body(&Body::Func(func.name.clone()));
+        self.unproved_here = self.unproved.in_body(&Body::Func(func.name.clone()));
         for (i, p) in func.params.iter().enumerate() {
             let shape = ExtShape::identity(&p.ty, self.type_env, i);
             self.bind(&p.name, shape);
@@ -581,14 +581,14 @@ impl<'a> Walk<'a> {
 
     /// Walk a global's initializer, which takes no input.
     fn walk_global(&mut self, global: &RcGlobalInit) -> RcExprNode {
-        self.leaving_here = self.leaving.in_body(&Body::Global(global.symbol.clone()));
+        self.unproved_here = self.unproved.in_body(&Body::Global(global.symbol.clone()));
         self.walk(&global.init).1
     }
 
     /// Bind `var` to `shape`, proving nothing of the leaves an operation may mark threaded while
     /// `var` still reaches them.
     fn bind(&mut self, var: &FullName, shape: ExtShape) {
-        let shape = match self.leaving_here.and_then(|here| here.leaves.get(var)) {
+        let shape = match self.unproved_here.and_then(|here| here.leaves.get(var)) {
             Some(paths) => shape.unproved_at(paths),
             None => shape,
         };
@@ -811,12 +811,12 @@ impl<'a> Walk<'a> {
             .any(|leaf| leaf.depends_on_inputs());
         match &mut self.mode {
             Mode::Survey {
-                dependent_calls, ..
+                dependent_funcs, ..
             } => {
                 // A callee taking a capture is never routed anywhere (see `specializable_callee`),
                 // so passing it an input-dependent leaf is no reason to clone this body.
                 if depends && !self.prog.funcs[cref].takes_capture() {
-                    dependent_calls.push(cref.clone());
+                    dependent_funcs.push(cref.clone());
                 }
                 None
             }
@@ -848,17 +848,17 @@ impl<'a> Walk<'a> {
         capture_cond: LeafCond,
     ) -> Option<FuncRef> {
         if self
-            .leaving_here
+            .unproved_here
             .is_some_and(|here| here.closures.contains(&closure.name))
         {
             return None;
         }
         match &mut self.mode {
             Mode::Survey {
-                dependent_calls, ..
+                dependent_funcs, ..
             } => {
                 if capture_cond.depends_on_inputs() {
-                    dependent_calls.push(target.clone());
+                    dependent_funcs.push(target.clone());
                 }
                 None
             }
@@ -1053,14 +1053,14 @@ fn canonical_key(func: &RcFunc, type_env: &TypeEnv) -> Vec<LocalityKey> {
 fn survey<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    leaving: &'a LeavingLocal,
+    unproved: &'a Unproved,
     summaries: &'a Map<FuncRef, ExtShape>,
 ) -> Walk<'a> {
     let mode = Mode::Survey {
         has_dependent_site: false,
-        dependent_calls: vec![],
+        dependent_funcs: vec![],
     };
-    Walk::new(prog, type_env, leaving, summaries, mode)
+    Walk::new(prog, type_env, unproved, summaries, mode)
 }
 
 /// What a survey of `func`'s body reports to the clone gate: whether some site's answer depends on
@@ -1069,17 +1069,17 @@ fn survey<'a>(
 fn survey_gate_material(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    leaving: &LeavingLocal,
+    unproved: &Unproved,
     summaries: &Map<FuncRef, ExtShape>,
     func: &RcFunc,
 ) -> (bool, Vec<FuncRef>) {
-    let mut walk = survey(prog, type_env, leaving, summaries);
+    let mut walk = survey(prog, type_env, unproved, summaries);
     walk.walk_func(func);
     match walk.mode {
         Mode::Survey {
             has_dependent_site,
-            dependent_calls,
-        } => (has_dependent_site, dependent_calls),
+            dependent_funcs,
+        } => (has_dependent_site, dependent_funcs),
         Mode::Clone { .. } => unreachable!("`survey` builds a walk in survey mode"),
     }
 }
@@ -1093,11 +1093,7 @@ fn survey_gate_material(
 /// Starting from the bottom is what makes it precise. Soundness comes from the result being a
 /// post-fixed point, which the top would also give, but a recursive function started there would
 /// feed its own unproven answer back into itself and settle on `Always`.
-fn summarize(
-    prog: &RcProgram,
-    type_env: &TypeEnv,
-    leaving: &LeavingLocal,
-) -> Map<FuncRef, ExtShape> {
+fn summarize(prog: &RcProgram, type_env: &TypeEnv, unproved: &Unproved) -> Map<FuncRef, ExtShape> {
     let mut summaries: Map<FuncRef, ExtShape> = prog
         .funcs
         .values()
@@ -1107,7 +1103,7 @@ fn summarize(
         let mut changed = false;
         let mut next = summaries.clone();
         for func in prog.funcs.values() {
-            let (result, _) = survey(prog, type_env, leaving, &summaries).walk_func(func);
+            let (result, _) = survey(prog, type_env, unproved, &summaries).walk_func(func);
             let merged = summaries[&func.name].join(&result);
             if merged != summaries[&func.name] {
                 next.insert(func.name.clone(), merged);
@@ -1126,7 +1122,7 @@ fn summarize(
 fn annotate<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    leaving: &'a LeavingLocal,
+    unproved: &'a Unproved,
     summaries: &'a Map<FuncRef, ExtShape>,
     gate: &'a Set<FuncRef>,
     inputs: &'a [LocalityKey],
@@ -1137,7 +1133,7 @@ fn annotate<'a>(
         gate,
         clones,
     };
-    Walk::new(prog, type_env, leaving, summaries, mode)
+    Walk::new(prog, type_env, unproved, summaries, mode)
 }
 
 // --- phase 2: cloning by input locality ---------------------------------------------------------
@@ -1153,29 +1149,29 @@ fn annotate<'a>(
 fn clone_gate(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    leaving: &LeavingLocal,
+    unproved: &Unproved,
     summaries: &Map<FuncRef, ExtShape>,
 ) -> Set<FuncRef> {
     let mut gated: Set<FuncRef> = Set::default();
-    let mut dependent_calls: Map<FuncRef, Vec<FuncRef>> = Map::default();
+    let mut dependent_funcs: Map<FuncRef, Vec<FuncRef>> = Map::default();
     for func in prog.funcs.values() {
-        let (has_dependent_site, calls) =
-            survey_gate_material(prog, type_env, leaving, summaries, func);
+        let (has_dependent_site, funcs) =
+            survey_gate_material(prog, type_env, unproved, summaries, func);
         if has_dependent_site {
             gated.insert(func.name.clone());
         }
-        dependent_calls.insert(func.name.clone(), calls);
+        dependent_funcs.insert(func.name.clone(), funcs);
     }
-    callers_of(gated, &dependent_calls)
+    callers_of(gated, &dependent_funcs)
 }
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-/// Nothing is proved of the leaves in `leaving`, nor of the capture of a closure in it inside the
+/// Nothing is proved of the leaves in `unproved`, nor of the capture of a closure in it inside the
 /// function the closure carries.
-pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, leaving: &LeavingLocal) -> RcProgram {
-    let summaries = summarize(prog, type_env, leaving);
-    let gate = clone_gate(prog, type_env, leaving, &summaries);
+pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, unproved: &Unproved) -> RcProgram {
+    let summaries = summarize(prog, type_env, unproved);
+    let gate = clone_gate(prog, type_env, unproved, &summaries);
     let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new(copy_tag::LOCALITY);
 
     // Keep every function's canonical version, which receives every path into this compilation unit.
@@ -1186,8 +1182,16 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, leaving: &LeavingLocal) 
     // A global initializer takes no argument, so its body resolves against no inputs.
     let mut globals: Vec<RcGlobalInit> = vec![];
     for g in prog.globals.iter() {
-        let init =
-            annotate(prog, type_env, leaving, &summaries, &gate, &[], &mut clones).walk_global(g);
+        let init = annotate(
+            prog,
+            type_env,
+            unproved,
+            &summaries,
+            &gate,
+            &[],
+            &mut clones,
+        )
+        .walk_global(g);
         globals.push(g.with_init(init));
     }
 
@@ -1198,7 +1202,7 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, leaving: &LeavingLocal) 
         let body = annotate(
             prog,
             type_env,
-            leaving,
+            unproved,
             &summaries,
             &gate,
             &key,

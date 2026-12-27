@@ -72,7 +72,7 @@ pub struct BodyGraph {
     /// Each closure made: the binding holding it, the function and the captured values.
     pub closures: Vec<(RcVar, FuncRef, Vec<RcVar>)>,
     /// The bindings whose value can hold a closure.
-    pub may_hold_closure: Set<FullName>,
+    pub closure_holders: Set<FullName>,
     /// The operands an operation publishes (see `BuiltinOp::published_operand`).
     pub published: Vec<RcVar>,
 }
@@ -110,7 +110,7 @@ struct GraphBuilder<'a> {
     /// The type environment, which gives the boxed leaves of each binding's type.
     type_env: &'a TypeEnv,
     /// Which types can hold a closure, as worked out so far.
-    holds_closure: &'a mut Map<Arc<TypeNode>, bool>,
+    can_hold_closure_memo: &'a mut Map<Arc<TypeNode>, bool>,
     /// The graph built so far.
     graph: BodyGraph,
 }
@@ -120,24 +120,24 @@ impl<'a> GraphBuilder<'a> {
     fn new(
         prog: &'a RcProgram,
         type_env: &'a TypeEnv,
-        holds_closure: &'a mut Map<Arc<TypeNode>, bool>,
+        can_hold_closure_memo: &'a mut Map<Arc<TypeNode>, bool>,
     ) -> GraphBuilder<'a> {
         GraphBuilder {
             prog,
             type_env,
-            holds_closure,
+            can_hold_closure_memo,
             graph: BodyGraph::default(),
         }
     }
 
     /// Record whether the value of `x` can hold a closure.
-    fn note_binding(&mut self, x: &RcVar) {
+    fn note_closure_holder(&mut self, x: &RcVar) {
         let holds = *self
-            .holds_closure
+            .can_hold_closure_memo
             .entry(x.ty.clone())
-            .or_insert_with(|| reaches_closure(&x.ty, self.type_env));
+            .or_insert_with(|| can_hold_closure(&x.ty, self.type_env));
         if holds {
-            self.graph.may_hold_closure.insert(x.name.clone());
+            self.graph.closure_holders.insert(x.name.clone());
         }
     }
 
@@ -152,7 +152,7 @@ impl<'a> GraphBuilder<'a> {
 
     /// Record that every leaf of `x` may take objects from `source` given the leaf's path.
     fn add_source(&mut self, x: &RcVar, source: impl Fn(&FieldPath) -> Source) {
-        self.note_binding(x);
+        self.note_closure_holder(x);
         for path in boxed_leaf_paths(&x.ty, self.type_env) {
             let pred = Pred::Source(source(&path));
             self.graph.add(&x.name, &path, pred);
@@ -204,7 +204,7 @@ impl<'a> GraphBuilder<'a> {
             }
             RcExpr::DestructureUnboxed(container, fields, k) => {
                 for (i, field) in fields {
-                    self.note_binding(field);
+                    self.note_closure_holder(field);
                     self.add_part_of(field, container, &[*i]);
                 }
                 self.walk(k)
@@ -214,7 +214,7 @@ impl<'a> GraphBuilder<'a> {
 
     /// Add the edges of `let x = rhs`.
     fn bind(&mut self, x: &RcVar, rhs: &RcRhs) {
-        self.note_binding(x);
+        self.note_closure_holder(x);
         match rhs {
             RcRhs::Var(y) => self.add_part_of(x, y, &[]),
             RcRhs::Builtin(op, args) => {
@@ -278,7 +278,7 @@ impl<'a> GraphBuilder<'a> {
             RcRhs::Match(scrut, arms) => {
                 for arm in arms {
                     if let Some(binder) = &arm.binder {
-                        self.note_binding(binder);
+                        self.note_closure_holder(binder);
                         self.add_part_of(binder, scrut, arm.tag.as_slice());
                     }
                     let arm_value = self.walk(&arm.body);
@@ -291,7 +291,7 @@ impl<'a> GraphBuilder<'a> {
 
 /// Whether a value of type `ty` can hold a closure, in itself or in anything it reaches. A dynamic
 /// object, whose contents the type leaves out, can.
-fn reaches_closure(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> bool {
+fn can_hold_closure(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> bool {
     let mut seen: Set<Arc<TypeNode>> = Set::default();
     let mut stack = vec![ty.clone()];
     while let Some(ty) = stack.pop() {
@@ -318,10 +318,10 @@ fn local_leaf_paths(v: &RcVar, type_env: &TypeEnv) -> Vec<FieldPath> {
 fn func_graph(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    holds_closure: &mut Map<Arc<TypeNode>, bool>,
+    can_hold_closure_memo: &mut Map<Arc<TypeNode>, bool>,
     func: &RcFunc,
 ) -> BodyGraph {
-    let mut builder = GraphBuilder::new(prog, type_env, holds_closure);
+    let mut builder = GraphBuilder::new(prog, type_env, can_hold_closure_memo);
     for (i, param) in func.params.iter().enumerate() {
         builder.add_source(param, |path| {
             Source::Param(func.name.clone(), i, path.clone())
@@ -339,10 +339,10 @@ fn func_graph(
 fn global_graph(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    holds_closure: &mut Map<Arc<TypeNode>, bool>,
+    can_hold_closure_memo: &mut Map<Arc<TypeNode>, bool>,
     init: &RcExprNode,
 ) -> BodyGraph {
-    let mut builder = GraphBuilder::new(prog, type_env, holds_closure);
+    let mut builder = GraphBuilder::new(prog, type_env, can_hold_closure_memo);
     let ret = builder.walk(init);
     builder.graph.ret = Some(ret);
     builder.graph
@@ -517,9 +517,9 @@ pub struct ValueFlow<'a> {
     /// What each function's result may take from outside its body.
     summaries: Summaries,
     /// The functions with callers the analysis does not see.
-    unseen: Set<FuncRef>,
+    called_unseen: Set<FuncRef>,
     /// The functions a closure value may carry.
-    targets: Set<FuncRef>,
+    closure_targets: Set<FuncRef>,
     /// The arguments of each direct call of a function, with the body the call is in.
     calls_of: Map<FuncRef, Vec<(Body, &'a [RcVar])>>,
     /// The values captured by each closure made of a function, with the body it is made in.
@@ -529,13 +529,13 @@ pub struct ValueFlow<'a> {
 /// The graph of each body of `prog`.
 pub fn body_graphs(prog: &RcProgram, type_env: &TypeEnv) -> Map<Body, BodyGraph> {
     let mut graphs = Map::default();
-    let mut holds_closure = Map::default();
+    let mut can_hold_closure_memo = Map::default();
     for (fref, func) in &prog.funcs {
-        let graph = func_graph(prog, type_env, &mut holds_closure, func);
+        let graph = func_graph(prog, type_env, &mut can_hold_closure_memo, func);
         graphs.insert(Body::Func(fref.clone()), graph);
     }
     for g in &prog.globals {
-        let graph = global_graph(prog, type_env, &mut holds_closure, &g.init);
+        let graph = global_graph(prog, type_env, &mut can_hold_closure_memo, &g.init);
         graphs.insert(Body::Global(g.symbol.clone()), graph);
     }
     graphs
@@ -565,8 +565,8 @@ impl<'a> ValueFlow<'a> {
             type_env,
             graphs,
             summaries: summarize(prog, type_env, graphs),
-            unseen: prog.functions_called_unseen(),
-            targets: prog.closure_targets(),
+            called_unseen: prog.functions_called_unseen(),
+            closure_targets: prog.closure_targets(),
             calls_of,
             closures_of,
         }
@@ -583,7 +583,7 @@ impl<'a> ValueFlow<'a> {
     /// The visits of the results of every closure target the call `step` stands for may reach.
     pub fn results_of_targets(&self, step: IndirectStep) -> Vec<Visit> {
         let mut out = vec![];
-        for f in &self.targets {
+        for f in &self.closure_targets {
             let ret_ty = &self.prog.funcs[f].ret_ty;
             match &step {
                 IndirectStep::Returning(ty, path) if ret_ty == ty => {
@@ -656,7 +656,7 @@ impl<'a> ValueFlow<'a> {
                     }
                     match &source {
                         Source::Param(f, i, path) => {
-                            if self.unseen.contains(f) {
+                            if self.called_unseen.contains(f) {
                                 return None;
                             }
                             for (body, args) in self.calls_of.get(f).into_iter().flatten() {

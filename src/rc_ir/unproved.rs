@@ -1,5 +1,5 @@
 //! Which bindings and closures of a program locality inference may prove nothing of, because an
-//! object they reach may leave the local state after they are made (`leaving_local`).
+//! object they reach may leave the local state after they are made (`find_unproved`).
 //!
 //! # Published objects
 //!
@@ -50,11 +50,11 @@ use crate::rc_ir::value_flow::{body_graphs, Body, BodyGraph, Reached, ValueFlow}
 /// What of a program locality inference proves nothing of, since objects reached from there may leave
 /// the local state later.
 #[derive(Default)]
-pub struct LeavingLocal(Map<Body, LeavingInBody>);
+pub struct Unproved(Map<Body, UnprovedInBody>);
 
-/// The part of `LeavingLocal` that lies in one body.
+/// The part of `Unproved` that lies in one body.
 #[derive(Default)]
-pub struct LeavingInBody {
+pub struct UnprovedInBody {
     /// The leaves of each binding that may hold a published object.
     pub leaves: Map<FullName, Set<FieldPath>>,
     /// The bindings holding a closure whose captured objects may leave the local state after the
@@ -62,9 +62,9 @@ pub struct LeavingInBody {
     pub closures: Set<FullName>,
 }
 
-impl LeavingLocal {
+impl Unproved {
     /// What lies in `body`. `None` when nothing does.
-    pub fn in_body(&self, body: &Body) -> Option<&LeavingInBody> {
+    pub fn in_body(&self, body: &Body) -> Option<&UnprovedInBody> {
         self.0.get(body)
     }
 }
@@ -74,7 +74,7 @@ impl LeavingLocal {
 ///
 /// Objects are published in a `threaded` build alone. Elsewhere an object leaves the local state only
 /// by joining a global value's graph, and no binding outside that graph reaches it afterwards.
-pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Option<LeavingLocal> {
+pub fn find_unproved(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Option<Unproved> {
     let graphs = body_graphs(prog, type_env);
     let operands: Vec<(Body, &RcVar)> = graphs
         .iter()
@@ -89,11 +89,11 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
         let ret = graphs[&body].returned();
         closure_starts.push((body, ret));
     }
-    closure_starts.retain(|(body, v)| graphs[body].may_hold_closure.contains(&v.name));
+    closure_starts.retain(|(body, v)| graphs[body].closure_holders.contains(&v.name));
     let published = if threaded { operands } else { vec![] };
-    let mut leaving = LeavingLocal::default();
+    let mut unproved = Unproved::default();
     if published.is_empty() && closure_starts.is_empty() {
-        return Some(leaving);
+        return Some(unproved);
     }
 
     let flow = ValueFlow::new(prog, type_env, &graphs);
@@ -106,7 +106,7 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
         leaves_holding_closures(&flow, &graphs, closure_starts)
     };
     for (body, x, path) in leaves.into_keys() {
-        let here = leaving.0.entry(body).or_default();
+        let here = unproved.0.entry(body).or_default();
         here.leaves.entry(x).or_default().insert(path);
     }
     for (body, graph) in &graphs {
@@ -118,12 +118,12 @@ pub fn leaving_local(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
                 None => true,
             };
             if may_leave {
-                let here = leaving.0.entry(body.clone()).or_default();
+                let here = unproved.0.entry(body.clone()).or_default();
                 here.closures.insert(x.name.clone());
             }
         }
     }
-    Some(leaving)
+    Some(unproved)
 }
 
 /// The leaves of every binding that may hold an object of one of `published`, and whether such an
@@ -155,7 +155,7 @@ fn leaves_holding_closures(
 ) -> Option<Reached> {
     flow.walk_back(
         starts,
-        |body, x| graphs[body].may_hold_closure.contains(x),
+        |body, x| graphs[body].closure_holders.contains(x),
         |step| flow.results_of_targets(step),
     )
 }
