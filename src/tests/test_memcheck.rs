@@ -1,5 +1,5 @@
 use crate::{
-    configuration::{Configuration, ValgrindTool},
+    configuration::ValgrindTool,
     misc::{function_name, platform_valgrind_supported},
     tests::test_util::{config_with_valgrind, skipped_on_wasm, test_source, test_source_fail},
 };
