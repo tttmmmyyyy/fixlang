@@ -1,57 +1,57 @@
-// Desugaring of opaque type variables in type signatures.
-//
-// Opaque types (written as `?name` in Fix) hide concrete return types behind generated TyCons.
-// This module runs before type-checking. `desugar_opaque_types` first relates each implementation
-// of a trait member to the member's declaration, reporting an implementation whose type signature
-// disagrees with the declaration. It then moves each trait constraint on an associated type of an
-// opaque type variable onto an opaque type variable of its own (`Item ?it : ToString` becomes
-// `Item ?it = ?#app0, ?#app0 : ToString`, see `Scheme::with_opaque_applications_named`), and
-// performs three steps. A report prints the TyCon of such a variable as the
-// associated type it stands for (see `OpaqueApplicationForms`).
-//
-// === Simple global value example ===
-//
-// Input: `repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it`
-//
-// Step 1: Generate TyCon `Std::repeat::?it` with kind `* -> *`, type args `[a]`.
-//
-// Step 2: Add global constraints:
-//   QualPredScheme { gen_vars: [a], pred: ?it a : Iterator }
-//   EqualityScheme { gen_vars: [a], eq: Item (?it a) = a }
-//
-// Step 3: Rewrite scheme and wrap definition:
-//   repeat : a -> I64 -> ?it a
-//   #wrap_opaque : [x : Iterator, Item x = a] (a -> I64 -> x) -> (a -> I64 -> ?it a)
-//   repeat = #wrap_opaque(|x, n| range(0, n).map(|_| x))
-//
-// === Trait member example ===
-//
-// Input: trait `c : ToIter` with member
-//   `to_iter : [?it : Iterator, Item ?it = Elem c] c -> ?it`
-//
-// Step 1: Generate TyCon `ToIter::to_iter::?it` with kind `* -> *`, type args `[c]`.
-//   (The TyCon's type args are the trait's type variables, where those of a global value are the
-//   other generalized variables of its scheme.)
-//
-// Step 2: Add global constraints:
-//   QualPredScheme { gen_vars: [c], pred_constraints: [], pred: ?it c : Iterator }
-//   EqualityScheme { gen_vars: [c], eq: Item (?it c) = Elem c }
-//   Note: `pred_constraints` is empty (no `c : ToIter` condition) because `?it c` only
-//   appears via `to_iter : [c : ToIter] c -> ?it c`, so `c : ToIter` is already guaranteed.
-//
-// Step 3: One #wrap_opaque is generated per method (shared across all impls):
-//   to_iter : [c : ToIter] c -> ?it c
-//   #wrap_opaque : [c : ToIter, x : Iterator, Item x = Elem c] (c -> x) -> (c -> ?it c)
-//   Each impl wraps its definition independently:
-//     impl Array a : ToIter { to_iter = #wrap_opaque(|arr| ArrayIterator { ... }); }
-//   The OpaqueTyConResolution lhs is specialized per impl (e.g., `?it (Array a)`),
-//   using a defn_to_impl substitution that maps `c -> Array a`.
-//
-// After type-checking, the concrete type behind `#wrap_opaque`'s domain variable is extracted
-// (see `fill_opaque_concrete_types` in typecheck.rs), and a concrete type written in terms of the
-// opaque TyCon it stands for is rejected (see `validate_opaque_types_are_acyclic`). During
-// instantiation, `#wrap_opaque` applications are removed and opaque TyCons are replaced with
-// concrete types (see `resolve_opaque_type_in_type`, `remove_opaque_wrapper_func`).
+//! Desugaring of opaque type variables in type signatures.
+//!
+//! Opaque types (written as `?name` in Fix) hide concrete return types behind generated TyCons.
+//! This module runs before type-checking. `desugar_opaque_types` first relates each implementation
+//! of a trait member to the member's declaration, reporting an implementation whose type signature
+//! disagrees with the declaration. It then moves each trait constraint on an associated type of an
+//! opaque type variable onto an opaque type variable of its own (`Item ?it : ToString` becomes
+//! `Item ?it = ?#app0, ?#app0 : ToString`, see `Scheme::with_opaque_applications_named`), and
+//! performs three steps. A report prints the TyCon of such a variable as the associated type it
+//! stands for (see `OpaqueApplicationForms`).
+//!
+//! === Simple global value example ===
+//!
+//! Input: `repeat : [?it : Iterator, Item ?it = a] a -> I64 -> ?it`
+//!
+//! Step 1: Generate TyCon `Std::repeat::?it` with kind `* -> *`, type args `[a]`.
+//!
+//! Step 2: Add global constraints:
+//!   QualPredScheme { gen_vars: [a], pred: ?it a : Iterator }
+//!   EqualityScheme { gen_vars: [a], eq: Item (?it a) = a }
+//!
+//! Step 3: Rewrite scheme and wrap definition:
+//!   repeat : a -> I64 -> ?it a
+//!   #wrap_opaque : [x : Iterator, Item x = a] (a -> I64 -> x) -> (a -> I64 -> ?it a)
+//!   repeat = #wrap_opaque(|x, n| range(0, n).map(|_| x))
+//!
+//! === Trait member example ===
+//!
+//! Input: trait `c : ToIter` with member
+//!   `to_iter : [?it : Iterator, Item ?it = Elem c] c -> ?it`
+//!
+//! Step 1: Generate TyCon `ToIter::to_iter::?it` with kind `* -> *`, type args `[c]`.
+//!   (The TyCon's type args are the trait's type variables, where those of a global value are the
+//!   other generalized variables of its scheme.)
+//!
+//! Step 2: Add global constraints:
+//!   QualPredScheme { gen_vars: [c], pred_constraints: [], pred: ?it c : Iterator }
+//!   EqualityScheme { gen_vars: [c], eq: Item (?it c) = Elem c }
+//!   Note: `pred_constraints` is empty (no `c : ToIter` condition) because `?it c` only
+//!   appears via `to_iter : [c : ToIter] c -> ?it c`, so `c : ToIter` is already guaranteed.
+//!
+//! Step 3: One #wrap_opaque is generated per method (shared across all impls):
+//!   to_iter : [c : ToIter] c -> ?it c
+//!   #wrap_opaque : [c : ToIter, x : Iterator, Item x = Elem c] (c -> x) -> (c -> ?it c)
+//!   Each impl wraps its definition independently:
+//!     impl Array a : ToIter { to_iter = #wrap_opaque(|arr| ArrayIterator { ... }); }
+//!   The OpaqueTyConResolution lhs is specialized per impl (e.g., `?it (Array a)`),
+//!   using a defn_to_impl substitution that maps `c -> Array a`.
+//!
+//! After type-checking, the concrete type behind `#wrap_opaque`'s domain variable is extracted
+//! (see `fill_opaque_concrete_types` in typecheck.rs), and a concrete type written in terms of the
+//! opaque TyCon it stands for is rejected (see `validate_opaque_types_are_acyclic`). During
+//! instantiation, `#wrap_opaque` applications are removed and opaque TyCons are replaced with
+//! concrete types (see `resolve_opaque_type_in_type`, `remove_opaque_wrapper_func`).
 
 use crate::ast::equality::Equality;
 use crate::ast::expr::{expr_app, expr_array_lit, expr_var, Expr, ExprNode};
@@ -294,7 +294,7 @@ impl Program {
             self.relate_opaque_member_impls(targets.iter().map(|(gv_name, _)| gv_name), config)?;
         self.name_opaque_applications();
 
-        // Step 1 & 2: Register opaque TyCons and add constraints to TraitEnv.
+        // Register opaque TyCons and add constraints to TraitEnv.
         for (gv_name, opaque_infos) in &targets {
             let scm = self.global_values.get(gv_name).unwrap().scm().clone();
 
@@ -304,7 +304,7 @@ impl Program {
             self.add_opaque_constraints(&scm, opaque_infos);
         }
 
-        // Step 3: Rewrite type signatures and generate #wrap_opaque GlobalValues.
+        // Rewrite type signatures and generate #wrap_opaque GlobalValues.
         for (gv_name, opaque_infos) in &targets {
             let gv = self.global_values.get(gv_name).unwrap();
             let scm = gv.scm().clone();
