@@ -86,10 +86,10 @@ mod tests {
         )
     }
 
-    /// The files whose mention of an LLVM release records the past rather than directing anyone:
-    /// the changelog and the development documents, which name the release a change was made
-    /// against, and this file, whose examples name releases to illustrate the shapes.
-    fn records_the_past(relative_path: &str) -> bool {
+    /// Whether the file at `relative_path` may name an LLVM release other than the pinned one: the
+    /// changelog and the development documents, which name the release a change was made against,
+    /// and this file, whose examples name releases to illustrate the shapes.
+    fn is_exempt_from_release_check(relative_path: &str) -> bool {
         relative_path == "CHANGELOG.md"
             || relative_path.starts_with("dev-docs/")
             || relative_path == "src/tests/test_llvm_release.rs"
@@ -118,14 +118,15 @@ mod tests {
     /// A place left behind at the previous release hands whoever follows it an LLVM the compiler
     /// cannot link, and the build fails where they have no reason to look.
     ///
-    /// The places are every tracked file naming a release, outside the records of the past, so a
-    /// workflow or a tool added later is checked without being listed here.
+    /// The places are every tracked file naming a release, except those
+    /// `is_exempt_from_release_check` lets through, so a workflow or a tool added later is checked
+    /// without being listed here.
     #[test]
     fn test_every_place_naming_llvm_names_the_release_the_project_file_pins() {
         let (major, minor) = pinned_release();
-        let mut places = vec![];
+        let mut shapes_never_met: Vec<&Regex> = RELEASE_SHAPES.iter().collect();
         for relative_path in tracked_files() {
-            if records_the_past(&relative_path) {
+            if is_exempt_from_release_check(&relative_path) {
                 continue;
             }
             let text = match fs::read_to_string(repository_path(&relative_path)) {
@@ -134,12 +135,8 @@ mod tests {
                 Err(e) if e.kind() == ErrorKind::InvalidData => continue,
                 Err(e) => panic!("Failed to read {}: {}", relative_path, e),
             };
-            let named_releases = releases_named_in(&text);
-            if named_releases.is_empty() {
-                continue;
-            }
-            places.push(relative_path.clone());
-            for release in named_releases {
+            shapes_never_met.retain(|shape| !shape.is_match(&text));
+            for release in releases_named_in(&text) {
                 assert_eq!(
                     release.0, major,
                     "{} names LLVM {}, where `Cargo.toml` pins LLVM {}",
@@ -159,20 +156,11 @@ mod tests {
                 }
             }
         }
-        // A shape that stops matching would leave these places silently unchecked.
-        for expected in [
-            "Cargo.toml",
-            "src/build/build.rs",
-            ".github/workflows/test.yml",
-            ".github/workflows/release.yml",
-            "Document.md",
-            "Document-ja.md",
-        ] {
-            assert!(
-                places.iter().any(|place| place == expected),
-                "{} names no LLVM release, so nothing here reads it",
-                expected
-            );
-        }
+        // A shape that stops matching would leave the places written in it silently unchecked.
+        assert!(
+            shapes_never_met.is_empty(),
+            "no tracked file names an LLVM release in the shapes {:?}",
+            shapes_never_met
+        );
     }
 }
