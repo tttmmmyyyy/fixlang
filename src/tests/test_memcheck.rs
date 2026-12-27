@@ -1,7 +1,7 @@
 use crate::{
-    configuration::{Configuration, ValgrindTool},
+    configuration::ValgrindTool,
     misc::{function_name, platform_valgrind_supported},
-    tests::test_util::{skipped_on_wasm, test_source, test_source_fail},
+    tests::test_util::{config_with_valgrind, skipped_on_wasm, test_source, test_source_fail},
 };
 
 #[test]
@@ -28,9 +28,8 @@ pub fn test_use_undefined_value() {
             arr.@(1).to_string.println
         );
     "#;
-    let mut config = Configuration::develop_mode();
+    let mut config = config_with_valgrind(ValgrindTool::MemCheck);
     config.no_runtime_check = true;
-    config.set_valgrind(ValgrindTool::MemCheck);
     test_source_fail(&source, config, "uninitialised value");
 }
 
@@ -58,8 +57,7 @@ pub fn test_memory_leak() {
             pure()
         );
     "#;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::MemCheck);
+    let config = config_with_valgrind(ValgrindTool::MemCheck);
     test_source_fail(&source, config, "definitely lost");
 }
 
@@ -89,8 +87,7 @@ pub fn test_use_after_free() {
             println((found != nullptr).to_string)
         );
     "#;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::MemCheck);
+    let config = config_with_valgrind(ValgrindTool::MemCheck);
     test_source_fail(&source, config, "Invalid read");
 }
 
@@ -119,8 +116,7 @@ pub fn test_double_free() {
             pure()
         );
     "#;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::MemCheck);
+    let config = config_with_valgrind(ValgrindTool::MemCheck);
     test_source_fail(&source, config, "Invalid free");
 }
 
@@ -158,8 +154,7 @@ pub fn test_leaked_array_is_an_error() {
             println $ nulls.to_string
         );
     "#;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::MemCheck);
+    let config = config_with_valgrind(ValgrindTool::MemCheck);
     test_source_fail(&source, config, "are definitely lost");
 }
 
@@ -189,7 +184,5 @@ pub fn test_vectorized_byte_shifts_run_under_memcheck() {
             println(sum.to_string)
         );
     "#;
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::MemCheck);
-    test_source(&source, config);
+    test_source(&source, config_with_valgrind(ValgrindTool::MemCheck));
 }

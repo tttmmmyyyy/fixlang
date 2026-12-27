@@ -10,7 +10,7 @@ mod union_as_borrow_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const UNION_AS_BORROW_SOURCE: &str = r#"
@@ -65,8 +65,9 @@ type UnboxOpt = unbox union { pair : (I64, I64), buf : Array I64 };
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(UNION_AS_BORROW_SOURCE, config);
+        test_source(
+            UNION_AS_BORROW_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 }

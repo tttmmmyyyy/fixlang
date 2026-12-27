@@ -736,6 +736,24 @@ pub(crate) fn is_ret_of(node: &RcExprNode, name: &FullName) -> bool {
     matches!(node.expr.as_ref(), RcExpr::Ret(v) if v.name == *name)
 }
 
+/// Whether `node` does nothing but rename the variable `name` any number of times and return it.
+///
+/// # Examples
+/// For the variable `x`:
+/// - `let y = x; ret y` -> `true`
+/// - `retain x; ret x` -> `false`
+pub(crate) fn only_returns(node: &RcExprNode, name: &FullName) -> bool {
+    match node.expr.as_ref() {
+        RcExpr::Ret(v) => v.name == *name,
+        RcExpr::Let(x, RcRhs::Var(v), k) => v.name == *name && only_returns(k, &x.name),
+        RcExpr::Let(..)
+        | RcExpr::Retain(..)
+        | RcExpr::Release(..)
+        | RcExpr::DestructureUnboxed(..)
+        | RcExpr::Eval(..) => false,
+    }
+}
+
 /// `let x = match scrut { arms }; ret x` — the shape a `match` takes where it stands in tail
 /// position.
 pub(crate) fn tail_match(

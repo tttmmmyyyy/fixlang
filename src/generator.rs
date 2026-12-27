@@ -1042,7 +1042,7 @@ impl<'c, 'm> Generator<'c, 'm> {
         struct_ty
     }
 
-    /// Asserts that `TypeNode::occupies_no_storage`, which answers on the Fix type, says what LLVM
+    /// Asserts that `occupies_no_storage`, which answers on the Fix type, says what LLVM
     /// says of `llvm_ty`, the type a value of `ty` is laid out as.
     ///
     /// A capture the two disagree about is left out of the closure that carried it while its reader

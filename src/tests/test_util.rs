@@ -981,6 +981,13 @@ fn run_source(source: &str, config: Configuration) -> Result<Result<Output, io::
     run_sources(&[source], config)
 }
 
+/// A configuration that runs the built program under `tool`.
+pub fn config_with_valgrind(tool: ValgrindTool) -> Configuration {
+    let mut config = Configuration::develop_mode();
+    config.set_valgrind(tool);
+    config
+}
+
 /// A configuration with `--check-integer-operations` on, which stops the program on a signed
 /// integer overflow, on a shift by an amount outside the width of its type, or on a conversion of
 /// a floating-point value to an integer type that does not hold it.

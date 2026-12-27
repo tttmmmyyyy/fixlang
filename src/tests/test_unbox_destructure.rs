@@ -11,7 +11,7 @@ mod unbox_destructure_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     const UNBOX_DESTRUCTURE_SOURCE: &str = r#"
@@ -60,8 +60,9 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(UNBOX_DESTRUCTURE_SOURCE, config);
+        test_source(
+            UNBOX_DESTRUCTURE_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 }

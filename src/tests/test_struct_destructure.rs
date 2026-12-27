@@ -12,7 +12,7 @@ mod struct_destructure_tests {
     use crate::{
         configuration::{Configuration, ValgrindTool},
         misc::{function_name, platform_valgrind_supported},
-        tests::test_util::test_source,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     /// Destructures of a boxed struct whose fields are boxed, in each shape that decides how many
@@ -107,9 +107,10 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(BOXED_DESTRUCTURE_SOURCE, config);
+        test_source(
+            BOXED_DESTRUCTURE_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 
     /// A function whose only use of a boxed parameter is to destructure it answers with the field
@@ -131,9 +132,10 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(DESTRUCTURED_PARAMETER_SOURCE, config);
+        test_source(
+            DESTRUCTURED_PARAMETER_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 
     /// Struct patterns that name a strict subset of the fields, and patterns that name every field
@@ -204,9 +206,10 @@ main : IO () = (
             );
             return;
         }
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::MemCheck);
-        test_source(PARTIAL_DESTRUCTURE_SOURCE, config);
+        test_source(
+            PARTIAL_DESTRUCTURE_SOURCE,
+            config_with_valgrind(ValgrindTool::MemCheck),
+        );
     }
 }
 

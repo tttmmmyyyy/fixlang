@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod borrow_tail_call_tests {
     use crate::{
-        configuration::{Configuration, ValgrindTool},
-        tests::test_util::test_source,
+        configuration::ValgrindTool,
+        tests::test_util::{config_with_valgrind, test_source},
     };
 
     /// Deep tail recursion with a read-only parameter, and with a read-only parameter beside an
@@ -61,9 +61,7 @@ mod borrow_tail_call_tests {
                 pure()
             );
         "#;
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::None));
     }
 
     /// Deep tail recursion whose tail call passes a value read out of a parameter the version
@@ -99,9 +97,7 @@ mod borrow_tail_call_tests {
                 pure()
             );
         "#;
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::None));
     }
 
     /// Deep tail recursion out of match arms that leave a union alone, where another arm of the same
@@ -157,8 +153,6 @@ mod borrow_tail_call_tests {
                 pure()
             );
         "#;
-        let mut config = Configuration::develop_mode();
-        config.set_valgrind(ValgrindTool::None);
-        test_source(source, config);
+        test_source(source, config_with_valgrind(ValgrindTool::None));
     }
 }

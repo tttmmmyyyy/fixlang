@@ -117,7 +117,15 @@ impl Shape {
             (Shape::Union(a), Shape::Union(b)) => {
                 Shape::Union(merge_parts(a, b, Variant::in_common_with))
             }
-            _ => Shape::Opaque,
+            // The two differ in what they say, or one of them says nothing. A `Bool` is a union, which
+            // may be known as the outcome of a comparison too.
+            (Shape::Int(_), Shape::Int(_))
+            | (Shape::Array(_), Shape::Array(_))
+            | (Shape::Comparison(_), Shape::Comparison(_) | Shape::Union(_))
+            | (Shape::Union(_), Shape::Comparison(_))
+            | (Shape::Opaque, _)
+            | (_, Shape::Opaque) => Shape::Opaque,
+            _ => unreachable!("shapes of values of one type are of different kinds"),
         }
     }
 

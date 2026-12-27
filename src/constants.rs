@@ -139,8 +139,8 @@ pub const UNION_ACCESSOR_PREFIXES: [&str; 4] =
 /// func type of two arguments.
 pub const FUNC_NAME: &str = "#Func";
 pub const DYNAMIC_OBJECT_NAME: &str = "#DynamicObject";
-// The internal boxed type holding an array's refcount and raw element buffer. Like `#DynamicObject`,
-// its `#` prefix makes it un-nameable in source, so it cannot leak out of `Array`'s interface.
+/// The internal boxed type holding an array's refcount and raw element buffer. Like `#DynamicObject`,
+/// its `#` prefix makes it un-nameable in source, so it cannot leak out of `Array`'s interface.
 pub const ARRAY_STORAGE_NAME: &str = "#ArrayStorage";
 pub const PARAM_NAME: &str = "#param";
 pub const INSTANCIATED_NAME_SEPARATOR: &str = "#";
@@ -321,10 +321,13 @@ pub const CLOSURE_FUNPTR_IDX: u32 = 0;
 pub const CLOSURE_CAPTURE_IDX: u32 = CLOSURE_FUNPTR_IDX + 1;
 /// How many fields a closure has: the function pointer and the capture.
 pub const CLOSURE_FIELD_COUNT: usize = 2;
-// Field layout of the unbox `Array` value: a `SubObject` pointer to the `#ArrayStorage`, then the
-// register-resident size and capacity.
+
+/// The index of the field of the unbox `Array` value that holds the pointer to its `#ArrayStorage`.
 pub const ARRAY_STORAGE_IDX: u32 = 0;
+/// The index of the field of the unbox `Array` value that holds how many elements the array has.
 pub const ARRAY_SIZE_IDX: u32 = ARRAY_STORAGE_IDX + 1;
+/// The index of the field of the unbox `Array` value that holds how many elements its storage has
+/// room for.
 pub const ARRAY_CAP_IDX: u32 = ARRAY_SIZE_IDX + 1;
 
 /// The index of the field of the unbox `Std::PunchedArray` value that holds the array.
@@ -333,14 +336,16 @@ pub const PUNCHED_ARRAY_ARRAY_IDX: u32 = 0;
 /// whose element was moved out of the array.
 pub const PUNCHED_ARRAY_HOLE_IDX: u32 = PUNCHED_ARRAY_ARRAY_IDX + 1;
 
-// Field layout of the internal `#ArrayStorage` object: a control block and the raw element buffer,
-// with no length or capacity (those live in the owning `Array` value).
+/// The index of the field of the internal `#ArrayStorage` object that holds its control block. The
+/// object has this field and the element buffer; the size and the capacity are in the `Array` value
+/// that owns it.
 pub const STORAGE_CTRL_IDX: u32 = CONTROL_BLOCK_IDX;
+/// The index of the field of the internal `#ArrayStorage` object that holds the raw element buffer.
 pub const STORAGE_BUF_IDX: u32 = STORAGE_CTRL_IDX + 1;
 
-// The boundary a large array's element buffer starts on. A vectorized loop moves 32 bytes per
-// iteration, and an access that crosses a 64-byte cache line costs about 1.75 times one that does
-// not, so a buffer off this boundary makes every second vector access straddle a line.
+/// The boundary a large array's element buffer starts on. A vectorized loop moves 32 bytes per
+/// iteration, and an access that crosses a 64-byte cache line costs about 1.75 times one that does
+/// not, so a buffer off this boundary makes every second vector access straddle a line.
 pub const ARRAY_BUF_ALIGNMENT: u64 = 32;
 
 /// The most bytes one allocation may ask for on any target. It is more than the address space of any
@@ -349,14 +354,14 @@ pub const ARRAY_BUF_ALIGNMENT: u64 = 32;
 /// not the back end leaves the allocation in.
 pub const MAX_ALLOCATION_BYTES: u64 = 1 << 62;
 
-// The bytes an `#ArrayStorage` allocation carries on top of the object, so that the object can be
-// placed off the base of its block and land with its element buffer on `ARRAY_BUF_ALIGNMENT`. The
-// object is placed by less than the alignment, so this is the widest that distance can be.
+/// The bytes an `#ArrayStorage` allocation carries on top of the object, so that the object can be
+/// placed off the base of its block and land with its element buffer on `ARRAY_BUF_ALIGNMENT`. The
+/// object is placed by less than the alignment, so this is the widest that distance can be.
 pub const ARRAY_STORAGE_ALLOC_SLACK: u64 = ARRAY_BUF_ALIGNMENT - 1;
 
-// The `#ArrayStorage` allocation size, in bytes, from which the element buffer is worth aligning.
-// Below it the loop over the elements is too short for the alignment to pay for the bytes the
-// alignment costs, and such arrays are numerous enough that those bytes show up on their own.
+/// The `#ArrayStorage` allocation size, in bytes, from which the element buffer is worth aligning.
+/// Below it the loop over the elements is too short for the alignment to pay for the bytes the
+/// alignment costs, and such arrays are numerous enough that those bytes show up on their own.
 pub const ARRAY_ALIGNED_ALLOC_THRESHOLD: u64 = 256;
 
 // The default for `Configuration::max_split_scalars`: the most scalars an unboxed value is split

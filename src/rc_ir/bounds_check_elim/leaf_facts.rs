@@ -270,7 +270,7 @@ impl SubjectGroup {
 /// The relations an `I64` leaf may bear to the size of an array leaf, one bit each.
 pub(super) type Relations = u8;
 
-/// The `I64` equals the size.
+/// The `I64` equals the size. `LE` is set wherever this is.
 pub(super) const EQ: Relations = 1;
 
 /// The `I64` is less than the size.
@@ -412,6 +412,7 @@ impl LeafFacts {
             let size = Term::SizeOf(origin);
             let mut stated = vec![];
             if relations & EQ != 0 {
+                assert!(relations & LE != 0, "`EQ` is set without `LE`");
                 stated.push(Inequality::less_eq(&size, &term));
             }
             if relations & LT != 0 {
@@ -460,6 +461,17 @@ impl LeafFacts {
         self.same_sizes
             .retain(|pair| other.same_sizes.contains(pair));
         before != *self
+    }
+
+    /// The facts both `so_far` and `more` state, or `more` where `so_far` is `None`.
+    pub(super) fn in_common(so_far: Option<LeafFacts>, more: LeafFacts) -> LeafFacts {
+        match so_far {
+            Some(mut facts) => {
+                facts.meet(&more);
+                facts
+            }
+            None => more,
+        }
     }
 }
 

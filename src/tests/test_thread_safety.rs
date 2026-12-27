@@ -16,11 +16,12 @@
 //! accessor ordering its read after the initializing thread's writes.
 
 use crate::build::build::clang_path;
-use crate::configuration::{Configuration, Sanitizer, ValgrindTool};
+use crate::configuration::{Sanitizer, ValgrindTool};
 use crate::error::panic_if_err;
 use crate::misc::{function_name, platform_thread_sanitizer_supported};
 use crate::tests::test_util::{
-    assert_succeeded, build_library, copy_dir_recursive, dlopen_link_arguments, fix_command,
+    assert_succeeded, build_library, config_with_valgrind, copy_dir_recursive,
+    dlopen_link_arguments, fix_command,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -360,8 +361,7 @@ fn assert_first_read_of_a_library_from_threads_is_safe(sanitizer: &str) {
     );
     let host = build_library_host(&project_dir, sanitizer);
 
-    let mut config = Configuration::develop_mode();
-    config.set_valgrind(ValgrindTool::None);
+    let mut config = config_with_valgrind(ValgrindTool::None);
     panic_if_err(config.set_sanitizer(panic_if_err(Sanitizer::from_str(sanitizer))));
     let output = panic_if_err(config.program_run_command(&host))
         .arg(library)
