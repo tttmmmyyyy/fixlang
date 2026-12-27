@@ -11,16 +11,16 @@
 
 ```
 trait c : Coll {
-    type Elem c;
-    iter_with : [?it : Iterator, Item ?it = Elem c] Elem c -> c -> ?it;
+    type Entry c;
+    iter_with : [?it : Iterator, Item ?it = Entry c] Entry c -> c -> ?it;
 }
 ```
 
-実装はメンバの型シグネチャを書いてもよい。`type Elem MyArr = I64;` と定めた `MyArr` の実装は、
+実装はメンバの型シグネチャを書いてもよい。`type Entry MyArr = I64;` と定めた `MyArr` の実装は、
 次のどちらも書ける。
 
 ```
-iter_with : [?jt : Iterator, Item ?jt = Elem MyArr] Elem MyArr -> MyArr -> ?jt;
+iter_with : [?jt : Iterator, Item ?jt = Entry MyArr] Entry MyArr -> MyArr -> ?jt;
 iter_with : [?jt : Iterator, Item ?jt = I64] I64 -> MyArr -> ?jt;
 ```
 
@@ -61,7 +61,7 @@ iter_with : [?jt : Iterator, Item ?jt = I64] I64 -> MyArr -> ?jt;
 **受理するのは等価なシグネチャだけであること。** 受理する経路は 3 を通る 1 つだけである。前提 2 から、
 不透明型の変数は両側で同じ変数でなければ等しくならない。だから 3 は、不透明型に別の型を当てはめて
 両者を合わせることができない。不透明型の変数に付いた制約も、両方向で導けることを求めるので、
-制約の足りないシグネチャも余分なシグネチャも拒否する。前提 3 から、`Elem MyArr` と `I64` の違いは
+制約の足りないシグネチャも余分なシグネチャも拒否する。前提 3 から、`Entry MyArr` と `I64` の違いは
 結果に影響しない。
 
 **書き換えられること。** 前提 1 から、書き直した宣言から実装への対応はすべての型変数にわたる。宣言から
