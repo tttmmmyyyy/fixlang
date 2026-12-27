@@ -685,10 +685,13 @@ fn relate_impl_signature(
 /// implementation's choice, and the signature only restates what the declaration says about it, so
 /// a constraint on one has to agree with the declaration's. Each opaque type of the declaration is
 /// compared under the name the signature writes in its place, so a signature may name them as it
-/// likes, but may not write one opaque type for two of the declaration. Both schemes are compared
-/// as `Scheme::with_opaque_applications_named` gives them, so a trait constraint on an associated
-/// type of an opaque type agrees with the same constraint written on an opaque type that an
-/// equality gives the associated type.
+/// likes, but may not write one opaque type for two of the declaration, nor another type for one.
+/// The answer thus gives each opaque type variable of the declaration an opaque type variable of
+/// its own.
+///
+/// Both schemes are compared as `Scheme::with_opaque_applications_named` gives them, so a trait
+/// constraint on an associated type of an opaque type agrees with the same constraint written on an
+/// opaque type that an equality gives the associated type.
 fn via_defn_to_impl_if_agreeing(
     tc: &TypeCheckContext,
     impl_: &TraitMemberImpl,
@@ -703,8 +706,6 @@ fn via_defn_to_impl_if_agreeing(
     let mut renaming = Substitution::default();
     let mut renamed_to: Vec<Name> = vec![];
     for tv in &scm_via_defn.opaque_vars() {
-        // An opaque type variable for which the signature writes a type other than an opaque type
-        // variable keeps its own name, and the comparison below then finds the two schemes apart.
         let written = via_defn_to_impl
             .replacement_of(&tv.name)
             .unwrap_or_else(|| {
@@ -713,16 +714,13 @@ fn via_defn_to_impl_if_agreeing(
                     tv.name
                 )
             });
-        let Type::TyVar(written_tv) = &written.ty else {
-            continue;
+        let written_name = match &written.ty {
+            Type::TyVar(var) if is_opaque_tyvar(&var.name) && !renamed_to.contains(&var.name) => {
+                &var.name
+            }
+            _ => return Ok(None),
         };
-        if !is_opaque_tyvar(&written_tv.name) {
-            continue;
-        }
-        if renamed_to.contains(&written_tv.name) {
-            return Ok(None);
-        }
-        renamed_to.push(written_tv.name.clone());
+        renamed_to.push(written_name.clone());
         assert!(renaming.merge(&Substitution::single(&tv.name, written.clone())));
     }
     let renamed_via_defn = renaming.substitute_scheme(&scm_via_defn);
@@ -1104,12 +1102,13 @@ fn rewrite_impl_scheme(
         // Look up the impl's name for this opaque tyvar.
         let impl_opaque_ty = defn_to_impl.substitute_type(&type_from_tyvar(info.tyvar.clone()));
         let impl_opaque_name = match &impl_opaque_ty.ty {
-            Type::TyVar(tv) => &tv.name,
+            Type::TyVar(tv) if is_opaque_tyvar(&tv.name) => &tv.name,
             // `relate_impl_signature` reports an implementation that writes anything but an
             // opaque type variable here.
             _ => panic!(
-                "Expected opaque tyvar `{}` to map to a tyvar in impl scheme",
-                info.tyvar.name
+                "Expected opaque tyvar `{}` to map to an opaque tyvar in impl scheme, but it maps to `{}`",
+                info.tyvar.name,
+                impl_opaque_ty.to_string()
             ),
         };
 
