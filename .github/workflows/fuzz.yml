@@ -31,11 +31,11 @@ jobs:
 
       - name: Install LLVM
         run: |
-          LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz"
+          LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz"
           mkdir -p llvm
           wget -q "$LLVM_URL" -O llvm.tar.xz
           tar -xf llvm.tar.xz -C llvm --strip-components=1
-          echo "LLVM_SYS_221_PREFIX=${GITHUB_WORKSPACE}/llvm" >> $GITHUB_ENV
+          echo "LLVM_SYS_231_PREFIX=${GITHUB_WORKSPACE}/llvm" >> $GITHUB_ENV
 
       - name: Install dependencies
         run: |

@@ -12,13 +12,13 @@ mod tests {
     use crate::configuration::Configuration;
     use crate::misc::{Map, Set};
     use crate::tests::test_util::{
-        build_program, fix_build_source_command, fix_command_at_opt_level,
+        build_program, fix_build_source_command, fix_command_at_opt_level, module_for_target,
     };
     use inkwell::context::Context;
     use inkwell::memory_buffer::MemoryBuffer;
     use inkwell::module::Module;
     use inkwell::passes::PassBuilderOptions;
-    use inkwell::targets::{FileType, TargetMachine};
+    use inkwell::targets::FileType;
     use inkwell::values::InstructionOpcode;
     use inkwell::OptimizationLevel;
     use std::fs;
@@ -458,22 +458,6 @@ mod tests {
             .count()
     }
 
-    /// The module the textual IR `ir` holds, set to the triple and the data layout of
-    /// `target_machine`, which LLVM's code generation and its cost model read off the module.
-    fn module_for_target<'ctx>(
-        context: &'ctx Context,
-        target_machine: &TargetMachine,
-        ir: &str,
-    ) -> Module<'ctx> {
-        let buffer = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "test_ir");
-        let module = context
-            .create_module_from_ir(buffer)
-            .expect("the test's IR should parse");
-        module.set_triple(&target_machine.get_triple());
-        module.set_data_layout(&target_machine.get_target_data().get_data_layout());
-        module
-    }
-
     /// The copy of a value leaving a loop is made once, on the edge out of the loop: the loop of
     /// `VALUE_LEAVING_A_LOOP` keeps the two copies its `or` needs and no third. This is what
     /// `LLVM_OPTIONS_OF_EVERY_BUILD` asks of LLVM, so the test fails where LLVM renames or drops the
@@ -495,6 +479,122 @@ mod tests {
             "the loop should copy only what its `or` needs, and leave the copy of the value it \
              returns to the edge out of it:\n{}",
             assembly
+        );
+    }
+
+    /// The module the textual IR `ir` holds, after LLVM's optimizer has run the pipeline `passes` on
+    /// it for the machine the tests run on, with the options every build hands LLVM.
+    fn module_after_passes<'ctx>(context: &'ctx Context, ir: &str, passes: &str) -> Module<'ctx> {
+        let config = Configuration::develop_mode();
+        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
+        let module = module_for_target(context, &target_machine, ir);
+        module
+            .run_passes(passes, &target_machine, PassBuilderOptions::create())
+            .expect("LLVM should run the passes");
+        module
+    }
+
+    /// A loop counting `i` up from an unknown start while `i <u 1000000`, with a second exit in its
+    /// body, the shape of a loop that skips elements until one passes a test. LLVM can count its
+    /// iterations only as `umax(start, 1000000) - start`.
+    const COUNTED_LOOP_WITH_A_SECOND_EXIT: &str = r#"
+        define void @skip(i64 %start, i1 %c) {
+        entry:
+          br label %head
+
+        head:
+          %i = phi i64 [ %start, %entry ], [ %i.next, %body ]
+          %in.range = icmp ult i64 %i, 1000000
+          br i1 %in.range, label %body, label %exit
+
+        body:
+          %i.next = add i64 %i, 1
+          br i1 %c, label %exit, label %head
+
+        exit:
+          ret void
+        }
+    "#;
+
+    /// `indvars` keeps the exit test `i <u 1000000` of `COUNTED_LOOP_WITH_A_SECOND_EXIT`, where
+    /// rewriting it against the expanded iteration count would bring in an `umax`. This is what the
+    /// expansion budget in `LLVM_OPTIONS_OF_EVERY_BUILD` asks of LLVM, so the test fails where LLVM
+    /// renames or drops the option, which LLVM otherwise does silently.
+    #[test]
+    fn test_indvars_keeps_an_exit_test_whose_count_needs_an_umax() {
+        let context = Context::create();
+        let module =
+            module_after_passes(&context, COUNTED_LOOP_WITH_A_SECOND_EXIT, "loop(indvars)");
+        let ir = module.print_to_string().to_string();
+        assert!(
+            !ir.contains("llvm.umax"),
+            "the exit test should stay `i <u 1000000`:\n{}",
+            ir
+        );
+    }
+
+    /// The loops of a sieve: for each `p` from 2, the inner one marks the multiples of `p` below
+    /// 700000. The inner loop advances by `p`, so counting its iterations takes a division by a
+    /// value known only at run time.
+    const MARKING_THE_MULTIPLES_OF_EACH_NUMBER: &str = r#"
+        define void @sieve(ptr %table) {
+        entry:
+          br label %next_number
+
+        next_number:
+          %p = phi i64 [ 2, %entry ], [ %p.next, %marked ]
+          %first = shl nuw nsw i64 %p, 1
+          br label %mark
+
+        mark:
+          %q = phi i64 [ %first, %next_number ], [ %q.next, %mark ]
+          %slot = getelementptr inbounds nuw i8, ptr %table, i64 %q
+          store i8 0, ptr %slot, align 1
+          %q.next = add nuw nsw i64 %q, %p
+          %past.the.end = icmp samesign ugt i64 %q.next, 699999
+          br i1 %past.the.end, label %marked, label %mark
+
+        marked:
+          %p.next = add nuw nsw i64 %p, 1
+          %done = icmp eq i64 %p.next, 837
+          br i1 %done, label %exit, label %next_number
+
+        exit:
+          ret void
+        }
+    "#;
+
+    /// `loop-unroll` unrolls the inner loop of `MARKING_THE_MULTIPLES_OF_EACH_NUMBER`, for which it
+    /// expands the iteration count before the loop. The expansion budget in
+    /// `LLVM_OPTIONS_OF_EVERY_BUILD` is low enough for
+    /// `test_indvars_keeps_an_exit_test_whose_count_needs_an_umax` and has to stay high enough for
+    /// this, so the test fails where LLVM prices the expansion beyond the budget.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_a_loop_whose_count_needs_a_division_is_unrolled() {
+        let context = Context::create();
+        let module = module_after_passes(
+            &context,
+            MARKING_THE_MULTIPLES_OF_EACH_NUMBER,
+            "loop-unroll",
+        );
+        let most_marks_in_a_block = module
+            .get_function("sieve")
+            .expect("the module should define `sieve`")
+            .get_basic_blocks()
+            .into_iter()
+            .map(|block| {
+                block
+                    .get_instructions()
+                    .filter(|instruction| instruction.get_opcode() == InstructionOpcode::Store)
+                    .count()
+            })
+            .max()
+            .expect("`sieve` should have a block");
+        assert!(
+            most_marks_in_a_block > 1,
+            "one iteration of the unrolled loop should mark several multiples:\n{}",
+            module.print_to_string()
         );
     }
 
@@ -591,17 +691,8 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_speculative_execution_hoists_only_what_costs_nothing() {
-        let config = Configuration::develop_mode();
-        let target_machine = get_target_machine(OptimizationLevel::Aggressive, &config);
         let context = Context::create();
-        let module = module_for_target(&context, &target_machine, RARE_GROWTH_IN_A_LOOP);
-        module
-            .run_passes(
-                "speculative-execution",
-                &target_machine,
-                PassBuilderOptions::create(),
-            )
-            .expect("LLVM should run the pass");
+        let module = module_after_passes(&context, RARE_GROWTH_IN_A_LOOP, "speculative-execution");
         let costly = grow_block_opcodes(&module, "push_all");
         assert!(
             costly.contains(&InstructionOpcode::Shl) && costly.contains(&InstructionOpcode::Add),
