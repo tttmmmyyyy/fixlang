@@ -1,5 +1,5 @@
-//! Which bindings and closures of a program locality inference may prove nothing of, because an
-//! object they reach may leave the local state after they are made (`find_unproved`).
+//! Finds the bindings and closures of a program that locality inference must prove nothing of,
+//! because an object they reach may leave the local state after they are made (`find_unproved`).
 //!
 //! # Published objects
 //!
@@ -25,10 +25,10 @@
 //! pass it on to another Fix image, which may mark it threaded. So every value handed over is
 //! reported, with whatever its objects came from.
 //!
-//! The walk back stops at the result of an indirect call, and at the result of an operation that may
-//! call a closure: it steps to the closure and the arguments, and leaves out what the function called
-//! made. No binding of that function outlives the call, so none is left to report. A closure made
-//! there does outlive it, together with what it captured.
+//! From the result of an indirect call, or of an operation that may call a closure, the walk back
+//! steps to the closure and the arguments, and leaves out what the function called made. No binding of
+//! that function outlives the call, so none is left to report. A closure made there does outlive it,
+//! together with what it captured.
 //!
 //! # Closures
 //!
@@ -47,8 +47,8 @@ use crate::rc_ir::ast::{FieldPath, RcProgram, RcVar};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::value_flow::{body_graphs, Body, BodyGraph, Reached, ValueFlow};
 
-/// What of a program locality inference proves nothing of, since objects reached from there may leave
-/// the local state later.
+/// The bindings and closures of a program that locality inference proves nothing of, since objects
+/// they reach may leave the local state later.
 #[derive(Default)]
 pub struct Unproved(Map<Body, UnprovedInBody>);
 
@@ -69,8 +69,9 @@ impl Unproved {
     }
 }
 
-/// What of `prog` locality inference may prove nothing of. `None` where a published object may have
-/// come from a caller the analysis does not see, which leaves every binding unbounded.
+/// Finds the bindings and closures of `prog` that locality inference must prove nothing of. `None`
+/// where a published object may have come from a caller the analysis does not see: any binding may
+/// then hold one.
 ///
 /// Objects are published in a `threaded` build alone. Elsewhere an object leaves the local state only
 /// by joining a global value's graph, and no binding outside that graph reaches it afterwards.
@@ -98,8 +99,9 @@ pub fn find_unproved(prog: &RcProgram, type_env: &TypeEnv, threaded: bool) -> Op
 
     let flow = ValueFlow::new(prog, type_env, &graphs);
     let (leaves, made_out_of_sight) = published_leaves(&flow, published)?;
-    // A captured object that is published on its own, apart from the closure, is told by the leaf of
-    // the captured value being published, which no leaf tells of an object made out of sight.
+    // A captured object may be published on its own, apart from the closure. `leaves` then has the
+    // leaf of the captured value, and locality inference proves nothing of the capture. An object made
+    // out of sight has no such leaf, so any closure may hold one.
     let holding = if made_out_of_sight {
         None
     } else {
@@ -142,12 +144,12 @@ fn published_leaves(flow: &ValueFlow, published: Vec<(Body, &RcVar)>) -> Option<
     Some((reached, made_out_of_sight))
 }
 
-/// The leaves of every binding whose value may be a closure, or hold one, that a value of `starts`
-/// holds. `None` where such a closure may have come from a caller the analysis does not see.
+/// The leaves of every binding that may hold a closure which a value of `starts` also holds. `None`
+/// where such a closure may have come from a caller the analysis does not see.
 ///
-/// The leaves cover the binding of every closure the starts may hold, including one rebuilt by an
-/// operation inside the function it carries: the walk enters that function from a call alone, and a
-/// call of a closure value steps to that value as well.
+/// The leaves cover the binding each of those closures was made at, even where an operation rebuilds
+/// the closure inside the function it carries. The walk enters that function only from a call, and
+/// from a call of a closure value it steps to that value as well.
 fn leaves_holding_closures(
     flow: &ValueFlow,
     graphs: &Map<Body, BodyGraph>,

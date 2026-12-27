@@ -165,8 +165,8 @@ fn optimize_rc_program(
     prog = unique_check_elim::specialize(&prog, type_env);
     validate(&prog, "after specialize");
     prune(&mut prog, "after dce following specialize");
-    // Where an object an operation marks threaded may have come from a caller the analysis does not
-    // see, every operation keeps the runtime dispatch.
+    // `find_unproved` answers `None` when an object another thread may reach comes from a caller it
+    // does not see. Every operation then keeps the runtime dispatch.
     if let Some(unproved) = find_unproved(&prog, type_env, config.threaded) {
         prog = locality::specialize(&prog, type_env, &unproved);
         validate(&prog, "after locality");

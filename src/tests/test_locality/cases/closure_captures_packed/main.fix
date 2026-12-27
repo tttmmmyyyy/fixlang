@@ -2,9 +2,8 @@ module Main;
 
 // Each part of `main` makes a closure, puts what it holds into the threaded state with
 // `pack_for_thread`, and then calls it through the binding it had before. Each part packs along a
-// different path. In
-// development mode, an operation annotated local checks that its object is local, so a closure the
-// analysis missed stops the program there.
+// different path. In development mode, an operation annotated local checks that its object is local,
+// so a closure the analysis missed stops the program there.
 //
 // The parts sit apart from `closure_captures_beside/main.fix`, where a value made by a function an
 // indirect call reached is packed, so that nothing is proved of what any closure holds.
@@ -25,7 +24,7 @@ pack_after = |k, f| if k == 0 { FFI::pack_for_thread(f) } else { pack_after(k - 
 some_after : I64 -> (I64 -> I64) -> Option (I64 -> I64);
 some_after = |k, f| if k == 0 { some(f) } else { some_after(k - 1, f) };
 
-// `x`, passed through an operation, so that a closure it is stays a closure value.
+// `x`, passed through an operation, so that a closure given as `x` stays a closure value.
 through_operation : a -> a;
 through_operation = |x| Box::make(0).mutate_boxed(|_| pure(x)).@1;
 

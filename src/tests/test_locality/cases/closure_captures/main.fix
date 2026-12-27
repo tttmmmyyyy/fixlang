@@ -1,7 +1,7 @@
 module Main;
 
-// Closures chosen at run time among more than lambda set specialization makes a union of, so each
-// stays a closure value and its function is reached by indirect calls alone.
+// The closures here are chosen at run time from more than lambda set specialization makes a union of.
+// Each therefore stays a closure value, and only indirect calls reach its function.
 
 // A state behind closures: `step` advances it and `total` reads it. The type of `tag` tells apart the
 // steppers a global reaches, tagged with a `Bool`, from those no global does, tagged with an `I64`.

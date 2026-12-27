@@ -553,7 +553,7 @@ mod runtime_tests {
     /// How many of the `global_reads` programs are compiled and run at once.
     const GLOBAL_READS_WORKERS: usize = 6;
 
-    /// Run `source` as a threaded build in development mode, where the target has threads.
+    /// Run `source` as a threaded build in development mode. Does nothing on a target without threads.
     fn test_threaded_source(source: &str) {
         if skipped_on_wasm("threads") {
             return;
@@ -709,9 +709,9 @@ mod runtime_tests {
     }
 
     /// Verifies that the annotations inside the functions closures carry hold at run time where what a
-    /// closure holds is packed for a thread: through the closure where it is made, through a parameter,
-    /// as the payload a `match` takes out, and as a value another closure captures, and through the
-    /// binding of the captured value.
+    /// closure holds is packed for a thread. The program packs the closure itself where it is made,
+    /// through a parameter, as the payload a `match` takes out, and as a value another closure
+    /// captures, and packs a captured value through its own binding.
     #[test]
     fn test_annotations_inside_closures_hold_where_a_capture_is_packed() {
         test_threaded_source(include_str!(

@@ -461,16 +461,17 @@ impl LocalityKey {
         })
     }
 
-    /// The key of a value of type `ty` about which nothing is proved — what an input
-    /// carries that is reached from outside the analysis: a parameter at an entry point, at an
-    /// indirect call, or at a call from outside this compilation unit.
+    /// The key of a value of type `ty` about which nothing is proved. A parameter has this key where
+    /// the analysis does not see the caller: at an entry point, at an indirect call, and at a call
+    /// from outside this compilation unit.
     pub fn all_may_ext(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> LocalityKey {
         LocalityKey(LeafKey::uniform(ty, type_env, Locality::MayExt))
     }
 }
 
-/// A clone's key holds one `LocalityKey` per input of its function, the parameters and then the
-/// capture past them, each of that input's shape, so the keys of one function spell strings that differ wherever the keys do.
+/// A clone's key holds one `LocalityKey` per input of its function: the parameters, then the capture
+/// past them. Each has the shape of its input, so the keys of one function spell strings that differ
+/// wherever the keys do.
 ///
 /// # Examples
 /// Take a function `f` whose first parameter has one boxed leaf and whose second has two. The key
@@ -507,8 +508,8 @@ struct Walk<'a> {
     mode: Mode<'a>,
 }
 
-/// What the walk replaces in a `let`'s right-hand side: a call's callee or a closure's
-/// target, routed to a clone, or an operation, annotated as acting on local objects.
+/// What the walk replaces in a `let`'s right-hand side: a call's callee or a closure's target, routed
+/// to a clone, or an operation, annotated as acting on local objects.
 enum Rewritten {
     /// The clone of the callee the call is routed to.
     Callee(RcVar),
@@ -1064,8 +1065,8 @@ fn survey<'a>(
 }
 
 /// What a survey of `func`'s body reports to the clone gate: whether some site's answer depends on
-/// the inputs, and which functions the body hands an input-dependent leaf to, by a
-/// direct call or as the capture of a closure.
+/// the inputs, and which functions the body hands an input-dependent leaf to, by a direct call or as
+/// the capture of a closure.
 fn survey_gate_material(
     prog: &RcProgram,
     type_env: &TypeEnv,
@@ -1167,8 +1168,8 @@ fn clone_gate(
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-/// Nothing is proved of the leaves in `unproved`, nor of the capture of a closure in it inside the
-/// function the closure carries.
+/// Nothing is proved of the leaves in `unproved`, and a closure in it carries the canonical version
+/// of its function.
 pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, unproved: &Unproved) -> RcProgram {
     let summaries = summarize(prog, type_env, unproved);
     let gate = clone_gate(prog, type_env, unproved, &summaries);

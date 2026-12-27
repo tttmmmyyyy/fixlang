@@ -4,7 +4,7 @@ module Main;
 built : I64 -> Array (Array I64);
 built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
 
-// `x`, passed through an operation, so that a closure it is stays a closure value.
+// `x`, passed through an operation, so that a closure given as `x` stays a closure value.
 through_operation : a -> a;
 through_operation = |x| Box::make(0).mutate_boxed(|_| pure(x)).@1;
 

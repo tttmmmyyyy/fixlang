@@ -15,8 +15,8 @@
 //!   closure value can call, the entry point, an exported function — has callers this analysis does
 //!   not see, so reaching one of its parameters leaves the answer unbounded.
 //!
-//! What an indirect call reaches is left to whoever asks for the walk: the call steps to the closure
-//! value and the arguments, and the walk asks whether to go on into the functions the value may carry.
+//! From an indirect call's result, the walk steps to the closure value and the arguments. Whether it
+//! also enters the functions the value may carry is up to the caller of `ValueFlow::walk_back`.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -54,7 +54,7 @@ enum Pred {
     Source(Source),
     /// The result leaf at the path of the direct call at this index of `BodyGraph::calls`.
     Call(usize, FieldPath),
-    /// The result of whichever function the closure value called there carries.
+    /// The result of a function reached through a closure value.
     Indirect(IndirectStep),
 }
 
@@ -109,7 +109,7 @@ struct GraphBuilder<'a> {
     prog: &'a RcProgram,
     /// The type environment, which gives the boxed leaves of each binding's type.
     type_env: &'a TypeEnv,
-    /// Which types can hold a closure, as worked out so far.
+    /// The answers of `can_hold_closure` so far, by type.
     can_hold_closure_memo: &'a mut Map<Arc<TypeNode>, bool>,
     /// The graph built so far.
     graph: BodyGraph,
@@ -359,7 +359,7 @@ enum Step {
     Source(Source),
     /// Into the body of a direct call's callee, at the leaf at the path of its result.
     Callee(FuncRef, FieldPath),
-    /// Into the functions a closure value called there may carry.
+    /// Into the functions a closure value may carry.
     Indirect(IndirectStep),
 }
 
@@ -580,7 +580,7 @@ impl<'a> ValueFlow<'a> {
         (!ret.name.is_global()).then(|| Visit::Leaf(body, ret.name.clone(), path, Reach::Within))
     }
 
-    /// The visits of the results of every closure target the call `step` stands for may reach.
+    /// The visits of the result leaves `step` may go into, over every closure target.
     pub fn results_of_targets(&self, step: IndirectStep) -> Vec<Visit> {
         let mut out = vec![];
         for f in &self.closure_targets {
@@ -600,10 +600,14 @@ impl<'a> ValueFlow<'a> {
         out
     }
 
-    /// Follow the value flow back from every leaf of `starts`, through the bindings `follows` accepts.
-    /// The walk goes on from an indirect call to the visits `at_indirect_call` answers, which it asks
-    /// once for each distinct step. `None` where the walk comes to a parameter whose arguments the
-    /// analysis does not see.
+    /// Follow the value flow back from every leaf of `starts`. `None` where the walk comes to a
+    /// parameter whose arguments the analysis does not see.
+    ///
+    /// # Arguments
+    /// * `follows` - whether the walk goes through this binding. The walk passes over one it rejects,
+    ///   and leaves it out of the answer.
+    /// * `at_indirect_call` - the visits to go on to inside the functions a closure value may carry.
+    ///   The walk asks it once for each distinct step.
     pub fn walk_back(
         &self,
         starts: Vec<(Body, &RcVar)>,
