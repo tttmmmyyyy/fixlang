@@ -17,6 +17,10 @@
 
 ### Fixed
 
+#### Language
+
+- When a trait member's type has an opaque type, the type signature in an `impl` can now write the type an associated type is given in place of the associated type, as in `I64 -> MyArr -> ?it` for `Elem c -> c -> ?it` where `Elem MyArr` is `I64`. It used to be reported as an error.
+
 #### Std
 
 - #1195: Growing an array whose elements take no memory, such as `Array ()`, past 9223372036854775807 elements now stops the program with an error. The size of the array used to become negative.

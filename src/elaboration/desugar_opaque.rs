@@ -232,7 +232,7 @@ impl Program {
 
         let mut errors = Errors::empty();
         let mut correspondences = Map::default();
-        for (gv_name, opaque_infos) in targets {
+        for (gv_name, _) in targets {
             let gv = &self.global_values[gv_name];
             let SymbolExpr::Method(impls) = &gv.expr else {
                 continue;
@@ -248,14 +248,7 @@ impl Program {
                     .expect(
                         "`TraitImpl::member_scheme_by_defn` builds the declaration with its type variables given types",
                     );
-                match relate_impl_signature(
-                    tc,
-                    gv.scm(),
-                    impl_,
-                    &defn_to_via_defn,
-                    opaque_infos,
-                    &gv.decl_src,
-                ) {
+                match relate_impl_signature(tc, impl_, &defn_to_via_defn, &gv.decl_src) {
                     Ok(defn_to_impl) => impl_correspondences.push(ImplCorrespondence {
                         defn_to_impl,
                         defn_to_via_defn,
@@ -648,79 +641,40 @@ impl Program {
 /// type signature `impl_` writes that disagrees with the declaration is reported instead.
 ///
 /// # Arguments
-/// * `defn_scm` — the type of the member as the trait declares it, in the declaration's own names:
-///   `[c : ToIter] c -> ?it`.
-/// * `defn_to_via_defn` — the types `impl_.scm_via_defn` gives the type variables of `defn_scm`.
-/// * `opaque_infos` — the opaque type variables of the declaration.
+/// * `defn_to_via_defn` — the types `impl_.scm_via_defn` gives the type variables of the
+///   declaration.
 /// * `decl_src` — where the trait declares the member.
 fn relate_impl_signature(
     tc: &TypeCheckContext,
-    defn_scm: &Arc<Scheme>,
     impl_: &TraitMemberImpl,
     defn_to_via_defn: &Substitution,
-    opaque_infos: &[OpaqueInfo],
     decl_src: &Option<Span>,
 ) -> Result<Substitution, Errors> {
+    if let Some(via_defn_to_impl) = via_defn_to_impl_if_agreeing(tc, impl_)? {
+        // A signature that agrees with the declaration gives a type to each type variable of the
+        // declaration. One the declaration writes in its constraints alone gets its type through
+        // the constraints.
+        return Ok(defn_to_via_defn.followed_by(&via_defn_to_impl));
+    }
+
     let impl_src = impl_.first_lhs_src();
 
-    let via_defn_to_impl = via_defn_to_impl_if_agreeing(tc, impl_)?;
-    let signatures_agree = via_defn_to_impl.is_some();
-
-    // The desugaring reads the signature as the declared type with its type variables given types.
-    // An implementation that writes no signature is given the type built that way, so a type that
-    // has no such reading comes from a signature the implementation writes.
-    let Some(type_match) = Substitution::matching_no_kind_check(&defn_scm.ty, &impl_.scm.ty, &[])
-    else {
-        // The report says which of the two this signature is: one that describes values other than
-        // the declaration's, or one that describes the same values in another shape.
-        return Err(if signatures_agree {
-            signature_shape_error(&impl_.scm, &impl_.scm_via_defn, &impl_src, decl_src)
-        } else {
-            impl_signature_mismatch_error(&impl_.scm, &impl_.scm_via_defn, &impl_src, decl_src)
-        });
-    };
-
-    // Each opaque type of the declaration is written as an opaque type variable of the signature's
-    // own: the desugaring gives each opaque type of the declaration a TyCon of its own, which
-    // stands for one type this implementation returns.
-    let validate_written_type = |info: &OpaqueInfo, written: &Arc<TypeNode>| {
-        if written.is_opaque_tyvar() {
-            Ok(())
-        } else {
-            Err(non_opaque_type_for_opaque_type_error(
-                &info.tyvar,
-                written,
-                &impl_src,
-                decl_src,
-            ))
-        }
-    };
-    // The opaque types the type writes are checked first, since a concrete type written for one is
-    // reported better by what it is than as a disagreement.
-    for info in opaque_infos {
-        if let Some(written) = type_match.replacement_of(&info.tyvar.name) {
-            validate_written_type(info, written)?;
-        }
-    }
-
-    let Some(via_defn_to_impl) = via_defn_to_impl else {
-        return Err(impl_signature_mismatch_error(
-            &impl_.scm,
-            &impl_.scm_via_defn,
-            &impl_src,
-            decl_src,
+    // The implementation chooses the type an opaque type hides, and its signature writes an opaque
+    // type variable there. Another type written in that place is reported by what it is, which says
+    // more than that the two signatures disagree.
+    if let Some((opaque_var, written)) =
+        find_non_opaque_for_opaque(&impl_.scm_via_defn.ty, &impl_.scm.ty)
+    {
+        return Err(non_opaque_type_for_opaque_type_error(
+            opaque_var, written, &impl_src, decl_src,
         ));
-    };
-
-    // A signature that agrees with the declaration gives a type to each type variable of the
-    // declaration. One the declaration writes in its constraints alone gets its type through the
-    // constraints.
-    let defn_to_impl = defn_to_via_defn.followed_by(&via_defn_to_impl);
-    for info in opaque_infos {
-        let written = defn_to_impl.substitute_type(&type_from_tyvar(info.tyvar.clone()));
-        validate_written_type(info, &written)?;
     }
-    Ok(defn_to_impl)
+    Err(impl_signature_mismatch_error(
+        &impl_.scm,
+        &impl_.scm_via_defn,
+        &impl_src,
+        decl_src,
+    ))
 }
 
 /// The types the scheme of `impl_` gives the type variables of `impl_.scm_via_defn`, where the type
@@ -784,30 +738,29 @@ fn via_defn_to_impl_if_agreeing(
     Ok(agrees.then_some(via_defn_to_impl))
 }
 
-/// The error reported where the type a signature writes is not the type of the declaration with its
-/// type variables replaced. A member whose type has an opaque type asks that of its
-/// implementations.
+/// The first opaque type variable of `declared` in whose place `written` has a type other than an
+/// opaque type variable, with that type.
 ///
-/// The type `Expected` names is the declaration's at the type the trait is implemented for, so it
-/// is the type to write here, up to the names of its type variables.
-fn signature_shape_error(
-    scm: &Arc<Scheme>,
-    scm_via_defn: &Arc<Scheme>,
-    impl_src: &Option<Span>,
-    decl_src: &Option<Span>,
-) -> Errors {
-    Errors::from_msg_srcs(
-        format!(
-            "Type signature in implementation is not the type of the trait definition with its type variables replaced.\n\
-             Expected: `{}`\n\
-             Found: `{}`\n\
-             HINT: write the expected type, renaming its type variables as you like, or leave the type signature out.\n\
-             NOTE: a member whose type has an opaque type asks this of the signature an implementation writes for it, down to an associated type application written as the definition writes it.",
-            scm_via_defn.ty.to_string(),
-            scm.ty.to_string(),
-        ),
-        &[impl_src, decl_src],
-    )
+/// The places of the two types correspond as far down as both are type applications. What the types
+/// write elsewhere may differ.
+///
+/// # Examples
+/// For `declared` of `Elem Src -> Src -> ?it` and `written` of `I64 -> Src -> RangeIterator`, the
+/// answer is `?it` with `RangeIterator`.
+fn find_non_opaque_for_opaque<'a>(
+    declared: &'a Arc<TypeNode>,
+    written: &'a Arc<TypeNode>,
+) -> Option<(&'a Arc<TyVar>, &'a Arc<TypeNode>)> {
+    match (&declared.ty, &written.ty) {
+        (Type::TyVar(var), _) if declared.is_opaque_tyvar() => {
+            (!written.is_opaque_tyvar()).then_some((var, written))
+        }
+        (Type::TyApp(declared_fun, declared_arg), Type::TyApp(written_fun, written_arg)) => {
+            find_non_opaque_for_opaque(declared_fun, written_fun)
+                .or_else(|| find_non_opaque_for_opaque(declared_arg, written_arg))
+        }
+        _ => None,
+    }
 }
 
 /// The error reported where a signature writes a type of its own in the place the declaration
