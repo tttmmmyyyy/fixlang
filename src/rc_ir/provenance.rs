@@ -384,9 +384,9 @@ struct Interpreter<'a> {
 
 /// The provenance of each local in scope at the program point the interpretation has reached.
 ///
-/// Every arm of a `match` starts from the provenances held before the `match`. An arm is interpreted
-/// on this one table, which keeps what the arm overwrites and puts it back when the arm ends, so a
-/// `match` costs what its arms write, however many locals are in scope.
+/// Every arm of a `match` starts from the provenances held before the `match`. While an arm is
+/// interpreted, the provenances it overwrites are kept aside, and they are put back when the arm ends.
+/// The cost of a `match` therefore depends on what its arms write, however many locals are in scope.
 #[derive(Default)]
 struct Env {
     /// The provenance of each local in scope.
@@ -410,8 +410,7 @@ impl Env {
         }
     }
 
-    /// Set the provenance of the local `name`, which is in scope, to what `change` makes of the one it
-    /// has.
+    /// Apply `change` to the provenance of the local `name`, which must be in scope.
     fn change(&mut self, name: &FullName, change: impl FnOnce(&Provenance) -> Provenance) {
         let before = self.get(name).unwrap_or_else(|| {
             unreachable!(
@@ -451,8 +450,12 @@ impl Env {
     }
 
     /// Move past a `match`, given what `leave_arm` returned for each of its arms. A local that some
-    /// arm changed gets the join of its provenances at the exits of all the arms; an arm that left it
-    /// alone exits with the provenance held before the `match`.
+    /// arm changed gets the join of its provenances at the exits of all the arms. At the exit of an arm
+    /// that did not change it, a local has the provenance it had before the `match`.
+    ///
+    /// # Examples
+    /// When `x` is `Fresh` before a `match` of two arms and one arm makes it `Unknown`, the origins of
+    /// `x` after the `match` are `{Fresh, Unknown}`.
     fn join_arms(&mut self, changed_by_arms: Vec<Map<FullName, Provenance>>) {
         let arm_count = changed_by_arms.len();
         // For each local some arm changed, the join over the arms that changed it, and how many did.
@@ -1074,8 +1077,8 @@ mod tests {
     }
 
     /// Where a match's arms merge, a local that any arm changed takes the join over every arm's exit,
-    /// an arm that left it alone standing for the provenance before the match; a local no arm changed
-    /// keeps its provenance, and an arm-local binding goes out of scope.
+    /// and an arm that did not change it contributes the provenance before the match. A local no arm
+    /// changed keeps its provenance, and a local bound in an arm goes out of scope.
     #[test]
     fn join_arms_joins_what_the_arms_changed() {
         let [changed_by_one, changed_by_both, untouched, bound_in_arm] = [
@@ -1113,8 +1116,9 @@ mod tests {
         assert_eq!(env.get(&bound_in_arm), None);
     }
 
-    /// What the arms of an inner match changed counts as changed by the outer arm holding that match,
-    /// so the change reaches the join of the outer match and is undone for the outer match's next arm.
+    /// A change made in an arm of an inner match is also a change made by the outer arm that contains
+    /// the inner match. It reaches the join of the outer match, and it is undone before the outer
+    /// match's next arm.
     #[test]
     fn a_change_in_a_nested_arm_reaches_the_outer_join() {
         let x = FullName::local("x");

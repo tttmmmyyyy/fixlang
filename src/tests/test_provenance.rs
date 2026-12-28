@@ -1320,16 +1320,16 @@ mod build_work_tests {
     /// How many locals of type `Wide` stay in scope over the `if`s.
     const WIDE_LOCALS: usize = 60;
 
-    /// How many arrays, each a boxed leaf the analysis tracks, a `Wide` holds.
+    /// How many arrays a `Wide` holds. Each array is a boxed leaf the analysis tracks.
     const WIDE_FIELDS: usize = 16;
 
     /// How many times `walk` calls `three_steps`, whose body of three `if`s is inlined at each call.
-    /// The `if`s reach the analysis that way at a small cost in type checking.
+    /// This gives the analysis many `if`s while type checking sees only the three in its body.
     const CALLS: usize = 800;
 
-    /// About twice what the build executes when an `if` costs the analysis what its branches change
-    /// (43 billion on x86-64), and less than half of what it executes when an `if` costs it all the
-    /// locals in scope (275 billion).
+    /// About twice what the build executes when the cost of an `if` depends on what its branches
+    /// change (43 billion on x86-64), and less than half of what it executes when the cost depends on
+    /// all the locals in scope (275 billion).
     const MAX_INSTRUCTIONS: u64 = 100_000_000_000;
 
     /// A function holding many locals whose values have many boxed leaves, followed by a long chain
@@ -1389,9 +1389,8 @@ mod build_work_tests {
             field_types = fields("Array I64"),
             field_values = fields("a"),
         );
-        // The program is given its own name as its one argument, so `k` is 1. That makes every `w{i}`
-        // the `u` whose arrays hold `k`, and starts the steps from 1, whose steps go 4, 2, 1 and so
-        // come back to 1 at the end of each `three_steps`.
+        // The program's only argument is its own name, so `k` is 1. Every `w{i}` is then `u`, whose
+        // arrays hold 1. Each `three_steps` takes 1 through 4 and 2 back to 1, so `n{CALLS}` is 1 too.
         let expected = "2";
 
         let printed = build_within_instructions_and_run(
