@@ -998,6 +998,18 @@ mod integration_tests {
             }
         }
 
+        /// Writes a registry file named `file_name` that lists the repository of the server as the
+        /// project `served`, and names it in the configuration file after the registry on the server.
+        fn add_registry_file(&self, file_name: &str) {
+            let repo = self.temp_dir.path().join("lib");
+            let path = self.temp_dir.path().join(file_name);
+            fs::write(&path, registry_listing("served", &repo.to_string_lossy())).unwrap();
+            let config_path = self.temp_dir.path().join("home").join(FIX_CONFIG_FILE_NAME);
+            let config = fs::read_to_string(&config_path).unwrap();
+            let config = config.replace(']', &format!(", \"{}\"]", path.to_string_lossy()));
+            fs::write(&config_path, config).unwrap();
+        }
+
         /// Runs `fix deps add served` in a new project, while the server answers with `answers`.
         /// Returns whether it succeeded, what it wrote to the standard error, and the requests it
         /// sent.
@@ -1127,19 +1139,41 @@ mod integration_tests {
         }
     }
 
+    /// An answer that lost its body reads as a registry file listing no project. It leaves the
+    /// registry file fetched before in place, which then serves the next run.
+    #[test]
+    fn test_registry_answer_without_projects_keeps_the_file_fetched_before() {
+        let server = RegistryServer::start();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
+
+        let empty = Answer {
+            status: "200 OK",
+            headers: "Cache-Control: max-age=300\r\n",
+            body: String::new(),
+        };
+        // The registry after the server's is the user's own as well, so that the project the server
+        // lost is looked for on this machine alone.
+        server.add_registry_file("project.toml");
+        let (success, stderr, _) = server.deps_add(&[empty]);
+        assert!(success, "{}", stderr);
+
+        fs::remove_file(server.temp_dir.path().join("project.toml")).unwrap();
+        let (success, stderr, _) = server.deps_add(&[refusal("404 Not Found")]);
+        assert!(
+            success && stderr.contains("Using the saved copy"),
+            "{}",
+            stderr
+        );
+    }
+
     /// `fix deps add` leaves alone the registries after the one that lists the last project it
     /// adds.
     #[test]
     fn test_deps_add_stops_at_the_registry_listing_the_project() {
         let server = RegistryServer::start();
-        let home = server.temp_dir.path().join("home");
-        let config = fs::read_to_string(home.join(FIX_CONFIG_FILE_NAME)).unwrap();
-        let unreadable = server.temp_dir.path().join("missing.toml");
-        fs::write(
-            home.join(FIX_CONFIG_FILE_NAME),
-            config.replace(']', &format!(", \"{}\"]", unreadable.to_string_lossy())),
-        )
-        .unwrap();
+        server.add_registry_file("missing.toml");
+        fs::remove_file(server.temp_dir.path().join("missing.toml")).unwrap();
         let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
         assert!(success, "{}", stderr);
     }

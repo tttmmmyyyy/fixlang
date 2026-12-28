@@ -3303,7 +3303,7 @@ To use a registry file you created, add its URL or file path to the `registries`
 
 The default registry file is `https://raw.githubusercontent.com/tttmmmyyyy/fixlang-registry/refs/heads/main/registry.toml`, managed in [this repository](https://github.com/tttmmmyyyy/fixlang-registry). This default registry is implicitly added to the end of the `registries` list in the configuration file.
 
-Fix saves a copy of each registry file it fetches from a URL, and uses the copy for as long as the server allows with the `max-age` of its `Cache-Control` header, up to one hour. For the default registry this is five minutes, so a newly registered project can take that long to be found. When the registry file cannot be fetched, for example without a network connection, Fix shows a warning and uses the copy.
+Fix saves a copy of each registry file it fetches from a URL, and uses the copy for as long as the server allows with the `max-age` of its `Cache-Control` header, up to one hour. For the default registry this is five minutes. A newly registered project can therefore take several minutes to be found. When the registry file cannot be fetched, for example without a network connection, Fix shows a warning and uses the copy.
 
 ## Deprecation
 

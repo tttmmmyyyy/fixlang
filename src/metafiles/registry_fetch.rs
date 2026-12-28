@@ -132,7 +132,9 @@ pub fn fetch_registry_file(url: &str) -> Result<RegistryFile, Errors> {
 
     match fetch(url, saved.as_ref()) {
         Ok((copy, registry)) => {
-            if let Some(path) = copy_path {
+            // A text listing no project may be an answer that lost its body, and saving it would
+            // drop the good copy.
+            if let Some(path) = copy_path.filter(|_| !registry.projects.is_empty()) {
                 save_copy(&path, &copy);
             }
             Ok(registry)
@@ -204,14 +206,17 @@ fn fetch(
 /// Sends one request for `url`, and answers the response where it carries a registry file, or says
 /// that the one `etag` names has not changed.
 fn request(url: &str, etag: Option<&String>) -> Result<Response, FetchFailure> {
-    let mut request = Client::new().get(url);
+    let client = Client::builder()
+        .build()
+        .map_err(FetchFailure::connection)?;
+    let mut request = client.get(url);
     if let Some(etag) = etag {
         request = request.header(IF_NONE_MATCH, etag);
     }
     let response = request.send().map_err(FetchFailure::connection)?;
     let status = response.status();
     let not_modified = status == StatusCode::NOT_MODIFIED && etag.is_some();
-    if status == StatusCode::OK || not_modified {
+    if status.is_success() || not_modified {
         Ok(response)
     } else {
         Err(FetchFailure::Status(status))
