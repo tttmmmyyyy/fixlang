@@ -379,6 +379,79 @@ struct Interpreter<'a> {
     flag_to_tested_leaf: Map<FullName, (RcVar, FieldPath)>,
 }
 
+/// The provenance of each local in scope at the program point the interpretation has reached.
+///
+/// Every arm of a `match` starts from the provenances held before the `match`. An arm is interpreted
+/// on this one table, which keeps what the arm overwrites and puts it back when the arm ends, so a
+/// `match` costs what its arms write, however many locals are in scope.
+#[derive(Default)]
+struct Env {
+    /// The provenance of each local in scope.
+    provs: Map<FullName, Provenance>,
+    /// One table per arm being interpreted, the innermost last: for each local the arm has written,
+    /// the provenance it had when the arm started, or `None` where the arm binds it.
+    overwritten: Vec<Map<FullName, Option<Provenance>>>,
+}
+
+impl Env {
+    /// The provenance of the local `name`, or `None` where it is out of scope.
+    fn get(&self, name: &FullName) -> Option<&Provenance> {
+        self.provs.get(name)
+    }
+
+    /// Set the provenance of the local `name`, whether it is being bound or changed.
+    fn insert(&mut self, name: FullName, prov: Provenance) {
+        let before = self.provs.insert(name.clone(), prov);
+        if let Some(overwritten) = self.overwritten.last_mut() {
+            overwritten.entry(name).or_insert(before);
+        }
+    }
+
+    /// Start an arm of a `match`. `leave_arm` ends it.
+    fn enter_arm(&mut self) {
+        self.overwritten.push(Map::default());
+    }
+
+    /// End the arm `enter_arm` started, going back to the provenances held when it started. Returns
+    /// the provenance at the arm's exit of each local the arm changed, leaving out the ones it bound.
+    fn leave_arm(&mut self) -> Map<FullName, Provenance> {
+        let overwritten = self
+            .overwritten
+            .pop()
+            .unwrap_or_else(|| unreachable!("an arm ends without having started"));
+        let mut changed = Map::default();
+        for (name, before) in overwritten {
+            let Some(before) = before else {
+                self.provs.remove(&name);
+                continue;
+            };
+            let at_exit = self
+                .provs
+                .insert(name.clone(), before)
+                .unwrap_or_else(|| unreachable!("a local an arm wrote left the environment"));
+            changed.insert(name, at_exit);
+        }
+        changed
+    }
+
+    /// Move past a `match`, given what `leave_arm` returned for each of its arms. A local that some
+    /// arm changed gets the join of its provenances at the exits of all the arms; an arm that left it
+    /// alone exits with the provenance held before the `match`.
+    fn join_arms(&mut self, arms: &[Map<FullName, Provenance>]) {
+        let changed: Set<&FullName> = arms.iter().flat_map(|arm| arm.keys()).collect();
+        for name in changed {
+            let before = &self.provs[name];
+            let joined = arms
+                .iter()
+                .map(|arm| arm.get(name).unwrap_or(before))
+                .cloned()
+                .reduce(|acc, at_exit| acc.join(&at_exit))
+                .unwrap_or_else(|| unreachable!("a changed local comes from an arm"));
+            self.insert(name.clone(), joined);
+        }
+    }
+}
+
 impl<'a> Interpreter<'a> {
     /// An interpreter for one function or global initializer, with every table it records into
     /// empty. `func_result_provs` is the whole program's effects, which a direct call composes with.
@@ -396,13 +469,13 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Seed a parameter (or capture) as the symbolic input `Arg(arg_index, π)`.
-    fn seed_param(&mut self, var: &RcVar, arg_index: usize, env: &mut Map<FullName, Provenance>) {
+    fn seed_param(&mut self, var: &RcVar, arg_index: usize, env: &mut Env) {
         let prov = Provenance::arg_passthrough(&var.ty, self.type_env, arg_index);
         self.record(var, &prov, env);
     }
 
     /// Record a variable's provenance both in the live environment and in the binding table.
-    fn record(&mut self, var: &RcVar, prov: &Provenance, env: &mut Map<FullName, Provenance>) {
+    fn record(&mut self, var: &RcVar, prov: &Provenance, env: &mut Env) {
         // The environment tracks a value as it changes; the binding table names it once.
         env.insert(var.name.clone(), prov.clone());
         let previous = self.bindings.insert(var.name.clone(), prov.clone());
@@ -415,7 +488,7 @@ impl<'a> Interpreter<'a> {
 
     /// The provenance of an operand. A global is shared from its initializer on, so its boxed leaves
     /// are `Unknown`; a local is bound before it is read, so the environment holds it.
-    fn prov_of(&self, var: &RcVar, env: &Map<FullName, Provenance>) -> Provenance {
+    fn prov_of(&self, var: &RcVar, env: &Env) -> Provenance {
         if !var.name.is_local() {
             return Provenance::uniform(&var.ty, self.type_env, LeafOrigin::Unknown);
         }
@@ -429,38 +502,29 @@ impl<'a> Interpreter<'a> {
             .clone()
     }
 
-    /// Interpret an expression, threading the environment forward. Returns the provenance of the
-    /// expression's value (the value its final `Ret` returns) and the environment at its exit.
-    fn interpret(
-        &mut self,
-        node: &RcExprNode,
-        env: Map<FullName, Provenance>,
-    ) -> (Provenance, Map<FullName, Provenance>) {
+    /// Interpret an expression, moving the environment forward to its exit. Returns the provenance of
+    /// the expression's value (the value its final `Ret` returns).
+    fn interpret(&mut self, node: &RcExprNode, env: &mut Env) -> Provenance {
         grow_stack(|| self.interpret_inner(node, env))
     }
 
     /// The body of `interpret`: each construct records what it binds and hands the environment on to
     /// its continuation, and a `Ret` ends the walk with the provenance of the value it names.
     /// `interpret` wraps this so that a deeply nested body does not exhaust the stack.
-    fn interpret_inner(
-        &mut self,
-        node: &RcExprNode,
-        mut env: Map<FullName, Provenance>,
-    ) -> (Provenance, Map<FullName, Provenance>) {
+    fn interpret_inner(&mut self, node: &RcExprNode, env: &mut Env) -> Provenance {
         match node.expr.as_ref() {
-            RcExpr::Ret(x) => (self.prov_of(x, &env), env),
-            // A `match` needs its arms' exit environments joined for the continuation (a variable
-            // demoted on one arm but live after the match must stay demoted downstream), so it is
-            // handled separately from the other right-hand sides.
+            RcExpr::Ret(x) => self.prov_of(x, env),
+            // Interpreting the arms of a `match` changes the environment (a variable demoted on one arm
+            // but live after the match must stay demoted downstream), so it is handled separately from
+            // the other right-hand sides, which only read it.
             RcExpr::Let(x, RcRhs::Match(scrut, arms), cont) => {
-                let (result, exit_env) = self.interpret_match(scrut, arms, &env);
-                env = exit_env;
-                self.record(x, &result, &mut env);
+                let result = self.interpret_match(scrut, arms, env);
+                self.record(x, &result, env);
                 self.interpret(cont, env)
             }
             RcExpr::Let(x, rhs, cont) => {
-                let prov = self.interpret_rhs(x, rhs, &env);
-                self.record(x, &prov, &mut env);
+                let prov = self.interpret_rhs(x, rhs, env);
+                self.record(x, &prov, env);
                 self.interpret(cont, env)
             }
             RcExpr::Retain(var, path, _, cont) => {
@@ -488,10 +552,10 @@ impl<'a> Interpreter<'a> {
             RcExpr::DestructureUnboxed(container, fields, cont) => {
                 // The container is unboxed, so its fields carry the tracked provenance projected
                 // from it.
-                let container_prov = self.prov_of(container, &env);
+                let container_prov = self.prov_of(container, env);
                 for (idx, fv) in fields {
                     let field_prov = container_prov.project(*idx);
-                    self.record(fv, &field_prov, &mut env);
+                    self.record(fv, &field_prov, env);
                 }
                 self.note_unique_flag(container, fields);
                 self.interpret(cont, env)
@@ -500,15 +564,10 @@ impl<'a> Interpreter<'a> {
     }
 
     /// The provenance produced by a `let`'s right-hand side (excluding `Match`, handled by the
-    /// caller for its environment join).
+    /// caller because its arms change the environment).
     ///
     /// One operation is read here rather than through its `result_prov`: see `is_unique_result`.
-    fn interpret_rhs(
-        &mut self,
-        result: &RcVar,
-        rhs: &RcRhs,
-        env: &Map<FullName, Provenance>,
-    ) -> Provenance {
+    fn interpret_rhs(&mut self, result: &RcVar, rhs: &RcRhs, env: &Env) -> Provenance {
         match rhs {
             RcRhs::Var(y) => self.prov_of(y, env),
             RcRhs::Builtin(op, args) => {
@@ -552,7 +611,7 @@ impl<'a> Interpreter<'a> {
             }
             RcRhs::App(callee, args) => self.interpret_app(result, callee, args, env),
             RcRhs::Match(..) => {
-                unreachable!("a Match rhs is handled by interpret_inner for its environment join")
+                unreachable!("a Match rhs is handled by interpret_inner")
             }
         }
     }
@@ -572,7 +631,7 @@ impl<'a> Interpreter<'a> {
         result: &RcVar,
         callee: &RcVar,
         args: &[RcVar],
-        env: &Map<FullName, Provenance>,
+        env: &Env,
     ) -> Provenance {
         // Snapshot the arguments' provenance at this call's program point, for specialization to key
         // the callee's clone on (again, the call-point value rather than the arguments' bindings).
@@ -622,23 +681,17 @@ impl<'a> Interpreter<'a> {
             .insert(flag.name.clone(), (value.clone(), path));
     }
 
-    /// The environment an arm runs under: the one before the branch, refined where the branch's
-    /// condition is an `is_unique` flag and the arm is its `true` one. Reaching that arm means the
-    /// tested leaf's reference count was one — no other holder exists — so the arm may read the leaf as
-    /// uniquely owned however little the analysis knows about where the value came from. A `Retain`
-    /// inside the arm demotes it again, as it does any other leaf.
-    fn refine_by_unique_flag(
-        &self,
-        scrut: &RcVar,
-        arm: &MatchArm,
-        env: &Map<FullName, Provenance>,
-    ) -> Map<FullName, Provenance> {
-        let mut env = env.clone();
+    /// Refine the environment at the head of an arm, where the branch's condition is an `is_unique`
+    /// flag and the arm is its `true` one. Reaching that arm means the tested leaf's reference count
+    /// was one — no other holder exists — so the arm may read the leaf as uniquely owned however little
+    /// the analysis knows about where the value came from. A `Retain` inside the arm demotes it again,
+    /// as it does any other leaf.
+    fn refine_by_unique_flag(&self, scrut: &RcVar, arm: &MatchArm, env: &mut Env) {
         if arm.tag != Some(BOOL_TRUE_TAG) {
-            return env;
+            return;
         }
         let Some((value, path)) = self.flag_to_tested_leaf.get(&scrut.name) else {
-            return env;
+            return;
         };
         // The flag and the value are bound by one `DestructureUnboxed` upstream of this `match`, so the value
         // is in scope here.
@@ -652,13 +705,12 @@ impl<'a> Interpreter<'a> {
             })
             .set_leaves_under(path, LeafOrigin::Fresh);
         env.insert(value.name.clone(), refined);
-        env
     }
 
     /// Interpret a function body from its parameters (seeded symbolically as `Arg`) and return its
     /// result provenance, recording each binding into `self.bindings`.
     fn run_func(&mut self, func: &RcFunc) -> Provenance {
-        let mut env = Map::default();
+        let mut env = Env::default();
         for (i, p) in func.params.iter().enumerate() {
             self.seed_param(p, i, &mut env);
         }
@@ -666,25 +718,20 @@ impl<'a> Interpreter<'a> {
             // The capture sits just past the parameters in the argument numbering.
             self.seed_param(cap, func.params.len(), &mut env);
         }
-        let (result, _exit) = self.interpret(&func.body, env);
-        result
+        self.interpret(&func.body, &mut env)
     }
 
     /// Interpret a `match`: run each arm from the pre-branch environment, then join the arms' result
-    /// provenances and their exit environments pointwise. The joined exit environment carries a
-    /// demotion that happened on only one arm forward to the continuation (a variable made `Unknown` in
-    /// one branch must stay `Unknown` where the branches merge).
-    fn interpret_match(
-        &mut self,
-        scrut: &RcVar,
-        arms: &[MatchArm],
-        env: &Map<FullName, Provenance>,
-    ) -> (Provenance, Map<FullName, Provenance>) {
+    /// provenances and what they changed in the environment. The joined environment carries a demotion
+    /// that happened on only one arm forward to the continuation (a variable made `Unknown` in one
+    /// branch must stay `Unknown` where the branches merge).
+    fn interpret_match(&mut self, scrut: &RcVar, arms: &[MatchArm], env: &mut Env) -> Provenance {
         let scrut_prov = self.prov_of(scrut, env);
         let mut joined_result: Option<Provenance> = None;
-        let mut joined_env: Option<Map<FullName, Provenance>> = None;
+        let mut changed_by_arms = vec![];
         for arm in arms {
-            let mut arm_env = self.refine_by_unique_flag(scrut, arm, env);
+            env.enter_arm();
+            self.refine_by_unique_flag(scrut, arm, env);
             // The variable an arm binds is the variant's value, projected from the scrutinee's
             // expanded shape (a variant arm of an unboxed union), or the whole scrutinee (a
             // catch-all).
@@ -693,25 +740,20 @@ impl<'a> Interpreter<'a> {
                     Some(tag) => scrut_prov.project(tag),
                     None => scrut_prov.clone(),
                 };
-                self.record(binder, &payload_prov, &mut arm_env);
+                self.record(binder, &payload_prov, env);
             }
-            let (arm_prov, arm_exit) = self.interpret(&arm.body, arm_env);
+            let arm_prov = self.interpret(&arm.body, env);
+            changed_by_arms.push(env.leave_arm());
             joined_result = Some(match joined_result {
                 None => arm_prov,
                 Some(acc) => acc.join(&arm_prov),
             });
-            joined_env = Some(match joined_env {
-                None => arm_exit,
-                Some(acc) => join_envs(&acc, &arm_exit),
-            });
         }
+        env.join_arms(&changed_by_arms);
         // A match has at least one arm (an `if` lowers to two, a union match to one per variant), so
-        // the fold ran; an empty match would leave the result shape-less, which code generation also
+        // the loop ran; an empty match would leave the result shape-less, which code generation also
         // rejects.
-        (
-            joined_result.unwrap_or_else(|| unreachable!("a match has at least one arm")),
-            joined_env.unwrap_or_else(|| unreachable!("a match has at least one arm")),
-        )
+        joined_result.unwrap_or_else(|| unreachable!("a match has at least one arm"))
     }
 }
 
@@ -757,21 +799,6 @@ fn is_unique_result(
             .unwrap_or_else(|| unreachable!("the is_unique operand has no leaf at {:?}", rest))
             .clone()
     })
-}
-
-/// Pointwise join of two environments: a variable present in both is joined; one present on only a
-/// single side (an arm-local binding, out of scope past the match) is kept as is.
-fn join_envs(
-    a: &Map<FullName, Provenance>,
-    b: &Map<FullName, Provenance>,
-) -> Map<FullName, Provenance> {
-    let mut out = a.clone();
-    for (k, vb) in b {
-        out.entry(k.clone())
-            .and_modify(|va| *va = va.join(vb))
-            .or_insert_with(|| vb.clone());
-    }
-    out
 }
 
 /// The result of analyzing a whole program. Names are globally unique, so each map is a single flat
@@ -869,7 +896,7 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
     }
     for glob in &prog.globals {
         let mut interpreter = Interpreter::new(type_env, &func_result_provs);
-        let _ = interpreter.interpret(&glob.init, Map::default());
+        interpreter.interpret(&glob.init, &mut Env::default());
         merge(interpreter);
     }
     ProvenanceAnalysis {
@@ -882,7 +909,7 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_program, join_envs, resolve, sole_origin, LeafOrigin, Provenance, SharingVerdict,
+        analyze_program, resolve, sole_origin, Env, LeafOrigin, Provenance, SharingVerdict,
         Uniqueness,
     };
     use crate::ast::name::FullName;
@@ -1036,28 +1063,66 @@ mod tests {
         );
     }
 
-    /// Where a match's arms merge, a variable live on both sides takes both arms' sources, and an
-    /// arm-local binding is carried through untouched — the environment is joined variable by
-    /// variable rather than one arm's winning.
+    /// Where a match's arms merge, a local that any arm changed takes the join over every arm's exit,
+    /// an arm that left it alone standing for the provenance before the match; a local no arm changed
+    /// keeps its provenance, and an arm-local binding goes out of scope.
     #[test]
-    fn join_envs_is_pointwise_and_keeps_one_sided_bindings() {
-        let x = FullName::local("x");
-        let y = FullName::local("y");
-        let z = FullName::local("z");
-        // `x` is fresh on one side, dyn on the other; `y` only on the left; `z` only on the right.
-        let mut a = Map::default();
-        a.insert(x.clone(), fresh());
-        a.insert(y.clone(), fresh());
-        let mut b = Map::default();
-        b.insert(x.clone(), unknown());
-        b.insert(z.clone(), unknown());
+    fn join_arms_joins_what_the_arms_changed() {
+        let [changed_by_one, changed_by_both, untouched, bound_in_arm] = [
+            "changed_by_one",
+            "changed_by_both",
+            "untouched",
+            "bound_in_arm",
+        ]
+        .map(FullName::local);
+        let mut env = Env::default();
+        for name in [&changed_by_one, &changed_by_both, &untouched] {
+            env.insert(name.clone(), arg(0, vec![]));
+        }
 
-        let joined = join_envs(&a, &b);
-        // A variable present on both sides is joined.
-        assert_eq!(joined[&x], fresh().join(&unknown()));
-        // A variable present on only one side is kept as is.
-        assert_eq!(joined[&y], fresh());
-        assert_eq!(joined[&z], unknown());
+        env.enter_arm();
+        env.insert(changed_by_one.clone(), unknown());
+        env.insert(changed_by_both.clone(), unknown());
+        env.insert(bound_in_arm.clone(), fresh());
+        let first = env.leave_arm();
+
+        // The second arm starts from the provenances before the match.
+        env.enter_arm();
+        assert_eq!(env.get(&changed_by_one), Some(&arg(0, vec![])));
+        assert_eq!(env.get(&bound_in_arm), None);
+        env.insert(changed_by_both.clone(), fresh());
+        let second = env.leave_arm();
+
+        env.join_arms(&[first, second]);
+        assert_eq!(
+            env.get(&changed_by_one),
+            Some(&unknown().join(&arg(0, vec![])))
+        );
+        assert_eq!(env.get(&changed_by_both), Some(&unknown().join(&fresh())));
+        assert_eq!(env.get(&untouched), Some(&arg(0, vec![])));
+        assert_eq!(env.get(&bound_in_arm), None);
+    }
+
+    /// What the arms of an inner match changed counts as changed by the outer arm holding that match,
+    /// so the change reaches the join of the outer match and is undone for the outer match's next arm.
+    #[test]
+    fn a_change_in_a_nested_arm_reaches_the_outer_join() {
+        let x = FullName::local("x");
+        let mut env = Env::default();
+        env.insert(x.clone(), fresh());
+
+        env.enter_arm();
+        env.enter_arm();
+        env.insert(x.clone(), unknown());
+        let inner = env.leave_arm();
+        env.join_arms(&[inner]);
+        let outer = env.leave_arm();
+        assert_eq!(env.get(&x), Some(&fresh()));
+
+        env.enter_arm();
+        let other = env.leave_arm();
+        env.join_arms(&[outer, other]);
+        assert_eq!(env.get(&x), Some(&unknown().join(&fresh())));
     }
 
     /// A resolved uniqueness reflects the boxed leaves alone, so a specialization keyed on it treats
