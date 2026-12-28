@@ -118,9 +118,9 @@ fn is_temporary_file_name(name: &str) -> bool {
         .is_some_and(|digits| digits.len() == 16 && digits.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// How long a temporary file (`replace_file`) goes unmodified before it is taken for one a build
-/// left when it was killed. A build puts each temporary file it writes in place, or removes it,
-/// before it ends, so a file this old belongs to no build still running.
+/// How long a temporary file (`replace_file`) goes unmodified before it is taken for one that fix
+/// left when it was killed. Fix puts each temporary file it writes in place, or removes it, before
+/// it ends, so a file this old belongs to no run still going.
 const ABANDONED_TEMPORARY_FILE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Removes the temporary files in `dir` (`replace_file`) that have gone unmodified for

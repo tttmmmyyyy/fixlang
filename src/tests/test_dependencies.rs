@@ -938,6 +938,9 @@ mod integration_tests {
         }
     }
 
+    /// The address of a proxy that is not there, which keeps the default registry out of reach.
+    const MISSING_PROXY: &str = "http://127.0.0.1:9";
+
     /// A registry on a local HTTP server, with a home directory that names it and a git repository
     /// that it lists as the project `served`.
     struct RegistryServer {
@@ -1021,6 +1024,7 @@ mod integration_tests {
             let output = fix_command_in_home(&self.temp_dir.path().join("home"))
                 .args(["deps", "add", "served"])
                 .current_dir(project.path())
+                .env("HTTPS_PROXY", MISSING_PROXY)
                 .output()
                 .expect("Failed to execute fix deps add");
             (
@@ -1117,7 +1121,7 @@ mod integration_tests {
     }
 
     /// Where the registry file cannot be fetched, the one fetched before is used with a warning,
-    /// and stays in place for the next run. An answer that is no registry file counts as such a
+    /// and stays in place for the next run. An answer that is not a registry file counts as such a
     /// failure, as the sign-in page of a wireless network does.
     #[test]
     fn test_registry_file_fetched_before_stands_in_for_a_failed_fetch() {
@@ -1126,8 +1130,10 @@ mod integration_tests {
         assert!(success, "{}", stderr);
 
         for (answer, reason) in [
-            (refusal("200 OK"), "the answer is not a registry file"),
+            (refusal("200 OK"), "cannot be parsed as a registry file"),
             (refusal("429 Too Many Requests"), "429 Too Many Requests"),
+            // An answer that is not HTTP, as when the exchange breaks.
+            (refusal(""), "error sending request"),
         ] {
             let (success, stderr, _) = server.deps_add(&[answer]);
             assert!(success, "{}", stderr);
@@ -1137,6 +1143,45 @@ mod integration_tests {
                 stderr
             );
         }
+    }
+
+    /// A registry file that has changed replaces the one fetched before, so that a newly registered
+    /// project is found, also by a later run that cannot fetch the file.
+    #[test]
+    fn test_registry_file_that_changed_replaces_the_one_fetched_before() {
+        let server = RegistryServer::start();
+        let before = Answer {
+            status: "200 OK",
+            headers: "ETag: \"v1\"\r\n",
+            body: registry_listing("other", "https://example.com/other.git"),
+        };
+        let (success, stderr, _) = server.deps_add(&[before]);
+        assert!(!success, "{}", stderr);
+
+        let changed = server.registry_file("ETag: \"v2\"\r\n");
+        for answer in [changed, refusal("404 Not Found")] {
+            let (success, stderr, requests) = server.deps_add(&[answer]);
+            assert!(success, "{}", stderr);
+            assert_eq!(requests.len(), 1, "{:?}", requests);
+        }
+    }
+
+    /// `fix deps list` also uses the registry file fetched before where it cannot be fetched.
+    #[test]
+    fn test_deps_list_uses_the_registry_file_fetched_before() {
+        let server = RegistryServer::start();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
+
+        *server.answers.lock().unwrap() = vec![refusal("404 Not Found")];
+        let output = fix_command_in_home(&server.temp_dir.path().join("home"))
+            .args(["deps", "list"])
+            .current_dir(server.temp_dir.path())
+            .env("HTTPS_PROXY", MISSING_PROXY)
+            .output()
+            .expect("Failed to execute fix deps list");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("- served ("), "{:?}", output);
     }
 
     /// An answer that lost its body reads as a registry file listing no project. It leaves the

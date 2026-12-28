@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -61,18 +61,20 @@ enum FetchFailure {
     Status(StatusCode),
     /// The exchange with the server broke, as it does without a network.
     Connection(reqwest::Error),
-    /// The server answered with a text that is no registry file, such as the sign-in page of a
+    /// The server answered with a text that is not a registry file, such as the sign-in page of a
     /// wireless network. The string says where the text is wrong.
     NotRegistryFile(String),
 }
 
-impl FetchFailure {
+impl From<reqwest::Error> for FetchFailure {
     /// The failure `error` makes. The URL is taken out of it, since each message names the URL
     /// itself.
-    fn connection(error: reqwest::Error) -> FetchFailure {
+    fn from(error: reqwest::Error) -> FetchFailure {
         FetchFailure::Connection(error.without_url())
     }
+}
 
+impl FetchFailure {
     /// The reason, as a phrase that reads after "Failed to fetch ...: ".
     fn reason(&self) -> String {
         match self {
@@ -93,7 +95,10 @@ impl FetchFailure {
                 reason
             }
             FetchFailure::NotRegistryFile(error) => {
-                format!("the answer is not a registry file ({})", error)
+                format!(
+                    "the server answered with a text that cannot be parsed as a registry file ({})",
+                    error
+                )
             }
         }
     }
@@ -164,7 +169,7 @@ fn fetch(
     url: &str,
     saved: Option<&(SavedCopy, RegistryFile)>,
 ) -> Result<(SavedCopy, RegistryFile), FetchFailure> {
-    let etag = saved.and_then(|(copy, _)| copy.etag.as_ref());
+    let etag = saved.and_then(|(copy, _)| copy.etag.as_deref());
     let response = retry_with_waits(
         &FETCH_RETRY_WAITS,
         &format!("fetch the registry file \"{}\"", url),
@@ -177,7 +182,9 @@ fn fetch(
 
     let confirmed_at = SystemTime::now();
     let fresh_time = fresh_time(response.headers());
-    if let (StatusCode::NOT_MODIFIED, Some((copy, registry))) = (response.status(), saved) {
+    if response.status() == StatusCode::NOT_MODIFIED {
+        let (copy, registry) =
+            saved.expect("`request` accepts a 304 only where it sent the ETag of a saved copy");
         let copy = SavedCopy {
             content: copy.content.clone(),
             etag: copy.etag.clone(),
@@ -192,7 +199,7 @@ fn fetch(
         .get(ETAG)
         .and_then(|etag| etag.to_str().ok())
         .map(str::to_string);
-    let content = response.text().map_err(FetchFailure::connection)?;
+    let content = response.text()?;
     let registry = RegistryFile::parse(&content).map_err(FetchFailure::NotRegistryFile)?;
     let copy = SavedCopy {
         content,
@@ -203,17 +210,15 @@ fn fetch(
     Ok((copy, registry))
 }
 
-/// Sends one request for `url`, and answers the response where it carries a registry file, or says
-/// that the one `etag` names has not changed.
-fn request(url: &str, etag: Option<&String>) -> Result<Response, FetchFailure> {
-    let client = Client::builder()
-        .build()
-        .map_err(FetchFailure::connection)?;
+/// Sends one request for `url`, and returns the response if it is a successful one, or says that the
+/// registry file `etag` names has not changed.
+fn request(url: &str, etag: Option<&str>) -> Result<Response, FetchFailure> {
+    let client = Client::builder().build()?;
     let mut request = client.get(url);
     if let Some(etag) = etag {
         request = request.header(IF_NONE_MATCH, etag);
     }
-    let response = request.send().map_err(FetchFailure::connection)?;
+    let response = request.send()?;
     let status = response.status();
     let not_modified = status == StatusCode::NOT_MODIFIED && etag.is_some();
     if status.is_success() || not_modified {
@@ -224,7 +229,8 @@ fn request(url: &str, etag: Option<&String>) -> Result<Response, FetchFailure> {
 }
 
 /// How long the server allows an answer with `headers` to be used without asking again, up to
-/// `LONGEST_FRESH_TIME`. It is zero where the headers do not say.
+/// `LONGEST_FRESH_TIME`. It is zero where the headers do not say. A copy of zero fresh time still
+/// stands in for a fetch that fails.
 ///
 /// # Examples
 ///
@@ -257,9 +263,9 @@ fn saved_copy_path(url: &str) -> Option<PathBuf> {
     Some(user_cache_dir()?.join("registry").join(name))
 }
 
-/// Writes `copy` at `path`. A failure is passed over, since the registry file itself is at hand and
+/// Writes `copy` at `path`. A failure is ignored, since the registry file itself is at hand and
 /// the next run fetches it again.
-fn save_copy(path: &PathBuf, copy: &SavedCopy) {
+fn save_copy(path: &Path, copy: &SavedCopy) {
     let (Some(dir), Ok(text)) = (path.parent(), serde_json::to_string(copy)) else {
         return;
     };
@@ -283,4 +289,35 @@ fn age_text(age: Duration) -> String {
         _ => (minutes / 1440, "day"),
     };
     format!("{} {}{}", count, unit, if count == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fresh_time;
+    use reqwest::header::{HeaderMap, HeaderValue, CACHE_CONTROL};
+    use std::time::Duration;
+
+    /// The time a copy serves without a request is what `max-age` says, up to one hour, and zero
+    /// where the server asks to be consulted each time or says nothing.
+    #[test]
+    fn test_fresh_time_follows_cache_control_up_to_an_hour() {
+        for (value, seconds) in [
+            ("max-age=300", 300),
+            ("public, Max-Age=300", 300),
+            ("max-age=31536000", 3600),
+            ("max-age=300, no-cache", 0),
+            ("no-store", 0),
+            ("public", 0),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static(value));
+            assert_eq!(
+                fresh_time(&headers),
+                Duration::from_secs(seconds),
+                "{}",
+                value
+            );
+        }
+        assert_eq!(fresh_time(&HeaderMap::new()), Duration::ZERO);
+    }
 }

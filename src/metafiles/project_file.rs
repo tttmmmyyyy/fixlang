@@ -1494,7 +1494,8 @@ impl ProjectFile {
         // Check if all the projects have been added.
         for proj_ver_req in proj_ver_reqs {
             return Err(Errors::from_msg(format!(
-                "The project \"{}\" is not found in the registries.",
+                "The project \"{}\" is not found in the registries.\n\
+                 hint: A project registered in the last few minutes may not be found yet.",
                 proj_ver_req.0
             )));
         }

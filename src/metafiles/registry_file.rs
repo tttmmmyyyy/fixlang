@@ -16,8 +16,8 @@ impl RegistryFile {
     ///
     /// # Arguments
     ///
-    /// * `loc` - A URL the file is fetched over HTTP from (`fetch_registry_file`), or a path it is
-    ///   read from. A location that parses as a URL is treated as one.
+    /// * `loc` - A URL the file is fetched over HTTP from, or a path it is read from. A
+    ///   location that parses as a URL is treated as one.
     pub fn retrieve(loc: &str) -> Result<RegistryFile, Errors> {
         if Url::parse(loc).is_ok() {
             return fetch_registry_file(loc);
