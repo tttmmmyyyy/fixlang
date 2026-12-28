@@ -175,8 +175,8 @@ impl Provenance {
                                 j, arg_path
                             )
                         });
-                        for operand_src in operand_origins {
-                            out.insert(operand_src.clone());
+                        for operand_origin in operand_origins {
+                            out.insert(operand_origin.clone());
                         }
                     }
                 }
