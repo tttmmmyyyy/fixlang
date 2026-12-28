@@ -410,6 +410,19 @@ impl Env {
         }
     }
 
+    /// Set the provenance of the local `name`, which is in scope, to what `change` makes of the one it
+    /// has.
+    fn change(&mut self, name: &FullName, change: impl FnOnce(&Provenance) -> Provenance) {
+        let before = self.get(name).unwrap_or_else(|| {
+            unreachable!(
+                "the provenance of `{}` changes out of its scope",
+                name.to_string()
+            )
+        });
+        let after = change(before);
+        self.insert(name.clone(), after);
+    }
+
     /// Start an arm of a `match`. `leave_arm` ends it.
     fn enter_arm(&mut self) {
         self.overwritten.push(Map::default());
@@ -456,11 +469,14 @@ impl Env {
                 }
             }
         }
-        for (name, (mut joined, changing_arms)) in changed {
-            if changing_arms < arm_count {
-                joined = joined.join(&self.provs[&name]);
-            }
-            self.insert(name, joined);
+        for (name, (joined, changing_arms)) in changed {
+            self.change(&name, |before| {
+                if changing_arms < arm_count {
+                    joined.join(before)
+                } else {
+                    joined
+                }
+            });
         }
     }
 }
@@ -544,14 +560,7 @@ impl<'a> Interpreter<'a> {
             }
             RcExpr::Retain(var, path, _, cont) => {
                 // Reference counting is inserted for locals only, so the retained value is in scope.
-                let demoted = self
-                    .env
-                    .get(&var.name)
-                    .unwrap_or_else(|| {
-                        unreachable!("retained local `{}` is not in scope", var.name.to_string())
-                    })
-                    .demote(path);
-                self.env.insert(var.name.clone(), demoted);
+                self.env.change(&var.name, |prov| prov.demote(path));
                 // A retain is how a second reference to a value comes into existence, so it ends what
                 // an `is_unique` established: the count it read is no longer the count that holds. The
                 // retain may name an alias of the tested value rather than the value itself, and
@@ -704,16 +713,9 @@ impl<'a> Interpreter<'a> {
         };
         // The flag and the value are bound by one `DestructureUnboxed` upstream of this `match`, so the value
         // is in scope here.
-        let refined = self.env
-            .get(&value.name)
-            .unwrap_or_else(|| {
-                unreachable!(
-                    "the value paired with an is_unique flag is unbound at the match on that flag: {}",
-                    value.name.to_string()
-                )
-            })
-            .set_leaves_under(path, LeafOrigin::Fresh);
-        self.env.insert(value.name.clone(), refined);
+        self.env.change(&value.name, |prov| {
+            prov.set_leaves_under(path, LeafOrigin::Fresh)
+        });
     }
 
     /// Interpret a function body from its parameters (seeded symbolically as `Arg`) and return its
