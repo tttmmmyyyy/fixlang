@@ -1,4 +1,5 @@
-//! Integration tests for the RC IR provenance analysis, checked through the `--emit-rc-ir` dump.
+//! Integration tests for the RC IR provenance analysis: what it computes, checked through the
+//! `--emit-rc-ir` dump, and how much work a build spends on it.
 //!
 //! The dump annotates each variable binding with the provenance the analysis computed, so a small
 //! program with named `let`s pins the analysis end to end: allocators produce `fresh` values,
