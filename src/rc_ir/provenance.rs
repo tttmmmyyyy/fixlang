@@ -60,13 +60,13 @@ pub enum LeafOrigin {
 pub type LeafOrigins = Set<LeafOrigin>;
 
 /// The origins of a leaf that has just the one.
-pub fn sole_origin(src: LeafOrigin) -> LeafOrigins {
+pub fn sole_origin(origin: LeafOrigin) -> LeafOrigins {
     let mut origins = Set::default();
-    origins.insert(src);
+    origins.insert(origin);
     origins
 }
 
-/// The provenance of a whole value: the source of each of its boxed leaves.
+/// The provenance of a whole value: the origins of each of its boxed leaves.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Provenance(LeafMap<LeafOrigins>);
 
@@ -76,7 +76,7 @@ impl Provenance {
         Provenance(LeafMap::empty())
     }
 
-    /// The source of each boxed leaf of a value of type `ty`, keyed by its path. `leaf` is called once
+    /// The origins of each boxed leaf of a value of type `ty`, keyed by its path. `leaf` is called once
     /// per boxed leaf with that path, so it can describe the leaf (e.g. record `Arg(i, path)`).
     pub fn build_shape(
         ty: &Arc<TypeNode>,
@@ -86,9 +86,9 @@ impl Provenance {
         Provenance(LeafMap::build_shape(ty, type_env, leaf))
     }
 
-    /// The provenance whose every boxed leaf is `src`.
-    pub fn uniform(ty: &Arc<TypeNode>, type_env: &TypeEnv, src: LeafOrigin) -> Provenance {
-        Provenance(LeafMap::uniform(ty, type_env, sole_origin(src)))
+    /// The provenance whose every boxed leaf is `origin`.
+    pub fn uniform(ty: &Arc<TypeNode>, type_env: &TypeEnv, origin: LeafOrigin) -> Provenance {
+        Provenance(LeafMap::uniform(ty, type_env, sole_origin(origin)))
     }
 
     /// The provenance whose every boxed leaf is bottom (the empty set) — an absent union variant.
@@ -129,12 +129,12 @@ impl Provenance {
         self.0.get(path)
     }
 
-    /// The source of every boxed leaf, in no particular order (the paths are not reported).
+    /// The origins of every boxed leaf, in no particular order (the paths are not reported).
     pub fn leaves(&self) -> impl Iterator<Item = &LeafOrigins> {
         self.0.leaves()
     }
 
-    /// The source of every boxed leaf under `path`, in no particular order. A path that is itself a
+    /// The origins of every boxed leaf under `path`, in no particular order. A path that is itself a
     /// leaf yields that leaf; one that names an aggregate — the root of an unboxed union, say —
     /// yields the leaves beneath it.
     pub fn leaf_origins_under<'a>(
@@ -145,13 +145,13 @@ impl Provenance {
     }
 
     /// Substitute the `Arg(j, σ)` symbols of a declared provenance with the operands' provenance:
-    /// `Arg(j, σ)` becomes operand `j`'s leaf source at `σ`. `Fresh`/`Unknown` stay. Used to compose a
+    /// `Arg(j, σ)` becomes operand `j`'s leaf origins at `σ`. `Fresh`/`Unknown` stay. Used to compose a
     /// primitive's declared `result_prov` (and, later, a callee's effect) with its actual operands.
     fn compose(&self, operand_provs: &[Provenance]) -> Provenance {
         Provenance(self.0.map_leaves(|_, origins| {
             let mut out = Set::default();
-            for src in origins {
-                match src {
+            for origin in origins {
+                match origin {
                     LeafOrigin::Fresh => {
                         out.insert(LeafOrigin::Fresh);
                     }
@@ -175,8 +175,8 @@ impl Provenance {
                                 j, arg_path
                             )
                         });
-                        for operand_src in operand_origins {
-                            out.insert(operand_src.clone());
+                        for operand_origin in operand_origins {
+                            out.insert(operand_origin.clone());
                         }
                     }
                 }
@@ -191,9 +191,13 @@ impl Provenance {
         Provenance(self.0.project(i))
     }
 
-    /// Give every boxed leaf under `path` the source `src`. An empty path covers the whole value.
-    fn set_leaves_under(&self, path: &[usize], src: LeafOrigin) -> Provenance {
-        Provenance(self.0.map_leaves_under(path, |_| sole_origin(src.clone())))
+    /// Give every boxed leaf under `path` the origin `origin` alone. An empty path covers the whole
+    /// value.
+    fn set_leaves_under(&self, path: &[usize], origin: LeafOrigin) -> Provenance {
+        Provenance(
+            self.0
+                .map_leaves_under(path, |_| sole_origin(origin.clone())),
+        )
     }
 
     /// Demote every boxed leaf under `path` to `Unknown` (the effect of duplicating the reference with a
@@ -205,8 +209,8 @@ impl Provenance {
 
 impl fmt::Display for Provenance {
     /// A readable one-line rendering, for the RC IR dump: a value with no boxed leaf as `unboxed`, a
-    /// boxed value (one leaf at the root) as its source, and anything else as its leaves rendered
-    /// `π=source`, sorted by path, inside braces.
+    /// boxed value (one leaf at the root) as its origins, and anything else as its leaves rendered
+    /// `π=origins`, sorted by path, inside braces.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.is_empty() {
             return write!(f, "unboxed");
@@ -214,7 +218,7 @@ impl fmt::Display for Provenance {
         if self.0.len() == 1 {
             let (path, origins) = self.0.iter().next().unwrap();
             if path.is_empty() {
-                return write!(f, "{}", leaf_source_to_string(origins));
+                return write!(f, "{}", leaf_origins_to_string(origins));
             }
         }
         let mut entries: Vec<(&FieldPath, &LeafOrigins)> = self.0.iter().collect();
@@ -223,7 +227,7 @@ impl fmt::Display for Provenance {
             .iter()
             .map(|(path, origins)| {
                 let p = path.iter().map(|i| format!(".{}", i)).collect::<String>();
-                format!("{}={}", p, leaf_source_to_string(origins))
+                format!("{}={}", p, leaf_origins_to_string(origins))
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -233,7 +237,7 @@ impl fmt::Display for Provenance {
 
 /// Render a leaf origin as `fresh` / `unknown` / `arg{i}{.path}`, joining several with `|`, and the
 /// empty set (an absent union variant) as `_`.
-fn leaf_source_to_string(origins: &LeafOrigins) -> String {
+fn leaf_origins_to_string(origins: &LeafOrigins) -> String {
     if origins.is_empty() {
         return "_".to_string();
     }
@@ -256,7 +260,7 @@ fn leaf_source_to_string(origins: &LeafOrigins) -> String {
 /// The compile-time reference-count verdict for one boxed leaf, obtained by resolving its provenance
 /// against the uniqueness of a function's inputs: `Fresh` resolves to `Unique`, `Unknown` to `Dynamic`,
 /// and `Arg(i, π)` to input `i`'s verdict at `π`. A two-point lattice with `Unique < Dynamic`, so a
-/// leaf sourced from several places is `Unique` only when every source is.
+/// leaf of several origins is `Unique` only when every origin is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SharingVerdict {
     /// The leaf's reference is the only one there is, established at compile time.
@@ -266,7 +270,7 @@ pub enum SharingVerdict {
 }
 
 /// The resolved uniqueness of a whole value: the `SharingVerdict` of each of its boxed leaves,
-/// mirroring `Provenance` with a verdict in place of each leaf source.
+/// mirroring `Provenance` with a verdict in place of each leaf's origins.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Uniqueness(LeafKey<SharingVerdict>);
 
@@ -296,12 +300,12 @@ impl Uniqueness {
     }
 }
 
-/// Resolve one leaf source against the input uniqueness: `Unique` unless some source is `Dynamic` (a
-/// `Unknown`, or an `Arg` reaching a `Dynamic` input leaf). An empty set (an absent union variant, the
-/// bottom of the lattice) resolves to `Unique`.
+/// Resolve one leaf's origins against the input uniqueness: `Unique` unless some origin is `Dynamic`
+/// (an `Unknown`, or an `Arg` reaching a `Dynamic` input leaf). An empty set (an absent union variant,
+/// the bottom of the lattice) resolves to `Unique`.
 fn resolve_leaf(origins: &LeafOrigins, inputs: &[Uniqueness]) -> SharingVerdict {
-    for src in origins {
-        let rc = match src {
+    for origin in origins {
+        let rc = match origin {
             LeafOrigin::Fresh => SharingVerdict::Unique,
             LeafOrigin::Unknown => SharingVerdict::Dynamic,
             // `Arg(i, path)` names input `i`, which `resolve` always supplies (a parameter per key,
@@ -933,8 +937,8 @@ mod tests {
     use crate::rc_ir::test_program::{func, global_name, prog};
 
     /// A single boxed value's provenance: one leaf at the root path.
-    fn boxed(src: LeafOrigin) -> Provenance {
-        Provenance([(vec![], sole_origin(src))].into_iter().collect())
+    fn boxed(origin: LeafOrigin) -> Provenance {
+        Provenance([(vec![], sole_origin(origin))].into_iter().collect())
     }
     /// A boxed value produced where it is bound, so nothing else holds a reference to it.
     fn fresh() -> Provenance {
@@ -965,10 +969,10 @@ mod tests {
         Uniqueness(leaves.into_iter().collect())
     }
 
-    /// A leaf reached by two branches carries both branches' sources, so an answer read off it holds
+    /// A leaf reached by two branches carries both branches' origins, so an answer read off it holds
     /// on either path — picking one of them would claim a value is unique where one branch shares it.
     #[test]
-    fn join_unions_leaf_sources() {
+    fn join_unions_leaf_origins() {
         let joined = fresh().join(&unknown());
         let origins = joined.leaf_origins_at(&[]).unwrap();
         assert!(origins.contains(&LeafOrigin::Fresh));
@@ -985,7 +989,7 @@ mod tests {
         assert_eq!(a.demote(&[0]), agg(vec![unknown(), fresh()]));
     }
 
-    /// A retain of a whole value reaches every leaf beneath it, whatever each leaf's source was.
+    /// A retain of a whole value reaches every leaf beneath it, whatever each leaf's origins were.
     #[test]
     fn demote_empty_path_demotes_whole_value() {
         let a = agg(vec![fresh(), arg(0, vec![])]);
@@ -1009,7 +1013,7 @@ mod tests {
         assert_eq!(arg(0, vec![1]).compose(&[operand]), fresh());
     }
 
-    /// Composition substitutes the `Arg` symbols of a declaration and leaves its other sources
+    /// Composition substitutes the `Arg` symbols of a declaration and leaves its other origins
     /// standing, so a leaf declared to come from either an allocation or an input reports both.
     #[test]
     fn compose_keeps_fresh_and_unknown_and_unions_with_arg() {
@@ -1027,7 +1031,7 @@ mod tests {
     }
 
     /// A leaf of an aggregate is addressed by its own path, so a reader that knows where a boxed
-    /// value sits inside an unboxed value reaches its sources directly.
+    /// value sits inside an unboxed value reaches its origins directly.
     #[test]
     fn leaf_at_navigates_to_the_boxed_leaf() {
         let a = agg(vec![Provenance::empty(), arg(1, vec![0])]);
@@ -1063,7 +1067,7 @@ mod tests {
     }
 
     /// The rendering a dump reader sees tells the four shapes apart: a fieldless value as `unboxed`,
-    /// a bottom leaf as `_`, a boxed value as its source, and an aggregate as its leaves by path.
+    /// a bottom leaf as `_`, a boxed value as its origins, and an aggregate as its leaves by path.
     #[test]
     fn to_string_renders_leaves() {
         assert_eq!(Provenance::empty().to_string(), "unboxed");
