@@ -1133,6 +1133,34 @@ mod tests {
         assert_eq!(env.get(&x), Some(&unknown().join(&fresh())));
     }
 
+    /// A local an arm writes more than once goes back to the provenance it had when the arm started:
+    /// the one before the match for a local bound before it, and out of scope for a local the arm
+    /// bound. The join takes the last provenance written in the arm.
+    #[test]
+    fn leaving_an_arm_undoes_every_write_to_a_local() {
+        let [bound_before, bound_in_arm] = ["bound_before", "bound_in_arm"].map(FullName::local);
+        let mut env = Env::default();
+        env.insert(bound_before.clone(), arg(0, vec![]));
+
+        env.enter_arm();
+        env.insert(bound_before.clone(), fresh());
+        env.insert(bound_before.clone(), unknown());
+        env.insert(bound_in_arm.clone(), fresh());
+        env.insert(bound_in_arm.clone(), unknown());
+        let writing = env.leave_arm();
+        assert_eq!(env.get(&bound_before), Some(&arg(0, vec![])));
+        assert_eq!(env.get(&bound_in_arm), None);
+
+        env.enter_arm();
+        let other = env.leave_arm();
+        env.join_arms(vec![writing, other]);
+        assert_eq!(
+            env.get(&bound_before),
+            Some(&unknown().join(&arg(0, vec![])))
+        );
+        assert_eq!(env.get(&bound_in_arm), None);
+    }
+
     /// A resolved uniqueness reflects the boxed leaves alone, so a specialization keyed on it treats
     /// two values alike however their unboxed structure nests.
     #[test]
