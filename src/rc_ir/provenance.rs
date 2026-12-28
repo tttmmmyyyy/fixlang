@@ -453,25 +453,25 @@ impl Env {
     /// Move past a `match`, given what `leave_arm` returned for each of its arms. A local that some
     /// arm changed gets the join of its provenances at the exits of all the arms; an arm that left it
     /// alone exits with the provenance held before the `match`.
-    fn join_arms(&mut self, arms: Vec<Map<FullName, Provenance>>) {
-        let arm_count = arms.len();
+    fn join_arms(&mut self, changed_by_arms: Vec<Map<FullName, Provenance>>) {
+        let arm_count = changed_by_arms.len();
         // For each local some arm changed, the join over the arms that changed it, and how many did.
         let mut changed: Map<FullName, (Provenance, usize)> = Map::default();
-        for (name, at_exit) in arms.into_iter().flatten() {
+        for (name, at_exit) in changed_by_arms.into_iter().flatten() {
             match changed.entry(name) {
                 Entry::Vacant(entry) => {
                     entry.insert((at_exit, 1));
                 }
                 Entry::Occupied(mut entry) => {
-                    let (joined, changing_arms) = entry.get_mut();
+                    let (joined, changing_arm_count) = entry.get_mut();
                     *joined = joined.join(&at_exit);
-                    *changing_arms += 1;
+                    *changing_arm_count += 1;
                 }
             }
         }
-        for (name, (joined, changing_arms)) in changed {
+        for (name, (joined, changing_arm_count)) in changed {
             self.change(&name, |before| {
-                if changing_arms < arm_count {
+                if changing_arm_count < arm_count {
                     joined.join(before)
                 } else {
                     joined
