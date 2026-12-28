@@ -248,11 +248,9 @@ pub const MAX_UNION_VARIANTS: usize = 1 << UNION_TAG_BITS;
 /// The bound also limits the boxed leaves of a value. A set past the bound is represented by a
 /// closure, and in each later set of the chain, every capture struct that captures that closure
 /// holds it as a boxed leaf. A value of a later set therefore holds up to half the bound of boxed
-/// leaves, and the provenance analysis copies every leaf of every variable in scope at each `match`
-/// (#1015).
+/// leaves, which the analyses of the RC IR track for each variable holding such a value.
 ///
-/// The bound can go once those passes walk a type in time linear in its declaration and the
-/// provenance analysis copies only what a `match` arm changes.
+/// The bound can go once the passes of the RC IR walk a type in time linear in its declaration.
 pub const MAX_LS_IN_PLACE_CAPTURE_STRUCTS: u64 = 1 << 6;
 /// How many words a value of a lambda set represented by a capture struct or a union may take, laid
 /// out in place, where an array or a boxed struct or union stores the set's values (lambda set
