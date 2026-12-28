@@ -3,6 +3,7 @@ use crate::dependency::lockfile::{DependencyLockFile, LockFileType};
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
 use crate::metafiles::project_file::ProjectFile;
+use crate::metafiles::registry_file::RegistryFile;
 use clap::ArgMatches;
 
 fn get_build_mode(args: &ArgMatches) -> BuildConfigType {
@@ -55,7 +56,7 @@ fn print_all_projects(fix_config: &ConfigFile, json: bool) -> Result<(), Errors>
     if json {
         let mut projects = Vec::new();
         for loc in &fix_config.registries {
-            let reg_file = ProjectFile::retrieve_registry_file(loc)?;
+            let reg_file = RegistryFile::retrieve(loc)?;
             projects.extend(reg_file.projects.clone());
         }
         projects.sort_by(|a, b| a.name.cmp(&b.name));
@@ -71,7 +72,7 @@ fn print_all_projects(fix_config: &ConfigFile, json: bool) -> Result<(), Errors>
         };
     } else {
         for (i, loc) in fix_config.registries.iter().enumerate() {
-            let reg_file = ProjectFile::retrieve_registry_file(loc)?;
+            let reg_file = RegistryFile::retrieve(loc)?;
             if i > 0 {
                 println!("");
             }

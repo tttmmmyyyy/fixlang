@@ -3410,6 +3410,8 @@ git = "https://github.com/example/fixlang-anotherproject"
 
 デフォルトのレジストリファイルは `https://raw.githubusercontent.com/tttmmmyyyy/fixlang-registry/refs/heads/main/registry.toml` であり、[このリポジトリ](https://github.com/tttmmmyyyy/fixlang-registry)で管理されています。このデフォルトのレジストリは、設定ファイルの `registries` リストの末尾に暗黙的に追加されます。
 
+URL から取得したレジストリファイルは手元に保存され、サーバーが `Cache-Control` ヘッダーの `max-age` で認める間（最長 1 時間）は、保存したものが使われます。デフォルトのレジストリでは 5 分なので、新しく登録されたプロジェクトが見つかるまでに、それだけかかることがあります。ネットワークに接続していないときなど、レジストリファイルを取得できない場合は、警告を表示して、保存したものを使います。
+
 ## 非推奨化（Deprecation）
 
 ライブラリ作者は `DEPRECATED[{target_path}, "{message}"];` プラグマでグローバル値またはトレイトメンバを**非推奨**としてマークできます。非推奨アイテムが参照されると、作者が指定したメッセージ付きの警告がコンパイル時に出力されます。デフォルトではコンパイルは継続します（警告を明示的にエラーへ昇格させた場合のみ失敗します）。

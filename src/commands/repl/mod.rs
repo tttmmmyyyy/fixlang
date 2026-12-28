@@ -8,7 +8,7 @@ use crate::constants::PROJECT_FILE_PATH;
 use crate::error::{panic_if_err, Errors};
 use crate::metafiles::config_file::ConfigFile;
 use crate::misc::{color_hint_labels, to_absolute_path};
-use crate::project_fs::check_dot_fixlang_is_not_symlink;
+use crate::project_fs::{check_dot_fixlang_is_not_symlink, user_cache_dir};
 use input::{parse_input, Input};
 use reedline::{
     default_emacs_keybindings, EditCommand, Emacs, KeyCode, KeyModifiers, Prompt, PromptEditMode,
@@ -300,12 +300,12 @@ fn reset(session: &mut Session) {
 /// The directory a session loading no project works in, where it keeps its build caches. It is
 /// shared by every such session, so the caches of `Std` outlive a session.
 fn no_project_work_dir() -> Result<PathBuf, Errors> {
-    let Some(cache_dir) = dirs::cache_dir() else {
+    let Some(cache_dir) = user_cache_dir() else {
         return Err(Errors::from_msg(
             "Cannot find the cache directory of the user.".to_string(),
         ));
     };
-    let dir = cache_dir.join("fix").join("repl");
+    let dir = cache_dir.join("repl");
     fs::create_dir_all(&dir).map_err(|e| {
         Errors::from_msg(format!(
             "Failed to create \"{}\": {}",

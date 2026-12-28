@@ -46,6 +46,12 @@ pub fn check_dot_fixlang_is_not_symlink() -> Result<(), Errors> {
 pub const DOT_FIXLANG_LINK_HINT: &str =
     "`fix clean` removes the directory \".fixlang\", the link included, and fix creates it again.";
 
+/// The directory in the cache directory of the user where fix keeps what outlives a project, such as
+/// `~/.cache/fix` on Linux, or `None` where the user has no cache directory. It may not exist yet.
+pub fn user_cache_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|dir| dir.join("fix"))
+}
+
 /// The directory of the project fix works on, which is the current directory, with symbolic links
 /// resolved.
 fn project_dir() -> io::Result<PathBuf> {
