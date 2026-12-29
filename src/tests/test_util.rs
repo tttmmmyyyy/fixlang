@@ -2,7 +2,7 @@ use crate::{
     ast::type_env::TypeEnv,
     commands::run::{program_end_report, run},
     configuration::{Configuration, DeprecationMode, OutputFileType, ValgrindTool},
-    constants::COMPILER_TEST_WORKING_PATH,
+    constants::{COMPILER_TEST_WORKING_PATH, FIX_CONFIG_FILE_NAME},
     env_vars::MAX_OPT_LEVEL_VAR,
     error::{panic_if_err, panic_with_msg, Errors},
     generator::Generator,
@@ -91,6 +91,32 @@ pub fn fix_command() -> Command {
     // runs `fix run` on a generated program), and such a lookup has to find the binary under test.
     command.env("PATH", path_env_with_dir_in_front(fix_binary_dir()));
     command
+}
+
+/// A `fix_command` that takes `home` for the home directory of the user, so that the configuration
+/// file it reads and the caches it keeps for the user are the test's own.
+pub fn fix_command_in_home(home: &Path) -> Command {
+    let mut command = fix_command();
+    command
+        .env("HOME", home)
+        .env("XDG_CACHE_HOME", home.join(".cache"));
+    command
+}
+
+/// Makes `home` a home directory whose configuration file names the registry at `registry`, a URL
+/// or a path.
+pub fn write_home_with_registry(home: &Path, registry: &str) {
+    fs::create_dir_all(home).expect("Failed to create the home directory");
+    fs::write(
+        home.join(FIX_CONFIG_FILE_NAME),
+        format!("registries = [\"{}\"]\n", registry),
+    )
+    .expect("Failed to write the configuration file");
+}
+
+/// The text of a registry file that lists the project `name` at the git repository `git`.
+pub fn registry_listing(name: &str, git: &str) -> String {
+    format!("[[projects]]\nname = \"{}\"\ngit = \"{}\"\n", name, git)
 }
 
 /// A `fix <subcommand>` command that works at `opt_level`, whatever level the suite is being run

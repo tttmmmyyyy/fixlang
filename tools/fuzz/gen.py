@@ -453,17 +453,20 @@ class Gen:
             return self.literal(ty)
         if isinstance(ty, Arr):
             if self.chance(0.3):
-                j = self.fresh('j')
-                benv = env.copy()
-                benv.bind(j, INT)
-                return 'Array::from_map(%s %% 3 + 1, |%s| %s)' % (
-                    self.int_atom(env), j, self.expr(ty.elem, benv, depth + 1))
+                return self.array_from_map(ty, env, depth)
             return '[%s]' % ', '.join(sub(ty.elem) for _ in range(self.r.randint(1, 3)))
         if isinstance(ty, Tup):
             return '(%s, %s)' % (sub(ty.items[0]), sub(ty.items[1]))
         if isinstance(ty, Fn):
             return self.lambda_(ty, env, depth)
         return self.construct(ty, sub, depth)
+
+    def array_from_map(self, ty, env, depth):
+        j = self.fresh('j')
+        benv = env.copy()
+        benv.bind(j, INT)
+        return 'Array::from_map(%s %% 3 + 1, |%s| %s)' % (
+            self.int_atom(env), j, self.expr(ty.elem, benv, depth + 1))
 
     def lambda_(self, ty, env, depth):
         p = self.fresh('p')
@@ -534,21 +537,26 @@ class Gen:
             ])
         if isinstance(ty, Tup):
             k = self.r.randint(0, 1)
-            return '%s.mod_%d(%s)' % (v, k, self.lambda_(Fn(ty.items[k], ty.items[k]), env, depth))
+            return self.update_member(v, k, ty.items[k], env, depth)
         if isinstance(ty, Named):
             m, mty = self.choice(ty.members)
             if ty.is_union:
                 if mty == UNIT:
                     return None
                 return '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth))
-            if isinstance(mty, Arr) and self.chance(0.3):
-                return '%s[^%s][0].iset(%s)' % (v, m, sub(mty.elem))
-            return self.choice([
-                '%s.set_%s(%s)' % (v, m, sub(mty)),
-                '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
-                '%s[^%s].imod(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
-            ])
+            return self.update_member(v, m, mty, env, depth)
         return None
+
+    def update_member(self, v, m, mty, env, depth):
+        """An update of the member `m`, of type `mty`, of the struct or the tuple `v`."""
+        sub = lambda t: self.expr(t, env.copy(), depth + 1)
+        if isinstance(mty, Arr) and self.chance(0.3):
+            return '%s[^%s][0].iset(%s)' % (v, m, sub(mty.elem))
+        return self.choice([
+            '%s.set_%s(%s)' % (v, m, sub(mty)),
+            '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+            '%s[^%s].imod(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+        ])
 
     def e_call(self, ty, env, depth):
         fs = [f for f in self.funcs if f[3] == ty]
@@ -650,7 +658,8 @@ class Gen:
     # ---- statements -----------------------------------------------------------------------------
 
     def statement(self, env, lines, ind, depth):
-        kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2 + ['exchange', 'destructure'] * 2
+        kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2
+                 + ['exchange', 'destructure', 'keep_update_use'] * 2
                  + ['call', 'partial'])
         if self.dense:
             kinds += ['read_update_use'] * 8 + ['update'] * 4
@@ -734,6 +743,76 @@ class Gen:
             y = self.fresh()
             lines.append('%slet %s = %s;' % (ind, y, self.ck(part[1], x)))
             env.bind(y, INT)
+
+    def s_keep_update_use(self, env, lines, ind, depth):
+        """Reads a boxed field or an array out of an unboxed container and keeps it: on one path
+        only, or in a union beside another value, which is then taken out of the union. Then reads
+        the field for the last time, updates it in the container, and uses the value kept."""
+        cands = []
+        for v, t in env.alive.items():
+            if isinstance(t, Tup):
+                cands += [(v, k, fty) for k, fty in enumerate(t.items) if fty.is_probeable()]
+            elif isinstance(t, Named) and not t.is_union and not t.boxed:
+                cands += [(v, m, fty) for m, fty in t.members if fty.is_probeable()]
+        if cands and self.chance(0.3):
+            c, m, fty = self.choice(cands)
+        else:
+            c, m, fty = self.new_holder(env, lines, ind, depth)
+        x, kept = self.fresh('x'), self.fresh('k')
+        lines.append('%slet %s = %s.@%s;' % (ind, x, c, m))
+        benv = env.copy()
+        benv.bind(x, fty)
+        if self.chance(0.3):
+            # Reach the field through what an `if` yields, built around it on both paths.
+            u = self.fresh('u')
+            lines.append('%slet %s = if %s { (%s, %s) } else { (%s, %s) };' % (
+                ind, u, self.expr(BOOL, env, depth + 1), x, self.int_atom(env), x, self.int_atom(env)))
+            x = '%s.@0' % u
+        if self.chance(0.6):
+            lines.append('%slet %s = if %s { %s } else { %s };' % (
+                ind, kept, self.expr(BOOL, env, depth + 1), x, self.expr(fty, env.copy(), depth + 1)))
+            uses = [(fty, kept)]
+        else:
+            p, q, bag = self.fresh('p'), self.fresh('q'), self.fresh('b')
+            lines.append('%slet %s = Option::some((%s, %s));' % (
+                ind, kept, x, self.expr(fty, benv, depth + 1)))
+            lines.append('%slet (%s, %s) = %s.as_some;' % (ind, p, q, kept))
+            lines.append('%slet %s = [%s];' % (ind, bag, q))
+            uses = [(fty, '%s.as_some.@0' % kept), (fty, '%s.@(0)' % bag)]
+            x = p
+        read = self.fresh()
+        lines.append('%slet %s = %s;' % (ind, read, self.ck(fty, x)))
+        env.bind(read, INT)
+        if self.chance(0.3):
+            upd = self.update_member(c, m, fty, env, depth)
+        else:
+            # Read the field once more inside the update, and update it in place.
+            f = self.fresh('p')
+            fenv = env.copy()
+            fenv.drop(c)
+            body = []
+            self.probe(f, fty, body, '')
+            new = self.update_of(f, fty, fenv, depth) or self.expr(fty, fenv, depth + 1)
+            upd = '%s.mod_%s(|%s| (%s))' % (c, m, f, ' '.join(body + [new]))
+        lines.append('%slet %s = %s;' % (ind, c, upd))
+        for t, e in uses:
+            y = self.fresh()
+            lines.append('%slet %s = %s;' % (ind, y, self.ck(t, e)))
+            env.bind(y, INT)
+
+    def new_holder(self, env, lines, ind, depth):
+        """Binds a tuple whose field 0 is an object made there, which nothing else refers to. Returns the
+        tuple, the field and the type of the field."""
+        types = [self.random_type(1) for _ in range(20)]
+        fty = next((t for t in types if t.is_probeable()), Arr(INT))
+        if isinstance(fty, Arr):
+            value = self.array_from_map(fty, env, depth + 1)
+        else:
+            value = self.e_build(fty, env, depth + 1)
+        c = self.fresh('h')
+        lines.append('%slet %s : %s = (%s, %s);' % (ind, c, Tup(fty, INT).fix, value, self.int_atom(env)))
+        env.bind(c, Tup(fty, INT))
+        return c, 0, fty
 
     def e_project_of(self, c, ct, env):
         """A read of a part of `c`: the expression and its type."""

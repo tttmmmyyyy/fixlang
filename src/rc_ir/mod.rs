@@ -10,6 +10,7 @@ pub mod borrow;
 pub mod bounds_check_elim;
 pub mod codegen;
 pub mod dead_code_elim;
+pub mod leaf_aliases;
 pub mod leaf_map;
 pub mod lend;
 pub mod locality;

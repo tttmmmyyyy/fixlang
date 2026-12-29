@@ -4,7 +4,7 @@
 
 #[cfg(test)]
 mod integration_tests {
-    use crate::tests::test_util::{copy_dir_recursive, fix_command};
+    use crate::tests::test_util::{copy_dir_recursive, fix_command_in_home};
     use std::fs;
     use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
@@ -29,12 +29,10 @@ mod integration_tests {
     /// Runs `fix repl` with `args` in `dir`, typing `inputs` into it, with `home` as the home
     /// directory, so that the configuration file and the caches of the REPL are the test's own.
     fn run_repl(dir: &Path, home: &Path, args: &[&str], inputs: &str) -> Output {
-        let mut child = fix_command()
+        let mut child = fix_command_in_home(home)
             .arg("repl")
             .args(args)
             .current_dir(dir)
-            .env("HOME", home)
-            .env("XDG_CACHE_HOME", home.join(".cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

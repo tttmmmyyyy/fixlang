@@ -23,7 +23,6 @@ use crate::{
     target_triple::BuildTarget,
 };
 use regex::Regex;
-use reqwest::{blocking, Url};
 use semver::{BuildMetadata, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1412,9 +1411,12 @@ impl ProjectFile {
             }
         }
 
-        // Fetch the registry files.
+        // Search the registries in order, until every project is found.
         for reg_loc in &fix_config.registries {
-            let reg_file = ProjectFile::retrieve_registry_file(reg_loc)?;
+            if proj_ver_reqs.is_empty() {
+                break;
+            }
+            let reg_file = RegistryFile::retrieve(reg_loc)?;
 
             // For each project to be added, search it in the registry file.
             let mut added_indices = Set::default();
@@ -1492,7 +1494,8 @@ impl ProjectFile {
         // Check if all the projects have been added.
         for proj_ver_req in proj_ver_reqs {
             return Err(Errors::from_msg(format!(
-                "The project \"{}\" is not found in the registries.",
+                "The project \"{}\" is not found in the registries.\n\
+                 hint: A project registered in the last few minutes may not be found yet.",
                 proj_ver_req.0
             )));
         }
@@ -1516,42 +1519,6 @@ impl ProjectFile {
             ))
         })?;
         Ok(())
-    }
-
-    /// Retrieves the registry file at `loc` and parses it.
-    ///
-    /// # Arguments
-    ///
-    /// * `loc` - A URL the file is fetched over HTTP from, or a path it is read from. A location
-    ///   that parses as a URL is treated as one.
-    pub fn retrieve_registry_file(loc: &str) -> Result<RegistryFile, Errors> {
-        let reg_file_content = if Url::parse(loc).is_ok() {
-            // The location is a URL.
-            let response = blocking::get(loc).map_err(|e| {
-                Errors::from_msg(format!(
-                    "Failed to fetch registry file \"{}\": {:?}",
-                    loc, e
-                ))
-            })?;
-            response.text().map_err(|e| {
-                Errors::from_msg(format!(
-                    "Failed to fetch registry file \"{}\": {:?}",
-                    loc, e
-                ))
-            })?
-        } else {
-            // The location is a file path.
-            fs::read_to_string(loc).map_err(|e| {
-                Errors::from_msg(format!("Failed to read registry file \"{}\": {:?}", loc, e))
-            })?
-        };
-        let reg_file = toml::from_str::<RegistryFile>(&reg_file_content).map_err(|e| {
-            Errors::from_msg(format!(
-                "Failed to parse registry file \"{}\": {:?}",
-                loc, e
-            ))
-        })?;
-        Ok(reg_file)
     }
 }
 

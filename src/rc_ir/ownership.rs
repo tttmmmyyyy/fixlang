@@ -27,7 +27,7 @@ use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
     returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
 };
-use crate::rc_ir::leaf_map::boxed_leaf_paths;
+use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -96,6 +96,22 @@ impl VarTable {
         let mut vars = VarTable::empty();
         collect_bindings(body, &mut vars);
         vars
+    }
+
+    /// The function a call of `callee` runs: the target of a closure value built in this body, or the
+    /// top-level function of that name, where `is_func` says the program has one. `None` for a call
+    /// whose callee is known only when it runs.
+    pub(crate) fn direct_callee(
+        &self,
+        callee: &RcVar,
+        is_func: impl Fn(&FuncRef) -> bool,
+    ) -> Option<FuncRef> {
+        self.closure_targets.get(&callee.name).cloned().or_else(|| {
+            Some(FuncRef {
+                name: callee.name.clone(),
+            })
+            .filter(is_func)
+        })
     }
 
     /// An empty table, which a constructor fills.
@@ -288,8 +304,8 @@ fn origin_inner(vars: &VarTable, type_env: &TypeEnv, var: &FullName, path: &[usi
 }
 
 /// The alias edge a variable's binding offers at a path: where the value at that path comes from,
-/// one binding back. `origin` follows these edges to the object a leaf belongs to, and every name it
-/// passes on the way holds the same reference.
+/// one binding back. Following these edges leads to the object a leaf belongs to, and every name passed
+/// on the way holds the same reference.
 pub(crate) enum AliasStep {
     /// The value is its own object: a parameter or capture, a producer, a global, or a value read
     /// out of a boxed container, which the read retains or lends (`lend::lend_reads`).
@@ -646,16 +662,7 @@ fn resolve_callee_params<'a>(
     vars: &VarTable,
     prog: &'a RcProgram,
 ) -> Option<&'a [RcVar]> {
-    let fref = vars
-        .closure_targets
-        .get(&callee.name)
-        .cloned()
-        .or_else(|| {
-            let fref = FuncRef {
-                name: callee.name.clone(),
-            };
-            prog.funcs.contains_key(&fref).then_some(fref)
-        })?;
+    let fref = vars.direct_callee(callee, |fref| prog.funcs.contains_key(fref))?;
     // A closure target is registered as a function when it is lifted, and the other branch resolved
     // the name against the program already, so the callee is there either way. Reporting it absent
     // here would read as an indirect call and quietly give up the borrow optimization.
@@ -947,10 +954,7 @@ pub(crate) fn acted_references(
     path: &FieldPath,
 ) -> References {
     let mut references: Map<VarPath, usize> = Map::default();
-    for leaf in boxed_leaf_paths(&v.ty, type_env) {
-        if !leaf.starts_with(path) {
-            continue;
-        }
+    for leaf in boxed_leaves_under(&v.ty, path, type_env) {
         let object = origin(vars, type_env, &v.name, &leaf).identity().clone();
         *references.entry(object).or_default() += 1;
     }
