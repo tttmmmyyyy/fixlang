@@ -742,9 +742,9 @@ class Gen:
             env.bind(y, INT)
 
     def s_keep_update_use(self, env, lines, ind, depth):
-        """Reads a boxed field or an array out of an unboxed container and keeps it: on one path only, or in a union
-        beside another value, which is then taken out of the union. Then reads the field for the last
-        time, updates it in the container, and uses the value kept."""
+        """Reads a boxed field or an array out of an unboxed container and keeps it: on one path
+        only, or in a union beside another value, which is then taken out of the union. Then reads
+        the field for the last time, updates it in the container, and uses the value kept."""
         cands = []
         for v, t in env.alive.items():
             if isinstance(t, Tup):

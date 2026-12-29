@@ -18,7 +18,7 @@ P0.5-P3 は概ね plan どおり実装済み。健全性に関わる真のバグ
 - **機構（C1 の RC IR dump で確定）**: unboxed aggregate の leaf を複数回射影すると、RC 挿入は容器（= root）への明示 `retain struct#N.π` を出す。その変数キー降格が root の leaf `env[struct#N]@π` を降格し、以降の射影 `@π(struct#N)` は `[dyn]` と解決 -> `set` はチェック保持（`Array::set` のまま = 非 elide） -> clone -> 安全。plan が想定した「alias 側 `Retain(y)`」は実際には生じず、Retain は常に root に載る。よって「変数キー降格 = この場合の root ベース降格」。
 - **既存テスト**: `test_basic.rs::test_unique_check_elim_reprojected_alias_shared` が正にこの reprojected-alias ケースを memcheck 付きでカバー済み（コメントが container-retain 機構を明記）。
 - **結論**: 健全性ギャップではない。plan §3.2 のテキストが「root ベース降格が必要」と記すのに対し、コードは container-retain 機構で同じ健全性を達成しており、**plan テキストが陳腐化**している。対処するなら plan §3.2 に container-retain 機構の記述を足す（コード修正は不要）。
-  - **更新（2026-12-29）: この結論には反例があった (#1262)。** `cancel` が容器への `Retain` を消し、別名への `Retain` を残すことがある。実装は plan §3.2 の root ベース降格になった。論証は `dev-docs/2026-12-29-retain-demotes-aliases/correctness.md`。
+  - **更新（2026-12-29）: この結論には反例があった (#1262)。** `cancel` が容器への `Retain` を消し、別名への `Retain` を残すことがある。実装は、plan の「interpret（由来を追う）」の節が述べる root ベースの降格になった。論証は `dev-docs/2026-12-29-retain-demotes-aliases/correctness.md`。
 
 ## Tier 2: 真のギャップ（plan が今フェーズで期待、未実装 / 未記録逸脱）
 

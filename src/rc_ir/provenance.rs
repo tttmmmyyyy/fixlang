@@ -502,7 +502,7 @@ impl Env {
 impl<'a> Interpreter<'a> {
     /// An interpreter for one function or global initializer, with every table it records into
     /// empty. `func_result_provs` is the whole program's effects, which a direct call composes with,
-    /// and `leaf_aliases` is of the body to interpret.
+    /// and `leaf_aliases` holds the aliases of the body to interpret.
     fn new(
         type_env: &'a TypeEnv,
         func_result_provs: &'a Map<FuncRef, Provenance>,
@@ -624,7 +624,7 @@ impl<'a> Interpreter<'a> {
             let Some(prov) = self.env.get(name) else {
                 continue;
             };
-            // Demoting a leaf that may be `Unknown` already changes no verdict. An object is often
+            // Demoting a leaf that may already be `Unknown` changes no verdict. An object is often
             // retained many times, so most leaves are passed over here.
             if !prov.may_be_unknown_at(leaf) {
                 self.env.change(name, |prov| prov.demote(leaf));

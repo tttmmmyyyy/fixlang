@@ -12,7 +12,7 @@
 
 #### Language
 
-- #1262: At `-O max`, the default level, updating an array held in an unboxed tuple or struct could also change a copy of that array taken out of the tuple earlier, for example one kept only on one side of an `if`. The program then computed a wrong value or read freed memory.
+- #1262: At `-O max`, the default level, updating an array held in an unboxed tuple or struct no longer changes a copy of that array taken out earlier, for example one kept only on one side of an `if`. Such a program could compute a wrong value or read freed memory.
 
 #### Tool
 

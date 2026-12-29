@@ -11,20 +11,22 @@ use crate::rc_ir::ownership::{alias_step, AliasStep, VarTable};
 /// The alias edges (`alias_step`) between the boxed leaves of one body's variables. It answers which
 /// leaves may denote an object that a given leaf may denote.
 ///
-/// Following the edges from a leaf back to where they stop reaches the leaves at whose bindings the
-/// objects it may denote come into the body. Following them forward from such a leaf reaches every
-/// leaf that may denote its object. `origin` answers the backward half alone, as a set of candidates
-/// for one leaf: the graph holds each edge once, so a body of many joins costs its size here, where
-/// the candidates of every leaf together would cost its square.
+/// Following the edges back from a leaf reaches its entries: the leaves where the objects it may
+/// denote come into the body. Following them forward from an entry reaches every leaf that may
+/// denote the entry's object.
+///
+/// `origin` answers the backward half for one leaf, as a set of candidates. In a body of many joins,
+/// the candidates of all the leaves together can grow with the square of the body's size. This graph
+/// holds each edge once, so it grows with the body's size.
 #[derive(Default)]
 pub(crate) struct LeafAliases {
     /// Every boxed leaf of the body's variables. The other fields name a leaf by its index here.
     leaves: Vec<VarPath>,
     /// The index of each leaf.
     indices: Map<VarPath, usize>,
-    /// For each leaf, the leaves of other variables whose value it may be.
+    /// For each leaf, the leaves of other variables that its value may come from.
     sources: Vec<Vec<usize>>,
-    /// The edges of `sources` reversed: for each leaf, the leaves whose value it may be.
+    /// The edges of `sources` reversed: for each leaf, the leaves whose value may come from it.
     takers: Vec<Vec<usize>>,
     /// For each leaf, whether it may denote an object coming into the body at its own binding: made
     /// by an operation or a call, passed in, or read out of a boxed container or a global.
@@ -99,8 +101,12 @@ impl LeafAliases {
     }
 
     /// The boxed leaves that may denote an object some boxed leaf of `v` under `path` may denote,
-    /// those of `v` itself included, each once. They are leaves of the whole body, whether or not
-    /// their variables are in scope where the question is asked.
+    /// those of `v` itself included, each once. They are taken from the whole body, so some of their
+    /// variables may be out of scope at the program point the caller is looking at.
+    ///
+    /// # Examples
+    /// In a body `let x = t.@0; let y = t.@0; ...` whose parameter `t` is a tuple with an array in
+    /// field 0, the aliases of `x` are `x`, `y` and field 0 of `t`.
     pub(crate) fn aliases_of(
         &self,
         type_env: &TypeEnv,
@@ -110,8 +116,8 @@ impl LeafAliases {
         let asked: Vec<usize> = boxed_leaves_under(&v.ty, path, type_env)
             .map(|leaf| self.indices[&(v.name.clone(), leaf)])
             .collect();
-        // The leaves asked about start the way forward too: a leaf of a variant that a union does not
-        // have denotes no object, so it reaches no entry.
+        // Go forward from the leaves asked about as well as from their entries. A leaf of a variant
+        // that a union value does not have denotes no object, so it may reach no entry.
         let starts = reachable_nodes(&self.sources, asked.clone())
             .into_iter()
             .filter(|index| self.is_entry[*index])

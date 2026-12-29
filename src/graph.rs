@@ -1,8 +1,8 @@
 use crate::misc::{Map, Set};
 use std::{collections::VecDeque, hash::Hash};
 
-/// The nodes of a graph reached from `starts`, themselves included. `edges` lists the targets of the
-/// edges leaving each node.
+/// The nodes reachable from `starts`, `starts` included. `edges[n]` lists the targets of the edges
+/// leaving node `n`.
 pub fn reachable_nodes(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
     let mut reached = Set::default();
     let mut stack = starts;
