@@ -48,7 +48,7 @@ impl LeafAliases {
         aliases.is_entry = vec![false; count];
         for index in 0..count {
             let (name, path) = &aliases.leaves[index];
-            let (sources, produced_here) = match alias_step(vars, type_env, name, path) {
+            let (sources, is_entry) = match alias_step(vars, type_env, name, path) {
                 AliasStep::Stops => (vec![], true),
                 AliasStep::Projects(source) => (vec![source], false),
                 AliasStep::Joins(arm_results) => (arm_results, false),
@@ -57,7 +57,7 @@ impl LeafAliases {
                     gathered.produced_here,
                 ),
             };
-            aliases.is_entry[index] = produced_here;
+            aliases.is_entry[index] = is_entry;
             for (source, source_path) in &sources {
                 aliases.add_edges(vars, type_env, index, source, source_path);
             }
@@ -84,14 +84,14 @@ impl LeafAliases {
             self.is_entry[index] = true;
             return;
         };
-        let edge_count = self.sources[index].len();
+        let prior_edge_count = self.sources[index].len();
         for source_leaf in boxed_leaves_under(source_ty, source_path, type_env) {
             let source_index = self.indices[&(source.clone(), source_leaf)];
             self.sources[index].push(source_index);
             self.takers[source_index].push(index);
         }
         assert!(
-            self.sources[index].len() > edge_count,
+            self.sources[index].len() > prior_edge_count,
             "a boxed leaf aliases `{}`{:?}, which holds no boxed leaf",
             source.to_string(),
             source_path
