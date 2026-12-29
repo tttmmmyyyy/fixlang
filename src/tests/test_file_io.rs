@@ -266,67 +266,23 @@ pub fn test_read_write_boundaries() {
     fs::remove_file(tmp_file).unwrap();
 }
 
-/// `with_file` closes the file when the action it runs succeeds, which leaves the handle's file
-/// pointer null.
+/// `with_file` closes the file when the action it runs succeeds.
 #[test]
 pub fn test_with_file_closed_when_ok() {
-    let tmp_file = working_file_path(function_name!(), "txt");
-
-    let source = format!(
-        r#"
-module Main; 
-
-main : IO ();
-main = (
-    let file_path = "{}";
-    let content = "Hello, This is a test file.";
-    do {{
-        write_file_string(file_path, content);;
-        with_file(file_path, "r", |file|
-            let dtor = file.@_data;
-            let ptr = *dtor.boxed_to_retained_ptr.lift;
-            FFI_CALL_IO[() store(Ptr), ptr].lift;;
-            pure() : IOFail ()
-        )
-    }}.try(|_| pure());;
-
-    let ptr = *FFI_CALL_IO[Ptr load()];
-    let dtor = *ptr.boxed_from_retained_ptr;
-    let handle = IOHandle {{ _data : dtor }};
-    let file_ptr = *get_file_ptr(handle);
-    assert_eq(|_|"file_ptr is not closed!", file_ptr, nullptr);;
-
-    pure()
-);
-    "#,
-        tmp_file
-    );
-
-    let c_source = r#"
-#include <stdlib.h>
-
-void *storage = NULL;
-
-void store(void *ptr)
-{
-    storage = ptr;
+    assert_with_file_closes_the_file("pure()", function_name!());
 }
 
-void *load()
-{
-    return storage;
-}
-    "#;
-
-    test_source_with_c(&source, c_source, function_name!());
-    fs::remove_file(tmp_file).unwrap();
-}
-
-/// `with_file` closes the file when the action it runs fails, which leaves the handle's file pointer
-/// null.
+/// `with_file` closes the file when the action it runs fails.
 #[test]
 pub fn test_with_file_closed_when_err() {
-    let tmp_file = working_file_path(function_name!(), "txt");
+    assert_with_file_closes_the_file("throw(\"Error\")", function_name!());
+}
+
+/// Runs `with_file` on an action that ends in the expression `result` of type `IOFail ()`, and
+/// asserts that the file pointer of the handle is null afterwards, as it is once the file is closed.
+/// `test_name` names the files the test makes.
+fn assert_with_file_closes_the_file(result: &str, test_name: &str) {
+    let tmp_file = working_file_path(test_name, "txt");
 
     let source = format!(
         r#"
@@ -342,7 +298,7 @@ main = (
             let dtor = file.@_data;
             let ptr = *dtor.boxed_to_retained_ptr.lift;
             FFI_CALL_IO[() store(Ptr), ptr].lift;;
-            throw("Error") : IOFail ()
+            {} : IOFail ()
         )
     }}.try(|_| pure());;
 
@@ -355,7 +311,7 @@ main = (
     pure()
 );
     "#,
-        tmp_file
+        tmp_file, result
     );
 
     let c_source = r#"
@@ -374,7 +330,7 @@ void *load()
 }
     "#;
 
-    test_source_with_c(&source, c_source, function_name!());
+    test_source_with_c(&source, c_source, test_name);
     fs::remove_file(tmp_file).unwrap();
 }
 
