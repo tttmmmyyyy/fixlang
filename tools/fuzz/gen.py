@@ -534,21 +534,26 @@ class Gen:
             ])
         if isinstance(ty, Tup):
             k = self.r.randint(0, 1)
-            return '%s.mod_%d(%s)' % (v, k, self.lambda_(Fn(ty.items[k], ty.items[k]), env, depth))
+            return self.update_member(v, k, ty.items[k], env, depth)
         if isinstance(ty, Named):
             m, mty = self.choice(ty.members)
             if ty.is_union:
                 if mty == UNIT:
                     return None
                 return '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth))
-            if isinstance(mty, Arr) and self.chance(0.3):
-                return '%s[^%s][0].iset(%s)' % (v, m, sub(mty.elem))
-            return self.choice([
-                '%s.set_%s(%s)' % (v, m, sub(mty)),
-                '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
-                '%s[^%s].imod(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
-            ])
+            return self.update_member(v, m, mty, env, depth)
         return None
+
+    def update_member(self, v, m, mty, env, depth):
+        """An update of the member `m`, of type `mty`, of the struct or the tuple `v`."""
+        sub = lambda t: self.expr(t, env.copy(), depth + 1)
+        if isinstance(mty, Arr) and self.chance(0.3):
+            return '%s[^%s][0].iset(%s)' % (v, m, sub(mty.elem))
+        return self.choice([
+            '%s.set_%s(%s)' % (v, m, sub(mty)),
+            '%s.mod_%s(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+            '%s[^%s].imod(%s)' % (v, m, self.lambda_(Fn(mty, mty), env, depth)),
+        ])
 
     def e_call(self, ty, env, depth):
         fs = [f for f in self.funcs if f[3] == ty]
@@ -768,13 +773,18 @@ class Gen:
         read = self.fresh()
         lines.append('%slet %s = %s;' % (ind, read, self.ck(fty, x)))
         env.bind(read, INT)
-        f = self.fresh('p')
-        fenv = env.copy()
-        fenv.drop(c)
-        body = []
-        self.probe(f, fty, body, '')
-        upd = self.update_of(f, fty, fenv, depth) or self.expr(fty, fenv, depth + 1)
-        lines.append('%slet %s = %s.mod_%s(|%s| (%s));' % (ind, c, c, m, f, ' '.join(body + [upd])))
+        if self.chance(0.3):
+            upd = self.update_member(c, m, fty, env, depth)
+        else:
+            # Read the field once more inside the update, and update it in place.
+            f = self.fresh('p')
+            fenv = env.copy()
+            fenv.drop(c)
+            body = []
+            self.probe(f, fty, body, '')
+            new = self.update_of(f, fty, fenv, depth) or self.expr(fty, fenv, depth + 1)
+            upd = '%s.mod_%s(|%s| (%s))' % (c, m, f, ' '.join(body + [new]))
+        lines.append('%slet %s = %s;' % (ind, c, upd))
         for t, e in uses:
             y = self.fresh()
             lines.append('%slet %s = %s;' % (ind, y, self.ck(t, e)))
