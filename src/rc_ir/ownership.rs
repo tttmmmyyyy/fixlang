@@ -292,7 +292,9 @@ fn origin_inner(vars: &VarTable, type_env: &TypeEnv, var: &FullName, path: &[usi
 ///
 /// Following the edges from a leaf back to where they stop reaches the leaves at whose bindings the
 /// objects it may denote come into the body. Following them forward from such a leaf reaches every
-/// leaf that may denote its object.
+/// leaf that may denote its object. `origin` answers the backward half alone, as a set of candidates
+/// for one leaf: the graph holds each edge once, so a body of many joins costs its size here, where
+/// the candidates of every leaf together would cost its square.
 #[derive(Default)]
 pub(crate) struct LeafAliases {
     /// Every boxed leaf of the body's variables. The other fields name a leaf by its index here.
