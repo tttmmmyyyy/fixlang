@@ -3,25 +3,33 @@
 //! dispatch and increment or decrement the count directly.
 //!
 //! Exactly seven operations take an object out of the local state: reading a global (whose
-//! initializer marks its whole result graph global), evaluating a string literal or an array literal
-//! of numbers (whose storage is a constant the program's data holds, marked global where it stands),
-//! `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr` and
-//! `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a shared
-//! container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
-//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach, and
-//! so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
-//! `publication::published_leaves` finds those bindings, and the walk proves nothing of them from
+//! initializer marks its whole result graph global), evaluating a string literal or an array
+//! literal of numbers (whose storage is a constant the program's data holds, marked global where it
+//! stands), `Std::mark_threaded`, `Std::FFI::pack_for_thread`, `Std::FFI::boxed_from_retained_ptr`
+//! and `Std::FFI::unpack_from_thread`. Everything else — allocating, updating in place, cloning a
+//! shared container — leaves the state byte alone. In a threaded build, `Std::mark_threaded` and
+//! `Std::FFI::pack_for_thread` also change the state of objects that other bindings still reach,
+//! and so may foreign code given an object by `Std::FFI::boxed_to_retained_ptr`;
+//! `unproved::find_unproved` finds those bindings, and the walk proves nothing of them from
 //! where they are bound. A forward may-analysis over the value flow therefore decides the question,
 //! provided it distinguishes two facts about a value, because reference counting is *shallow*: a
 //! retain touches only the root object, a release recurses into children only at zero and through a
-//! dispatching traverser, and `is_unique` reads only the root.
-//! So `DeepLocal ⊑ RootLocal ⊑ MayExt`: the root fact is what an annotation needs, and the deep
-//! fact is what reading out of a container needs.
+//! dispatching traverser, and `is_unique` reads only the root. So `DeepLocal ⊑ RootLocal ⊑ MayExt`:
+//! the root fact is what an annotation needs, and the deep fact is what reading out of a container
+//! needs.
 //!
 //! A third fact runs the other way: a value read out of a global's graph is certainly global, root
 //! and all, and reference counting skips it, so an operation on it is dropped whole. It holds
 //! whatever the inputs are, so it plays no part in specializing a clone on them. Only a body
 //! establishes it, for itself: a summary and an op's declaration never carry it.
+//!
+//! A closure carries its function and its capture together, so a function is specialized on the
+//! locality of its capture where the closure is made, and the closure is given that clone. The
+//! proof then outlives an indirect call, whose caller knows nothing of what the closure holds. A
+//! captured object can leave the local state after the closure is made in two ways: it joins the
+//! graph of a global value, which is marked global once the initializer returns, or it is
+//! published. `unproved::find_unproved` finds the closures this may happen to as well, and they
+//! keep the canonical version of their function.
 //!
 //! Two layers carry those facts, mirroring the provenance / uniqueness pair. The symbolic layer
 //! (`ExtCond`, `LeafCond`, `ExtShape`) states, for a function or an op, the condition on its inputs
@@ -42,9 +50,10 @@ use crate::rc_ir::ast::{
     RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
-use crate::rc_ir::publication::{Body, PublishedLeaves};
 use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
+use crate::rc_ir::unproved::{Unproved, UnprovedInBody};
+use crate::rc_ir::value_flow::Body;
 use std::sync::Arc;
 
 /// What is proved about one boxed leaf, once the enclosing function's inputs are concrete. A
@@ -452,16 +461,17 @@ impl LocalityKey {
         })
     }
 
-    /// The key of a value of type `ty` about which nothing is proved — what an input reached from
-    /// outside the analysis (an entry point, an indirect call, a call from outside this compilation
-    /// unit) carries, and the key of every function's canonical version.
+    /// The key of a value of type `ty` about which nothing is proved. A parameter has this key where
+    /// the analysis does not see the caller: at an entry point, at an indirect call, and at a call
+    /// from outside this compilation unit.
     pub fn all_may_ext(ty: &Arc<TypeNode>, type_env: &TypeEnv) -> LocalityKey {
         LocalityKey(LeafKey::uniform(ty, type_env, Locality::MayExt))
     }
 }
 
-/// A clone's key holds one `LocalityKey` per parameter of its function, each of that parameter's
-/// shape, so the keys of one function spell strings that differ wherever the keys do.
+/// A clone's key holds one `LocalityKey` per input of its function: the parameters, then the capture
+/// past them. Each has the shape of its input, so the keys of one function spell strings that differ
+/// wherever the keys do.
 ///
 /// # Examples
 /// Take a function `f` whose first parameter has one boxed leaf and whose second has two. The key
@@ -490,19 +500,21 @@ struct Walk<'a> {
     summaries: &'a Map<FuncRef, ExtShape>,
     /// The symbolic locality of every local binding the walk has passed.
     env: Map<FullName, ExtShape>,
-    /// The leaves an operation may mark threaded while a binding still reaches them, in every body.
-    published: &'a PublishedLeaves,
-    /// The published leaves of each binding of the body being walked.
-    published_here: Option<&'a Map<FullName, Set<FieldPath>>>,
+    /// The leaves and the closures nothing may be proved of, in every body.
+    unproved: &'a Unproved,
+    /// The part of `unproved` that lies in the body being walked.
+    unproved_here: Option<&'a UnprovedInBody>,
     /// What this walk does besides computing shapes.
     mode: Mode<'a>,
 }
 
-/// What the walk replaces in a `let`'s right-hand side: a call's callee, routed to a clone, or an
-/// operation, annotated as acting on local objects.
+/// What the walk replaces in a `let`'s right-hand side: a call's callee or a closure's target, routed
+/// to a clone, or an operation, annotated as acting on local objects.
 enum Rewritten {
     /// The clone of the callee the call is routed to.
     Callee(RcVar),
+    /// The clone of the target the closure carries.
+    Target(FuncRef),
     /// The operation, annotated as acting on local objects.
     Op(Box<dyn BuiltinOp>),
 }
@@ -515,18 +527,21 @@ enum Mode<'a> {
         /// Whether some reference-counting site of this body is annotated differently under
         /// different input localities.
         has_dependent_site: bool,
-        /// The direct callees this body hands an input-dependent leaf to.
-        dependent_calls: Vec<FuncRef>,
+        /// The functions this body hands an input-dependent leaf to: the callee of a direct call, by
+        /// its arguments, and the target of a closure, by its capture.
+        dependent_funcs: Vec<FuncRef>,
     },
-    /// Annotate the reference-counting nodes and route the direct calls, under inputs the enclosing
-    /// clone's key makes concrete.
+    /// Annotate the reference-counting nodes, and route the direct calls and the closures made, under
+    /// inputs the enclosing clone's key makes concrete.
     Clone {
         /// The locality of each input of the enclosing clone: the parameters, then the capture past
         /// them.
         inputs: &'a [LocalityKey],
-        /// The functions worth cloning (`clone_gate`); a call to one outside it stays as it is.
+        /// The functions worth cloning (`clone_gate`); a call to one outside it, or a closure
+        /// carrying one outside it, stays as it is.
         gate: &'a Set<FuncRef>,
-        /// The clones named so far, which a routed call asks for its callee's version.
+        /// The clones named so far, which a routed call or closure asks for the version of its
+        /// function.
         clones: &'a mut CloneRegistry<Vec<LocalityKey>>,
     },
 }
@@ -536,7 +551,7 @@ impl<'a> Walk<'a> {
     fn new(
         prog: &'a RcProgram,
         type_env: &'a TypeEnv,
-        published: &'a PublishedLeaves,
+        unproved: &'a Unproved,
         summaries: &'a Map<FuncRef, ExtShape>,
         mode: Mode<'a>,
     ) -> Self {
@@ -545,8 +560,8 @@ impl<'a> Walk<'a> {
             type_env,
             summaries,
             env: Map::default(),
-            published,
-            published_here: None,
+            unproved,
+            unproved_here: None,
             mode,
         }
     }
@@ -555,7 +570,7 @@ impl<'a> Walk<'a> {
     /// the input they are. Returns the shape of the body's value and the body, rewritten in clone
     /// mode and unchanged in survey mode.
     fn walk_func(&mut self, func: &RcFunc) -> (ExtShape, RcExprNode) {
-        self.published_here = self.published.in_body(&Body::Func(func.name.clone()));
+        self.unproved_here = self.unproved.in_body(&Body::Func(func.name.clone()));
         for (i, p) in func.params.iter().enumerate() {
             let shape = ExtShape::identity(&p.ty, self.type_env, i);
             self.bind(&p.name, shape);
@@ -569,14 +584,14 @@ impl<'a> Walk<'a> {
 
     /// Walk a global's initializer, which takes no input.
     fn walk_global(&mut self, global: &RcGlobalInit) -> RcExprNode {
-        self.published_here = self.published.in_body(&Body::Global(global.symbol.clone()));
+        self.unproved_here = self.unproved.in_body(&Body::Global(global.symbol.clone()));
         self.walk(&global.init).1
     }
 
     /// Bind `var` to `shape`, proving nothing of the leaves an operation may mark threaded while
     /// `var` still reaches them.
     fn bind(&mut self, var: &FullName, shape: ExtShape) {
-        let shape = match self.published_here.and_then(|leaves| leaves.get(var)) {
+        let shape = match self.unproved_here.and_then(|here| here.leaves.get(var)) {
             Some(paths) => shape.unproved_at(paths),
             None => shape,
         };
@@ -610,6 +625,10 @@ impl<'a> Walk<'a> {
                         Some(Rewritten::Callee(callee)) => match rhs {
                             RcRhs::App(_, args) => RcRhs::App(callee, args.clone()),
                             _ => unreachable!("only a call is routed to another function"),
+                        },
+                        Some(Rewritten::Target(target)) => match rhs {
+                            RcRhs::Closure(_, caps) => RcRhs::Closure(target, caps.clone()),
+                            _ => unreachable!("only a closure is given another target"),
                         },
                         Some(Rewritten::Op(op)) => match rhs {
                             RcRhs::Builtin(_, args) => RcRhs::Builtin(op, args.clone()),
@@ -715,7 +734,7 @@ impl<'a> Walk<'a> {
                 let annotated = self.annotate_op(op, &arg_tys, &arg_shapes, &result_shape);
                 (result_shape, annotated.map(Rewritten::Op))
             }
-            RcRhs::Closure(_, caps) => {
+            RcRhs::Closure(target, caps) => {
                 // `{funptr, capture}`: the capture object is freshly allocated, so its root is
                 // local, and it holds the captured values.
                 let mut deep = ExtCond::bottom();
@@ -724,12 +743,15 @@ impl<'a> Walk<'a> {
                         deep = deep.join(&leaf.deep);
                     }
                 }
-                let shape = ExtShape::uniform(
-                    &result.ty,
-                    self.type_env,
-                    LeafCond::new(ExtCond::bottom(), deep),
-                );
-                (shape, None)
+                let capture_cond = LeafCond::new(ExtCond::bottom(), deep);
+                let shape = ExtShape::uniform(&result.ty, self.type_env, capture_cond.clone());
+                // A closure that captures nothing holds no capture object to prove anything of.
+                let target = if caps.is_empty() {
+                    None
+                } else {
+                    self.route_closure(result, target, capture_cond)
+                };
+                (shape, target.map(Rewritten::Target))
             }
             RcRhs::App(callee, args) => {
                 let (shape, callee) = self.walk_app(result, callee, args);
@@ -792,12 +814,12 @@ impl<'a> Walk<'a> {
             .any(|leaf| leaf.depends_on_inputs());
         match &mut self.mode {
             Mode::Survey {
-                dependent_calls, ..
+                dependent_funcs, ..
             } => {
                 // A callee taking a capture is never routed anywhere (see `specializable_callee`),
                 // so passing it an input-dependent leaf is no reason to clone this body.
                 if depends && !self.prog.funcs[cref].takes_capture() {
-                    dependent_calls.push(cref.clone());
+                    dependent_funcs.push(cref.clone());
                 }
                 None
             }
@@ -812,6 +834,54 @@ impl<'a> Walk<'a> {
                 let mut c = callee.clone();
                 c.name = name.name;
                 Some(c)
+            }
+        }
+    }
+
+    /// The version of `target` the closure bound to `closure` carries: the clone for the locality of
+    /// the capture object, whose condition is `capture_cond`. A closure value is called only with the
+    /// capture it was made with, so what holds of the capture where the closure is made holds at
+    /// every call, as long as nothing takes the captured objects out of the local state in between.
+    /// The parameters come from callers the analysis does not see, so the clone proves nothing of
+    /// them.
+    fn route_closure(
+        &mut self,
+        closure: &RcVar,
+        target: &FuncRef,
+        capture_cond: LeafCond,
+    ) -> Option<FuncRef> {
+        if self
+            .unproved_here
+            .is_some_and(|here| here.closures.contains(&closure.name))
+        {
+            return None;
+        }
+        match &mut self.mode {
+            Mode::Survey {
+                dependent_funcs, ..
+            } => {
+                if capture_cond.depends_on_inputs() {
+                    dependent_funcs.push(target.clone());
+                }
+                None
+            }
+            Mode::Clone {
+                inputs,
+                gate,
+                clones,
+            } => {
+                if !gate.contains(target) {
+                    return None;
+                }
+                let func = &self.prog.funcs[target];
+                let mut key = canonical_key(func, self.type_env);
+                let cap = func
+                    .capture
+                    .as_ref()
+                    .expect("the target of a closure takes a capture");
+                *key.last_mut().unwrap() =
+                    ExtShape::uniform(&cap.ty, self.type_env, capture_cond).resolve(inputs);
+                Some(clones.request(target, key))
             }
         }
     }
@@ -972,54 +1042,47 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The key of a function's canonical clone: nothing proved about any input.
+/// The key of a function's canonical clone: nothing proved about any input, the parameters and then
+/// the capture past them.
 fn canonical_key(func: &RcFunc, type_env: &TypeEnv) -> Vec<LocalityKey> {
     func.params
         .iter()
+        .chain(&func.capture)
         .map(|p| LocalityKey::all_may_ext(&p.ty, type_env))
         .collect()
-}
-
-/// The locality of every input of the clone `(func, key)`: the key gives the parameters, and a
-/// closure capture (the input past them) proves nothing, since closures are not specialized.
-fn input_localities(func: &RcFunc, key: &[LocalityKey], type_env: &TypeEnv) -> Vec<LocalityKey> {
-    let mut inputs = key.to_vec();
-    if let Some(cap) = &func.capture {
-        inputs.push(LocalityKey::all_may_ext(&cap.ty, type_env));
-    }
-    inputs
 }
 
 /// A walk that computes shapes and collects the clone gate's material, leaving the body as it is.
 fn survey<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    published: &'a PublishedLeaves,
+    unproved: &'a Unproved,
     summaries: &'a Map<FuncRef, ExtShape>,
 ) -> Walk<'a> {
     let mode = Mode::Survey {
         has_dependent_site: false,
-        dependent_calls: vec![],
+        dependent_funcs: vec![],
     };
-    Walk::new(prog, type_env, published, summaries, mode)
+    Walk::new(prog, type_env, unproved, summaries, mode)
 }
 
 /// What a survey of `func`'s body reports to the clone gate: whether some site's answer depends on
-/// the inputs, and which direct callees the body hands an input-dependent leaf to.
+/// the inputs, and which functions the body hands an input-dependent leaf to, by a direct call or as
+/// the capture of a closure.
 fn survey_gate_material(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    published: &PublishedLeaves,
+    unproved: &Unproved,
     summaries: &Map<FuncRef, ExtShape>,
     func: &RcFunc,
 ) -> (bool, Vec<FuncRef>) {
-    let mut walk = survey(prog, type_env, published, summaries);
+    let mut walk = survey(prog, type_env, unproved, summaries);
     walk.walk_func(func);
     match walk.mode {
         Mode::Survey {
             has_dependent_site,
-            dependent_calls,
-        } => (has_dependent_site, dependent_calls),
+            dependent_funcs,
+        } => (has_dependent_site, dependent_funcs),
         Mode::Clone { .. } => unreachable!("`survey` builds a walk in survey mode"),
     }
 }
@@ -1033,11 +1096,7 @@ fn survey_gate_material(
 /// Starting from the bottom is what makes it precise. Soundness comes from the result being a
 /// post-fixed point, which the top would also give, but a recursive function started there would
 /// feed its own unproven answer back into itself and settle on `Always`.
-fn summarize(
-    prog: &RcProgram,
-    type_env: &TypeEnv,
-    published: &PublishedLeaves,
-) -> Map<FuncRef, ExtShape> {
+fn summarize(prog: &RcProgram, type_env: &TypeEnv, unproved: &Unproved) -> Map<FuncRef, ExtShape> {
     let mut summaries: Map<FuncRef, ExtShape> = prog
         .funcs
         .values()
@@ -1047,7 +1106,7 @@ fn summarize(
         let mut changed = false;
         let mut next = summaries.clone();
         for func in prog.funcs.values() {
-            let (result, _) = survey(prog, type_env, published, &summaries).walk_func(func);
+            let (result, _) = survey(prog, type_env, unproved, &summaries).walk_func(func);
             let merged = summaries[&func.name].join(&result);
             if merged != summaries[&func.name] {
                 next.insert(func.name.clone(), merged);
@@ -1061,12 +1120,12 @@ fn summarize(
     }
 }
 
-/// A walk that annotates the reference-counting nodes and routes the direct calls, under inputs the
-/// enclosing clone's key made concrete.
+/// A walk that annotates the reference-counting nodes, and routes the direct calls and the closures
+/// made, under inputs the enclosing clone's key made concrete.
 fn annotate<'a>(
     prog: &'a RcProgram,
     type_env: &'a TypeEnv,
-    published: &'a PublishedLeaves,
+    unproved: &'a Unproved,
     summaries: &'a Map<FuncRef, ExtShape>,
     gate: &'a Set<FuncRef>,
     inputs: &'a [LocalityKey],
@@ -1077,15 +1136,15 @@ fn annotate<'a>(
         gate,
         clones,
     };
-    Walk::new(prog, type_env, published, summaries, mode)
+    Walk::new(prog, type_env, unproved, summaries, mode)
 }
 
 // --- phase 2: cloning by input locality ---------------------------------------------------------
 
 /// The functions worth cloning: those whose own reference-counting sites are annotated differently
 /// under different input localities, and those that hand an input-dependent leaf to such a function
-/// through a direct call. A least fixed point over the direct-call graph, as
-/// `funcs_reaching_unique_check` is.
+/// through a direct call, or as the capture of a closure carrying it. A least fixed point over the
+/// graph of those calls and closures.
 ///
 /// Closing it transitively is what keeps a forwarding function — one that counts no reference
 /// itself — from staying canonical, which would make it derive its callee's key from inputs proving
@@ -1093,28 +1152,29 @@ fn annotate<'a>(
 fn clone_gate(
     prog: &RcProgram,
     type_env: &TypeEnv,
-    published: &PublishedLeaves,
+    unproved: &Unproved,
     summaries: &Map<FuncRef, ExtShape>,
 ) -> Set<FuncRef> {
     let mut gated: Set<FuncRef> = Set::default();
-    let mut dependent_calls: Map<FuncRef, Vec<FuncRef>> = Map::default();
+    let mut dependent_funcs: Map<FuncRef, Vec<FuncRef>> = Map::default();
     for func in prog.funcs.values() {
-        let (has_dependent_site, calls) =
-            survey_gate_material(prog, type_env, published, summaries, func);
+        let (has_dependent_site, funcs) =
+            survey_gate_material(prog, type_env, unproved, summaries, func);
         if has_dependent_site {
             gated.insert(func.name.clone());
         }
-        dependent_calls.insert(func.name.clone(), calls);
+        dependent_funcs.insert(func.name.clone(), funcs);
     }
-    callers_of(gated, &dependent_calls)
+    callers_of(gated, &dependent_funcs)
 }
 
 /// Annotate the reference-counting operations of `prog` whose target is provably local, cloning a
 /// function per input locality its callers reach it with where that proof depends on the inputs.
-/// Nothing is proved of the `published` leaves.
-pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, published: &PublishedLeaves) -> RcProgram {
-    let summaries = summarize(prog, type_env, published);
-    let gate = clone_gate(prog, type_env, published, &summaries);
+/// Nothing is proved of the leaves in `unproved`, and a closure in it carries the canonical version
+/// of its function.
+pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, unproved: &Unproved) -> RcProgram {
+    let summaries = summarize(prog, type_env, unproved);
+    let gate = clone_gate(prog, type_env, unproved, &summaries);
     let mut clones: CloneRegistry<Vec<LocalityKey>> = CloneRegistry::new(copy_tag::LOCALITY);
 
     // Keep every function's canonical version, which receives every path into this compilation unit.
@@ -1128,7 +1188,7 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, published: &PublishedLea
         let init = annotate(
             prog,
             type_env,
-            published,
+            unproved,
             &summaries,
             &gate,
             &[],
@@ -1142,14 +1202,13 @@ pub fn specialize(prog: &RcProgram, type_env: &TypeEnv, published: &PublishedLea
     let mut output_funcs: Map<FuncRef, RcFunc> = Map::default();
     while let Some((fref, key)) = clones.pop() {
         let func = prog.funcs[&fref].clone();
-        let inputs = input_localities(&func, &key, type_env);
         let body = annotate(
             prog,
             type_env,
-            published,
+            unproved,
             &summaries,
             &gate,
-            &inputs,
+            &key,
             &mut clones,
         )
         .walk_func(&func)

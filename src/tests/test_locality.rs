@@ -429,6 +429,53 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that the function of a closure is cloned for the locality of what the closure holds,
+    /// though only indirect calls reach it, and that the function of a closure a global reaches is
+    /// not: the global's initializer marks what that closure holds after the closure is made.
+    #[test]
+    fn test_a_closure_carries_the_clone_for_its_capture() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "closure_captures");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        // The versions of the function of `step`, for the steppers tagged with a value of `tag`.
+        let versions_of_step = |tag: &str| -> Vec<&str> {
+            let result = format!(" -> Main::Stepper {}:", tag);
+            dump.lines()
+                .filter(|line| line.ends_with(&result))
+                .filter_map(|line| line.strip_prefix("fn ")?.split_once('('))
+                .map(|(name, _)| name)
+                .filter(|name| name.starts_with("Main::stepper#") && name.contains("::closure#"))
+                .collect()
+        };
+        let kept = versions_of_step("Std::Bool");
+        assert!(
+            !kept.is_empty() && kept.iter().all(|name| !name.contains("#l")),
+            "a closure a global reaches should carry the canonical version, but the versions are \
+             {:?}:\n{}",
+            kept,
+            dump
+        );
+        let local = versions_of_step("Std::I64");
+        assert!(
+            local.iter().any(|name| name.contains("#l")),
+            "a closure holding local objects should carry a clone, but the versions are {:?}:\n{}",
+            local,
+            dump
+        );
+    }
+
+    /// Verifies that a function which only hands its parameter to a closure is cloned for that
+    /// parameter, so that the closure carries the clone for what the caller passed. Leaving such a
+    /// function canonical would lose the proof inside the closure.
+    #[test]
+    fn test_a_function_making_a_closure_is_cloned_for_what_the_closure_holds() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "closure_captures_carried");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        let row = binding_vars(&dump, "row");
+        assert_op_state(&dump, "array_get", &row[0], "local");
+    }
+
     /// Verifies that a threaded build proves the locality of what nothing puts into the threaded
     /// state, and proves nothing of what `pack_for_thread` does.
     #[test]
@@ -505,6 +552,16 @@ mod runtime_tests {
 
     /// How many of the `global_reads` programs are compiled and run at once.
     const GLOBAL_READS_WORKERS: usize = 6;
+
+    /// Run `source` as a threaded build in development mode. Does nothing on a target without threads.
+    fn test_threaded_source(source: &str) {
+        if skipped_on_wasm("threads") {
+            return;
+        }
+        let mut config = Configuration::develop_mode();
+        config.threaded = true;
+        test_source(source, config);
+    }
 
     /// Verifies that the annotations on a program walking all three doors out of the local state
     /// hold at run time — a global read directly, out of a container and out of a global struct, and
@@ -587,13 +644,7 @@ mod runtime_tests {
     /// with another binding reaching it.
     #[test]
     fn test_annotations_hold_where_a_value_is_packed_for_a_thread() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!("test_locality/cases/published/main.fix"));
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where a value handed to
@@ -601,13 +652,9 @@ mod runtime_tests {
     /// that rebuilds it, and written through a pointer into a container.
     #[test]
     fn test_annotations_hold_where_a_value_handed_to_foreign_code_comes_back_unseen() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published_foreign/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/published_foreign/main.fix"
+        ));
     }
 
     /// Verifies that the annotations of a threaded build hold at run time where the program puts
@@ -631,13 +678,54 @@ mod runtime_tests {
     /// the value it is given, which reaches it from a call the analysis does not see.
     #[test]
     fn test_annotations_hold_where_a_destructor_packs_its_value() {
-        if skipped_on_wasm("threads") {
-            return;
-        }
-        let source = include_str!("test_locality/cases/published_unseen/main.fix");
-        let mut config = Configuration::develop_mode();
-        config.threaded = true;
-        test_source(source, config);
+        test_threaded_source(include_str!(
+            "test_locality/cases/published_unseen/main.fix"
+        ));
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time, where the
+    /// closures stay closure values and where a global holds one an indirect call made.
+    #[test]
+    fn test_annotations_inside_closures_hold_at_run_time() {
+        let source = include_str!("test_locality/cases/closure_captures/main.fix");
+        test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// global holds the closure: one its initializer hands to foreign code and takes back, one made by
+    /// the function an operation applies, and ones put into a struct and taken out of it.
+    #[test]
+    fn test_annotations_inside_closures_a_global_holds_hold_at_run_time() {
+        let source = include_str!("test_locality/cases/closure_captures_held/main.fix");
+        test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// global holds a closure that came through a parameter whose callers the analysis does not see.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_closure_comes_from_an_unseen_caller() {
+        let source = include_str!("test_locality/cases/closure_captures_unseen/main.fix");
+        test_source(source, Configuration::develop_mode());
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where what a
+    /// closure holds is packed for a thread. The program packs the closure itself where it is made,
+    /// through a parameter, as the payload a `match` takes out, and as a value another closure
+    /// captures, and packs a captured value through its own binding.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_capture_is_packed() {
+        test_threaded_source(include_str!(
+            "test_locality/cases/closure_captures_packed/main.fix"
+        ));
+    }
+
+    /// Verifies that the annotations inside the functions closures carry hold at run time where a
+    /// closure value returns a closure beside the value it holds, and that value alone is packed.
+    #[test]
+    fn test_annotations_inside_closures_hold_where_a_value_returned_beside_one_is_packed() {
+        test_threaded_source(include_str!(
+            "test_locality/cases/closure_captures_beside/main.fix"
+        ));
     }
 
     /// Verifies the programs under `test_locality/global_reads`, each reading globals in a shape

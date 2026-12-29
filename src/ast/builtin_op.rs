@@ -297,7 +297,7 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// operand to foreign code (`boxed_to_retained_ptr`), which may pass it on to another Fix image
     /// that puts it into the threaded state. Default: no operand.
     ///
-    /// An op that does either must override this. Left at the default, publication analysis never
+    /// An op that does either must override this. Left at the default, `unproved::find_unproved` never
     /// walks from its operand, and locality inference claims objects local that another thread can
     /// reach.
     fn published_operand(&self) -> Option<usize> {

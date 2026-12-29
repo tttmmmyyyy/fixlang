@@ -1,0 +1,6 @@
+[general]
+name = "closure-captures-carried"
+version = "0.1.0"
+
+[build]
+files = ["main.fix"]
