@@ -16,7 +16,7 @@
 
 #### Std
 
-- #746: `with_file`, `write_file_string` and `write_file_bytes` now return an error when closing the file fails, for example because the disk is too full to hold the data written. They used to report success although the data was lost.
+- #746, #1273: `with_file`, `write_file_string` and `write_file_bytes` now return an error when closing the file fails, for example because the disk is too full to hold the data written. They used to report success although the data was lost.
 
 #### Tool
 
