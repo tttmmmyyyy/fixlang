@@ -1,6 +1,19 @@
 use crate::misc::{Map, Set};
 use std::{collections::VecDeque, hash::Hash};
 
+/// The nodes reachable from `starts`, `starts` included. `edges[n]` lists the targets of the edges
+/// leaving node `n`.
+pub fn reachable_nodes(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
+    let mut reached = Set::default();
+    let mut stack = starts;
+    while let Some(node) = stack.pop() {
+        if reached.insert(node) {
+            stack.extend(&edges[node]);
+        }
+    }
+    reached
+}
+
 /// A directed graph whose nodes are the indices `0..len()`, each holding an element of type `T`.
 pub struct Graph<T> {
     /// The element held by each node, indexed by node.
@@ -57,23 +70,9 @@ impl<T> Graph<T> {
         self.edges.get_mut(from).unwrap().push(to);
     }
 
-    /// Adds to `visited` every node reachable from `from`, `from` included, skipping the nodes
-    /// already in `visited`.
-    fn reachable_nodes_inner(&self, from: usize, visited: &mut Set<usize>) {
-        if visited.contains(&from) {
-            return;
-        }
-        visited.insert(from);
-        for to in &self.edges[from] {
-            self.reachable_nodes_inner(*to, visited)
-        }
-    }
-
     /// The nodes reachable from `from`, `from` included.
     pub fn reachable_nodes(&self, from: usize) -> Set<usize> {
-        let mut nodes: Set<usize> = Default::default();
-        self.reachable_nodes_inner(from, &mut nodes);
-        nodes
+        reachable_nodes(&self.edges, vec![from])
     }
 
     /// Finds a loop. For a loop `a(1) -> a(2) -> ... -> a(n) -> a(1)`, returns

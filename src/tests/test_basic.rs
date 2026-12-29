@@ -352,9 +352,9 @@ pub fn test_fieldless_value_merged_across_branch_compiles() {
 }
 
 /// Checks that mutating an array projected twice out of an unboxed tuple keeps its force-unique
-/// check when the first projection `keep` is shared by storing it twice. Reference counting
-/// retains the shared field on the container before projecting it, so both projections read a
-/// shared value and the check stays. Runs under memcheck.
+/// check when the first projection `keep` is shared by storing it twice. The retains sharing the
+/// array demote every alias of it, so both projections read a shared value and the check stays.
+/// Runs under memcheck.
 #[test]
 pub fn test_unique_check_elim_reprojected_alias_shared() {
     let source = r#"

@@ -125,15 +125,10 @@ fn lower_and_insert_rc(
 /// the nodes that consume or release its object. Borrow-ification records each version's borrowed
 /// parameters on the functions (`RcFunc::borrowed_units`), which `param_ownership_shapes` reads
 /// back as the owned complement.
-///
-/// `before_sinking` is given the program the passes deciding uniqueness leave, just before
-/// `sink_retains` moves its retains. It is the last program whose provenance can be read
-/// (`RcProgram::retains_sunk`).
 fn optimize_rc_program(
     mut prog: RcProgram,
     type_env: &TypeEnv,
     config: &Configuration,
-    before_sinking: impl FnOnce(&RcProgram),
 ) -> RcProgram {
     let validate = |prog: &RcProgram, stage: &str| validate_rc_ir(prog, type_env, config, stage);
     // Drop what nothing reaches, after `stage` and before the pass that follows it runs. Each pass
@@ -153,7 +148,6 @@ fn optimize_rc_program(
     split_rc_units(&mut prog, type_env);
     validate(&prog, "after split_rc_units");
     if !config.enable_borrow_optimization() {
-        before_sinking(&prog);
         return prog;
     }
     prog = borrow_ify(&prog, type_env, config.develop_mode);
@@ -179,12 +173,6 @@ fn optimize_rc_program(
         validate(&prog, "after locality");
         prune(&mut prog, "after dce following locality");
     }
-    // Provenance reads a retain as demoting only the variable it names, which holds where every
-    // alias of a retained value is bound after the retain. Moving a retain past where an alias is
-    // bound would leave that alias reading as unique, so the retains move once the passes
-    // deciding uniqueness from provenance have run, and `analyze_program` refuses the program once
-    // they have moved.
-    before_sinking(&prog);
     prog = sink_retains(&prog, type_env);
     validate(&prog, "after sink_retains");
     prog = lend_reads(&prog, type_env);
@@ -268,17 +256,14 @@ fn dump_rc_ir_stages(program: &Program, config: &Configuration) {
     dump_rc_ir(&base, filter, "pre", Annotations::default());
 
     // Provenance and ownership are optimization-analysis outputs, so only the post-optimization dump
-    // carries them. The provenance is the one the passes deciding uniqueness read, which can be read
-    // only before `sink_retains` moves the retains.
-    let mut provs = None;
-    let optimized = optimize_rc_program(base, &type_env, config, |prog| {
-        provs = Some(analyze_program(prog, &type_env).bindings)
-    });
+    // carries them.
+    let optimized = optimize_rc_program(base, &type_env, config);
+    let provs = analyze_program(&optimized, &type_env).bindings;
     let param_ownerships = config
         .enable_borrow_optimization()
         .then(|| param_ownership_shapes(&optimized, &type_env));
     let ann = Annotations {
-        provs: provs.as_ref(),
+        provs: Some(&provs),
         param_ownerships: param_ownerships.as_ref(),
     };
     dump_rc_ir(&optimized, filter, "post", ann);
@@ -334,7 +319,7 @@ pub fn build_object_files<'c>(
         root_value_names.clone(),
         config,
     );
-    let rc_prog = optimize_rc_program(rc_prog, &type_env, config, |_| {});
+    let rc_prog = optimize_rc_program(rc_prog, &type_env, config);
     let mut units = divide_into_units(&rc_prog, config);
     let division = divide_among_units(rc_prog, &units, &global_types, root_value_names);
 

@@ -37,9 +37,7 @@
 //!
 //! `sink_retains` moves a retain `cancel` leaves down toward the nodes that consume or release its
 //! object: a path that consumes the reference takes the retain right before that node, and a path
-//! that releases it loses both. A retain no path calls for stays where it was. The pass runs after
-//! the passes that decide uniqueness from provenance, which reads a retain as demoting only the
-//! variable it names.
+//! that releases it loses both. A retain no path calls for stays where it was.
 //!
 //! Which construct consumes which reference, and which object a reference belongs to, is the shared
 //! model in `ownership`. `BodyModel` reads that model for one body, so `cancel`, `sink_retains` and
@@ -55,7 +53,7 @@ use crate::rc_ir::ast::{
     FieldPath, FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcState, RcVar, VarPath,
 };
-use crate::rc_ir::leaf_map::boxed_leaf_paths;
+use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::ownership::{
     acted_references, alias_step, all_owned_units, collect_consumes, origin, rc_units,
     read_container, rhs_consumes, truncate_to_unit, unit_step, units_under, AliasStep, References,
@@ -1362,10 +1360,7 @@ impl BodyModel<'_> {
     /// reference is counted under.
     fn other_objects(&self, v: &RcVar, path: &FieldPath) -> Vec<VarPath> {
         let mut out = vec![];
-        for leaf in boxed_leaf_paths(&v.ty, self.type_env) {
-            if !leaf.starts_with(path) {
-                continue;
-            }
+        for leaf in boxed_leaves_under(&v.ty, path, self.type_env) {
             let where_from = origin(self.vars, self.type_env, &v.name, &leaf);
             let identity = where_from.identity().clone();
             out.extend(
@@ -1693,9 +1688,6 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 /// `BodyModel`'s answers, the ones `cancel` decides by: a pair deleted on a path is a pair `cancel`
 /// would delete if that path were the only one.
 ///
-/// The program returned is marked `RcProgram::retains_sunk`, which `provenance::analyze_program`
-/// refuses.
-///
 /// # Examples
 /// With `f` consuming its argument, the body
 /// ```text
@@ -1708,7 +1700,7 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 /// ```
 pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     let owned_units = all_owned_units(prog, type_env);
-    let mut sunk = rewrite_bodies(prog, |vars, body| {
+    rewrite_bodies(prog, |vars, body| {
         let sinker = RetainSinker {
             model: BodyModel {
                 vars,
@@ -1718,9 +1710,7 @@ pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
             },
         };
         sinker.rewrite(body)
-    });
-    sunk.retains_sunk = true;
-    sunk
+    })
 }
 
 /// The rewrite `sink_retains` makes of one body.

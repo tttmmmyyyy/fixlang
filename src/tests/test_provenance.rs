@@ -1056,6 +1056,26 @@ mod integration_tests {
         );
     }
 
+    /// Verifies that sharing one array leaves another array in scope provably unique. A retain shares
+    /// the object it retains, so the write into the other array drops its check.
+    #[test]
+    fn test_unique_check_elim_beside_a_shared_array() {
+        let (_temp_dir, project_dir) = setup_case_projects(CASES, "unique_elim_beside_shared");
+        let dump = emit_main_rc_ir(&project_dir);
+
+        // Assert the retain is there, so that the case cannot pass by sharing nothing.
+        assert!(
+            dump.lines().any(|l| l.trim_start().starts_with("retain ")),
+            "the array the case shares should be retained:\n{}",
+            dump
+        );
+        assert!(
+            sets_elements(&dump, UniqueCheck::Dropped) && !sets_elements(&dump, UniqueCheck::Kept),
+            "the write into the array nothing shares should drop its check:\n{}",
+            dump
+        );
+    }
+
     /// Verifies that publishing a value to other threads yields a handle of unknown sharing: the
     /// write before publication drops its check and the write on the published handle keeps it. The
     /// elimination is sound for values other threads can reach only as long as this holds.

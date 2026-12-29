@@ -986,7 +986,6 @@ mod tests {
             funcs: Map::default(),
             globals: vec![],
             roots: Set::default(),
-            retains_sunk: false,
         }
     }
 
@@ -1026,7 +1025,6 @@ mod tests {
             funcs,
             globals: vec![],
             roots: [root].into_iter().collect(),
-            retains_sunk: false,
         };
         validate(&prog, &type_env(), "test");
     }
@@ -1839,7 +1837,6 @@ mod tests {
                 owns_storage: true,
             }],
             roots: Set::default(),
-            retains_sunk: false,
         };
         validate(&prog, &type_env(), "test");
     }
@@ -1957,7 +1954,6 @@ mod tests {
             funcs: [(f.name.clone(), f)].into_iter().collect(),
             globals: vec![global("f", make_ptr_ty(), init)],
             roots: Set::default(),
-            retains_sunk: false,
         };
         validate(&prog, &type_env(), "test");
     }
