@@ -212,4 +212,39 @@ mod rc_ir_aliasing_tests {
         "#;
         test_source(&source, Configuration::develop_mode());
     }
+
+    /// An array read out of an unboxed tuple is put into another tuple on both paths of an `if`, and
+    /// what the `if` yields is kept in one round of a recursion and read for the last time before the
+    /// first tuple updates its array. The array kept is as it was in that round.
+    #[test]
+    pub fn test_a_tuple_field_kept_through_both_paths_of_an_if_stays_as_it_was() {
+        let source = r#"
+            module Main;
+
+            work : I64 -> Array I64 -> (Array I64, I64) -> (Array I64, (Array I64, I64), I64);
+            work = |k, best, t| (
+                let a = t.@0;
+                let u = if a.@(1) % 2 == 0 { (a, k) } else { (a, a.@(2)) };
+                let kept = if k == 2 { u.@0 } else { best };
+                let read = u.@0.@(0) + u.@1;
+                let t = t.mod_0(set(0, 100 + k));
+                if k == 0 { (kept, t, read) };
+                let (kept, t, rest) = work(k - 1, kept, t);
+                (kept, t, read + rest)
+            );
+
+            main : IO ();
+            main = (
+                let n = (*IO::get_args).@size;
+                let t = (Array::fill(3, 2 * n + 1), n);
+                let (kept, t, read) = work(3, Array::fill(3, -1), t);
+                let odd = 2 * n + 1;
+                assert_eq(|_|"kept from the round of 2", kept, [103, odd, odd]);;
+                assert_eq(|_|"the last update", t.@0, [100, odd, odd]);;
+                assert_eq(|_|"read in each round", read, odd + 103 + 102 + 101 + 4 * odd);;
+                pure()
+            );
+        "#;
+        test_source(&source, Configuration::develop_mode());
+    }
 }

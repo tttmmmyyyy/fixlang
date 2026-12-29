@@ -1,0 +1,14 @@
+module Main;
+
+// Shares one array while another is in scope, and then writes into the other. `held` takes a second
+// reference to `shared`, which is read again at the end, so `shared` is retained; nothing shares
+// `updated`, so the `set` on it drops its check.
+main : IO ();
+main = (
+    let n = (*get_args).@size;
+    let shared = Array::fill(5, n);
+    let updated = Array::fill(5, n);
+    let held = [shared, Array::empty(0)];
+    let updated = updated.set(n, 7);
+    println((updated.@(n) + held.@(0).@(n) + shared.@(0)).to_string)
+);
