@@ -758,6 +758,12 @@ class Gen:
         lines.append('%slet %s = %s.@%s;' % (ind, x, c, m))
         benv = env.copy()
         benv.bind(x, fty)
+        if self.chance(0.3):
+            # Reach the field through what an `if` yields, built around it on both paths.
+            u = self.fresh('u')
+            lines.append('%slet %s = if %s { (%s, %s) } else { (%s, %s) };' % (
+                ind, u, self.expr(BOOL, env, depth + 1), x, self.int_atom(env), x, self.int_atom(env)))
+            x = '%s.@0' % u
         if self.chance(0.6):
             lines.append('%slet %s = if %s { %s } else { %s };' % (
                 ind, kept, self.expr(BOOL, env, depth + 1), x, self.expr(fty, env.copy(), depth + 1)))
