@@ -11,6 +11,7 @@ use crate::{
 };
 use colored::{control, Colorize};
 use fxhash::{FxHashMap, FxHashSet};
+use rand::{thread_rng, Rng};
 use std::{
     env, fs,
     hash::Hash,
@@ -20,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 /// The map the compiler holds its data in. `fxhash` is fast on the short string keys the compiler
@@ -485,6 +487,43 @@ pub fn disable_colored_no_tty() {
     if !io::stderr().is_terminal() {
         control::set_override(false);
     }
+}
+
+/// Runs `attempt`, and runs it again after each of `waits` for as long as it fails in a way the next
+/// attempt may not meet. The result is that of the last attempt, of which there are up to one more
+/// than there are waits.
+///
+/// Each wait is scaled by a random factor between 0.5 and 1.5, so that the clients a single outage
+/// cut off at once spread their next attempts over time, and the recovering server meets them a few
+/// at a time.
+///
+/// # Arguments
+///
+/// * `action` - What `attempt` does, as a phrase that reads after "Failed to", for the message
+///   shown before each wait.
+/// * `transient_reason` - Why the attempt failed, where the next attempt may succeed, and `None`
+///   where it would fail the same way.
+pub fn retry_with_waits<T, E>(
+    waits: &[Duration],
+    action: &str,
+    mut attempt: impl FnMut() -> Result<T, E>,
+    transient_reason: impl Fn(&E) -> Option<String>,
+) -> Result<T, E> {
+    for wait in waits {
+        let result = attempt();
+        let Some(reason) = result.as_ref().err().and_then(&transient_reason) else {
+            return result;
+        };
+        let wait = wait.mul_f64(thread_rng().gen_range(0.5..1.5));
+        info_msg(&format!(
+            "Failed to {} ({}); trying again in {:.1} s.",
+            action,
+            reason,
+            wait.as_secs_f64()
+        ));
+        thread::sleep(wait);
+    }
+    attempt()
 }
 
 /// Prints `msg` to standard error under an `info` label.

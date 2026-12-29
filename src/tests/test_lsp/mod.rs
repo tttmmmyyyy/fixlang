@@ -31,8 +31,23 @@ mod tests {
     use super::case_project::setup_test_env;
     use super::lsp_client::LspClient;
     use crate::constants::LOCK_FILE_LSP_PATH;
-    use crate::tests::test_util::fix_command;
+    use crate::tests::test_util::{
+        fix_command, fix_command_in_home, registry_listing, write_home_with_registry,
+    };
     use std::{fs, path::Path, time::Duration};
+    use tempfile::TempDir;
+
+    /// A home directory whose configuration file names a registry of its own, which lists the
+    /// project `character`.
+    fn home_with_character_registry() -> TempDir {
+        let home = TempDir::new().expect("Failed to create temp directory");
+        let registry = home.path().join("registry.toml");
+        let git = "https://github.com/tttmmmyyyy/fixlang-character.git";
+        fs::write(&registry, registry_listing("character", git))
+            .expect("Failed to write the registry file");
+        write_home_with_registry(home.path(), &registry.to_string_lossy());
+        home
+    }
 
     /// The LSP server automatically generates a lock file containing the
     /// project's dependencies, and diagnostics clear once a missing
@@ -80,7 +95,8 @@ mod tests {
         );
 
         // Add normal dependency
-        let output = fix_command()
+        let home = home_with_character_registry();
+        let output = fix_command_in_home(home.path())
             .arg("deps")
             .arg("add")
             .arg("character")
@@ -172,7 +188,8 @@ mod tests {
         );
 
         // Add character as a test dependency
-        let output = fix_command()
+        let home = home_with_character_registry();
+        let output = fix_command_in_home(home.path())
             .arg("deps")
             .arg("add")
             .arg("--test")
