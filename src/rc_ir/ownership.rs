@@ -27,7 +27,7 @@ use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
     returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
 };
-use crate::rc_ir::leaf_map::boxed_leaf_paths;
+use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -947,10 +947,7 @@ pub(crate) fn acted_references(
     path: &FieldPath,
 ) -> References {
     let mut references: Map<VarPath, usize> = Map::default();
-    for leaf in boxed_leaf_paths(&v.ty, type_env) {
-        if !leaf.starts_with(path) {
-            continue;
-        }
+    for leaf in boxed_leaves_under(&v.ty, path, type_env) {
         let object = origin(vars, type_env, &v.name, &leaf).identity().clone();
         *references.entry(object).or_default() += 1;
     }

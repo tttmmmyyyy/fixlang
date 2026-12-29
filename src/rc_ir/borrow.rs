@@ -53,7 +53,7 @@ use crate::rc_ir::ast::{
     FieldPath, FuncRef, Ownership, OwnershipShape, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcState, RcVar, VarPath,
 };
-use crate::rc_ir::leaf_map::boxed_leaf_paths;
+use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::ownership::{
     acted_references, alias_step, all_owned_units, collect_consumes, origin, rc_units,
     read_container, rhs_consumes, truncate_to_unit, unit_step, units_under, AliasStep, References,
@@ -1360,10 +1360,7 @@ impl BodyModel<'_> {
     /// reference is counted under.
     fn other_objects(&self, v: &RcVar, path: &FieldPath) -> Vec<VarPath> {
         let mut out = vec![];
-        for leaf in boxed_leaf_paths(&v.ty, self.type_env) {
-            if !leaf.starts_with(path) {
-                continue;
-            }
+        for leaf in boxed_leaves_under(&v.ty, path, self.type_env) {
             let where_from = origin(self.vars, self.type_env, &v.name, &leaf);
             let identity = where_from.identity().clone();
             out.extend(
