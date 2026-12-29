@@ -1,7 +1,7 @@
 use crate::{
     configuration::Configuration,
     misc::function_name,
-    tests::test_util::{test_source, test_source_with_c, working_file_path},
+    tests::test_util::{skipped_on_wasm, test_source, test_source_with_c, working_file_path},
 };
 use std::fs;
 
@@ -371,6 +371,72 @@ void store(void *ptr)
 void *load()
 {
     return storage;
+}
+    "#;
+
+    test_source_with_c(&source, c_source, function_name!());
+    fs::remove_file(tmp_file).unwrap();
+}
+
+/// `write_file_string`, `write_file_bytes` and `with_file` return an error naming the file when the
+/// data reaches the file only as it is closed and cannot be written there. The write fails because
+/// the process may not make a file longer than 0 bytes.
+#[test]
+pub fn test_write_failure_on_closing_is_reported() {
+    if skipped_on_wasm("limits on the size of a file") {
+        return;
+    }
+    let tmp_file = working_file_path(function_name!(), "txt");
+
+    let source = format!(
+        r#"
+module Main;
+
+main : IO ();
+main = (
+    let file_path = "{}";
+    let expected = "Failed to close a file, so data written to it may be lost: " + file_path;
+    FFI_CALL_IO[() forbid_growing_files()];;
+
+    let res = *write_file_string(file_path, "abc").to_result;
+    assert_eq(|_|"write_file_string", res.as_err, expected);;
+
+    let res = *write_file_bytes(file_path, [1_U8, 2_U8]).to_result;
+    assert_eq(|_|"write_file_bytes", res.as_err, expected);;
+
+    // The write into the buffer succeeds, and so does the action.
+    let res = *with_file(file_path, "w", |h| write_string(h, "abc");; pure(42)).to_result;
+    assert_eq(|_|"with_file", res.as_err, expected);;
+
+    // An action that fails is reported by its own error.
+    let res : Result ErrMsg () = *with_file(file_path, "w", |h|
+        write_string(h, "abc");;
+        throw("the action failed")
+    ).to_result;
+    assert_eq(|_|"a failed action", res.as_err, "the action failed");;
+
+    // Writing nothing leaves nothing to fail.
+    let res = *write_file_string(file_path, "").to_result;
+    assert(|_|"an empty write", res.is_ok);;
+
+    pure()
+);
+    "#,
+        tmp_file
+    );
+
+    let c_source = r#"
+#include <signal.h>
+#include <sys/resource.h>
+
+// Makes every write that would lengthen a file fail with `EFBIG`.
+void forbid_growing_files(void)
+{
+    struct rlimit limit;
+    getrlimit(RLIMIT_FSIZE, &limit);
+    limit.rlim_cur = 0;
+    setrlimit(RLIMIT_FSIZE, &limit);
+    signal(SIGXFSZ, SIG_IGN);
 }
     "#;
 

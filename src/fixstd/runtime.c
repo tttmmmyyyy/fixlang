@@ -81,15 +81,15 @@ FILE *fixruntime_iohandle_get_file(IOHandle *handle)
 }
 // Takes the file out of the handle and closes it. Two threads reaching this together close the
 // file once, since one of them takes it and the other finds the handle empty.
-void fixruntime_iohandle_close(IOHandle *handle)
+//
+// Returns what `fclose` returns: 0 on success, and `EOF` on a failure, such as when the data still
+// in the buffer of the file cannot be written. Returns 0 when the handle was already empty.
+int fixruntime_iohandle_close(IOHandle *handle)
 {
     FILE *file;
     FILE *closed = NULL;
     __atomic_exchange(&handle->file, &closed, &file, __ATOMIC_SEQ_CST);
-    if (file)
-    {
-        fclose(file);
-    }
+    return file ? fclose(file) : 0;
 }
 // Each of the three below answers with one of C's standard streams. They are macros, which an FFI
 // call cannot reach.
