@@ -10,6 +10,10 @@
 
 ### Fixed
 
+#### Language
+
+- #1262: At `-O max`, the default level, updating an array held in an unboxed tuple or struct could also change a copy of that array taken out of the tuple earlier, for example one kept only on one side of an `if`. The program then computed a wrong value or read freed memory.
+
 #### Tool
 
 - #445, #1260: When the server of a registry answers with an error, `fix deps add` and `fix deps list` now report the HTTP status, such as `404 Not Found`, instead of a failure to parse the registry file.
