@@ -6,7 +6,8 @@
 
 use crate::target_triple::WASM32_EMSCRIPTEN_TRIPLE;
 use crate::tests::test_util::{
-    assert_failed_with, assert_succeeded, fix_command, log_commands, logged_lines, run_fix,
+    assert_failed_with, assert_succeeded, fix_command, fix_command_in_home, log_commands,
+    logged_lines, run_fix,
 };
 use std::env;
 use std::fs::{self, Permissions};
@@ -904,11 +905,9 @@ fn test_the_repl_rejects_a_setting_the_target_cannot_carry_out() {
         "target = \"{}\"\nthreaded = true\n",
         WASM32_EMSCRIPTEN_TRIPLE
     ));
-    let output = fix_command()
+    let output = fix_command_in_home(dir.path())
         .arg("repl")
         .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env("XDG_CACHE_HOME", dir.path().join(".cache"))
         .stdin(Stdio::null())
         .output()
         .expect("Failed to run fix repl");

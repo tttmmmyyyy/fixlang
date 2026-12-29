@@ -2,16 +2,18 @@
 /// `src/tests/test_dependencies/cases`.
 #[cfg(test)]
 mod integration_tests {
-    use crate::constants::{LOCK_FILE_PATH, LOCK_FILE_TEST_PATH};
+    use crate::constants::{FIX_CONFIG_FILE_NAME, LOCK_FILE_PATH, LOCK_FILE_TEST_PATH};
     use crate::tests::test_util::{
-        assert_succeeded, copy_dir_recursive, fix_command, run_fix, run_git,
+        assert_succeeded, copy_dir_recursive, fix_command, fix_command_in_home, registry_listing,
+        run_fix, run_git, write_home_with_registry,
     };
     use std::{
         fs,
         io::{Read, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         path::{Path, PathBuf},
         process::{Command, Output},
+        sync::{Arc, Mutex},
         thread,
     };
     use tempfile::TempDir;
@@ -823,29 +825,16 @@ mod integration_tests {
         repo: &Path,
     ) -> (std::process::Output, String) {
         let registry = temp_dir.join("registry.toml");
-        fs::write(
-            &registry,
-            format!(
-                "[[projects]]\nname = \"{}\"\ngit = \"{}\"\n",
-                name,
-                repo.to_string_lossy()
-            ),
-        )
-        .expect("Failed to write the registry file");
+        fs::write(&registry, registry_listing(name, &repo.to_string_lossy()))
+            .expect("Failed to write the registry file");
         let home = temp_dir.join("home");
-        fs::create_dir_all(&home).expect("Failed to create the home directory");
-        fs::write(
-            home.join(".fixconfig.toml"),
-            format!("registries = [\"{}\"]\n", registry.to_string_lossy()),
-        )
-        .expect("Failed to write the config file");
+        write_home_with_registry(&home, &registry.to_string_lossy());
 
         let project_dir = temp_dir.join("root");
         write_root_project(&project_dir, "deps-add-root", "");
-        let output = fix_command()
+        let output = fix_command_in_home(&home)
             .args(["deps", "add", name])
             .current_dir(&project_dir)
-            .env("HOME", &home)
             .output()
             .expect("Failed to execute fix deps add");
         let project_file = fs::read_to_string(project_dir.join("fixproj.toml")).unwrap();
@@ -930,6 +919,308 @@ mod integration_tests {
             stderr
         );
         assert_eq!(added_requirement(&project_file), None, "{}", project_file);
+    }
+
+    /// An answer of `RegistryServer`: its status line, its headers and its body.
+    #[derive(Clone)]
+    struct Answer {
+        status: &'static str,
+        headers: &'static str,
+        body: String,
+    }
+
+    /// The answer that carries no registry file and has the status `status`.
+    fn refusal(status: &'static str) -> Answer {
+        Answer {
+            status,
+            headers: "",
+            body: format!("<html>{}</html>", status),
+        }
+    }
+
+    /// The address of a proxy that is not there, which keeps the default registry out of reach.
+    const MISSING_PROXY: &str = "http://127.0.0.1:9";
+
+    /// A registry on a local HTTP server, with a home directory that names it and a git repository
+    /// that it lists as the project `served`.
+    struct RegistryServer {
+        temp_dir: TempDir,
+        /// What the server answers the requests to come with, the next one first. The last one
+        /// answers every request after it as well.
+        answers: Arc<Mutex<Vec<Answer>>>,
+        /// The requests received so far, in lower case.
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl RegistryServer {
+        fn start() -> RegistryServer {
+            let temp_dir = TempDir::new().expect("Failed to create temp directory");
+            create_upstream_repo(&temp_dir.path().join("lib"), "served", "1.0.0", "Served");
+            let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind a local port");
+            write_home_with_registry(
+                &temp_dir.path().join("home"),
+                &format!("http://{}/registry.toml", listener.local_addr().unwrap()),
+            );
+            let server = RegistryServer {
+                temp_dir,
+                answers: Arc::default(),
+                requests: Arc::default(),
+            };
+            let (answers, requests) = (server.answers.clone(), server.requests.clone());
+            thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    requests.lock().unwrap().push(read_request(&stream));
+                    let answer = {
+                        let mut answers = answers.lock().unwrap();
+                        if answers.len() > 1 {
+                            answers.remove(0)
+                        } else {
+                            answers[0].clone()
+                        }
+                    };
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: {}\r\n{}\r\n{}",
+                        answer.status,
+                        answer.body.len(),
+                        answer.headers,
+                        answer.body
+                    );
+                }
+            });
+            server
+        }
+
+        /// The answer that carries the registry file, with `headers`, each ended by CRLF.
+        fn registry_file(&self, headers: &'static str) -> Answer {
+            let repo = self.temp_dir.path().join("lib");
+            Answer {
+                status: "200 OK",
+                headers,
+                body: registry_listing("served", &repo.to_string_lossy()),
+            }
+        }
+
+        /// Writes a registry file named `file_name` that lists the repository of the server as the
+        /// project `served`, and names it in the configuration file after the registry on the server.
+        fn add_registry_file(&self, file_name: &str) {
+            let repo = self.temp_dir.path().join("lib");
+            let path = self.temp_dir.path().join(file_name);
+            fs::write(&path, registry_listing("served", &repo.to_string_lossy())).unwrap();
+            let config_path = self.temp_dir.path().join("home").join(FIX_CONFIG_FILE_NAME);
+            let config = fs::read_to_string(&config_path).unwrap();
+            let config = config.replace(']', &format!(", \"{}\"]", path.to_string_lossy()));
+            fs::write(&config_path, config).unwrap();
+        }
+
+        /// Runs `fix deps add served` in a new project, while the server answers with `answers`.
+        /// Returns whether it succeeded, what it wrote to the standard error, and the requests it
+        /// sent.
+        fn deps_add(&self, answers: &[Answer]) -> (bool, String, Vec<String>) {
+            *self.answers.lock().unwrap() = answers.to_vec();
+            self.requests.lock().unwrap().clear();
+            let project = TempDir::new_in(self.temp_dir.path()).unwrap();
+            write_root_project(project.path(), "registry-root", "");
+            let output = fix_command_in_home(&self.temp_dir.path().join("home"))
+                .args(["deps", "add", "served"])
+                .current_dir(project.path())
+                .env("HTTPS_PROXY", MISSING_PROXY)
+                .output()
+                .expect("Failed to execute fix deps add");
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                self.requests.lock().unwrap().clone(),
+            )
+        }
+    }
+
+    /// Reads from `stream` the head of an HTTP request, in lower case.
+    fn read_request(mut stream: &TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut buffer) {
+                Ok(count) if count > 0 => request.extend_from_slice(&buffer[..count]),
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&request).to_lowercase()
+    }
+
+    /// Where the server of a registry refuses to answer, `fix deps add` reports the status, at once.
+    #[test]
+    fn test_registry_refusal_is_reported_by_its_status() {
+        let server = RegistryServer::start();
+        for (status, hint) in [("404 Not Found", false), ("429 Too Many Requests", true)] {
+            let (success, stderr, requests) = server.deps_add(&[refusal(status)]);
+            assert!(!success, "{}", stderr);
+            assert!(
+                stderr.contains(&format!("the server answered \"{}\"", status)),
+                "{}",
+                stderr
+            );
+            assert_eq!(stderr.contains("hint: "), hint, "{}", stderr);
+            assert_eq!(requests.len(), 1, "{:?}", requests);
+        }
+    }
+
+    /// A failure on the side of the server is met by asking again, up to twice.
+    #[test]
+    fn test_registry_server_error_is_asked_again() {
+        let server = RegistryServer::start();
+        let error = refusal("503 Service Unavailable");
+
+        let (success, stderr, requests) = server.deps_add(&[error.clone()]);
+        assert!(!success, "{}", stderr);
+        assert_eq!(requests.len(), 3, "{:?}", requests);
+
+        let answers = [error.clone(), error, server.registry_file("")];
+        let (success, stderr, requests) = server.deps_add(&answers);
+        assert!(success, "{}", stderr);
+        assert_eq!(requests.len(), 3, "{:?}", requests);
+    }
+
+    /// The registry file is fetched once for as long as the server allows it to be used.
+    #[test]
+    fn test_registry_file_is_reused_while_fresh() {
+        let server = RegistryServer::start();
+        let answer = server.registry_file("Cache-Control: max-age=300\r\n");
+        for expected_requests in [1, 0] {
+            let (success, stderr, requests) = server.deps_add(&[answer.clone()]);
+            assert!(success, "{}", stderr);
+            assert_eq!(requests.len(), expected_requests, "{:?}", requests);
+        }
+    }
+
+    /// Once the time the server allows has passed, `fix` asks whether the registry file it has is
+    /// still the current one, and goes on with it when it is.
+    #[test]
+    fn test_registry_file_is_kept_when_not_modified() {
+        let server = RegistryServer::start();
+        let headers = "Cache-Control: max-age=0\r\nETag: \"v1\"\r\n";
+        let (success, stderr, _) = server.deps_add(&[server.registry_file(headers)]);
+        assert!(success, "{}", stderr);
+
+        let not_modified = Answer {
+            status: "304 Not Modified",
+            headers: "Cache-Control: max-age=300\r\n",
+            body: String::new(),
+        };
+        let (success, stderr, requests) = server.deps_add(&[not_modified]);
+        assert!(success && !stderr.contains("warning"), "{}", stderr);
+        assert!(
+            requests.len() == 1 && requests[0].contains("if-none-match: \"v1\""),
+            "{:?}",
+            requests
+        );
+
+        // The answer above makes the registry file fresh again.
+        let (success, stderr, requests) = server.deps_add(&[refusal("404 Not Found")]);
+        assert!(success && requests.is_empty(), "{}\n{:?}", stderr, requests);
+    }
+
+    /// Where the registry file cannot be fetched, the one fetched before is used with a warning,
+    /// and stays in place for the next run. An answer that is not a registry file counts as such a
+    /// failure, as the sign-in page of a wireless network does.
+    #[test]
+    fn test_registry_file_fetched_before_stands_in_for_a_failed_fetch() {
+        let server = RegistryServer::start();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
+
+        for (answer, reason) in [
+            (refusal("200 OK"), "cannot be parsed as a registry file"),
+            (refusal("429 Too Many Requests"), "429 Too Many Requests"),
+            // An answer that is not HTTP, as when the exchange breaks.
+            (refusal(""), "error sending request"),
+        ] {
+            let (success, stderr, _) = server.deps_add(&[answer]);
+            assert!(success, "{}", stderr);
+            assert!(
+                stderr.contains(reason) && stderr.contains("Using the saved copy"),
+                "{}",
+                stderr
+            );
+        }
+    }
+
+    /// A registry file that has changed replaces the one fetched before, so that a newly registered
+    /// project is found, also by a later run that cannot fetch the file.
+    #[test]
+    fn test_registry_file_that_changed_replaces_the_one_fetched_before() {
+        let server = RegistryServer::start();
+        let before = Answer {
+            status: "200 OK",
+            headers: "ETag: \"v1\"\r\n",
+            body: registry_listing("other", "https://example.com/other.git"),
+        };
+        let (success, stderr, _) = server.deps_add(&[before]);
+        assert!(!success, "{}", stderr);
+
+        let changed = server.registry_file("ETag: \"v2\"\r\n");
+        for answer in [changed, refusal("404 Not Found")] {
+            let (success, stderr, requests) = server.deps_add(&[answer]);
+            assert!(success, "{}", stderr);
+            assert_eq!(requests.len(), 1, "{:?}", requests);
+        }
+    }
+
+    /// `fix deps list` also uses the registry file fetched before where it cannot be fetched.
+    #[test]
+    fn test_deps_list_uses_the_registry_file_fetched_before() {
+        let server = RegistryServer::start();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
+
+        *server.answers.lock().unwrap() = vec![refusal("404 Not Found")];
+        let output = fix_command_in_home(&server.temp_dir.path().join("home"))
+            .args(["deps", "list"])
+            .current_dir(server.temp_dir.path())
+            .env("HTTPS_PROXY", MISSING_PROXY)
+            .output()
+            .expect("Failed to execute fix deps list");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("- served ("), "{:?}", output);
+    }
+
+    /// An answer that lost its body reads as a registry file listing no project. It leaves the
+    /// registry file fetched before in place, which then serves the next run.
+    #[test]
+    fn test_registry_answer_without_projects_keeps_the_file_fetched_before() {
+        let server = RegistryServer::start();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
+
+        let empty = Answer {
+            status: "200 OK",
+            headers: "Cache-Control: max-age=300\r\n",
+            body: String::new(),
+        };
+        // The registry after the server's is the user's own as well, so that the project the server
+        // lost is looked for on this machine alone.
+        server.add_registry_file("project.toml");
+        let (success, stderr, _) = server.deps_add(&[empty]);
+        assert!(success, "{}", stderr);
+
+        fs::remove_file(server.temp_dir.path().join("project.toml")).unwrap();
+        let (success, stderr, _) = server.deps_add(&[refusal("404 Not Found")]);
+        assert!(
+            success && stderr.contains("Using the saved copy"),
+            "{}",
+            stderr
+        );
+    }
+
+    /// `fix deps add` leaves alone the registries after the one that lists the last project it
+    /// adds.
+    #[test]
+    fn test_deps_add_stops_at_the_registry_listing_the_project() {
+        let server = RegistryServer::start();
+        server.add_registry_file("missing.toml");
+        fs::remove_file(server.temp_dir.path().join("missing.toml")).unwrap();
+        let (success, stderr, _) = server.deps_add(&[server.registry_file("")]);
+        assert!(success, "{}", stderr);
     }
 
     /// A project whose `fix_version` rejects the running compiler does not build, also when its

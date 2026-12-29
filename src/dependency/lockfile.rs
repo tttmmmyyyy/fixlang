@@ -13,20 +13,18 @@ use crate::{
         compiler_version, ProjectFile, ProjectFileDependencyGit, ProjectFileRole, ProjectName,
         ProjectOrigin,
     },
-    misc::{info_msg, to_absolute_path, warn_msg, Map},
+    misc::{info_msg, retry_with_waits, to_absolute_path, warn_msg, Map},
     project_fs::{
         create_dir_guarding_project_links, remove_inside_dot_fixlang, DOT_FIXLANG_LINK_HINT,
     },
 };
 use git2::{build::CheckoutBuilder, ErrorClass, ErrorCode, Oid, Repository};
-use rand::{thread_rng, Rng};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    thread,
     time::Duration,
 };
 use tempfile::TempDir;
@@ -861,9 +859,7 @@ pub fn clone_git_repo(url: &str) -> Result<(TempDir, Repository), Errors> {
     Ok((temp_dir, repo))
 }
 
-/// The waits before the second and later attempts of a clone. A clone is attempted once more than
-/// there are waits. Each wait is scaled by a random factor between 0.5 and 1.5 (see
-/// `clone_repository_with_retry`).
+/// The waits before the second and later attempts of a clone.
 const CLONE_RETRY_WAITS: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -876,26 +872,13 @@ const CLONE_RETRY_WAITS: [Duration; 4] = [
 ///
 /// libgit2 empties `path` when a clone fails, so each attempt finds `path` as the first attempt
 /// found it.
-///
-/// The waits are randomized so that the clients a single outage cut off at once spread their next
-/// attempts over time, and the recovering remote meets them a few at a time.
 fn clone_repository_with_retry(url: &str, path: &Path) -> Result<Repository, git2::Error> {
-    for wait in CLONE_RETRY_WAITS {
-        match Repository::clone(url, path) {
-            Err(error) if is_transient_git_failure(&error) => {
-                let wait = wait.mul_f64(thread_rng().gen_range(0.5..1.5));
-                info_msg(&format!(
-                    "Failed to clone the repository `{}` ({}); trying again in {:.1} s.",
-                    url,
-                    error.message(),
-                    wait.as_secs_f64()
-                ));
-                thread::sleep(wait);
-            }
-            result => return result,
-        }
-    }
-    Repository::clone(url, path)
+    retry_with_waits(
+        &CLONE_RETRY_WAITS,
+        &format!("clone the repository `{}`", url),
+        || Repository::clone(url, path),
+        |error| is_transient_git_failure(error).then(|| error.message().to_string()),
+    )
 }
 
 /// Whether `error` is a failure of the connection to a remote, which the next attempt may not
