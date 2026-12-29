@@ -650,7 +650,8 @@ class Gen:
     # ---- statements -----------------------------------------------------------------------------
 
     def statement(self, env, lines, ind, depth):
-        kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2 + ['exchange', 'destructure'] * 2
+        kinds = (['value'] * 4 + ['read_update_use'] * 4 + ['update'] * 2
+                 + ['exchange', 'destructure', 'keep_update_use'] * 2
                  + ['call', 'partial'])
         if self.dense:
             kinds += ['read_update_use'] * 8 + ['update'] * 4
@@ -733,6 +734,50 @@ class Gen:
         if x in env.alive:
             y = self.fresh()
             lines.append('%slet %s = %s;' % (ind, y, self.ck(part[1], x)))
+            env.bind(y, INT)
+
+    def s_keep_update_use(self, env, lines, ind, depth):
+        """Reads a boxed field or an array out of an unboxed container and keeps it: on one path only, or in a union
+        beside another value, which is then taken out of the union. Then reads the field for the last
+        time, updates it in the container, and uses the value kept."""
+        cands = []
+        for v, t in env.alive.items():
+            if isinstance(t, Tup):
+                cands += [(v, k, fty) for k, fty in enumerate(t.items) if fty.is_probeable()]
+            elif isinstance(t, Named) and not t.is_union and not t.boxed:
+                cands += [(v, m, fty) for m, fty in t.members if fty.is_probeable()]
+        if not cands:
+            return self.s_value(env, lines, ind, depth)
+        c, m, fty = self.choice(cands)
+        x, kept = self.fresh('x'), self.fresh('k')
+        lines.append('%slet %s = %s.@%s;' % (ind, x, c, m))
+        benv = env.copy()
+        benv.bind(x, fty)
+        if self.chance(0.6):
+            lines.append('%slet %s = if %s { %s } else { %s };' % (
+                ind, kept, self.expr(BOOL, env, depth + 1), x, self.expr(fty, env.copy(), depth + 1)))
+            uses = [(fty, kept)]
+        else:
+            p, q, bag = self.fresh('p'), self.fresh('q'), self.fresh('b')
+            lines.append('%slet %s = Option::some((%s, %s));' % (
+                ind, kept, x, self.expr(fty, benv, depth + 1)))
+            lines.append('%slet (%s, %s) = %s.as_some;' % (ind, p, q, kept))
+            lines.append('%slet %s = [%s];' % (ind, bag, q))
+            uses = [(fty, '%s.as_some.@0' % kept), (fty, '%s.@(0)' % bag)]
+            x = p
+        read = self.fresh()
+        lines.append('%slet %s = %s;' % (ind, read, self.ck(fty, x)))
+        env.bind(read, INT)
+        f = self.fresh('p')
+        fenv = env.copy()
+        fenv.drop(c)
+        body = []
+        self.probe(f, fty, body, '')
+        upd = self.update_of(f, fty, fenv, depth) or self.expr(fty, fenv, depth + 1)
+        lines.append('%slet %s = %s.mod_%s(|%s| (%s));' % (ind, c, c, m, f, ' '.join(body + [upd])))
+        for t, e in uses:
+            y = self.fresh()
+            lines.append('%slet %s = %s;' % (ind, y, self.ck(t, e)))
             env.bind(y, INT)
 
     def e_project_of(self, c, ct, env):

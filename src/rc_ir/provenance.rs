@@ -9,7 +9,10 @@
 //! and the elimination it drives are a later pass, so this pass only computes provenance.
 //!
 //! `Retain` is the only operation that demotes a leaf (`Fresh`/`Arg` to `Unknown`): duplicating a
-//! reference makes the value shared. Everything else preserves provenance. A boxed container's
+//! reference makes the value shared. It demotes every leaf in scope that may denote the object it
+//! retains (`ownership::LeafAliases`), whichever variable it names, and a variable bound afterwards from a
+//! demoted leaf starts out `Unknown`. So wherever a retain stands among the aliases of its object,
+//! all of them read as shared after it. Everything else preserves provenance. A boxed container's
 //! contents are not tracked (reading an element yields `Unknown`); an unboxed aggregate's children are
 //! tracked, so a boxed value threaded through a tuple or an unboxed union (a loop state) keeps its
 //! provenance.
@@ -23,10 +26,7 @@
 //! `result_prov` and composed with the operands, and branches join by set union. Each function's
 //! effect — its result provenance, symbolic in its parameters — is computed to a fixed point (so
 //! recursion converges) and substituted at a direct call site; an indirect call is conservatively
-//! `Unknown`. A `Retain` demotes the retained variable's own leaves. The *other* variables that alias
-//! the same object — one reached by projecting the same unboxed-aggregate leaf — keep their
-//! provenance, since telling those aliases apart takes the object identity `rc_ir::ownership::origin`
-//! computes, which this pass does not read.
+//! `Unknown`.
 
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::name::FullName;
@@ -39,6 +39,7 @@ use crate::rc_ir::ast::{
     FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::leaf_map::{LeafKey, LeafMap};
+use crate::rc_ir::ownership::{LeafAliases, VarTable};
 use std::collections::hash_map::Entry;
 use std::fmt;
 use std::sync::Arc;
@@ -205,6 +206,13 @@ impl Provenance {
     fn demote(&self, path: &[usize]) -> Provenance {
         self.set_leaves_under(path, LeafOrigin::Unknown)
     }
+
+    /// Whether the boxed leaf at `path` has `Unknown` among its origins, which makes it `Dynamic`
+    /// whatever its other origins are.
+    fn may_be_unknown_at(&self, path: &[usize]) -> bool {
+        self.leaf_origins_at(path)
+            .is_some_and(|origins| origins.contains(&LeafOrigin::Unknown))
+    }
 }
 
 impl fmt::Display for Provenance {
@@ -359,6 +367,9 @@ struct Interpreter<'a> {
     /// Each function's result provenance, symbolic in its parameters (`Arg`), used to compose a
     /// direct call at its call site. Built to a fixed point before the recording pass.
     func_result_provs: &'a Map<FuncRef, Provenance>,
+    /// Which boxed leaves of the body's variables may denote one object, which decides what a `Retain`
+    /// demotes.
+    leaf_aliases: &'a LeafAliases,
     /// The provenance of each local in scope at the program point the interpretation has reached.
     env: Env,
     /// The function each local closure value targets, so a call through it resolves to a direct
@@ -490,11 +501,17 @@ impl Env {
 
 impl<'a> Interpreter<'a> {
     /// An interpreter for one function or global initializer, with every table it records into
-    /// empty. `func_result_provs` is the whole program's effects, which a direct call composes with.
-    fn new(type_env: &'a TypeEnv, func_result_provs: &'a Map<FuncRef, Provenance>) -> Self {
+    /// empty. `func_result_provs` is the whole program's effects, which a direct call composes with,
+    /// and `leaf_aliases` is of the body to interpret.
+    fn new(
+        type_env: &'a TypeEnv,
+        func_result_provs: &'a Map<FuncRef, Provenance>,
+        leaf_aliases: &'a LeafAliases,
+    ) -> Self {
         Interpreter {
             type_env,
             func_result_provs,
+            leaf_aliases,
             env: Env::default(),
             closure_targets: Map::default(),
             bindings: Map::default(),
@@ -566,14 +583,12 @@ impl<'a> Interpreter<'a> {
                 self.interpret(cont)
             }
             RcExpr::Retain(var, path, _, cont) => {
-                // Reference counting is inserted for locals only, so the retained value is in scope.
-                self.env.change(&var.name, |prov| prov.demote(path));
+                self.demote_retained(var, path);
                 // A retain is how a second reference to a value comes into existence, so it ends what
-                // an `is_unique` established: the count it read is no longer the count that holds. The
-                // retain may name an alias of the tested value rather than the value itself, and
-                // telling that apart needs the object identity the borrow pass computes, so every
-                // pending flag goes — the refinement `refine_by_unique_flag` performs would otherwise
-                // restore a value the retain had just shared.
+                // an `is_unique` established: the count it read is no longer the count that holds.
+                // Every pending flag goes, whichever value it tested — the refinement
+                // `refine_by_unique_flag` performs would otherwise restore a value the retain had just
+                // shared.
                 self.is_unique_tested_paths.clear();
                 self.flag_to_tested_leaf.clear();
                 self.interpret(cont)
@@ -591,6 +606,28 @@ impl<'a> Interpreter<'a> {
                 }
                 self.note_unique_flag(container, fields);
                 self.interpret(cont)
+            }
+        }
+    }
+
+    /// Demote to `Unknown` every boxed leaf in scope that may denote an object a `Retain` of the
+    /// subtree `path` of `var` acts on.
+    fn demote_retained(&mut self, var: &RcVar, path: &FieldPath) {
+        // Reference counting is inserted for locals only, so the retained value is in scope.
+        assert!(
+            self.env.get(&var.name).is_some(),
+            "the retained `{}` is not a local in scope",
+            var.name.to_string()
+        );
+        for (name, leaf) in self.leaf_aliases.sharing_with(self.type_env, var, path) {
+            // A variable bound later, or in another arm, is out of scope here.
+            let Some(prov) = self.env.get(name) else {
+                continue;
+            };
+            // Demoting a leaf that may be `Unknown` already changes no verdict. An object is often
+            // retained many times, so most leaves are passed over here.
+            if !prov.may_be_unknown_at(leaf) {
+                self.env.change(name, |prov| prov.demote(leaf));
             }
         }
     }
@@ -847,14 +884,13 @@ fn merge_by_unique_name<V>(whole: &mut Map<FullName, V>, one: Map<FullName, V>, 
 }
 
 /// Analyze every function and global initializer of `prog`, after computing each function's result
-/// provenance to a fixed point so that a call composes its callee's effect. `prog`'s retains must
-/// not have moved (`RcProgram::retains_sunk`).
+/// provenance to a fixed point so that a call composes its callee's effect.
 pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalysis {
-    assert!(
-        !prog.retains_sunk,
-        "provenance is analyzed after `sink_retains` moved the retains, where an alias bound above a \
-         moved retain would read as unique"
-    );
+    let func_leaf_aliases: Map<FuncRef, LeafAliases> = prog
+        .funcs
+        .values()
+        .map(|f| (f.name.clone(), LeafAliases::of(&VarTable::of(f), type_env)))
+        .collect();
     // Phase 1: compute each function's effect (its result provenance, symbolic in its parameters) to
     // a fixed point. A direct call substitutes the callee's effect, so recursion needs iteration;
     // the lattice is finite and the join is monotone, so it converges. Start each effect at `⊥`.
@@ -872,7 +908,8 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
         let mut next = func_result_provs.clone();
         let mut changed = false;
         for func in prog.funcs.values() {
-            let mut interpreter = Interpreter::new(type_env, &func_result_provs);
+            let mut interpreter =
+                Interpreter::new(type_env, &func_result_provs, &func_leaf_aliases[&func.name]);
             let result = interpreter.run_func(func);
             let merged = func_result_provs[&func.name].join(&result);
             if merged != func_result_provs[&func.name] {
@@ -907,12 +944,14 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
         );
     };
     for func in prog.funcs.values() {
-        let mut interpreter = Interpreter::new(type_env, &func_result_provs);
+        let mut interpreter =
+            Interpreter::new(type_env, &func_result_provs, &func_leaf_aliases[&func.name]);
         interpreter.run_func(func);
         merge(interpreter);
     }
     for glob in &prog.globals {
-        let mut interpreter = Interpreter::new(type_env, &func_result_provs);
+        let leaf_aliases = LeafAliases::of(&VarTable::body_only(&glob.init), type_env);
+        let mut interpreter = Interpreter::new(type_env, &func_result_provs, &leaf_aliases);
         interpreter.interpret(&glob.init);
         merge(interpreter);
     }
@@ -925,16 +964,9 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        analyze_program, resolve, sole_origin, Env, LeafOrigin, Provenance, SharingVerdict,
-        Uniqueness,
-    };
+    use super::{resolve, sole_origin, Env, LeafOrigin, Provenance, SharingVerdict, Uniqueness};
     use crate::ast::name::FullName;
-    use crate::ast::type_env::TypeEnv;
-    use crate::fixstd::builtin::builtin_tycons;
-    use crate::misc::{Map, Set};
-    use crate::rc_ir::borrow::sink_retains;
-    use crate::rc_ir::test_program::{func, global_name, prog};
+    use crate::misc::Set;
 
     /// A single boxed value's provenance: one leaf at the root path.
     fn boxed(origin: LeafOrigin) -> Provenance {
@@ -1186,18 +1218,5 @@ mod tests {
             resolve(&agg(vec![Provenance::empty(), fresh()]), &[]),
             uniq(vec![(vec![1], SharingVerdict::Unique)])
         );
-    }
-
-    /// Verifies that `analyze_program` accepts a program before `sink_retains` and refuses the same
-    /// program after it. Provenance reads a retain as demoting only the variable it names, and a
-    /// moved retain can sit below where an alias is bound.
-    #[test]
-    #[should_panic(expected = "after `sink_retains` moved the retains")]
-    fn analyze_program_refuses_a_program_whose_retains_sunk() {
-        let type_env = TypeEnv::new(builtin_tycons(), Map::default());
-        let main = global_name("main");
-        let unsunk = prog(vec![func(main.clone(), &[])], vec![], &[main]);
-        analyze_program(&unsunk, &type_env);
-        analyze_program(&sink_retains(&unsunk, &type_env), &type_env);
     }
 }

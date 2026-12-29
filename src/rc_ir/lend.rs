@@ -642,7 +642,6 @@ mod tests {
             funcs: [(name.clone(), func)].into_iter().collect(),
             globals: vec![],
             roots: [name.name.clone()].into_iter().collect(),
-            retains_sunk: false,
         };
         lend_reads(&prog, &type_env()).funcs[&name].body.clone()
     }

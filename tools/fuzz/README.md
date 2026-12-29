@@ -20,7 +20,9 @@ catch-all arms), loop, fold, recurse through `Std::fix`, call global functions a
 generic over a trait (`Weigh`), apply global functions partially, and apply closures that capture
 variables. A statement often reads a part out of a container, updates the container under the same
 name, and then uses the part read: the shape in which a wrong reference count shows itself as a use
-after free, a leak, or an update made in place on an object another reference still reads.
+after free, a leak, or an update made in place on an object another reference still reads. Another
+statement keeps a field of an unboxed container on one path only, or in a union beside another value,
+before it updates that field in the container.
 
 `main` prints one checksum of the values alive at its end. Every `I64` the program computes lies in
 `[0, 1000003)`, every array is non-empty and every index is reduced modulo the size, so a program
