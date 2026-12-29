@@ -367,14 +367,13 @@ struct Interpreter<'a> {
     /// Each function's result provenance, symbolic in its parameters (`Arg`), used to compose a
     /// direct call at its call site. Built to a fixed point before the recording pass.
     func_result_provs: &'a Map<FuncRef, Provenance>,
+    /// The variables of the body, which resolve a call to its callee.
+    vars: &'a VarTable,
     /// Which boxed leaves of the body's variables may denote one object, which decides what a `Retain`
     /// demotes.
     leaf_aliases: &'a LeafAliases,
     /// The provenance of each local in scope at the program point the interpretation has reached.
     env: Env,
-    /// The function each local closure value targets, so a call through it resolves to a direct
-    /// callee. Populated as `Closure` bindings are interpreted (a forward pass sees them first).
-    closure_targets: Map<FullName, FuncRef>,
     /// The provenance recorded at each variable's binding, for the dump. Names are globally unique.
     bindings: Map<FullName, Provenance>,
     /// For each operation that branches on a container's uniqueness (a force-unique op or `is_unique`),
@@ -502,18 +501,19 @@ impl Env {
 impl<'a> Interpreter<'a> {
     /// An interpreter for one function or global initializer, with every table it records into
     /// empty. `func_result_provs` is the whole program's effects, which a direct call composes with,
-    /// and `leaf_aliases` holds the aliases of the body to interpret.
+    /// and `vars` and `leaf_aliases` hold the variables of the body to interpret and their aliases.
     fn new(
         type_env: &'a TypeEnv,
         func_result_provs: &'a Map<FuncRef, Provenance>,
+        vars: &'a VarTable,
         leaf_aliases: &'a LeafAliases,
     ) -> Self {
         Interpreter {
             type_env,
             func_result_provs,
+            vars,
             leaf_aliases,
             env: Env::default(),
-            closure_targets: Map::default(),
             bindings: Map::default(),
             unique_check_operand_provs: Map::default(),
             call_arg_provs: Map::default(),
@@ -670,11 +670,8 @@ impl<'a> Interpreter<'a> {
                 let decl = op.result_prov(&result.ty, &arg_tys, self.type_env);
                 decl.compose(&arg_provs)
             }
-            RcRhs::Closure(fref, _) => {
-                // `{funptr, capture}`: the capture is a freshly allocated (or null) object. Remember
-                // which function this closure targets so a later call through it resolves directly.
-                self.closure_targets
-                    .insert(result.name.clone(), fref.clone());
+            RcRhs::Closure(..) => {
+                // `{funptr, capture}`: the capture is a freshly allocated (or null) object.
                 Provenance::uniform(&result.ty, self.type_env, LeafOrigin::Fresh)
             }
             RcRhs::App(callee, args) => self.interpret_app(result, callee, args),
@@ -701,12 +698,9 @@ impl<'a> Interpreter<'a> {
         self.call_arg_provs
             .insert(result.name.clone(), arg_provs.clone());
 
-        let target = self.closure_targets.get(&callee.name).cloned().or_else(|| {
-            let fref = FuncRef {
-                name: callee.name.clone(),
-            };
-            self.func_result_provs.contains_key(&fref).then_some(fref)
-        });
+        let target = self
+            .vars
+            .direct_callee(callee, |fref| self.func_result_provs.contains_key(fref));
         let Some(fref) = target else {
             return Provenance::uniform(&result.ty, self.type_env, LeafOrigin::Unknown);
         };
@@ -886,10 +880,15 @@ fn merge_by_unique_name<V>(whole: &mut Map<FullName, V>, one: Map<FullName, V>, 
 /// Analyze every function and global initializer of `prog`, after computing each function's result
 /// provenance to a fixed point so that a call composes its callee's effect.
 pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalysis {
-    let func_leaf_aliases: Map<FuncRef, LeafAliases> = prog
+    // What the interpretation of each function reads about its variables, the same in every round.
+    let func_vars: Map<FuncRef, (VarTable, LeafAliases)> = prog
         .funcs
         .values()
-        .map(|f| (f.name.clone(), LeafAliases::of(&VarTable::of(f), type_env)))
+        .map(|f| {
+            let vars = VarTable::of(f);
+            let leaf_aliases = LeafAliases::of(&vars, type_env);
+            (f.name.clone(), (vars, leaf_aliases))
+        })
         .collect();
     // Phase 1: compute each function's effect (its result provenance, symbolic in its parameters) to
     // a fixed point. A direct call substitutes the callee's effect, so recursion needs iteration;
@@ -908,8 +907,9 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
         let mut next = func_result_provs.clone();
         let mut changed = false;
         for func in prog.funcs.values() {
+            let (vars, leaf_aliases) = &func_vars[&func.name];
             let mut interpreter =
-                Interpreter::new(type_env, &func_result_provs, &func_leaf_aliases[&func.name]);
+                Interpreter::new(type_env, &func_result_provs, vars, leaf_aliases);
             let result = interpreter.run_func(func);
             let merged = func_result_provs[&func.name].join(&result);
             if merged != func_result_provs[&func.name] {
@@ -944,14 +944,15 @@ pub fn analyze_program(prog: &RcProgram, type_env: &TypeEnv) -> ProvenanceAnalys
         );
     };
     for func in prog.funcs.values() {
-        let mut interpreter =
-            Interpreter::new(type_env, &func_result_provs, &func_leaf_aliases[&func.name]);
+        let (vars, leaf_aliases) = &func_vars[&func.name];
+        let mut interpreter = Interpreter::new(type_env, &func_result_provs, vars, leaf_aliases);
         interpreter.run_func(func);
         merge(interpreter);
     }
     for glob in &prog.globals {
-        let leaf_aliases = LeafAliases::of(&VarTable::body_only(&glob.init), type_env);
-        let mut interpreter = Interpreter::new(type_env, &func_result_provs, &leaf_aliases);
+        let vars = VarTable::body_only(&glob.init);
+        let leaf_aliases = LeafAliases::of(&vars, type_env);
+        let mut interpreter = Interpreter::new(type_env, &func_result_provs, &vars, &leaf_aliases);
         interpreter.interpret(&glob.init);
         merge(interpreter);
     }
