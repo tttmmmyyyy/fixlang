@@ -10,7 +10,7 @@
 //!
 //! `Retain` is the only operation that demotes a leaf (`Fresh`/`Arg` to `Unknown`): duplicating a
 //! reference makes the value shared. It demotes every leaf in scope that may denote the object it
-//! retains (`leaf_aliases::LeafAliases`), whichever variable it names, and a variable bound afterwards from a
+//! retains (`LeafAliases`), whichever variable it names, and a variable bound afterwards from a
 //! demoted leaf starts out `Unknown`. So wherever a retain stands among the aliases of its object,
 //! all of them read as shared after it. Everything else preserves provenance. A boxed container's
 //! contents are not tracked (reading an element yields `Unknown`); an unboxed aggregate's children are
