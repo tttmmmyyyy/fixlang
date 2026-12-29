@@ -453,17 +453,20 @@ class Gen:
             return self.literal(ty)
         if isinstance(ty, Arr):
             if self.chance(0.3):
-                j = self.fresh('j')
-                benv = env.copy()
-                benv.bind(j, INT)
-                return 'Array::from_map(%s %% 3 + 1, |%s| %s)' % (
-                    self.int_atom(env), j, self.expr(ty.elem, benv, depth + 1))
+                return self.array_from_map(ty, env, depth)
             return '[%s]' % ', '.join(sub(ty.elem) for _ in range(self.r.randint(1, 3)))
         if isinstance(ty, Tup):
             return '(%s, %s)' % (sub(ty.items[0]), sub(ty.items[1]))
         if isinstance(ty, Fn):
             return self.lambda_(ty, env, depth)
         return self.construct(ty, sub, depth)
+
+    def array_from_map(self, ty, env, depth):
+        j = self.fresh('j')
+        benv = env.copy()
+        benv.bind(j, INT)
+        return 'Array::from_map(%s %% 3 + 1, |%s| %s)' % (
+            self.int_atom(env), j, self.expr(ty.elem, benv, depth + 1))
 
     def lambda_(self, ty, env, depth):
         p = self.fresh('p')
@@ -751,9 +754,10 @@ class Gen:
                 cands += [(v, k, fty) for k, fty in enumerate(t.items) if fty.is_probeable()]
             elif isinstance(t, Named) and not t.is_union and not t.boxed:
                 cands += [(v, m, fty) for m, fty in t.members if fty.is_probeable()]
-        if not cands:
-            return self.s_value(env, lines, ind, depth)
-        c, m, fty = self.choice(cands)
+        if cands and self.chance(0.3):
+            c, m, fty = self.choice(cands)
+        else:
+            c, m, fty = self.new_holder(env, lines, ind, depth)
         x, kept = self.fresh('x'), self.fresh('k')
         lines.append('%slet %s = %s.@%s;' % (ind, x, c, m))
         benv = env.copy()
@@ -795,6 +799,20 @@ class Gen:
             y = self.fresh()
             lines.append('%slet %s = %s;' % (ind, y, self.ck(t, e)))
             env.bind(y, INT)
+
+    def new_holder(self, env, lines, ind, depth):
+        """Binds a tuple whose field 0 is an object made there, which nothing else refers to. Returns the
+        tuple, the field and the type of the field."""
+        types = [self.random_type(1) for _ in range(20)]
+        fty = next((t for t in types if t.is_probeable()), Arr(INT))
+        if isinstance(fty, Arr):
+            value = self.array_from_map(fty, env, depth + 1)
+        else:
+            value = self.e_build(fty, env, depth + 1)
+        c = self.fresh('h')
+        lines.append('%slet %s : %s = (%s, %s);' % (ind, c, Tup(fty, INT).fix, value, self.int_atom(env)))
+        env.bind(c, Tup(fty, INT))
+        return c, 0, fty
 
     def e_project_of(self, c, ct, env):
         """A read of a part of `c`: the expression and its type."""
