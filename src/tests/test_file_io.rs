@@ -378,8 +378,8 @@ void *load()
     fs::remove_file(tmp_file).unwrap();
 }
 
-/// The C source of `forbid_growing_files`, after which every write of the process that would lengthen a
-/// file fails.
+/// The C source of `forbid_growing_files`. After a call to it, every write that would make a file
+/// longer fails.
 const FORBID_GROWING_FILES: &str = r#"
 #include <signal.h>
 #include <sys/resource.h>
