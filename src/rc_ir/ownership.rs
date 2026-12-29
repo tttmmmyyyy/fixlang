@@ -288,8 +288,8 @@ fn origin_inner(vars: &VarTable, type_env: &TypeEnv, var: &FullName, path: &[usi
 }
 
 /// The alias edge a variable's binding offers at a path: where the value at that path comes from,
-/// one binding back. `origin` follows these edges to the object a leaf belongs to, and every name it
-/// passes on the way holds the same reference.
+/// one binding back. Following these edges leads to the object a leaf belongs to, and every name passed
+/// on the way holds the same reference.
 pub(crate) enum AliasStep {
     /// The value is its own object: a parameter or capture, a producer, a global, or a value read
     /// out of a boxed container, which the read retains or lends (`lend::lend_reads`).
