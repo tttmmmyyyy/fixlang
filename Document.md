@@ -3303,8 +3303,6 @@ To use a registry file you created, add its URL or file path to the `registries`
 
 The default registry file is `https://raw.githubusercontent.com/tttmmmyyyy/fixlang-registry/refs/heads/main/registry.toml`, managed in [this repository](https://github.com/tttmmmyyyy/fixlang-registry). This default registry is implicitly added to the end of the `registries` list in the configuration file.
 
-A project newly added to a registry file at a URL can take several minutes to be found by `fix deps add` and `fix deps list`.
-
 ## Deprecation
 
 Library authors can mark a global value or a trait member as **deprecated** with the `DEPRECATED[{target_path}, "{message}"];` pragma. References to a deprecated item produce a compiler warning carrying the author's message; compilation continues unless deprecation warnings are explicitly promoted to errors.
