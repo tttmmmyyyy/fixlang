@@ -98,6 +98,22 @@ impl VarTable {
         vars
     }
 
+    /// The function a call of `callee` runs: the target of a closure value built in this body, or the
+    /// top-level function of that name, where `is_func` says the program has one. `None` for a call
+    /// whose callee is known only when it runs.
+    pub(crate) fn direct_callee(
+        &self,
+        callee: &RcVar,
+        is_func: impl Fn(&FuncRef) -> bool,
+    ) -> Option<FuncRef> {
+        self.closure_targets.get(&callee.name).cloned().or_else(|| {
+            Some(FuncRef {
+                name: callee.name.clone(),
+            })
+            .filter(is_func)
+        })
+    }
+
     /// An empty table, which a constructor fills.
     fn empty() -> VarTable {
         VarTable {
@@ -646,16 +662,7 @@ fn resolve_callee_params<'a>(
     vars: &VarTable,
     prog: &'a RcProgram,
 ) -> Option<&'a [RcVar]> {
-    let fref = vars
-        .closure_targets
-        .get(&callee.name)
-        .cloned()
-        .or_else(|| {
-            let fref = FuncRef {
-                name: callee.name.clone(),
-            };
-            prog.funcs.contains_key(&fref).then_some(fref)
-        })?;
+    let fref = vars.direct_callee(callee, |fref| prog.funcs.contains_key(fref))?;
     // A closure target is registered as a function when it is lifted, and the other branch resolved
     // the name against the program already, so the callee is there either way. Reporting it absent
     // here would read as an indirect call and quietly give up the borrow optimization.
