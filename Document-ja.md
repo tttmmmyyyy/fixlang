@@ -3410,7 +3410,7 @@ git = "https://github.com/example/fixlang-anotherproject"
 
 デフォルトのレジストリファイルは `https://raw.githubusercontent.com/tttmmmyyyy/fixlang-registry/refs/heads/main/registry.toml` であり、[このリポジトリ](https://github.com/tttmmmyyyy/fixlang-registry)で管理されています。このデフォルトのレジストリは、設定ファイルの `registries` リストの末尾に暗黙的に追加されます。
 
-URL から取得したレジストリファイルは手元に保存され、サーバーが `Cache-Control` ヘッダーの `max-age` で認める間（最長 1 時間）は、保存したものが使われます。デフォルトのレジストリでは 5 分です。そのため、新しく登録されたプロジェクトが見つかるまでに、数分かかることがあります。ネットワークに接続していないときなど、レジストリファイルを取得できない場合は、警告を表示して、保存したものを使います。
+URL で指定したレジストリファイルに新しく追加されたプロジェクトは、`fix deps add` や `fix deps list` で見つかるようになるまでに、数分かかることがあります。
 
 ## 非推奨化（Deprecation）
 

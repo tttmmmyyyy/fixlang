@@ -6,14 +6,14 @@
 
 #### Tool
 
-- #446, #930, #1260: `fix deps add` and `fix deps list` now save the registry files they fetch, and use the saved copy for as long as the server allows (five minutes for the default registry). When a registry file cannot be fetched, for example offline or because of a rate limit, they show a warning and use the saved copy.
+- #446, #930, #1260: `fix deps add` and `fix deps list` now keep working, with a warning, when a registry file they fetched before cannot be fetched again, for example offline or because of a rate limit. A newly registered project can take several minutes to be found.
 
 ### Fixed
 
 #### Tool
 
-- #445, #1260: When the server of a registry refuses to give the registry file, `fix deps add` and `fix deps list` now report the HTTP status, such as `404 Not Found`. They used to report that the registry file could not be parsed. They also try again after a temporary failure of the server.
-- #944, #1260: `fix deps add` no longer fails because of a registry that comes after the ones listing the projects to add. It used to read every registry, so adding a project from a local registry file needed a network connection.
+- #445, #1260: When the server of a registry answers with an error, `fix deps add` and `fix deps list` now report the HTTP status, such as `404 Not Found`, instead of a failure to parse the registry file.
+- #944, #1260: `fix deps add` no longer fails because the default registry cannot be fetched when another registry lists the projects to add.
 
 ## [1.7.2] - 2026-12-27
 

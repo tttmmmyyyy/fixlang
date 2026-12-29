@@ -111,7 +111,7 @@ impl FetchFailure {
             self.reason()
         );
         if matches!(self, FetchFailure::Status(StatusCode::TOO_MANY_REQUESTS)) {
-            msg += "\nhint: The server limits how often it can be accessed. Wait a while and try again.";
+            msg += "\nhint: Wait a while and try again.";
         }
         Errors::from_msg(msg)
     }
