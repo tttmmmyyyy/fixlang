@@ -1,6 +1,19 @@
 use crate::misc::{Map, Set};
 use std::{collections::VecDeque, hash::Hash};
 
+/// The nodes of a graph reached from `starts`, themselves included. `edges` lists the targets of the
+/// edges leaving each node.
+pub fn reachable(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
+    let mut reached = Set::default();
+    let mut stack = starts;
+    while let Some(node) = stack.pop() {
+        if reached.insert(node) {
+            stack.extend(&edges[node]);
+        }
+    }
+    reached
+}
+
 /// A directed graph whose nodes are the indices `0..len()`, each holding an element of type `T`.
 pub struct Graph<T> {
     /// The element held by each node, indexed by node.

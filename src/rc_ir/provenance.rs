@@ -210,8 +210,7 @@ impl Provenance {
     /// Whether the boxed leaf at `path` has `Unknown` among its origins, which makes it `Dynamic`
     /// whatever its other origins are.
     fn may_be_unknown_at(&self, path: &[usize]) -> bool {
-        self.leaf_origins_at(path)
-            .is_some_and(|origins| origins.contains(&LeafOrigin::Unknown))
+        self.0.leaf_at(path).contains(&LeafOrigin::Unknown)
     }
 }
 

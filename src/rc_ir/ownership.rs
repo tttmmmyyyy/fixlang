@@ -23,6 +23,7 @@ use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::constants::{CLOSURE_CAPTURE_IDX, CLOSURE_FIELD_COUNT};
+use crate::graph::reachable;
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
     returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
@@ -355,6 +356,11 @@ impl LeafAliases {
     ) {
         // A name the table does not hold is a global.
         let Some(source_ty) = vars.var_tys.get(source) else {
+            assert!(
+                source.is_global(),
+                "a boxed leaf aliases the local `{}`, which the body does not bind",
+                source.to_string()
+            );
             self.is_entry[index] = true;
             return;
         };
@@ -395,19 +401,6 @@ impl LeafAliases {
             .into_iter()
             .map(|index| &self.leaves[index])
     }
-}
-
-/// The nodes of a graph reached from `starts`, themselves included. `edges` lists the targets of the
-/// edges leaving each node.
-fn reachable(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
-    let mut reached = Set::default();
-    let mut stack = starts;
-    while let Some(node) = stack.pop() {
-        if reached.insert(node) {
-            stack.extend(&edges[node]);
-        }
-    }
-    reached
 }
 
 /// The alias edge a variable's binding offers at a path: where the value at that path comes from,
