@@ -1,0 +1,56 @@
+module Main;
+
+// Each global holds closures its own initializer makes, which hold arrays the initializer built, and
+// reaches them along a path of its own. The initializer marks those arrays global when it returns,
+// after the closures are made. In development mode, an operation annotated local checks that its
+// object is local, so a closure the analysis missed stops the program there.
+
+// Built at run time: an array literal of numbers is a constant the whole program shares.
+built : I64 -> Array (Array I64);
+built = |n| Array::from_map(3, |i| Array::from_map(2, |j| n + i + j));
+
+count : Array (Array I64) -> I64 -> I64;
+count = |rows, y| rows.to_iter.fold(y, |x, s| s + x.push_back(y).@size);
+
+// A closure handed to foreign code and taken back.
+handed : Box (I64 -> I64);
+handed = (
+    let rows = built(1);
+    let ptr = FFI::boxed_to_retained_ptr(Box::make(|y| count(rows, y))).unsafe_perform;
+    FFI::boxed_from_retained_ptr(ptr).unsafe_perform
+);
+
+// A closure made by the function an operation applies.
+made_in_operation : Box (I64 -> I64);
+made_in_operation = Box::make(0).mutate_boxed(|_| (
+    let rows = built(2);
+    pure(Box::make(|y| count(rows, y)))
+)).@1;
+
+type Pair = struct { first : I64 -> I64, second : I64 -> I64 };
+
+// `p` with its fields swapped `k` times. Recursive, so that it stays a function of its own.
+swap_times : I64 -> Pair -> Pair;
+swap_times = |k, p| if k == 0 { p } else { swap_times(k - 1, Pair { first : p.@second, second : p.@first }) };
+
+// `f`, passed through an operation, so that it stays a closure value.
+through_operation : (I64 -> I64) -> (I64 -> I64);
+through_operation = |f| Box::make(0).mutate_boxed(|_| pure(f)).@1;
+
+// Closures put into a struct and taken out of it.
+swapped : Pair;
+swapped = (
+    let rows = built(3);
+    let first = |y| count(rows, y);
+    let rows = built(4);
+    let second = |y| count(rows, y + 1);
+    swap_times(3, Pair { first : first.through_operation, second : second.through_operation })
+);
+
+main : IO ();
+main = (
+    assert_eq(|_|"handed to foreign code", (handed.@value)(1) + (handed.@value)(2), 21);;
+    assert_eq(|_|"made in an operation", (made_in_operation.@value)(1) + (made_in_operation.@value)(2), 21);;
+    assert_eq(|_|"through a struct", (swapped.@first)(1) + (swapped.@second)(2), 22);;
+    pure()
+);

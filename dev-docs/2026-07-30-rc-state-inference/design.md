@@ -1,5 +1,9 @@
 # Locality 推論の設計: global 由来の値を前向きに追う
 
+> クロージャが捕捉した値の扱いは、この文書を書いた後に変わった。クロージャの本体の関数も、捕捉
+> オブジェクトの locality ごとに複製する。その仕組みと正しさの論証は
+> `dev-docs/2026-12-27-closure-capture-locality/design.md` にある。
+
 ## 概要
 
 実行時の参照カウント状態バイト（LOCAL / THREADED / GLOBAL）は残したまま、RC IR 上の前向き

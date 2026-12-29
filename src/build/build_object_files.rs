@@ -38,10 +38,11 @@ use crate::{
         lower::lower_program,
         print::{program_to_string_annotated, Annotations},
         provenance::analyze_program,
-        publication::{published_leaves, PublishedLeaves},
         rc_insert::insert_rc,
         simplify::simplify,
-        unique_check_elim, validate,
+        unique_check_elim,
+        unproved::find_unproved,
+        validate,
     },
     target_triple::BuildTarget,
     tbaa::MemoryRegion,
@@ -158,18 +159,10 @@ fn optimize_rc_program(
     prog = unique_check_elim::specialize(&prog, type_env);
     validate(&prog, "after specialize");
     prune(&mut prog, "after dce following specialize");
-    // In a threaded build, `Std::FFI::pack_for_thread` and `Std::mark_threaded` mark an object
-    // threaded while other bindings still reach it, and so may another Fix image given the object
-    // by `Std::FFI::boxed_to_retained_ptr`. Locality inference proves nothing of those bindings.
-    // Where such an object may have come from a caller the analysis does not see, every operation
-    // keeps the runtime dispatch.
-    let published = if config.threaded {
-        published_leaves(&prog, type_env)
-    } else {
-        Some(PublishedLeaves::none())
-    };
-    if let Some(published) = published {
-        prog = locality::specialize(&prog, type_env, &published);
+    // `find_unproved` answers `None` when an object another thread may reach comes from a caller it
+    // does not see. Every operation then keeps the runtime dispatch.
+    if let Some(unproved) = find_unproved(&prog, type_env, config.threaded) {
+        prog = locality::specialize(&prog, type_env, &unproved);
         validate(&prog, "after locality");
         prune(&mut prog, "after dce following locality");
     }

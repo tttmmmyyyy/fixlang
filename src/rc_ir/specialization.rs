@@ -15,8 +15,8 @@
 //! The clone keyed on the least informative inputs keeps the original function's name and is called
 //! the *canonical* one. Every function keeps its canonical version, since a pass that routes calls
 //! reads no root set and so takes any function to be callable; specialization only adds the more
-//! specific clones the call sites reach. `dead_code_elim::eliminate_unreachable` then drops the
-//! versions nothing calls.
+//! specific clones that the call sites, and the closures made, ask for.
+//! `dead_code_elim::eliminate_unreachable` then drops the versions nothing refers to.
 
 use crate::misc::{Map, Set};
 use crate::rc_ir::ast::{FuncRef, RcExprNode, RcFunc, RcProgram, RcVar};
@@ -33,9 +33,9 @@ use std::hash::Hash;
 /// uniqueness does, since duplicating a reference costs a value its claim to be the only one — is
 /// bounded only by luck.
 ///
-/// So the count is bounded outright. Past it, a call routes to the canonical version, which is keyed
-/// on the least informative inputs and therefore carries no annotation at all: exceeding the budget
-/// costs precision and can never cost soundness, whatever the bound is set to. The value is chosen
+/// So the count is bounded outright. Past it, a request answers the canonical version, which is
+/// keyed on the least informative inputs and so claims nothing of them: exceeding the budget costs
+/// precision and can never cost soundness, whatever the bound is set to. The value is chosen
 /// against the corpus, whose most-cloned function stays well under it.
 const MAX_CLONES_PER_FUNCTION: usize = 16;
 
@@ -109,10 +109,10 @@ impl<K: CloneKey> CloneRegistry<K> {
 
     /// The output name of the clone `(fref, key)`, enqueuing it for materialization the first time
     /// it is asked for. `keep_canonical` must have recorded `fref` first. The canonical clone keeps
-    /// the original name; every other key gets a fresh
-    /// name, minted once per key, until the function has as many as `MAX_CLONES_PER_FUNCTION`
-    /// allows — past that the answer is the canonical name, which is always available and proves
-    /// nothing, so the call it routes keeps every dispatch it had.
+    /// the original name; every other key gets a fresh name, minted once per key, until the function
+    /// has as many as `MAX_CLONES_PER_FUNCTION` allows — past that the answer is the canonical name,
+    /// which is always available and proves nothing, so whatever carries the name keeps every dispatch
+    /// it had.
     pub fn request(&mut self, fref: &FuncRef, key: K) -> FuncRef {
         if self.is_canonical(fref, &key) {
             return fref.clone();
@@ -190,13 +190,14 @@ impl<K: CloneKey> CloneRegistry<K> {
     }
 }
 
-/// The functions that reach a seed through the calls of `callees`: the least set containing every
-/// seed and closed under "calls a member".
+/// The functions that reach a seed through the edges of `callees`: the least set containing every
+/// seed and every function with an edge to a member. An edge leads from a function to one it calls
+/// and, in a pass that specializes closures, to one carried by a closure it makes.
 ///
 /// A specializing pass gates its clones on this. Whatever makes one function worth cloning — a
 /// reference-counting site whose answer depends on the inputs, a uniqueness check in the body —
-/// travels to its callers, because a caller cloned for its own inputs is what lets the callee be
-/// called with more informative ones.
+/// travels back along the edges, because a function cloned for its own inputs is what lets the
+/// function it calls, or puts into a closure, be given more informative ones.
 pub fn callers_of(seeds: Set<FuncRef>, callees: &Map<FuncRef, Vec<FuncRef>>) -> Set<FuncRef> {
     let mut reaching = seeds;
     loop {
@@ -214,9 +215,9 @@ pub fn callers_of(seeds: Set<FuncRef>, callees: &Map<FuncRef, Vec<FuncRef>>) -> 
 }
 
 /// The function a direct call names, when routing that call to a clone is possible: the callee
-/// resolves to a function of this program, it takes no capture (a closure is reached indirectly, so
-/// it keeps its single canonical version), and it is one the pass's gate passes — a function the key
-/// cannot change is the same under every key, so cloning it would only make redundant copies.
+/// resolves to a function of this program, it takes no capture (a direct call passes none, so it
+/// calls the canonical version), and it is one the pass's gate passes — a function the key cannot
+/// change is the same under every key, so cloning it would only make redundant copies.
 pub fn specializable_callee(
     prog: &RcProgram,
     callee: &RcVar,
