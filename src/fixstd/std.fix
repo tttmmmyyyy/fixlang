@@ -1346,12 +1346,12 @@ namespace IO {
     // 
     // * `handle` - The IOHandle to be closed.
     close_file : IOHandle -> IO ();
-    close_file = |handle| _close_file_checked(handle);; pure();
+    close_file = |handle| _try_close_file(handle);; pure();
 
     // Closes a file, and returns whether it succeeded. Closing fails when the data still in the buffer
     // of the file cannot be written, for example. Closing an already closed `IOHandle` succeeds.
-    _close_file_checked : IOHandle -> IO Bool;
-    _close_file_checked = |handle| (
+    _try_close_file : IOHandle -> IO Bool;
+    _try_close_file = |handle| (
         let res = *handle.@_data.borrow_io(|handle_ptr| FFI_CALL_IO[CInt fixruntime_iohandle_close(Ptr), handle_ptr]);
         pure $ res == 0.c_int
     );
@@ -1685,7 +1685,7 @@ namespace IO {
     with_file = |path, mode, action| (
         let handle = *open_file(path, mode);
         let res = *action(handle).to_result.lift;
-        let closed = *_close_file_checked(handle).lift;
+        let closed = *_try_close_file(handle).lift;
         if res.is_ok && !closed {
             throw $ "Failed to close a file, so data written to it may be lost: " + path.to_string
         };
