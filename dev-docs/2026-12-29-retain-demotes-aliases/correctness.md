@@ -15,7 +15,7 @@ RC IR は、参照カウントを増やす `Retain` と減らす `Release` を�
 `Unknown` を含む葉は、一意と判定されない。`Arg` を含む葉の判定は、呼び出し元での実引数の判定で決まる。
 
 `Retain` は、対象のオブジェクトを指しうるスコープ内の葉を、すべて `Unknown` に下げる。
-どの葉が同じオブジェクトを指しうるかは、`LeafAliases` (`src/rc_ir/ownership.rs`) が答える。
+どの葉が同じオブジェクトを指しうるかは、`LeafAliases` (`src/rc_ir/leaf_aliases.rs`) が答える。
 `LeafAliases` は、葉から、その値の出どころの葉への辺を持つグラフである。
 `LeafAliases::sharing_with` は、対象の葉から辺をさかのぼり、オブジェクトが本体に入ってくる葉
 (作られた所、引数、呼び出しの結果、グローバルや boxed の容器から読んだ所) を求め、

@@ -10,7 +10,7 @@
 //!
 //! `Retain` is the only operation that demotes a leaf (`Fresh`/`Arg` to `Unknown`): duplicating a
 //! reference makes the value shared. It demotes every leaf in scope that may denote the object it
-//! retains (`ownership::LeafAliases`), whichever variable it names, and a variable bound afterwards from a
+//! retains (`leaf_aliases::LeafAliases`), whichever variable it names, and a variable bound afterwards from a
 //! demoted leaf starts out `Unknown`. So wherever a retain stands among the aliases of its object,
 //! all of them read as shared after it. Everything else preserves provenance. A boxed container's
 //! contents are not tracked (reading an element yields `Unknown`); an unboxed aggregate's children are
@@ -38,8 +38,9 @@ use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
     FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
+use crate::rc_ir::leaf_aliases::LeafAliases;
 use crate::rc_ir::leaf_map::{LeafKey, LeafMap};
-use crate::rc_ir::ownership::{LeafAliases, VarTable};
+use crate::rc_ir::ownership::VarTable;
 use std::collections::hash_map::Entry;
 use std::fmt;
 use std::sync::Arc;
