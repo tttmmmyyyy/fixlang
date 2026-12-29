@@ -3,7 +3,7 @@ use std::{collections::VecDeque, hash::Hash};
 
 /// The nodes of a graph reached from `starts`, themselves included. `edges` lists the targets of the
 /// edges leaving each node.
-pub fn reachable(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
+pub fn reachable_nodes(edges: &[Vec<usize>], starts: Vec<usize>) -> Set<usize> {
     let mut reached = Set::default();
     let mut stack = starts;
     while let Some(node) = stack.pop() {
@@ -72,7 +72,7 @@ impl<T> Graph<T> {
 
     /// The nodes reachable from `from`, `from` included.
     pub fn reachable_nodes(&self, from: usize) -> Set<usize> {
-        reachable(&self.edges, vec![from])
+        reachable_nodes(&self.edges, vec![from])
     }
 
     /// Finds a loop. For a loop `a(1) -> a(2) -> ... -> a(n) -> a(1)`, returns

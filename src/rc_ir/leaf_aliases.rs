@@ -2,7 +2,7 @@
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
-use crate::graph::reachable;
+use crate::graph::reachable_nodes;
 use crate::misc::Map;
 use crate::rc_ir::ast::{FieldPath, RcVar, VarPath};
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
@@ -101,7 +101,7 @@ impl LeafAliases {
     /// The boxed leaves that may denote an object some boxed leaf of `v` under `path` may denote,
     /// those of `v` itself included, each once. They are leaves of the whole body, whether or not
     /// their variables are in scope where the question is asked.
-    pub(crate) fn sharing_with(
+    pub(crate) fn aliases_of(
         &self,
         type_env: &TypeEnv,
         v: &RcVar,
@@ -112,12 +112,12 @@ impl LeafAliases {
             .collect();
         // The leaves asked about start the way forward too: a leaf of a variant that a union does not
         // have denotes no object, so it reaches no entry.
-        let starts = reachable(&self.sources, asked.clone())
+        let starts = reachable_nodes(&self.sources, asked.clone())
             .into_iter()
             .filter(|index| self.is_entry[*index])
             .chain(asked)
             .collect();
-        reachable(&self.takers, starts)
+        reachable_nodes(&self.takers, starts)
             .into_iter()
             .map(|index| &self.leaves[index])
     }

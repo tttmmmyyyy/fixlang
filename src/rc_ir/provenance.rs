@@ -619,7 +619,7 @@ impl<'a> Interpreter<'a> {
             "the retained `{}` is not a local in scope",
             var.name.to_string()
         );
-        for (name, leaf) in self.leaf_aliases.sharing_with(self.type_env, var, path) {
+        for (name, leaf) in self.leaf_aliases.aliases_of(self.type_env, var, path) {
             // A variable bound later, or in another arm, is out of scope here.
             let Some(prov) = self.env.get(name) else {
                 continue;
