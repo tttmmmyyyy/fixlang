@@ -1,4 +1,5 @@
-//! Integration tests for the RC IR provenance analysis, checked through the `--emit-rc-ir` dump.
+//! Integration tests for the RC IR provenance analysis: what it computes, checked through the
+//! `--emit-rc-ir` dump, and how much work a build spends on it.
 //!
 //! The dump annotates each variable binding with the provenance the analysis computed, so a small
 //! program with named `let`s pins the analysis end to end: allocators produce `fresh` values,
@@ -1308,5 +1309,96 @@ mod integration_tests {
             "the retain should stand right before the call starting the next iteration:\n{}",
             body.join("\n")
         );
+    }
+}
+
+/// How the work of the analysis grows with the size of a function.
+#[cfg(test)]
+mod build_work_tests {
+    use crate::tests::test_util::build_within_instructions_and_run;
+
+    /// How many locals of type `Wide` stay in scope over the `if`s.
+    const WIDE_LOCALS: usize = 60;
+
+    /// How many arrays a `Wide` holds. Each array is a boxed leaf the analysis tracks.
+    const WIDE_FIELDS: usize = 16;
+
+    /// How many times `walk` calls `three_steps`, whose body of three `if`s is inlined at each call.
+    /// This gives the analysis many `if`s while type checking sees only the three in its body.
+    const CALLS: usize = 800;
+
+    /// About twice what the build executes when the cost of an `if` depends on what its branches
+    /// change (43 billion on x86-64), and less than half of what it executes when the cost depends on
+    /// all the locals in scope (275 billion).
+    const MAX_INSTRUCTIONS: u64 = 100_000_000_000;
+
+    /// A function holding many locals whose values have many boxed leaves, followed by a long chain
+    /// of `if`s over integers, builds in fewer than `MAX_INSTRUCTIONS` instructions and computes its
+    /// value. No branch of the chain touches the boxed values, so the analysis has nothing to join
+    /// for them. Where the machine does not let the test count instructions, the test checks the
+    /// value alone.
+    #[test]
+    fn test_a_chain_of_ifs_below_many_boxed_locals_builds_in_bounded_work() {
+        let fields = |ty_or_value: &str| {
+            (0..WIDE_FIELDS)
+                .map(|i| format!("a{i} : {ty_or_value}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut body = String::new();
+        for i in 1..=WIDE_LOCALS {
+            body += &format!("    let w{i} = if k > {i} {{ w{} }} else {{ u }};\n", i - 1);
+        }
+        body += "    let n0 = k;\n";
+        for i in 1..=CALLS {
+            body += &format!("    let n{i} = three_steps(n{});\n", i - 1);
+        }
+        let source = format!(
+            "module Main;\n\
+             \n\
+             type Wide = unbox struct {{ {field_types} }};\n\
+             \n\
+             is_even : I64 -> Bool;\n\
+             is_even = |n| n % 2 == 0;\n\
+             \n\
+             halve : I64 -> I64;\n\
+             halve = |n| n / 2;\n\
+             \n\
+             triple_plus_one : I64 -> I64;\n\
+             triple_plus_one = |n| n * 3 + 1;\n\
+             \n\
+             three_steps : I64 -> I64;\n\
+             three_steps = |m0| (\n\
+             \x20   let m1 = if is_even(m0) {{ halve(m0) }} else {{ triple_plus_one(m0) }};\n\
+             \x20   let m2 = if is_even(m1) {{ halve(m1) }} else {{ triple_plus_one(m1) }};\n\
+             \x20   if is_even(m2) {{ halve(m2) }} else {{ triple_plus_one(m2) }}\n\
+             );\n\
+             \n\
+             walk : I64 -> Wide -> Wide -> I64;\n\
+             walk = |k, u, w0| (\n\
+             {body}\
+             \x20   n{CALLS} + w{WIDE_LOCALS}.@a0.@(0)\n\
+             );\n\
+             \n\
+             main : IO ();\n\
+             main = (\n\
+             \x20   let k = *get_args.map(|args| args.@size);\n\
+             \x20   let wide = |a| Wide {{ {field_values} }};\n\
+             \x20   println(walk(k, wide([k]), wide([k + 1])).to_string)\n\
+             );\n",
+            field_types = fields("Array I64"),
+            field_values = fields("a"),
+        );
+        // The program's only argument is its own name, so `k` is 1. Every `w{i}` is then `u`, whose
+        // arrays hold 1. Each `three_steps` takes 1 through 4 and 2 back to 1, so `n{CALLS}` is 1 too.
+        let expected = "2";
+
+        let printed = build_within_instructions_and_run(
+            &source,
+            "max",
+            MAX_INSTRUCTIONS,
+            "a chain of `if`s below many boxed locals",
+        );
+        assert_eq!(printed, expected);
     }
 }

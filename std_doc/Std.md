@@ -1,6 +1,6 @@
 # Std
 
-Defined in std-doc@1.7.2
+Defined in std-doc@1.7.3
 
 Module `Std` provides basic types, traits and values.
 
