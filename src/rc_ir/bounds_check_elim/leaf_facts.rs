@@ -292,10 +292,33 @@ fn lower_bound_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
         .find(|lower_bound| from_zero.is_at_most(term, -lower_bound))
 }
 
+/// The constant an `I64` leaf is known to be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum KnownConstant {
+    /// Every constant, which holds only of a leaf no execution gives a value. The fixpoint starts
+    /// from it.
+    Every,
+    /// This constant.
+    Is(i64),
+}
+
+impl KnownConstant {
+    /// What is known of a leaf that this is known of at some of the calls and `other` at the rest, or
+    /// `None` where the two are different constants.
+    fn in_common_with(self, other: KnownConstant) -> Option<KnownConstant> {
+        match (self, other) {
+            (KnownConstant::Every, known) | (known, KnownConstant::Every) => Some(known),
+            (KnownConstant::Is(a), KnownConstant::Is(b)) => (a == b).then_some(self),
+        }
+    }
+}
+
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
 /// result at every return of it. A fact about a leaf inside a union holds where the leaf is there.
 #[derive(Clone, PartialEq)]
 pub(super) struct LeafFacts {
+    /// The constant each `I64` leaf is known to be. A leaf absent from the map is known to be none.
+    pub(super) constants: Map<Leaf, KnownConstant>,
     /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
     /// `MAX_LOWER_BOUND` where it is no smaller than that.
     pub(super) lower_bounds: Map<Leaf, i64>,
@@ -312,6 +335,7 @@ impl LeafFacts {
         let mut every = LeafFacts::none();
         for group in subjects {
             for int in &group.ints {
+                every.constants.insert(int.clone(), KnownConstant::Every);
                 every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
             }
             for (ints, arrays) in &group.compared {
@@ -330,6 +354,7 @@ impl LeafFacts {
     /// No fact.
     fn none() -> LeafFacts {
         LeafFacts {
+            constants: Map::default(),
             lower_bounds: Map::default(),
             size_relations: Map::default(),
             same_sizes: Set::default(),
@@ -364,6 +389,14 @@ impl LeafFacts {
         let from_zero = facts.upper_bounds(&zero);
         for int in &subjects.ints {
             let term = int_term_at(shapes, int);
+            let constant = match &term {
+                _ if facts.is_contradictory() => Some(KnownConstant::Every),
+                Some(Term::Const(c)) => Some(KnownConstant::Is(*c)),
+                _ => None,
+            };
+            if let Some(constant) = constant {
+                self.constants.insert(int.clone(), constant);
+            }
             if let Some(lower_bound) = term.and_then(|term| lower_bound_of(&term, &from_zero)) {
                 self.lower_bounds.insert(int.clone(), lower_bound);
             }
@@ -398,6 +431,18 @@ impl LeafFacts {
     /// Add what these state of the leaves of the values whose shapes are `shapes`: to `facts` where
     /// the leaves are outside every union, and to the variant in `shapes` that has them otherwise.
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
+        for (int, constant) in &self.constants {
+            if let Some(term) = int_term_at(shapes, int) {
+                let stated = match constant {
+                    KnownConstant::Every => vec![Fact::less(&term, &term)],
+                    KnownConstant::Is(c) => vec![
+                        Fact::less_eq(&term, &Term::Const(*c)),
+                        Fact::less_eq(&Term::Const(*c), &term),
+                    ],
+                };
+                add_stated(stated, int.payload_place(), shapes, facts);
+            }
+        }
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
                 let stated = [Fact::less_eq(&Term::Const(*lower_bound), &term)];
@@ -440,6 +485,14 @@ impl LeafFacts {
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
     pub(super) fn meet(&mut self, other: &LeafFacts) -> bool {
         let before = self.clone();
+        self.constants = self
+            .constants
+            .iter()
+            .filter_map(|(leaf, constant)| {
+                let common = constant.in_common_with(*other.constants.get(leaf)?)?;
+                Some((leaf.clone(), common))
+            })
+            .collect();
         self.lower_bounds = self
             .lower_bounds
             .iter()

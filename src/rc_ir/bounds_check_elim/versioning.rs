@@ -291,6 +291,9 @@ fn conditions_worth_testing(
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
 ///
+/// An `I64` known to be a constant is non-negative where `known` says so and nowhere else, so that is
+/// left out of the facts a test may add.
+///
 /// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
 /// an `I64` or an array inside a union, which would take another test, of the variant the union
 /// holds, and an array whose size the entry cannot read (`has_testable_size`).
@@ -301,11 +304,12 @@ fn facts_a_test_may_add(
     type_env: &TypeEnv,
 ) -> LeafFacts {
     let mut facts = LeafFacts::every_candidate(&own_subjects[&func.name].subjects);
+    facts.constants = known.constants.clone();
     facts.lower_bounds.retain(|int, lower_bound| {
         let known_bound = known.lower_bounds.get(int).copied();
         // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
         *lower_bound = known_bound.unwrap_or(0);
-        known_bound.is_some() || !int.is_in_union()
+        known_bound.is_some() || !(int.is_in_union() || known.constants.contains_key(int))
     });
     facts.size_relations.retain(|(int, array), relations| {
         let known_relations = known.size_relations.get(&(int.clone(), array.clone()));

@@ -2,7 +2,7 @@
 //! inputs.
 
 use super::facts::{Fact, Facts, Origin, Term};
-use super::leaf_facts::{Leaf, LeafFacts, Place, EQ};
+use super::leaf_facts::{KnownConstant, Leaf, LeafFacts, Place, EQ};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::Map;
@@ -260,7 +260,9 @@ fn shape_of_part(
 
 /// The terms of a function's inputs, under facts about them. The arrays that the facts say have one
 /// size share an origin, and an `I64` they say equals a size has the term of that size. So two
-/// inputs that the facts say are equal have equal terms, whichever of them the body reads.
+/// inputs that the facts say are equal have equal terms, whichever of them the body reads. An `I64`
+/// they say is a constant has the term of that constant, so the body is walked as if the constant
+/// were written in it.
 ///
 /// Facts state the equality of two arrays' sizes through an `I64` that equals both. Two inputs are
 /// equal in the facts exactly where every call passes equal terms for them (`observe_call`), so an
@@ -276,6 +278,9 @@ fn shape_of_part(
 /// The default is the terms where nothing is known of the inputs.
 #[derive(Default)]
 pub(super) struct InputTerms {
+    /// The constants of the `I64` leaves known to be one. A leaf inside a union is among them: its
+    /// term is read only where the union holds the variant it is in.
+    constants: Map<Leaf, i64>,
     /// For each `I64` leaf that equals the size of an array leaf, the first array leaf it equals the
     /// size of.
     array_of_int: Map<Leaf, Leaf>,
@@ -298,6 +303,11 @@ impl InputTerms {
                 .map(|(pair, _)| pair)
         };
         let mut terms = InputTerms::default();
+        for (int, constant) in &facts.constants {
+            if let KnownConstant::Is(c) = constant {
+                terms.constants.insert(int.clone(), *c);
+            }
+        }
         for (int, array) in equalities() {
             keep_first(&mut terms.array_of_int, int, array);
         }
@@ -309,6 +319,9 @@ impl InputTerms {
 
     /// The term of the `I64` leaf `leaf`.
     pub(super) fn of_int(&self, leaf: &Leaf) -> Term {
+        if let Some(c) = self.constants.get(leaf) {
+            return Term::Const(*c);
+        }
         match self.array_of_int.get(leaf) {
             Some(array) => Term::SizeOf(Origin::Input(array.clone())),
             None => Term::Value(Origin::Input(leaf.clone())),

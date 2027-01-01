@@ -2521,3 +2521,54 @@ fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns(
         loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
     );
 }
+
+/// A loop counting down to 0 reads `arr.@(i)` with no range check, in one version: every call passes
+/// it the end and the step -1, so the guard it reads is `i > -1`.
+#[test]
+fn test_loop_counting_down_by_a_constant_step_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let text = Iterator::range_step(arr.@size - 1, -1, -1).fold("", |i, acc| (
+                acc + arr.@(i).to_string + " "
+            ));
+            let sum = Iterator::range_step(arr.@size - 1, -1, -1).fold(0, |i, acc| acc * 2 + arr.@(i));
+            println(text + sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "27 24 21 18 15 12 9 6 3 0 24582",
+        "a fold counting down over an array",
+    );
+    let loops = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    assert_check_dropped(&loops, "array_check_range", "the fold counting down");
+    assert_eq!(loops.len(), 1, "the fold is split:\n{}", loops.join("\n"));
+}
+
+/// A loop entered with a step of -1 and with a step of 1 keeps its range check: neither constant is
+/// the step at every call, and the run counting up reads past the end of the array.
+#[test]
+fn test_loop_entered_with_two_steps_stops_at_the_read_past_the_end() {
+    let source = r#"
+        module Main;
+
+        sum : Array I64 -> I64 -> I64 -> I64 -> I64 -> I64;
+        sum = |arr, end, step, i, s| (
+            if i == end { s } else { sum(arr, end, step, i + step, s + arr.@(i)) }
+        );
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i);
+            println((sum(arr, -1, -1, 9, 0) + sum(arr, 11, 1, 0, 0)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}

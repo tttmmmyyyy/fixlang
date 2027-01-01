@@ -8,12 +8,14 @@
 //!
 //! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
 //!   comparison came out the way the arm says; in an arm of a `match` on its `bool_neg`, the other
-//!   way.
+//!   way. Where comparisons are joined by `&&` and `||`, which are `match`es giving a `Bool`, an arm
+//!   has what holds on every way the `Bool` can come out as the arm says.
 //! - **Checks already passed.** Past an operation that checks an index, the index is in range
 //!   (`BuiltinOp::range_checks`).
 //! - **What an operation computes.** `i + 1` is one more than `i` where it does not wrap around, an
 //!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
-//! - **Facts about a function's inputs** that hold at every call of the function.
+//! - **Facts about a function's inputs** that hold at every call of the function, such as that an
+//!   `I64` is one constant at all of them, as the step of a loop mostly is.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
 //!   no smaller than 0 or 1, how that `I64` compares with the size of an array among the inputs or in
 //!   the result, and that an array in it has the size of one among the inputs.
@@ -44,7 +46,8 @@
 //! only by calling it by name, which nothing outside the program reaches. Every function that takes no
 //! capture has facts about its result.
 //!
-//! A value inside an unboxed union is there only where the union holds its variant, and a fact about
+//! A `Bool` is a union of two variants with no payload, and the facts a comparison states are kept
+//! with them in the same way: a value inside an unboxed union is there only where the union holds its variant, and a fact about
 //! it holds only there. Such a fact is kept with the variant (`shape::Variant`). It joins the others
 //! in the arm of a `match` that the variant selects, and past an operation that reads the variant's
 //! payload and stops the program where the union holds another variant. So an iterator returned in an
