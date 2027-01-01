@@ -12,12 +12,13 @@
 //! same two relations. No iteration entered with them returns, so the loop runs until a check stops
 //! the program.
 //!
-//! The proof thus takes two things as an invariant: what the guard at the head of the loop (`Guard`)
-//! says of the inputs where it goes on with the iteration, and that the relation in question fails.
-//! It walks the whole body under them. Every path must end at a check that fails, at a call of the
-//! loop with the invariant holding again, or where no execution comes. The proof fails where a path
-//! leaves the iteration another way, such as by breaking out of the loop. The arms of the guard that
-//! leave the loop are such paths too, unless the invariant rules them out.
+//! The proof thus takes two things as an invariant: what the guard at the head of the loop
+//! (`Guard`) says of the inputs where it goes on with the iteration, and that the relation in
+//! question fails. It walks the whole body under them. Every path must end at a check that fails,
+//! at a call of the loop with the invariant holding again, or at a point no execution reaches. The
+//! proof fails where a path leaves the iteration another way, such as by breaking out of the loop.
+//! The arms of the guard that leave the loop are such paths too, unless the invariant rules them
+//! out.
 
 use super::facts::{Fact, Facts, Origin, Term};
 use super::leaf_facts::LeafFacts;
@@ -31,8 +32,8 @@ use crate::rc_ir::ast::{
     RcFunc, RcRhs,
 };
 
-/// The guard at the head of a loop: the `match` its body ends in, with nothing but computation before
-/// it. One arm goes on with the iteration, and every other arm leaves the loop.
+/// The guard at the head of a loop: the `match` its body ends in, with nothing but computation
+/// before it. One arm goes on with the iteration, and every other arm leaves the loop.
 pub(super) struct Guard {
     /// The position of the arm that goes on with the iteration.
     going_on_arm: usize,
@@ -66,7 +67,7 @@ pub(super) fn guard_of_loop_stopping_unless(
 }
 
 /// The guard of the loop `func`, and what it says of the inputs of `func` where it goes on with the
-/// iteration. `None` where the body has no guard, or where nothing is known of what the guard says.
+/// iteration.
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs of `func` at every call of it.
@@ -127,7 +128,7 @@ fn binds_computed_value(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
         RcExpr::Let(_, RcRhs::Builtin(op, _), _) => op.only_computes(),
-        // The arms of `a || b` compute its value.
+        // A `match`, such as `a || b`, only computes a value where each of its arms does.
         RcExpr::Let(_, RcRhs::Match(_, arms), _) => {
             arms.iter().all(|arm| only_computes_value(&arm.body))
         }
@@ -135,7 +136,8 @@ fn binds_computed_value(node: &RcExprNode) -> bool {
     }
 }
 
-/// Whether evaluating `node` only computes a value (see `binds_computed_value`).
+/// Whether evaluating `node` only computes a value, so that evaluating it a second time does not
+/// change what the program does.
 fn only_computes_value(node: &RcExprNode) -> bool {
     grow_stack(|| {
         let mut node = node;

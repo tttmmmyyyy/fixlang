@@ -2358,8 +2358,8 @@ fn test_index_passed_to_an_exported_function_from_c_is_checked() {
 }
 
 /// A merge of two halves of an array stops where either half is used up, which it tests with one
-/// `||`. Its fast version reads both with no range check: where `i > mid || j > right` is false, both
-/// comparisons are.
+/// `||`. Its fast version reads both with no range check: where `i > mid || j > right` is false,
+/// both comparisons are.
 #[test]
 fn test_loop_guarded_by_either_of_two_comparisons_reads_unchecked_once_tested() {
     let source = r#"
@@ -2427,8 +2427,9 @@ fn test_loop_guarded_by_both_of_two_comparisons_reads_unchecked() {
     }
 }
 
-/// Where `a || b` is true, or `a && b` is false, either comparison may have given it, so a read there
-/// under what one of them says keeps its range check and stops past the end.
+/// Where `a || b` is true, or `a && b` is false, either comparison may have given it, so neither is
+/// known to have: a read that needs what one of them says keeps its range check and stops past the
+/// end.
 #[test]
 fn test_guard_one_of_two_comparisons_may_have_given_stops() {
     for (guard, on_true, on_false) in [
@@ -2459,7 +2460,7 @@ fn test_guard_one_of_two_comparisons_may_have_given_stops() {
     }
 }
 
-/// A loop whose `||` also leaves where a comparison the array has nothing to do with holds returns
+/// A loop whose guard also leaves on a comparison that has nothing to do with the array returns
 /// before it reaches the end of the array, though its bound is past that end.
 #[test]
 fn test_loop_leaving_by_the_other_comparison_returns() {
@@ -2485,8 +2486,8 @@ fn test_loop_leaving_by_the_other_comparison_returns() {
 }
 
 /// A loop whose guard leaves at either of two bounds, and that reads an array on every iteration,
-/// fails a check where both bounds are past the size of the array. So the entry of the loop says that
-/// its call of the slow version never returns.
+/// fails a check where its upper bound is past the size of the array. So the entry of the loop says
+/// that its call of the slow version never returns.
 #[test]
 fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns() {
     let source = r#"
@@ -2508,14 +2509,14 @@ fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns(
     assert_slow_version_never_returns(&dump, "Std::loop", what);
 }
 
-/// Assert that `bodies`, those of the functions a loop became, are of one version of it, where `what`
-/// names the loop in a failure message.
+/// Assert that a loop is in one version, where `bodies` are those of the functions the loop became
+/// and `what` names it in a failure message.
 fn assert_one_version(bodies: &[String], what: &str) {
     assert_eq!(bodies.len(), 1, "{} is split:\n{}", what, bodies.join("\n"));
 }
 
-/// A loop counting down to 0 reads `arr.@(i)` with no range check, in one version: every call passes
-/// it the end and the step -1, so the guard it reads is `i > -1`.
+/// A loop counting down to 0 reads `arr.@(i)` with no range check, in one version: every call
+/// passes it the end and the step -1, so the guard it reads is `i > -1`.
 #[test]
 fn test_loop_counting_down_by_a_constant_step_reads_unchecked() {
     let source = r#"
@@ -2565,8 +2566,8 @@ fn test_loop_entered_with_two_steps_stops_at_the_read_past_the_end() {
     );
 }
 
-/// An array keeps the size it has before a `match` whose arms both write to it at an index the
-/// function that made the matched value found, so the loop after the `match` reads it unchecked.
+/// A loop after a `match` reads an array unchecked where both arms of the `match` write to the
+/// array at an index the matched value carries: the array keeps its size through the `match`.
 #[test]
 fn test_loop_after_a_match_writing_at_a_found_index_reads_unchecked() {
     let source = r#"
@@ -2604,8 +2605,8 @@ fn test_loop_after_a_match_writing_at_a_found_index_reads_unchecked() {
     );
 }
 
-/// Assert that no function in `dump` checks the index of a read, where `what` names the program in a
-/// failure message.
+/// Assert that no function in `dump` checks the index of a read, where `what` names the program in
+/// a failure message.
 fn assert_no_read_checked(dump: &str, what: &str) {
     let checked = bodies_containing(dump, "= array_check_range(");
     assert!(
@@ -2713,8 +2714,8 @@ fn test_effect_in_an_arm_before_the_guard_happens_once_an_iteration() {
     );
 }
 
-/// A read at a column a function returns as one constant at every return is unchecked, where some
-/// returns give the constant and the others give what the function returns to itself.
+/// A read at the result of a function is unchecked where the function returns one constant at every
+/// return: some returns give the constant, and the others the result of a recursive call.
 #[test]
 fn test_read_at_a_constant_returned_by_recursion_is_unchecked() {
     let source = r#"
@@ -2744,10 +2745,10 @@ fn test_read_at_a_constant_returned_by_recursion_is_unchecked() {
     assert_no_read_checked(&dump, what);
 }
 
-/// A loop fails a check where its bound is past the size of the array, whatever else its guard asks:
-/// that an input every call passes on unchanged is not 0, or that a value computed from the counter
-/// is at most the bound. So the entry of the loop says that its call of the slow version never
-/// returns.
+/// A loop fails a check where its bound is past the size of the array, whatever else its guard
+/// asks: that an input every call passes on unchanged is not 0, or that a value computed from the
+/// counter is at most the bound. So the entry of the loop says that its call of the slow version
+/// never returns.
 #[test]
 fn test_slow_version_of_loop_whose_guard_asks_more_than_the_bound_never_returns() {
     for leaves in ["k >= n || flag == 0", "let next = k + 1; next > n"] {

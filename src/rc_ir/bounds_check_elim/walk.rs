@@ -369,14 +369,14 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says.
-    /// Returns what the shapes of the values the arms evaluate to
-    /// have in common, which is the shape of the value of the `match` whichever arm is taken. An arm
-    /// whose facts contradict each other gives no value, since no execution reaches its end. Where
-    /// every arm is such, none goes past the `match` either, and `facts` are made to say so.
+    /// Returns what the shapes of the values the arms evaluate to have in common, which is the
+    /// shape of the value of the `match` whichever arm is taken. An arm whose facts contradict each
+    /// other gives no value, since no execution reaches its end. Where every arm is such, no
+    /// execution goes past the `match` either, and a contradiction is added to `facts`.
     ///
     /// # Examples
-    /// `a || b` is `match a { true => true, false => b }`. Its value is false only where the second
-    /// arm is taken and `b` is false, so what both say of being false holds there.
+    /// `a || b` is `match a { true => true, false => b }`. Its value is false only where `a` and
+    /// `b` are both false, so what each says of being false holds there.
     fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) -> Shape {
         let mut common: Option<Shape> = None;
         self.all_arms(scrutinee, arms, facts, &mut |walk, arm, held, facts| {
@@ -404,8 +404,8 @@ impl<'a> BodyWalk<'a> {
     /// first `false` are not visited.
     ///
     /// `visit` is called with the arm and what is known of the scrutinee where the arm is taken
-    /// (`variant_held_in_arm`), with the variable the arm binds bound, and with `facts` extended by what
-    /// that says. What an arm adds to `facts` is taken back.
+    /// (`variant_held_in_arm`), with the variable of the arm bound, and with `facts` extended by
+    /// what that says. What an arm adds to `facts` is taken back.
     pub(super) fn all_arms(
         &mut self,
         scrutinee: &RcVar,
@@ -834,9 +834,9 @@ fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
     i64::try_from(max).ok()
 }
 
-/// What is known of a value of shape `scrutinee_shape` where arm `i` of `arms`, the arms of a `match`
-/// on it, is taken. `None` where nothing is known of the value, and where a catch-all arm stands for
-/// several variants.
+/// What is known of a value of shape `scrutinee_shape` where arm `i` of `arms`, the arms of a
+/// `match` on it, is taken. `None` where nothing is known of the value, and where a catch-all arm
+/// stands for several variants.
 pub(super) fn variant_held_in_arm<'s>(
     scrutinee_shape: &'s Shape,
     arms: &[MatchArm],

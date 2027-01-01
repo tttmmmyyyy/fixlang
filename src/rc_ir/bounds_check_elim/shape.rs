@@ -53,8 +53,8 @@ pub(super) enum Shape {
     Array(Origin),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
-    /// An unboxed union, with what is known of it for each variant it may hold. A `Bool` is one, and
-    /// where it is the result of a comparison, its variants have what each outcome says.
+    /// An unboxed union, with what is known of it for each variant it may hold. A `Bool` is one,
+    /// and where it is the result of a comparison, each variant has the facts of its outcome.
     Union(Vec<Variant>),
     /// A value the pass knows nothing of. A field of a struct and the payload of a variant may be
     /// `Opaque` whatever their types, and the variable they are read out into takes the shape of a
@@ -127,8 +127,8 @@ impl Shape {
         }
     }
 
-    /// This shape of a value that is made only where `facts` hold. They join what holds where the value,
-    /// if it is a union, holds each variant.
+    /// This shape, for a value made only where `facts` hold. Where the value is a union, `facts`
+    /// are added to the facts of each variant.
     pub(super) fn made_under(self, facts: &[Fact]) -> Shape {
         let Shape::Union(mut variants) = self else {
             return self;
@@ -265,17 +265,17 @@ fn shape_of_part(
 /// constant has the term of that constant, so the body is walked as if the constant were written in
 /// it. The arrays that the facts say have one size share an origin, and any other `I64` they say
 /// equals a size has the term of that size. So two inputs that the facts say are equal have equal
-/// terms, whichever of them the body reads, except that a constant and a size equal to it keep their
-/// own terms, which the facts relate.
+/// terms, whichever of them the body reads, except that a constant and a size equal to it keep
+/// their own terms, which the facts relate.
 ///
 /// Facts state the equality of two arrays' sizes through an `I64` that equals both. Two inputs are
 /// equal in the facts exactly where every call passes equal terms for them (`observe_call`), so an
 /// `I64` that equals the size of one array of such a group equals the size of each.
 ///
-/// The terms decide what the pass can prove, and `versioning` relies on that growing with the facts:
-/// where more is known of the inputs, more of the terms coincide, and every proof still goes
-/// through. Where a proof went by two terms that a constant now sets apart, it goes by the facts that
-/// relate them.
+/// The terms decide what the pass can prove, and `versioning` relies on that growing with the
+/// facts: where more is known of the inputs, more of the terms coincide, and every proof still goes
+/// through. A constant and a size equal to it are different terms, and a proof that needs them
+/// equal goes through by the facts that relate them.
 ///
 /// An equality with a size is read only of leaves outside every union. One about a leaf inside a
 /// variant holds only where the union holds the variant, and the term of an array is used wherever
@@ -285,7 +285,7 @@ fn shape_of_part(
 /// The default is the terms where nothing is known of the inputs.
 #[derive(Default)]
 pub(super) struct InputTerms {
-    /// The constants of the `I64` leaves known to be one.
+    /// The constant of each `I64` leaf known to be one.
     constants: Map<Leaf, i64>,
     /// For each `I64` leaf that equals the size of an array leaf, the first array leaf it equals the
     /// size of.

@@ -303,8 +303,8 @@ pub(super) enum KnownConstant {
 }
 
 impl KnownConstant {
-    /// What is known of a leaf that this is known of at some of the calls and `other` at the rest, or
-    /// `None` where the two are different constants.
+    /// What is known of a leaf where this is known at some of the calls or returns and `other` at
+    /// the rest. `None` where the two are different constants.
     fn in_common_with(self, other: KnownConstant) -> Option<KnownConstant> {
         match (self, other) {
             (KnownConstant::Every, known) | (known, KnownConstant::Every) => Some(known),
@@ -317,7 +317,8 @@ impl KnownConstant {
 /// result at every return of it. A fact about a leaf inside a union holds where the leaf is there.
 #[derive(Clone, PartialEq)]
 pub(super) struct LeafFacts {
-    /// The constant each `I64` leaf is known to be. A leaf absent from the map is known to be none.
+    /// The constant each `I64` leaf is known to be. A leaf absent from the map has no known
+    /// constant.
     pub(super) constants: Map<Leaf, KnownConstant>,
     /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
     /// `MAX_LOWER_BOUND` where it is no smaller than that.

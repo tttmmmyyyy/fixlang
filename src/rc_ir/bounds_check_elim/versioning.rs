@@ -291,8 +291,8 @@ fn conditions_worth_testing(
 /// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
 /// test of it never holds.
 ///
-/// An `I64` known to be a constant is non-negative where `known` says so and nowhere else, so that is
-/// left out of the facts a test may add.
+/// Where `known` says that an `I64` is a constant, it also says whether the `I64` is non-negative,
+/// so that is left out of the facts a test may add.
 ///
 /// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
 /// an `I64` or an array inside a union, which would take another test, of the variant the union

@@ -45,7 +45,10 @@ pub(super) enum Comparison {
 }
 
 impl Comparison {
-    /// The facts that hold where comparing `a` with `b` gives `gives`, and only there.
+    /// The facts that together hold exactly where comparing `a` with `b` gives `gives`.
+    ///
+    /// # Examples
+    /// `Comparison::Less` giving `false` yields the one fact `b <= a`.
     pub(super) fn facts_where(self, gives: bool, a: &Term, b: &Term) -> Vec<Fact> {
         match (self, gives) {
             (Comparison::Less, true) => vec![Fact::less(a, b)],
@@ -99,8 +102,8 @@ impl Fact {
         }
     }
 
-    /// The strongest fact that follows both from this one and from `other`, where the two are about
-    /// the same terms in the same way.
+    /// The strongest fact that follows from both this one and `other`. There is one only where the
+    /// two are of one variant and about the same terms, in the same order for `Fact::AtMost`.
     ///
     /// # Examples
     /// `i < n` and `i <= n` have `i <= n` in common.
@@ -125,7 +128,8 @@ impl Fact {
         }
     }
 
-    /// Whether `other`, a fact about the same terms in the same way, holds wherever this one does.
+    /// Whether `other` holds wherever this fact does. Answers `false` for two facts of different
+    /// variants or about different terms.
     pub(super) fn implies(&self, other: &Fact) -> bool {
         self.in_common_with(other).as_ref() == Some(other)
     }
@@ -138,8 +142,7 @@ impl Fact {
         }
     }
 
-    /// This fact with each term replaced by what `f` gives for it, or `None` where `f` gives nothing
-    /// for one of them.
+    /// This fact with each term replaced by what `f` gives for it.
     pub(super) fn map_terms(&self, f: impl Fn(&Term) -> Option<Term>) -> Option<Fact> {
         Some(match self {
             Fact::AtMost { lhs, rhs, offset } => Fact::at_most(&f(lhs)?, &f(rhs)?, *offset),
@@ -191,15 +194,17 @@ enum Change {
 /// facts on its way down a body, and takes back what an arm of a `match` added when it leaves the
 /// arm (`mark`, `retract_to`).
 ///
-/// A fact has the form `a <= b + c`, where `c` is a constant: `a < b` is `a <= b - 1`, and `a` is
-/// non-negative where `0 <= a`. Facts are over the integers, so they chain by adding their
-/// constants, and a comparison is proven by a chain of facts from one side to the other. That two
-/// terms differ has no such form, and is kept aside until the facts put one at most the other.
+/// A fact other than `Fact::Differ` has the form `a <= b + c`, where `c` is a constant: `a < b` is
+/// `a <= b - 1`, and `a` is non-negative where `0 <= a`. Facts are over the integers, so they chain
+/// by adding their constants, and a comparison is proven by a chain of facts from one side to the
+/// other. That two terms differ joins no chain by itself. It is kept aside until the facts put one
+/// term at most the other, and then says that the one is less.
 ///
 /// Facts that contradict each other hold only where no execution reaches, and every comparison
 /// follows from them. The fixpoint relies on that: it starts from candidates that may contradict
 /// each other, and a true candidate must survive the walks made under the false ones. Once a
-/// contradiction is found, no fact of that form is added and no chain is looked for until it is taken back.
+/// contradiction is found, no fact `a <= b + c` is added and no chain is looked for until the
+/// contradiction is taken back.
 ///
 /// The default holds no fact.
 pub(super) struct Facts {
@@ -211,8 +216,9 @@ pub(super) struct Facts {
     sizes: Vec<TermId>,
     /// For each term `a`, at its number, the pairs `(b, c)` such that `a <= b + c`.
     at_most: Vec<Vec<(TermId, i128)>>,
-    /// The triples `(a, b, c)` such that `a` differs from `b + c`. Where `a` is known to be at most
-    /// `b + c`, or at least that, `at_most` says that it is below it, or above it.
+    /// The triples `(a, b, c)` such that `a` differs from `b + c`. Where the facts show
+    /// `a <= b + c`, `at_most` also says `a < b + c`, and where they show `a >= b + c`, it also
+    /// says `a > b + c`.
     differing: Vec<(TermId, TermId, i128)>,
     /// The sums computed so far.
     sums: Vec<Sum>,
@@ -336,8 +342,8 @@ impl Facts {
         })
     }
 
-    /// A triple `(a, b, c)` such that `a` is known to differ from `b + c` and to be at most `b + c`,
-    /// and not to be below it, where there is one.
+    /// A triple `(a, b, c)` such that `a` is known to differ from `b + c`, and the facts show
+    /// `a <= b + c` but do not yet show `a < b + c`.
     fn differing_at_bound(&self) -> Option<(TermId, TermId, i128)> {
         if self.is_contradictory {
             return None;
@@ -514,7 +520,8 @@ impl Facts {
         distances
     }
 
-    /// Whether the facts contradict each other, so that no execution reaches the point they are of.
+    /// Whether the facts contradict each other, so that no execution reaches the point they are
+    /// known at.
     pub(super) fn is_contradictory(&self) -> bool {
         self.is_contradictory
     }
@@ -542,7 +549,7 @@ impl Facts {
     pub(super) fn constant_of(&self, t: &Term) -> Option<i64> {
         let lower_bound = self.lower_bound(t)?;
         let upper_bound = self.upper_bounds(t).least_distance(&Term::Const(0))?;
-        // Where no execution comes, the facts may show a number that is no `I64`.
+        // At a point no execution reaches, the facts may show a number that is no `I64`.
         let constant = i64::try_from(lower_bound).ok()?;
         (lower_bound == upper_bound).then_some(constant)
     }
