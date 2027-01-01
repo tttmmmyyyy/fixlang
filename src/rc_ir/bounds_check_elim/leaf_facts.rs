@@ -192,7 +192,7 @@ pub(super) struct SubjectGroup {
     /// The place of that payload, or `None` where the leaves are outside every union, and so are
     /// always there.
     payload_place: Option<Place>,
-    /// The `I64` leaves whose lower bound it may state.
+    /// The `I64` leaves whose constant and lower bound it may state.
     ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
     compared: Vec<(Vec<Leaf>, Vec<Leaf>)>,

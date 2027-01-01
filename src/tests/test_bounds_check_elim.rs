@@ -639,6 +639,17 @@ fn says_slow_version_never_returns(dump: &str) -> bool {
     dump.contains("= after_never_returning(")
 }
 
+/// Assert that the entry of the loop `loop_fn`, which returns an `I64`, says that its call of the
+/// slow version never returns, where `what` names the loop in a failure message.
+fn assert_slow_version_never_returns(dump: &str, loop_fn: &str, what: &str) {
+    assert!(
+        says_slow_version_never_returns(dump),
+        "the entry of {} does not say that its slow version never returns:\n{}",
+        what,
+        loop_bodies(dump, loop_fn, "Std::I64").join("\n")
+    );
+}
+
 /// A loop that reads an array at its counter on every iteration, and leaves only at its bound,
 /// fails a check where the bound is past the size of the array. So the entry of the loop says that
 /// its call of the slow version never returns.
@@ -655,17 +666,9 @@ fn test_slow_version_of_loop_reading_on_every_iteration_never_returns() {
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "22",
-        "a fold reading an array on every iteration",
-    );
-    assert!(
-        says_slow_version_never_returns(&dump),
-        "the entry of the fold does not say that its slow version never returns:\n{}",
-        loop_bodies(&dump, "Std::Iterator::fold", "Std::I64").join("\n")
-    );
+    let what = "a fold reading an array on every iteration";
+    let dump = build_run_and_read_rc_ir(source, "max", "22", what);
+    assert_slow_version_never_returns(&dump, "Std::Iterator::fold", what);
 }
 
 /// A loop that would read an array at a fixed index past its end, but runs no iteration, reads
@@ -687,18 +690,9 @@ fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "42",
-        "a loop running no iteration, which reads at an index past the end",
-    );
-    assert!(
-        says_slow_version_never_returns(&dump),
-        "the entry of the loop does not say that its slow version never returns, so the case no \
-         longer has the shape it is written around:\n{}",
-        loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
-    );
+    let what = "a loop running no iteration, which reads at an index past the end";
+    let dump = build_run_and_read_rc_ir(source, "max", "42", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
 }
 
 /// Assert that the loop `loop_fn` that returns `result_ty` is split into two versions, where `what`
@@ -2490,17 +2484,6 @@ fn test_loop_leaving_by_the_other_comparison_returns() {
     );
 }
 
-/// Assert that the entry of the loop `loop_fn`, which returns an `I64`, says that its call of the
-/// slow version never returns, where `what` names the loop in a failure message.
-fn assert_slow_version_never_returns(dump: &str, loop_fn: &str, what: &str) {
-    assert!(
-        says_slow_version_never_returns(dump),
-        "the entry of {} does not say that its slow version never returns:\n{}",
-        what,
-        loop_bodies(dump, loop_fn, "Std::I64").join("\n")
-    );
-}
-
 /// A loop whose guard leaves at either of two bounds, and that reads an array on every iteration,
 /// fails a check where both bounds are past the size of the array. So the entry of the loop says that
 /// its call of the slow version never returns.
@@ -2888,4 +2871,27 @@ fn test_index_differing_from_the_size_may_be_past_it() {
         runtime_checked_config(),
         "Index out of range: index=6, size=5",
     );
+}
+
+/// That an index differs from the size holds after a condition made on two ways, where one way
+/// compares the index with the size and the other the size with the index.
+#[test]
+fn test_difference_written_in_either_order_on_two_ways_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 4, |k| k * 3);
+            let total = Iterator::range(0, 9).fold(0, |i, total| (
+                if i > arr.@size { total };
+                let is_inside = if total > 10 { i != arr.@size } else { arr.@size != i };
+                if is_inside { total + arr.@(i) } else { total + 1 }
+            ));
+            println(total.to_string)
+        );
+    "#;
+    let what = "a fold reading where the index differs from the size";
+    let dump = build_run_and_read_rc_ir(source, "max", "31", what);
+    assert_no_read_checked(&dump, what);
 }

@@ -116,6 +116,11 @@ impl Fact {
             ) if lhs == other_lhs && rhs == other_rhs => {
                 Some(Fact::at_most(lhs, rhs, *offset.max(other_offset)))
             }
+            (Fact::Differ(a, b), Fact::Differ(other_a, other_b))
+                if (a, b) == (other_b, other_a) =>
+            {
+                Some(other.clone())
+            }
             _ => (self == other).then(|| self.clone()),
         }
     }
@@ -341,15 +346,12 @@ impl Facts {
         // each term is at most is found once.
         let mut distances: Map<TermId, Map<TermId, i128>> = Map::default();
         let both_ways = |(a, b, c): &(TermId, TermId, i128)| [(*a, *b, *c), (*b, *a, -*c)];
-        self.differing
-            .iter()
-            .flat_map(both_ways)
-            .find(|(a, b, c)| {
-                let from_a = distances
-                    .entry(*a)
-                    .or_insert_with(|| self.distances_from(*a));
-                from_a.get(b) == Some(c)
-            })
+        self.differing.iter().flat_map(both_ways).find(|(a, b, c)| {
+            let from_a = distances
+                .entry(*a)
+                .or_insert_with(|| self.distances_from(*a));
+            from_a.get(b) == Some(c)
+        })
     }
 
     /// Add that `a <= b + c`.
