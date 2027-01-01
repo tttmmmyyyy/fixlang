@@ -2649,3 +2649,238 @@ fn test_order_of_joined_conditions_does_not_matter() {
         );
     }
 }
+
+/// Where a value is made on two ways, one under `i < n` and the other under `i <= n`, only `i <= n`
+/// holds of it whichever way made it: a read at `n`, the size of the array, stops.
+#[test]
+fn test_guard_stronger_on_one_of_two_ways_stops() {
+    for guard in [
+        "if s > 100 { i < n } else { i <= n }",
+        "if s > 100 { i <= n } else { i < n }",
+    ] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let params = *get_args;
+                let arr = Array::from_map(params.@size + 5, |i| i * 2);
+                let n = arr.@size;
+                let s = Iterator::range(0, 9).fold({start}, |i, s|
+                    s + (if {guard} { arr.@(i) } else { 0 })
+                );
+                println(s.to_string)
+            );
+        "#
+        .replace("{guard}", guard);
+        // `s` chooses the way that lets `n` through.
+        let start = if guard.ends_with("i <= n }") {
+            "0"
+        } else {
+            "101"
+        };
+        test_source_fail(
+            &source.replace("{start}", start),
+            runtime_checked_config(),
+            "Index out of range: index=6, size=6",
+        );
+    }
+}
+
+/// A loop with an effect in an arm of an `if` before its guard performs it once for each iteration
+/// that takes the arm: the entry of a loop evaluates what comes before the guard an extra time only
+/// where every arm in it does nothing but compute.
+#[test]
+fn test_effect_in_an_arm_before_the_guard_happens_once_an_iteration() {
+    let source = r#"
+        module Main;
+
+        sum_from : I64 -> I64 -> Array I64 -> I64 -> IO I64;
+        sum_from = |k, n, row, acc| (
+            let _ = *if k != 1 { FFI_CALL_IO[I32 putchar(I32), 46_I32] } else { pure(0_I32) };
+            if k < n { sum_from(k + 1, n, row, acc + row.@(k)) } else { pure(acc) }
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5, |c| c + 1);
+            let total = *sum_from(0, args.@size + 2, row, 0);
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop having an effect in an arm before its guard";
+    let dump = build_run_and_read_rc_ir(source, "max", "...6", what);
+    assert_split(
+        &dump,
+        "Main::sum_from",
+        "(Std::IO::IOState, Std::I64)",
+        what,
+    );
+}
+
+/// A read at a column a function returns as one constant at every return is unchecked, where some
+/// returns give the constant and the others give what the function returns to itself.
+#[test]
+fn test_read_at_a_constant_returned_by_recursion_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        column_after : I64 -> Array I64 -> I64;
+        column_after = |i, arr| (
+            if i >= arr.@size { 3 };
+            if arr.@(i) > 4 { 3 };
+            column_after(i + 1, arr)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 6, |i| i - 2);
+            let row = Array::fill(5, args.@size + 12);
+            println(row.@(column_after(0, arr)).to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "13", "a read at a constant returned");
+    assert!(
+        dump.contains("fn Main::column_after"),
+        "the function returning the constant is inlined:\n{}",
+        dump
+    );
+    assert!(
+        !dump.contains("= array_check_range("),
+        "the read at the constant is checked:\n{}",
+        dump
+    );
+}
+
+/// A loop fails a check where its bound is past the size of the array, whatever else its guard asks:
+/// that an input every call passes on unchanged is not 0, or that a value computed from the counter
+/// is at most the bound. So the entry of the loop says that its call of the slow version never
+/// returns.
+#[test]
+fn test_slow_version_of_loop_whose_guard_asks_more_than_the_bound_never_returns() {
+    for leaves in ["k >= n || flag == 0", "let next = k + 1; next > n"] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let n = args.@size + 3;
+                let arr = Array::from_map(5, |k| k * 3 + 1);
+                let flag = arr.@(args.@size);
+                let total = loop((0, 0), |(k, t)|
+                    if {leaves} { break $ t };
+                    continue $ (k + 1, t + arr.@(k))
+                );
+                println((total + flag).to_string)
+            );
+        "#
+        .replace("{leaves}", leaves);
+        let dump = build_run_and_read_rc_ir(&source, "max", "26", leaves);
+        assert!(
+            says_slow_version_never_returns(&dump),
+            "the entry of the loop leaving at `{}` does not say that its slow version never returns:\n{}",
+            leaves,
+            loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
+        );
+    }
+}
+
+/// A loop counting down is not split by a test of whether its step is non-negative, which no run of
+/// it passes: the check it keeps is of an index read from an array.
+#[test]
+fn test_loop_counting_down_is_not_split_on_the_sign_of_its_step() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let args = *get_args;
+            let indices = Array::from_map(args.@size + 8, |k| (k * 2).bit_and(3));
+            let total = Iterator::range_step(indices.@size - 1, -1, -1).fold(0, |i, total| (
+                total + arr.@(indices.@(i))
+            ));
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop counting down over indices";
+    let dump = build_run_and_read_rc_ir(source, "max", "33", what);
+    let loops = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    assert_eq!(loops.len(), 1, "the fold is split:\n{}", loops.join("\n"));
+}
+
+/// A catch-all arm standing for two variants is taken for either of them: that a function never
+/// returns one of the two says nothing of the arm, and a read past the end there stops.
+#[test]
+fn test_catch_all_arm_for_two_variants_stops() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { at : I64, never : I64, missing : I64 };
+
+        search : I64 -> Array I64 -> Found;
+        search = |i, arr| (
+            if i >= arr.@size { missing(i) };
+            if arr.@(i) == 100 { at(i) };
+            if arr.@(i) == 200 { arr.search(i) };
+            arr.search(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 5, |i| i);
+            let x = match arr.search(0) {
+                at(i) => i,
+                _ => arr.@(args.@size + 5)
+            };
+            println(x.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// What `i != arr.@size` says holds only in its own arm: a read after the `if` at a counter that
+/// reaches the size stops.
+#[test]
+fn test_difference_from_the_size_holds_only_inside_its_arm() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size + 1).fold(0, |i, acc| (
+                let acc = if i != arr.@size { acc + 1 } else { acc * 2 };
+                acc + arr.@(i)
+            ));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}
+
+/// An index that differs from the size is below it only where it is known to be at most the size: a
+/// read one past the size under `i <= n + 1 && i != n` stops.
+#[test]
+fn test_index_differing_from_the_size_may_be_past_it() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 4, |k| k * 3);
+            let (i, n) = (args.@size + 5, arr.@size);
+            println((if i <= n + 1 && i != n { arr.@(i) } else { 0 }).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=5",
+    );
+}
