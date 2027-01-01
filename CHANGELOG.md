@@ -14,6 +14,10 @@
 
 - #1262, #1267: At `-O max`, the default level, updating an array held in an unboxed tuple or struct no longer changes a copy of that array taken out earlier, for example one kept only on one side of an `if`. Such a program could compute a wrong value or read freed memory.
 
+#### Std
+
+- #746, #1273: `with_file`, `write_file_string` and `write_file_bytes` now return an error when closing the file fails, for example because the disk is too full to hold the data written. They used to report success although the data was lost.
+
 #### Tool
 
 - #445, #1260: When the server of a registry answers with an error, `fix deps add` and `fix deps list` now report the HTTP status, such as `404 Not Found`, instead of a failure to parse the registry file.

@@ -1,7 +1,7 @@
 use crate::{
     configuration::Configuration,
     misc::function_name,
-    tests::test_util::{test_source, test_source_with_c, working_file_path},
+    tests::test_util::{skipped_on_wasm, test_source, test_source_with_c, working_file_path},
 };
 use std::fs;
 
@@ -266,11 +266,23 @@ pub fn test_read_write_boundaries() {
     fs::remove_file(tmp_file).unwrap();
 }
 
-/// `with_file` closes the file when the action it runs succeeds, which leaves the handle's file
-/// pointer null.
+/// `with_file` closes the file when the action it runs succeeds.
 #[test]
 pub fn test_with_file_closed_when_ok() {
-    let tmp_file = working_file_path(function_name!(), "txt");
+    assert_with_file_closes_the_file("pure()", function_name!());
+}
+
+/// `with_file` closes the file when the action it runs fails.
+#[test]
+pub fn test_with_file_closed_when_err() {
+    assert_with_file_closes_the_file("throw(\"Error\")", function_name!());
+}
+
+/// Runs `with_file` on an action that ends in the expression `result` of type `IOFail ()`, and
+/// asserts that the file pointer of the handle is null afterwards, as it is once the file is closed.
+/// `test_name` names the files the test makes.
+fn assert_with_file_closes_the_file(result: &str, test_name: &str) {
+    let tmp_file = working_file_path(test_name, "txt");
 
     let source = format!(
         r#"
@@ -286,7 +298,7 @@ main = (
             let dtor = file.@_data;
             let ptr = *dtor.boxed_to_retained_ptr.lift;
             FFI_CALL_IO[() store(Ptr), ptr].lift;;
-            pure() : IOFail ()
+            {} : IOFail ()
         )
     }}.try(|_| pure());;
 
@@ -299,7 +311,7 @@ main = (
     pure()
 );
     "#,
-        tmp_file
+        tmp_file, result
     );
 
     let c_source = r#"
@@ -318,39 +330,67 @@ void *load()
 }
     "#;
 
-    test_source_with_c(&source, c_source, function_name!());
+    test_source_with_c(&source, c_source, test_name);
     fs::remove_file(tmp_file).unwrap();
 }
 
-/// `with_file` closes the file when the action it runs fails, which leaves the handle's file pointer
-/// null.
+/// The C source of `forbid_growing_files`. After a call to it, every write that would make a file
+/// longer fails.
+const FORBID_GROWING_FILES: &str = r#"
+#include <signal.h>
+#include <sys/resource.h>
+
+// Makes every write that would lengthen a file fail with `EFBIG`.
+void forbid_growing_files(void)
+{
+    struct rlimit limit;
+    getrlimit(RLIMIT_FSIZE, &limit);
+    limit.rlim_cur = 0;
+    setrlimit(RLIMIT_FSIZE, &limit);
+    signal(SIGXFSZ, SIG_IGN);
+}
+"#;
+
+/// `write_file_string`, `write_file_bytes` and `with_file` return an error naming the file when the
+/// data reaches the file only as it is closed and cannot be written there. The write fails because
+/// the process may not make a file longer than 0 bytes.
 #[test]
-pub fn test_with_file_closed_when_err() {
+pub fn test_write_failure_on_closing_is_reported() {
+    if skipped_on_wasm("limits on the size of a file") {
+        return;
+    }
     let tmp_file = working_file_path(function_name!(), "txt");
 
     let source = format!(
         r#"
-module Main; 
+module Main;
 
 main : IO ();
 main = (
     let file_path = "{}";
-    let content = "Hello, This is a test file.";
-    do {{
-        write_file_string(file_path, content);;
-        with_file(file_path, "r", |file|
-            let dtor = file.@_data;
-            let ptr = *dtor.boxed_to_retained_ptr.lift;
-            FFI_CALL_IO[() store(Ptr), ptr].lift;;
-            throw("Error") : IOFail ()
-        )
-    }}.try(|_| pure());;
+    let expected = "Failed to close a file, so data written to it may be lost: " + file_path;
+    FFI_CALL_IO[() forbid_growing_files()];;
 
-    let ptr = *FFI_CALL_IO[Ptr load()];
-    let dtor = *ptr.boxed_from_retained_ptr;
-    let handle = IOHandle {{ _data : dtor }};
-    let file_ptr = *get_file_ptr(handle);
-    assert_eq(|_|"file_ptr is not closed!", file_ptr, nullptr);;
+    let res = *write_file_string(file_path, "abc").to_result;
+    assert_eq(|_|"write_file_string", res.as_err, expected);;
+
+    let res = *write_file_bytes(file_path, [1_U8, 2_U8]).to_result;
+    assert_eq(|_|"write_file_bytes", res.as_err, expected);;
+
+    // The write into the buffer succeeds, and so does the action.
+    let res = *with_file(file_path, "w", |h| write_string(h, "abc");; pure(42)).to_result;
+    assert_eq(|_|"with_file", res.as_err, expected);;
+
+    // An action that fails is reported by its own error.
+    let res : Result ErrMsg () = *with_file(file_path, "w", |h|
+        write_string(h, "abc");;
+        throw("the action failed")
+    ).to_result;
+    assert_eq(|_|"a failed action", res.as_err, "the action failed");;
+
+    // Writing nothing leaves nothing to fail.
+    let res = *write_file_string(file_path, "").to_result;
+    assert(|_|"an empty write", res.is_ok);;
 
     pure()
 );
@@ -358,22 +398,74 @@ main = (
         tmp_file
     );
 
-    let c_source = r#"
-#include <stdlib.h>
-
-void *storage = NULL;
-
-void store(void *ptr)
-{
-    storage = ptr;
+    test_source_with_c(&source, FORBID_GROWING_FILES, function_name!());
+    fs::remove_file(tmp_file).unwrap();
 }
 
-void *load()
-{
-    return storage;
-}
-    "#;
+/// `with_file` succeeds when its action has already closed the handle, and `close_file` may be
+/// called on a closed handle again. What the action wrote is in the file.
+#[test]
+pub fn test_with_file_whose_action_closes_the_handle() {
+    let tmp_file = working_file_path(function_name!(), "txt");
 
-    test_source_with_c(&source, c_source, function_name!());
+    let source = format!(
+        r#"
+module Main;
+
+main : IO ();
+main = (
+    let file_path = "{}";
+    let res = *with_file(file_path, "w", |h|
+        write_string(h, "abc");;
+        close_file(h).lift;;
+        close_file(h).lift;;
+        pure(42)
+    ).to_result;
+    assert(|_|"with_file succeeds", res.is_ok);;
+    assert_eq(|_|"the result of the action", res.as_ok, 42);;
+
+    let content = *read_file_string(file_path).try(exit_with_msg(1));
+    assert_eq(|_|"content", content, "abc");;
+
+    pure()
+);
+    "#,
+        tmp_file
+    );
+    test_source(&source, Configuration::develop_mode());
+    fs::remove_file(tmp_file).unwrap();
+}
+
+/// `flush` returns a number other than 0 when the data in the buffer cannot be written to the file.
+/// The write fails because the process may not make a file longer than 0 bytes.
+#[test]
+pub fn test_flush_reports_a_failed_write() {
+    if skipped_on_wasm("limits on the size of a file") {
+        return;
+    }
+    let tmp_file = working_file_path(function_name!(), "txt");
+
+    let source = format!(
+        r#"
+module Main;
+
+main : IO ();
+main = (
+    FFI_CALL_IO[() forbid_growing_files()];;
+    let handle = *open_file("{}", "w").try(exit_with_msg(1));
+
+    let res = *flush(handle);
+    assert_eq(|_|"nothing to write", res, 0_I32);;
+
+    write_string(handle, "abc").try(exit_with_msg(1));;
+    let res = *flush(handle);
+    assert(|_|"a write that fails", res != 0_I32);;
+
+    close_file(handle)
+);
+    "#,
+        tmp_file
+    );
+    test_source_with_c(&source, FORBID_GROWING_FILES, function_name!());
     fs::remove_file(tmp_file).unwrap();
 }
