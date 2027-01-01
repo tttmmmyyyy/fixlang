@@ -382,7 +382,7 @@ Keep the list in proportion to the change. A property the change cannot affect s
 
 **The shape of the argument counts as much as its existence.** A clean argument rests on a few premises, states one invariant, and reaches the goal in a short chain of steps, each using one fact. A tangled one needs many premises, splits into cases woven through each other, or reaches into code the mechanism does not own to patch up what that code might do. Tangle in the proof is tangle in the design: the next change will break one of the threads, and nobody reading the code will see which. So an argument that goes through but is tangled is a finding like one that does not go through, and the alternative to name is the design whose argument is clean — often one that moves the fact the proof keeps reaching for into the place that owns it.
 
-- **Name the premises.** Each step rests on a fact about the rest of the system: an invariant of the IR, a guarantee another pass makes, the contract of a function or an op. A premise the code checks — an assertion, a validator, a type — is solid. A premise kept only by convention — a comment, the habit of another module, a declaration elsewhere that happens to be right — is where the next counterexample will come from. List those.
+- **Name the premises.** Each step rests on a fact about the rest of the system: an invariant of a data structure, a guarantee another step makes, the contract of a function. A premise the code checks — an assertion, a validator, a type — is solid. A premise kept only by convention — a comment, the habit of another module, a declaration elsewhere that happens to be right — is where the next counterexample will come from. List those.
 - **Match the steps to the code.** A condition in the code that no step of the argument uses is either dead or guarding a case the argument missed. A step the argument needs and no code enforces is a bug or a missing check.
 - **Look past the mechanism.** The argument covers everything that runs on what the mechanism decided: a later step that changes what the decision was based on keeps the property only if its own argument says so.
 
@@ -391,7 +391,7 @@ The signs of a design with no such argument:
 - Conditions added one per counterexample, each arriving with its own reproduction in the history.
 - A predicate whose meaning can be stated only by listing its cases.
 - A second model of a fact the code base already models. The argument would have to show the two agree, and nothing keeps them agreeing.
-- A correctness that depends on code that runs later and does not know the mechanism exists: the argument then needs a premise about each such pass.
+- A correctness that depends on code that runs later and does not know the mechanism exists: the argument then needs a premise about each such piece of code.
 
 When the argument cannot be written, is tangled, or needs a premise kept only by convention, flag it: give the argument as far as it goes, the step where it stops, and a design whose argument goes through — often one that rests on a model the code base already has. When the argument goes through, give it in the report, with its premises and the list of properties. Whether it could be written is the judgment, so the orchestrator's summary says only that it went through and on which premises; the argument itself is written down in the change's dev doc (Procedure step 8), and the pull request body carries it from there (the `pr-message` skill's *The correctness argument*).
 
@@ -427,7 +427,7 @@ Look for concrete evidence, in the code as written, that the chosen design fight
 ### Report
 
 - **Flagged for review**: the goal as you understood it; then the findings in the order of the four questions — the worth of the goal, the end state, the correctness argument, the evidence in the implementation — each with its evidence and the alternative with its rough cost. The list of properties is part of the report whether or not anything is flagged, so that the reader who refutes the argument can check it for gaps.
-- If the goal is worth its cost and the design fits it well, say so in one line and flag nothing. A clean result here is the common case, not a failure to find something.
+- If the goal is worth its cost and the design fits it well, say so in one line beside the list of properties, and flag nothing. A clean result here is the common case, not a failure to find something.
 
 ---
 
