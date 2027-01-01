@@ -1488,7 +1488,7 @@ namespace IO {
     // The function `worker` should return an updated state as `LoopState` value, i.e., a value created by `continue` or `break`.
     // When the `handle` reaches to the EOF or `worker` returns a `break` value, `loop_lines` returns the last state value.
     // 
-    // Note that the line string passed to `worker` may contain a newline code at the end. To remove it, use `String::strip_last_spaces`.
+    // Note that the line string passed to `worker` may contain a newline code at the end. To remove it, use `String::strip_last_newlines`.
     //
     // The file is divided into lines at each newline, as a text editor numbers them. After a last line
     // that ends in a newline, `worker` is called once more with the empty string, and on an empty file
@@ -1539,7 +1539,7 @@ namespace IO {
         loop_lines_io(handle, next_state, worker)
     );
 
-    // Openes a file. The second argument is a mode string for `fopen` C function.
+    // Opens a file. The second argument is a mode string for `fopen` C function.
     // 
     // # Parameters
     //
@@ -1765,10 +1765,10 @@ namespace IO {
     // A handle type for read / write operations on files, stdin, stdout, stderr.
     // 
     // You can create `IOHandle` value by `IO::open_file`, and close it by `IO::close_file`. 
-    // There are also global `IO::IOHandle::stdin`, `IO::IOHandle::stdout`, `IO::IOHandle::stderr`.
+    // There are also global `IO::stdin`, `IO::stdout`, `IO::stderr`.
     // 
     // `IOHandle` is different from C's `FILE` structure in that it is safe to close it twice.
-    // If you try to get a file pointer by `file_ptr` from a closed `IOHandle`, you will get `nullptr`.
+    // If you try to get a file pointer by `IO::IOHandle::get_file_ptr` from a closed `IOHandle`, you will get `nullptr`.
     //
     // NOTE: 
     // `IOHandle` is implemented by `Destructor`, but the destructor function does not close the file pointer.
@@ -1787,7 +1787,7 @@ namespace IO::IOHandle {
     // Instead you should close `IOHandle` by `IO::close_file`.
     // 
     // NOTE: 
-    // If `IO::close` is called while using the `Ptr` obtained by this function, the `Ptr` becomes invalid and may cause undefined behavior.
+    // If `IO::close_file` is called while using the `Ptr` obtained by this function, the `Ptr` becomes invalid and may cause undefined behavior.
     //
     // # Parameters
     //
