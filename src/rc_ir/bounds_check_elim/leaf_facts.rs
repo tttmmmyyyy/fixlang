@@ -389,10 +389,11 @@ impl LeafFacts {
         let from_zero = facts.upper_bounds(&zero);
         for int in &subjects.ints {
             let term = int_term_at(shapes, int);
-            let constant = match &term {
-                _ if facts.is_contradictory() => Some(KnownConstant::Every),
-                Some(Term::Const(c)) => Some(KnownConstant::Is(*c)),
-                _ => None,
+            let constant = if facts.is_contradictory() {
+                Some(KnownConstant::Every)
+            } else {
+                let constant = term.as_ref().and_then(|term| facts.constant_of(term));
+                constant.map(KnownConstant::Is)
             };
             if let Some(constant) = constant {
                 self.constants.insert(int.clone(), constant);

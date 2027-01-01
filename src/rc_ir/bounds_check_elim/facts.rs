@@ -532,6 +532,15 @@ impl Facts {
             .map(|d| -d)
     }
 
+    /// The constant the facts show `t` to be, where they show one.
+    pub(super) fn constant_of(&self, t: &Term) -> Option<i64> {
+        let lower_bound = self.lower_bound(t)?;
+        let upper_bound = self.upper_bounds(t).least_distance(&Term::Const(0))?;
+        // Where no execution comes, the facts may show a number that is no `I64`.
+        let constant = i64::try_from(lower_bound).ok()?;
+        (lower_bound == upper_bound).then_some(constant)
+    }
+
     /// Whether `t` is known to be non-negative.
     pub(super) fn is_nonneg(&self, t: &Term) -> bool {
         self.is_less_eq(&Term::Const(0), t)
