@@ -639,6 +639,17 @@ fn says_slow_version_never_returns(dump: &str) -> bool {
     dump.contains("= after_never_returning(")
 }
 
+/// Assert that the entry of the loop `loop_fn`, which returns an `I64`, says that its call of the
+/// slow version never returns, where `what` names the loop in a failure message.
+fn assert_slow_version_never_returns(dump: &str, loop_fn: &str, what: &str) {
+    assert!(
+        says_slow_version_never_returns(dump),
+        "the entry of {} does not say that its slow version never returns:\n{}",
+        what,
+        loop_bodies(dump, loop_fn, "Std::I64").join("\n")
+    );
+}
+
 /// A loop that reads an array at its counter on every iteration, and leaves only at its bound,
 /// fails a check where the bound is past the size of the array. So the entry of the loop says that
 /// its call of the slow version never returns.
@@ -655,17 +666,9 @@ fn test_slow_version_of_loop_reading_on_every_iteration_never_returns() {
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "22",
-        "a fold reading an array on every iteration",
-    );
-    assert!(
-        says_slow_version_never_returns(&dump),
-        "the entry of the fold does not say that its slow version never returns:\n{}",
-        loop_bodies(&dump, "Std::Iterator::fold", "Std::I64").join("\n")
-    );
+    let what = "a fold reading an array on every iteration";
+    let dump = build_run_and_read_rc_ir(source, "max", "22", what);
+    assert_slow_version_never_returns(&dump, "Std::Iterator::fold", what);
 }
 
 /// A loop that would read an array at a fixed index past its end, but runs no iteration, reads
@@ -687,18 +690,9 @@ fn test_loop_running_no_iteration_passes_an_index_past_the_end() {
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "42",
-        "a loop running no iteration, which reads at an index past the end",
-    );
-    assert!(
-        says_slow_version_never_returns(&dump),
-        "the entry of the loop does not say that its slow version never returns, so the case no \
-         longer has the shape it is written around:\n{}",
-        loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
-    );
+    let what = "a loop running no iteration, which reads at an index past the end";
+    let dump = build_run_and_read_rc_ir(source, "max", "42", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
 }
 
 /// Assert that the loop `loop_fn` that returns `result_ty` is split into two versions, where `what`
@@ -2361,4 +2355,693 @@ fn test_index_passed_to_an_exported_function_from_c_is_checked() {
         runtime_checked_config(),
         "Index out of range: index=-1, size=7",
     );
+}
+
+/// A merge of two halves of an array stops where either half is used up, which it tests with one
+/// `||`. Its fast version reads both with no range check: where `i > mid || j > right` is false,
+/// both comparisons are.
+#[test]
+fn test_loop_guarded_by_either_of_two_comparisons_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let mid = args.@size + 2;
+            let right = args.@size + 6;
+            let arr = Array::from_map(8, |k| if k < 4 { k * 2 + 1 } else { k * 2 - 6 });
+            let digits = loop((0, mid + 1, 0), |(i, j, acc)|
+                if i > mid || j > right { break $ acc };
+                let (x, y) = (arr.@(i), arr.@(j));
+                if x <= y { continue $ (i + 1, j, acc * 10 + x) }
+                else { continue $ (i, j + 1, acc * 10 + y) }
+            );
+            println(digits.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "1234567",
+        "a loop merging two halves of an array",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::loop", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop merging the halves",
+    );
+}
+
+/// A loop that goes on where two comparisons joined by `&&` hold reads `arr.@(i)` with no range
+/// check, whichever of the two bounds the index.
+#[test]
+fn test_loop_guarded_by_both_of_two_comparisons_reads_unchecked() {
+    for guard in [
+        "i < arr.@size && s < limit",
+        "s < limit && i < arr.@size",
+        "!(i >= arr.@size || s >= limit)",
+    ] {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let limit = args.@size + 99;
+                let arr = Array::from_map(5, |i| i * 2);
+                let s = loop((0, 0), |(i, s)|
+                    if {} {{ continue $ (i + 1, s + arr.@(i)) }} else {{ break $ s }}
+                );
+                println(s.to_string)
+            );
+            "#,
+            guard
+        );
+        let what = format!("the loop going on where `{}`", guard);
+        let dump = build_run_and_read_rc_ir(&source, "max", "20", &what);
+        assert_check_dropped(
+            &loop_bodies(&dump, "Std::loop", "Std::I64"),
+            "array_check_range",
+            &what,
+        );
+    }
+}
+
+/// Where `a || b` is true, or `a && b` is false, either comparison may have given it, so neither is
+/// known to have: a read that needs what one of them says keeps its range check and stops past the
+/// end.
+#[test]
+fn test_guard_one_of_two_comparisons_may_have_given_stops() {
+    for (guard, on_true, on_false) in [
+        ("i < arr.@size || i == past", "arr.@(i)", "0"),
+        ("i >= arr.@size && i != past", "0", "arr.@(i)"),
+    ] {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let past = args.@size + 4;
+                let arr = Array::from_map(5, |i| i * 2);
+                let s = Iterator::range(0, 9).fold(0, |i, s|
+                    s + (if {} {{ {} }} else {{ {} }})
+                );
+                println(s.to_string)
+            );
+            "#,
+            guard, on_true, on_false
+        );
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            "Index out of range: index=5, size=5",
+        );
+    }
+}
+
+/// A loop whose guard also leaves on a comparison that has nothing to do with the array returns
+/// before it reaches the end of the array, though its bound is past that end.
+#[test]
+fn test_loop_leaving_by_the_other_comparison_returns() {
+    assert_loop_past_the_size_returns(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 9;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = loop((0, 0), |(i, t)|
+                if i >= n || t > 10 { break $ t };
+                continue $ (i + 1, t + arr.@(i))
+            );
+            println(total.to_string)
+        );
+    "#,
+        "Std::loop",
+        "12",
+        "the loop leaving once its total is large",
+    );
+}
+
+/// A loop whose guard leaves at either of two bounds, and that reads an array on every iteration,
+/// fails a check where its upper bound is past the size of the array. So the entry of the loop says
+/// that its call of the slow version never returns.
+#[test]
+fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = loop((0, 0), |(k, t)|
+                if k < 0 || k >= n { break $ t };
+                continue $ (k + 1, t + arr.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop leaving outside a range of its counter";
+    let dump = build_run_and_read_rc_ir(source, "max", "22", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
+}
+
+/// Assert that a loop is in one version, where `bodies` are those of the functions the loop became
+/// and `what` names it in a failure message.
+fn assert_one_version(bodies: &[String], what: &str) {
+    assert_eq!(bodies.len(), 1, "{} is split:\n{}", what, bodies.join("\n"));
+}
+
+/// A loop counting down to 0 reads `arr.@(i)` with no range check, in one version: every call
+/// passes it the end and the step -1, so the guard it reads is `i > -1`.
+#[test]
+fn test_loop_counting_down_by_a_constant_step_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let text = Iterator::range_step(arr.@size - 1, -1, -1).fold("", |i, acc| (
+                acc + arr.@(i).to_string + " "
+            ));
+            let sum = Iterator::range_step(arr.@size - 1, -1, -1).fold(0, |i, acc| acc * 2 + arr.@(i));
+            println(text + sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "27 24 21 18 15 12 9 6 3 0 24582",
+        "a fold counting down over an array",
+    );
+    let loops = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
+    assert_check_dropped(&loops, "array_check_range", "the fold counting down");
+    assert_one_version(&loops, "the fold counting down");
+}
+
+/// A loop entered with a step of -1 and with a step of 1 keeps its range check: neither constant is
+/// the step at every call, and the run counting up reads past the end of the array.
+#[test]
+fn test_loop_entered_with_two_steps_stops_at_the_read_past_the_end() {
+    let source = r#"
+        module Main;
+
+        sum_from : Array I64 -> I64 -> I64 -> I64 -> I64 -> I64;
+        sum_from = |arr, end, step, i, s| (
+            if i == end { s } else { sum_from(arr, end, step, i + step, s + arr.@(i)) }
+        );
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i);
+            println((sum_from(arr, -1, -1, 9, 0) + sum_from(arr, 11, 1, 0, 0)).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}
+
+/// A loop after a `match` reads an array unchecked where both arms of the `match` write to the
+/// array at an index the matched value carries: the array keeps its size through the `match`.
+#[test]
+fn test_loop_after_a_match_writing_at_a_found_index_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { left : I64, right : I64 };
+
+        search : I64 -> I64 -> Array I64 -> Found;
+        search = |x, i, arr| (
+            if i >= arr.@size { undefined("none") };
+            if arr.@(i) == x { left(i) };
+            if arr.@(i) == x + 1 { right(i) };
+            search(x, i + 1, arr)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 7, |i| i * 2);
+            let n = arr.@size;
+            let arr = match search(args.@size * 3 + 3, 0, arr) {
+                left(i) => arr.set(i, 100),
+                right(i) => arr.set(i, 200)
+            };
+            let sum = loop((0, 0), |(i, s)| (
+                if i < n { continue $ (i + 1, s + arr.@(i)) } else { break $ s }
+            ));
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "150", "a loop after a match");
+    assert!(
+        !dump.contains("#verF"),
+        "a loop is split, so its check was not proven:\n{}",
+        dump
+    );
+}
+
+/// Assert that no function in `dump` checks the index of a read, where `what` names the program in
+/// a failure message.
+fn assert_no_read_checked(dump: &str, what: &str) {
+    let checked = bodies_containing(dump, "= array_check_range(");
+    assert!(
+        checked.is_empty(),
+        "{} checks the index of a read:\n{}",
+        what,
+        checked.join("\n")
+    );
+}
+
+/// What conditions joined by `&&` and `||` prove does not depend on the order they are written in:
+/// a read is unchecked whichever of the facts it needs is stated first.
+#[test]
+fn test_order_of_joined_conditions_does_not_matter() {
+    let guarded_reads = [
+        "if s % 3 == 0 { i < n } else { i <= n && i < n }",
+        "if s % 3 == 0 { i < n } else { i < n && i <= n }",
+        "!(i == n || i > m || m > n)",
+        "!(m > n || i > m || i == n)",
+        "!(i > m || i == n || m > n)",
+    ];
+    for guard in guarded_reads {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let params = Array::from_map(4, |k| k * 3 + args.@size);
+                let arr = Array::from_map(params.@(2), |i| i * 2);
+                let (i, m) = (params.@(0).bit_and(255), params.@(1).bit_and(255));
+                let s = params.@(3);
+                let n = arr.@size;
+                println((if {} {{ arr.@(i) }} else {{ 0 }}).to_string)
+            );
+            "#,
+            guard
+        );
+        let what = format!("the program reading under `{}`", guard);
+        let dump = build_run_and_read_rc_ir(&source, "max", "2", &what);
+        assert_no_read_checked(&dump, &what);
+    }
+}
+
+/// Where a value is made on two ways, one under `i < n` and the other under `i <= n`, only `i <= n`
+/// holds of it whichever way made it: a read at `n`, the size of the array, stops.
+#[test]
+fn test_guard_stronger_on_one_of_two_ways_stops() {
+    // `start`, the first value of `s`, chooses the way that lets `n` through.
+    for (guard, start) in [
+        ("if s > 100 { i < n } else { i <= n }", "0"),
+        ("if s > 100 { i <= n } else { i < n }", "101"),
+    ] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let arr = Array::from_map(args.@size + 5, |i| i * 2);
+                let n = arr.@size;
+                let s = Iterator::range(0, 9).fold({start}, |i, s|
+                    s + (if {guard} { arr.@(i) } else { 0 })
+                );
+                println(s.to_string)
+            );
+        "#
+        .replace("{guard}", guard)
+        .replace("{start}", start);
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            "Index out of range: index=6, size=6",
+        );
+    }
+}
+
+/// A loop with an effect in an arm of an `if` before its guard performs it once for each iteration
+/// that takes the arm: the entry of a loop evaluates what comes before the guard an extra time only
+/// where every arm in it does nothing but compute.
+#[test]
+fn test_effect_in_an_arm_before_the_guard_happens_once_an_iteration() {
+    let source = r#"
+        module Main;
+
+        sum_from : I64 -> I64 -> Array I64 -> I64 -> IO I64;
+        sum_from = |k, n, row, acc| (
+            let _ = *if k != 1 { FFI_CALL_IO[I32 putchar(I32), 46_I32] } else { pure(0_I32) };
+            if k < n { sum_from(k + 1, n, row, acc + row.@(k)) } else { pure(acc) }
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = Array::from_map(5, |c| c + 1);
+            let total = *sum_from(0, args.@size + 2, row, 0);
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop having an effect in an arm before its guard";
+    let dump = build_run_and_read_rc_ir(source, "max", "...6", what);
+    assert_split(
+        &dump,
+        "Main::sum_from",
+        "(Std::IO::IOState, Std::I64)",
+        what,
+    );
+}
+
+/// A read at the result of a function is unchecked where the function returns one constant at every
+/// return: some returns give the constant, and the others the result of a recursive call.
+#[test]
+fn test_read_at_a_constant_returned_by_recursion_is_unchecked() {
+    let source = r#"
+        module Main;
+
+        column_after : I64 -> Array I64 -> I64;
+        column_after = |i, arr| (
+            if i >= arr.@size { 3 };
+            if arr.@(i) > 4 { 3 };
+            column_after(i + 1, arr)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 6, |i| i - 2);
+            let row = Array::fill(5, args.@size + 12);
+            println(row.@(column_after(0, arr)).to_string)
+        );
+    "#;
+    let what = "the program reading at a constant returned";
+    let dump = build_run_and_read_rc_ir(source, "max", "13", what);
+    assert!(
+        dump.contains("fn Main::column_after"),
+        "the function returning the constant is inlined:\n{}",
+        dump
+    );
+    assert_no_read_checked(&dump, what);
+}
+
+/// A loop fails a check where its bound is past the size of the array, whatever else its guard
+/// asks: that an input every call passes on unchanged is not 0, or that a value computed from the
+/// counter is at most the bound. So the entry of the loop says that its call of the slow version
+/// never returns.
+#[test]
+fn test_slow_version_of_loop_whose_guard_asks_more_than_the_bound_never_returns() {
+    for leaves in ["k >= n || flag == 0", "let next = k + 1; next > n"] {
+        let source = r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let n = args.@size + 3;
+                let arr = Array::from_map(5, |k| k * 3 + 1);
+                let flag = arr.@(args.@size);
+                let total = loop((0, 0), |(k, t)|
+                    if {leaves} { break $ t };
+                    continue $ (k + 1, t + arr.@(k))
+                );
+                println((total + flag).to_string)
+            );
+        "#
+        .replace("{leaves}", leaves);
+        let what = format!("the loop leaving at `{}`", leaves);
+        let dump = build_run_and_read_rc_ir(&source, "max", "26", &what);
+        assert_slow_version_never_returns(&dump, "Std::loop", &what);
+    }
+}
+
+/// A loop counting down is not split by a test of whether its step is non-negative, which no run of
+/// it passes: the check it keeps is of an index read from an array.
+#[test]
+fn test_loop_counting_down_is_not_split_on_the_sign_of_its_step() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let args = *get_args;
+            let indices = Array::from_map(args.@size + 8, |k| (k * 2).bit_and(3));
+            let total = Iterator::range_step(indices.@size - 1, -1, -1).fold(0, |i, total| (
+                total + arr.@(indices.@(i))
+            ));
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop counting down over indices";
+    let dump = build_run_and_read_rc_ir(source, "max", "33", what);
+    assert_one_version(&loop_bodies(&dump, "Std::Iterator::fold", "Std::I64"), what);
+}
+
+/// A catch-all arm standing for two variants is taken for either of them: that a function never
+/// returns one of the two says nothing of the arm, and a read past the end there stops.
+#[test]
+fn test_catch_all_arm_for_two_variants_stops() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { at : I64, never : I64, missing : I64 };
+
+        search : I64 -> Array I64 -> Found;
+        search = |i, arr| (
+            if i >= arr.@size { missing(i) };
+            if arr.@(i) == 100 { at(i) };
+            if arr.@(i) == 200 { arr.search(i) };
+            arr.search(i + 1)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 5, |i| i);
+            let x = match arr.search(0) {
+                at(i) => i,
+                _ => arr.@(args.@size + 5)
+            };
+            println(x.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=6",
+    );
+}
+
+/// What `i != arr.@size` says holds only in its own arm: a read after the `if` at a counter that
+/// reaches the size stops.
+#[test]
+fn test_difference_from_the_size_holds_only_inside_its_arm() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let arr = Array::from_map(10, |i| i * 3);
+            let sum = Iterator::range(0, arr.@size + 1).fold(0, |i, acc| (
+                let acc = if i != arr.@size { acc + 1 } else { acc * 2 };
+                acc + arr.@(i)
+            ));
+            println(sum.to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=10, size=10",
+    );
+}
+
+/// An index that differs from the size is below it only where it is known to be at most the size: a
+/// read one past the size under `i <= n + 1 && i != n` stops.
+#[test]
+fn test_index_differing_from_the_size_may_be_past_it() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 4, |k| k * 3);
+            let (i, n) = (args.@size + 5, arr.@size);
+            println((if i <= n + 1 && i != n { arr.@(i) } else { 0 }).to_string)
+        );
+    "#;
+    test_source_fail(
+        source,
+        runtime_checked_config(),
+        "Index out of range: index=6, size=5",
+    );
+}
+
+/// That an index differs from the size holds after a condition made on two ways, where one way
+/// compares the index with the size and the other the size with the index.
+#[test]
+fn test_difference_written_in_either_order_on_two_ways_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 4, |k| k * 3);
+            let total = Iterator::range(0, 9).fold(0, |i, total| (
+                if i > arr.@size { total };
+                let is_inside = if total > 10 { i != arr.@size } else { arr.@size != i };
+                if is_inside { total + arr.@(i) } else { total + 1 }
+            ));
+            println(total.to_string)
+        );
+    "#;
+    let what = "a fold reading where the index differs from the size";
+    let dump = build_run_and_read_rc_ir(source, "max", "31", what);
+    assert_no_read_checked(&dump, what);
+}
+
+/// The entry of a loop tests no relation that what is known of its inputs refutes. Here a constant
+/// that stands for "not reached" is larger than any array, and the entry tests the bound of the
+/// loop instead: only where that is past the size of the array does the slow version never return.
+#[test]
+fn test_loop_passing_on_a_huge_constant_is_split_on_its_bound() {
+    let source = r#"
+        module Main;
+
+        count_reached : I64 -> I64 -> I64 -> Array I64 -> I64 -> I64;
+        count_reached = |i, n, unreached, dist, count| (
+            if i >= n { count };
+            let count = if dist.@(i) < unreached { count + 1 } else { count };
+            count_reached(i + 1, n, unreached, dist, count)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let dist = Array::fill(args.@size + 7, I64::maximum).set(2, 5).set(4, 1);
+            println(count_reached(0, args.@size * 5, I64::maximum, dist, 0).to_string)
+        );
+    "#;
+    let what = "a loop passing on a constant no array is as large as";
+    let dump = build_run_and_read_rc_ir(source, "max", "2", what);
+    assert_split(&dump, "Main::count_reached", "Std::I64", what);
+    assert_slow_version_never_returns(&dump, "Main::count_reached", what);
+}
+
+/// A loop whose first iteration is sure to fail a check never returns once its guard goes on,
+/// whatever the guard compares: here, a bit of a number that changes from one iteration to the
+/// next.
+#[test]
+fn test_slow_version_of_loop_failing_a_check_at_once_never_returns() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let k = args.@size + 1;
+            let weights = Array::from_map(5, |c| c * 10);
+            let total = loop((23, 0), |(bits, total)|
+                if bits.bit_and(1) == 0 { break $ total };
+                continue $ (bits.shift_right(1), total + weights.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop reading at one index while a bit is set";
+    let dump = build_run_and_read_rc_ir(source, "max", "60", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
+}
+
+/// A bound that is a constant on one way and the size of an array on the other is the size on both,
+/// where the array is known to have as many elements as the constant says.
+#[test]
+fn test_bound_chosen_between_a_constant_and_an_equal_size_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        sum_to : I64 -> I64 -> Bool -> Array I64 -> I64 -> I64;
+        sum_to = |i, n, by_n, arr, total| (
+            let bound = if by_n { n } else { arr.@size };
+            if i >= bound { total };
+            sum_to(i + 1, n, !by_n, arr, total + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(100, args.@size + 2);
+            println(sum_to(0, 100, args.@size == 1, arr, 0).to_string)
+        );
+    "#;
+    let what = "a loop whose bound is chosen on each iteration";
+    let dump = build_run_and_read_rc_ir(source, "max", "300", what);
+    assert!(
+        dump.contains("fn Main::sum_to"),
+        "the loop is inlined:\n{}",
+        dump
+    );
+    assert_no_read_checked(&dump, what);
+}
+
+/// A loop is not split on two relations that cannot hold together. Here the array `row` is known to
+/// have `used` elements and the array `key` to have `key_length`, so `used <= key.@size` and
+/// `key_length < row.@size` contradict each other, though each can hold by itself.
+#[test]
+fn test_loop_is_not_split_on_relations_that_contradict_each_other() {
+    let source = r#"
+        module Main;
+
+        mix : Array I64 -> Array I64;
+        mix = |key| (
+            let key_length = key.@size;
+            let (row, _, _) = loop((Array::fill(12, 1), 12, (1, 0, 30)), |(row, used, (i, j, k))|
+                if k <= 0 { break $ (row, used, (i, j, k)) };
+                let row = row.set(i, row.@(i) * 3 + row.@(i - 1) + key.@(j));
+                let (row, i) = if i + 1 >= 12 { (row.set(0, row.@(11)), 1) } else { (row, i + 1) };
+                let j = if j + 1 >= key_length { 0 } else { j + 1 };
+                continue $ (row, used, (i, j, k - 1))
+            );
+            row
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = mix(Array::from_map(args.@size + 3, |i| i));
+            println(row.@(5).to_string)
+        );
+    "#;
+    let what = "a loop mixing one array into another";
+    let dump = build_run_and_read_rc_ir(source, "max", "3121", what);
+    assert!(
+        !dump.contains("#verF"),
+        "a loop is split:\n{}",
+        bodies_containing(&dump, "#verF").join("\n")
+    );
+}
+
+/// A loop whose guard is a `match` on a boxed union, of which the pass knows nothing, is known never
+/// to return once the guard goes on, where its first iteration is sure to fail a check.
+#[test]
+fn test_slow_version_of_loop_guarded_by_a_boxed_union_never_returns() {
+    let source = r#"
+        module Main;
+
+        type Step = box union { more : I64, done : I64 };
+
+        run : Step -> I64 -> Array I64 -> I64 -> I64;
+        run = |step, k, weights, total| (
+            match step {
+                more(n) => (
+                    let total = total + weights.@(k);
+                    run(if n > 0 { more(n - 1) } else { done(n) }, k, weights, total)
+                ),
+                done(n) => total + n
+            }
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let weights = Array::from_map(5, |c| c * 10);
+            let first = if args.@size == 1 { done(7) } else { more(3) };
+            println(run(first, args.@size + 6, weights, 0).to_string)
+        );
+    "#;
+    let what = "a loop guarded by a boxed union";
+    let dump = build_run_and_read_rc_ir(source, "max", "7", what);
+    assert_slow_version_never_returns(&dump, "Main::run", what);
 }

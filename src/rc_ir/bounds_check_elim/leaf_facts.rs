@@ -1,7 +1,7 @@
 //! The facts the pass states of the leaves of a function's inputs and result, which the fixpoint finds
 //! (`LeafFacts`), and the leaves they are stated of.
 
-use super::facts::{Facts, Inequality, Origin, Term, UpperBounds};
+use super::facts::{Fact, Facts, Origin, Term, UpperBounds};
 use super::shape::{
     input_shape, int_term_at, size_origin_at, suppose_held, variant_at, InputTerms, Shape,
 };
@@ -192,7 +192,7 @@ pub(super) struct SubjectGroup {
     /// The place of that payload, or `None` where the leaves are outside every union, and so are
     /// always there.
     payload_place: Option<Place>,
-    /// The `I64` leaves whose lower bound it may state.
+    /// The `I64` leaves whose constant and lower bound it may state.
     ints: Vec<Leaf>,
     /// Groups of `I64` leaves with the array leaves whose sizes it may compare each of them with.
     compared: Vec<(Vec<Leaf>, Vec<Leaf>)>,
@@ -292,10 +292,34 @@ fn lower_bound_of(term: &Term, from_zero: &UpperBounds) -> Option<i64> {
         .find(|lower_bound| from_zero.is_at_most(term, -lower_bound))
 }
 
+/// The constant an `I64` leaf is known to be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum KnownConstant {
+    /// Every constant, which holds only of a leaf no execution gives a value. The fixpoint starts
+    /// from it.
+    Every,
+    /// This constant.
+    Is(i64),
+}
+
+impl KnownConstant {
+    /// What is known of a leaf where this is known at some of the calls or returns and `other` at
+    /// the rest. `None` where the two are different constants.
+    fn in_common_with(self, other: KnownConstant) -> Option<KnownConstant> {
+        match (self, other) {
+            (KnownConstant::Every, known) | (known, KnownConstant::Every) => Some(known),
+            (KnownConstant::Is(a), KnownConstant::Is(b)) => (a == b).then_some(self),
+        }
+    }
+}
+
 /// What holds of some leaves: of a function's inputs at every call of it, or of its inputs and its
 /// result at every return of it. A fact about a leaf inside a union holds where the leaf is there.
 #[derive(Clone, PartialEq)]
 pub(super) struct LeafFacts {
+    /// The constant each `I64` leaf is known to be. A leaf absent from the map has no known
+    /// constant.
+    pub(super) constants: Map<Leaf, KnownConstant>,
     /// For each `I64` leaf known to be non-negative, a number it is no smaller than: 0, or
     /// `MAX_LOWER_BOUND` where it is no smaller than that.
     pub(super) lower_bounds: Map<Leaf, i64>,
@@ -312,6 +336,7 @@ impl LeafFacts {
         let mut every = LeafFacts::none();
         for group in subjects {
             for int in &group.ints {
+                every.constants.insert(int.clone(), KnownConstant::Every);
                 every.lower_bounds.insert(int.clone(), MAX_LOWER_BOUND);
             }
             for (ints, arrays) in &group.compared {
@@ -330,6 +355,7 @@ impl LeafFacts {
     /// No fact.
     fn none() -> LeafFacts {
         LeafFacts {
+            constants: Map::default(),
             lower_bounds: Map::default(),
             size_relations: Map::default(),
             same_sizes: Set::default(),
@@ -364,6 +390,15 @@ impl LeafFacts {
         let from_zero = facts.upper_bounds(&zero);
         for int in &subjects.ints {
             let term = int_term_at(shapes, int);
+            let constant = if facts.is_contradictory() {
+                Some(KnownConstant::Every)
+            } else {
+                let constant = term.as_ref().and_then(|term| facts.constant_of(term));
+                constant.map(KnownConstant::Is)
+            };
+            if let Some(constant) = constant {
+                self.constants.insert(int.clone(), constant);
+            }
             if let Some(lower_bound) = term.and_then(|term| lower_bound_of(&term, &from_zero)) {
                 self.lower_bounds.insert(int.clone(), lower_bound);
             }
@@ -398,9 +433,23 @@ impl LeafFacts {
     /// Add what these state of the leaves of the values whose shapes are `shapes`: to `facts` where
     /// the leaves are outside every union, and to the variant in `shapes` that has them otherwise.
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
+        for (int, constant) in &self.constants {
+            let Some(term) = int_term_at(shapes, int) else {
+                continue;
+            };
+            match (constant, int.payload_place()) {
+                (KnownConstant::Is(c), place) => {
+                    add_stated(Fact::equal(&term, &Term::Const(*c)), place, shapes, facts)
+                }
+                (KnownConstant::Every, Some(place)) => {
+                    variant_at(shapes, &place).is_never_held = true
+                }
+                (KnownConstant::Every, None) => facts.add_contradiction(),
+            }
+        }
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                let stated = [Inequality::less_eq(&Term::Const(*lower_bound), &term)];
+                let stated = [Fact::less_eq(&Term::Const(*lower_bound), &term)];
                 add_stated(stated, int.payload_place(), shapes, facts);
             }
         }
@@ -413,13 +462,13 @@ impl LeafFacts {
             let mut stated = vec![];
             if relations & EQ != 0 {
                 assert!(relations & LE != 0, "`EQ` is set without `LE`");
-                stated.push(Inequality::less_eq(&size, &term));
+                stated.push(Fact::less_eq(&size, &term));
             }
             if relations & LT != 0 {
-                stated.push(Inequality::less(&term, &size));
+                stated.push(Fact::less(&term, &size));
             }
             if relations & LE != 0 {
-                stated.push(Inequality::less_eq(&term, &size));
+                stated.push(Fact::less_eq(&term, &size));
             }
             add_stated(stated, payload_place_of_pair(int, array), shapes, facts);
         }
@@ -429,10 +478,7 @@ impl LeafFacts {
                 continue;
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
-            let stated = [
-                Inequality::less_eq(&a_size, &b_size),
-                Inequality::less_eq(&b_size, &a_size),
-            ];
+            let stated = Fact::equal(&a_size, &b_size);
             add_stated(stated, payload_place_of_pair(a, b), shapes, facts);
         }
     }
@@ -440,6 +486,14 @@ impl LeafFacts {
     /// Keep only the facts `other` also states. Returns whether a fact was dropped.
     pub(super) fn meet(&mut self, other: &LeafFacts) -> bool {
         let before = self.clone();
+        self.constants = self
+            .constants
+            .iter()
+            .filter_map(|(leaf, constant)| {
+                let common = constant.in_common_with(*other.constants.get(leaf)?)?;
+                Some((leaf.clone(), common))
+            })
+            .collect();
         self.lower_bounds = self
             .lower_bounds
             .iter()
@@ -478,7 +532,7 @@ impl LeafFacts {
 /// Add `stated` to the variant in `shapes` that has the payload at `payload_place`, as facts that
 /// hold where the payload is there, or to `facts` where `payload_place` is `None`.
 fn add_stated(
-    stated: impl IntoIterator<Item = Inequality>,
+    stated: impl IntoIterator<Item = Fact>,
     payload_place: Option<Place>,
     shapes: &mut [Shape],
     facts: &mut Facts,

@@ -12,25 +12,28 @@
 //! same two relations. No iteration entered with them returns, so the loop runs until a check stops
 //! the program.
 //!
-//! The proof thus takes two things as an invariant: that the guard at the head of the loop
-//! (`Guard`) goes on with the iteration, and that the relation in question fails. It walks one
-//! iteration under them. Every path must end at a check that fails, or at a call of the loop with
-//! the invariant holding again. The proof fails where a path leaves the iteration another way, such
-//! as by breaking out of the loop.
+//! Where every path of the first iteration ends at a check that fails, nothing more is to be
+//! proven, and the walk of it may use everything the guard at the head of the loop (`Guard`) says
+//! where it goes on with the iteration. Otherwise the proof takes two things as an invariant: what
+//! the guard says of the inputs where it goes on, and that the relation in question fails. It walks
+//! the whole body under them. Every path must end at a check that fails, at a call of the loop with
+//! the invariant holding again, or at a point no execution reaches. The proof fails where a path
+//! leaves the iteration another way, such as by breaking out of the loop. The arms of the guard
+//! that leave the loop are such paths too, unless the invariant rules them out.
 
-use super::facts::{Facts, Origin, Outcome, Term};
+use super::facts::{Fact, Facts, Origin, Term};
 use super::leaf_facts::LeafFacts;
 use super::shape::{int_term_at, size_origin_at, InputTerms, Shape};
-use super::versioning::{Condition, Operand};
-use super::walk::{bool_arm_value, BodyWalk};
+use super::versioning::Condition;
+use super::walk::BodyWalk;
 use super::ProgramFacts;
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
-    for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr, RcExprNode, RcFunc,
-    RcRhs,
+    continuation_of, for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr,
+    RcExprNode, RcFunc, RcRhs, RcVar,
 };
 
-/// The guard at the head of a loop: the first `match` of its body, with nothing but computation
+/// The guard at the head of a loop: the `match` its body ends in, with nothing but computation
 /// before it. One arm goes on with the iteration, and every other arm leaves the loop.
 pub(super) struct Guard {
     /// The position of the arm that goes on with the iteration.
@@ -48,11 +51,59 @@ pub(super) fn guard_of_loop_stopping_unless(
     known: &LeafFacts,
     program: ProgramFacts,
 ) -> Option<Guard> {
-    // `never_returns` reads the arguments of each call itself, so the walk records no call.
-    let no_calls_recorded = Map::default();
-    let mut walk = BodyWalk::new(program, &no_calls_recorded);
-    let mut facts = walk.enter(func, Some(known));
+    let guards = conditions
+        .iter()
+        .map(|condition| guard_of_loop_stopping_where_fails(condition, func, known, program));
+    // The guard is the same whichever condition fails.
+    guards.collect::<Option<Vec<Guard>>>()?.pop()
+}
 
+/// `guard_of_loop_stopping_unless` for the one condition `condition`.
+fn guard_of_loop_stopping_where_fails(
+    condition: &Condition,
+    func: &RcFunc,
+    known: &LeafFacts,
+    program: ProgramFacts,
+) -> Option<Guard> {
+    // `never_returns` reads the arguments of each call itself, so the walks record no call.
+    let no_calls_recorded = Map::default();
+    let enter = |assumed: &[Fact]| {
+        let mut walk = BodyWalk::new(program, &no_calls_recorded);
+        let mut facts = walk.enter(func, Some(known));
+        assumed.iter().for_each(|fact| facts.add(fact));
+        (walk, facts)
+    };
+    let failure = condition.fact_where(false, &InputTerms::under(known));
+
+    let (mut walk, mut facts) = enter(&[failure.clone()]);
+    let (scrutinee, arms, going_on_arm) = walk_to_guard(&mut walk, func, &mut facts)?;
+    let guard = Guard { going_on_arm };
+    let scrutinee_shape = walk.shape_of(scrutinee);
+    let going_on = walk.enter_arm(&scrutinee_shape, arms, going_on_arm, &mut facts);
+    let iteration = &arms[going_on_arm].body;
+    if never_returns(&mut walk, iteration, func, None, &mut facts) {
+        return Some(guard);
+    }
+
+    // What the guard says of a value local to the body says nothing of the inputs of the next call.
+    let going_on_facts = going_on.iter().flat_map(|going_on| &going_on.facts);
+    let mut invariant: Vec<Fact> = going_on_facts
+        .filter(|f| is_of_inputs(f))
+        .cloned()
+        .collect();
+    invariant.push(failure);
+    let (mut walk, mut facts) = enter(&invariant);
+    never_returns(&mut walk, &func.body, func, Some(&invariant), &mut facts).then_some(guard)
+}
+
+/// Walks the body of the loop `func` under `facts` down to its guard, and returns the scrutinee and
+/// the arms of the guard, with the position of the arm that goes on with the iteration. `None`
+/// where the body has no guard.
+fn walk_to_guard<'f>(
+    walk: &mut BodyWalk,
+    func: &'f RcFunc,
+    facts: &mut Facts,
+) -> Option<(&'f RcVar, &'f [MatchArm], usize)> {
     let mut node = &func.body;
     let (scrutinee, arms) = loop {
         match node.expr.as_ref() {
@@ -61,7 +112,7 @@ pub(super) fn guard_of_loop_stopping_unless(
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 break (scrutinee, arms)
             }
-            _ if binds_computed_value(node) => node = walk.step(node, &mut facts)?,
+            _ if binds_computed_value(node) => node = walk.step(node, facts)?,
             _ => return None,
         }
     };
@@ -69,32 +120,16 @@ pub(super) fn guard_of_loop_stopping_unless(
     let (Some(going_on_arm), None) = (arms_with_call.next(), arms_with_call.next()) else {
         return None;
     };
-    let scrutinee_shape = walk.shape_of(scrutinee);
-    let Shape::Comparison(outcome) = &scrutinee_shape else {
-        return None;
-    };
-    let going_on_outcome = outcome.negated_unless(bool_arm_value(arms, going_on_arm)?);
+    Some((scrutinee, arms, going_on_arm))
+}
 
-    walk.bind_arm(&scrutinee_shape, &arms[going_on_arm], &mut facts);
-    for condition in conditions {
-        let invariant = [going_on_outcome.clone(), failure_of(condition, known)];
-        let mark = facts.mark();
-        for outcome in &invariant {
-            facts.assume(outcome);
-        }
-        let stops = never_returns(
-            &mut walk,
-            &arms[going_on_arm].body,
-            func,
-            &invariant,
-            &mut facts,
-        );
-        facts.retract_to(mark);
-        if !stops {
-            return None;
-        }
-    }
-    Some(Guard { going_on_arm })
+/// Whether `fact` is about nothing but constants and the inputs of a function.
+fn is_of_inputs(fact: &Fact) -> bool {
+    let is_of_input = |term: &Term| match term {
+        Term::Const(_) => true,
+        Term::SizeOf(origin) | Term::Value(origin) => matches!(origin, Origin::Input(_)),
+    };
+    fact.terms().into_iter().all(is_of_input)
 }
 
 /// Whether `node` makes a call.
@@ -112,50 +147,51 @@ fn binds_computed_value(node: &RcExprNode) -> bool {
     match node.expr.as_ref() {
         RcExpr::DestructureUnboxed(..) | RcExpr::Let(_, RcRhs::Var(_), _) => true,
         RcExpr::Let(_, RcRhs::Builtin(op, _), _) => op.only_computes(),
+        // A `match`, such as `a || b`, only computes a value where each of its arms does.
+        RcExpr::Let(_, RcRhs::Match(_, arms), _) => {
+            arms.iter().all(|arm| only_computes_value(&arm.body))
+        }
         _ => false,
     }
 }
 
-/// The outcome, over the terms of the inputs of a function, that `condition` does not hold.
-///
-/// # Arguments
-/// * `known` — facts that hold of the inputs, which decide the term of each.
-fn failure_of(condition: &Condition, known: &LeafFacts) -> Outcome {
-    let terms = InputTerms::under(known);
-    let term = |operand: Operand| match operand {
-        Operand::Zero => Term::Const(0),
-        Operand::Int(int) => terms.of_int(int),
-        Operand::SizeOf(array) => terms.of_size(array),
-    };
-    let (lhs, comparison, rhs) = condition.comparison();
-    Outcome {
-        lhs: term(lhs),
-        comparison,
-        rhs: term(rhs),
-        gives: false,
-    }
+/// Whether evaluating `node` only computes a value, so that evaluating it a second time does not
+/// change what the program does.
+fn only_computes_value(node: &RcExprNode) -> bool {
+    grow_stack(|| {
+        let mut node = node;
+        while binds_computed_value(node) {
+            node = continuation_of(node);
+        }
+        matches!(node.expr.as_ref(), RcExpr::Ret(_))
+    })
 }
 
 /// Whether evaluating `node` under `facts` never reaches its `Ret`, taking as given that a call of
-/// `func` never returns where every outcome of `invariant` holds of its inputs.
+/// `func` never returns where every fact of `invariant` holds of its inputs.
 ///
 /// # Arguments
 /// * `node` — a part of the body of the loop `func`.
-/// * `invariant` — outcomes of comparing constants and terms of the inputs of `func`.
+/// * `invariant` — facts about constants and terms of the inputs of `func`. Where it is `None`, any
+///   call of `func` may return.
 fn never_returns(
     walk: &mut BodyWalk,
     node: &RcExprNode,
     func: &RcFunc,
-    invariant: &[Outcome],
+    invariant: Option<&[Fact]>,
     facts: &mut Facts,
 ) -> bool {
     grow_stack(|| {
         let mut node = node;
         loop {
+            if facts.is_contradictory() {
+                return true;
+            }
             match node.expr.as_ref() {
                 RcExpr::Let(_, RcRhs::App(callee, args), _) if callee.name == func.name.name => {
                     let inputs: Vec<Shape> = args.iter().map(|a| walk.shape_of(a)).collect();
-                    if invariant.iter().all(|o| holds_of(o, &inputs, facts)) {
+                    let holds = |fact: &Fact| holds_of(fact, &inputs, facts);
+                    if invariant.is_some_and(|invariant| invariant.iter().all(holds)) {
                         return true;
                     }
                 }
@@ -168,21 +204,14 @@ fn never_returns(
                         return true;
                     }
                 }
-                RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) => {
-                    let every_arm_never_returns = walk.all_arms(
-                        scrutinee,
-                        arms,
-                        facts,
-                        &mut |walk: &mut BodyWalk, arm: &MatchArm, facts: &mut Facts| {
+                RcExpr::Let(_, RcRhs::Match(scrutinee, arms), _) => {
+                    let every_arm_never_returns =
+                        walk.all_arms(scrutinee, arms, facts, &mut |walk, arm, _, facts| {
                             never_returns(walk, &arm.body, func, invariant, facts)
-                        },
-                    );
+                        });
                     if every_arm_never_returns {
                         return true;
                     }
-                    walk.bind_unknown(x);
-                    node = k;
-                    continue;
                 }
                 _ => {}
             }
@@ -194,21 +223,13 @@ fn never_returns(
     })
 }
 
-/// Whether `facts` prove `outcome` for a call whose arguments have the shapes `inputs`.
+/// Whether `facts` prove `fact` of a call whose arguments have the shapes `inputs`.
 ///
 /// # Arguments
-/// * `outcome` — an outcome of comparing constants and terms of the inputs of the function called.
-fn holds_of(outcome: &Outcome, inputs: &[Shape], facts: &Facts) -> bool {
-    let lhs = substitute_inputs(&outcome.lhs, inputs);
-    let rhs = substitute_inputs(&outcome.rhs, inputs);
-    let (Some(lhs), Some(rhs)) = (lhs, rhs) else {
-        return false;
-    };
-    facts.proves(&Outcome {
-        lhs,
-        rhs,
-        ..outcome.clone()
-    })
+/// * `fact` — a fact about constants and terms of the inputs of the function called.
+fn holds_of(fact: &Fact, inputs: &[Shape], facts: &Facts) -> bool {
+    fact.map_terms(|term| substitute_inputs(term, inputs))
+        .is_some_and(|fact| facts.proves(&fact))
 }
 
 /// `term`, a constant or a term of the inputs of a function, rewritten for a call whose arguments
@@ -240,7 +261,7 @@ impl Guard {
         instead: RcExprNode,
     ) -> RcExprNode {
         grow_stack(|| match body.expr.as_ref() {
-            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), _) => {
+            RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 let mut arms = arms.clone();
                 arms[self.going_on_arm] = arms[self.going_on_arm].with_body(instead);
                 tail_match(x.clone(), scrutinee, arms, &body.source)

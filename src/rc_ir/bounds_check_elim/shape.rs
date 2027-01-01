@@ -1,8 +1,8 @@
 //! What the pass knows of a value, shaped like the value (`Shape`), and the shapes of a function's
 //! inputs.
 
-use super::facts::{Facts, Inequality, Origin, Outcome, Term};
-use super::leaf_facts::{Leaf, LeafFacts, Place, EQ};
+use super::facts::{Fact, Facts, Origin, Term};
+use super::leaf_facts::{KnownConstant, Leaf, LeafFacts, Place, EQ};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::Map;
@@ -51,11 +51,10 @@ pub(super) enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` that is true exactly where the comparison has this outcome.
-    Comparison(Outcome),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
-    /// An unboxed union, with what is known of it for each variant it may hold.
+    /// An unboxed union, with what is known of it for each variant it may hold. A `Bool` is one,
+    /// and where it is the result of a comparison, each variant has the facts of its outcome.
     Union(Vec<Variant>),
     /// A value the pass knows nothing of. A field of a struct and the payload of a variant may be
     /// `Opaque` whatever their types, and the variable they are read out into takes the shape of a
@@ -70,7 +69,7 @@ pub(super) struct Variant {
     pub(super) payload: Shape,
     /// Facts that hold where the union holds this variant. They may contradict each other where it
     /// never does, so they are used only where the union is known, or supposed, to hold it.
-    pub(super) facts: Vec<Inequality>,
+    pub(super) facts: Vec<Fact>,
     /// Whether the union is known not to hold this variant.
     pub(super) is_never_held: bool,
 }
@@ -84,8 +83,9 @@ impl Variant {
         self.facts.iter().for_each(|fact| facts.add(fact));
     }
 
-    /// What this and `other`, which are about one variant of one union, both say.
-    fn in_common_with(self, other: Variant) -> Variant {
+    /// What this and `other`, which are about one variant of one union, both say. `facts` are as in
+    /// `Shape::in_common_with`.
+    fn in_common_with(self, other: Variant, facts: &Facts) -> Variant {
         // Each is what one way to make the union says. A way that never makes this variant leaves
         // what the other says.
         if self.is_never_held {
@@ -94,11 +94,13 @@ impl Variant {
         if other.is_never_held {
             return self;
         }
-        let mut facts = self.facts;
-        facts.retain(|fact| other.facts.contains(fact));
+        let strongest_in_common = |fact: &Fact| {
+            let in_common = other.facts.iter().filter_map(|o| fact.in_common_with(o));
+            in_common.reduce(|a, b| if b.implies(&a) { b } else { a })
+        };
         Variant {
-            payload: self.payload.in_common_with(other.payload),
-            facts,
+            facts: self.facts.iter().filter_map(strongest_in_common).collect(),
+            payload: self.payload.in_common_with(other.payload, facts),
             is_never_held: false,
         }
     }
@@ -106,37 +108,57 @@ impl Variant {
 
 impl Shape {
     /// What this shape and `other`, a shape of a value of the same type, both say of the value.
-    pub(super) fn in_common_with(self, other: Shape) -> Shape {
+    ///
+    /// # Arguments
+    /// * `facts` — facts that hold where the value has the shape `other`. Where they show the term
+    ///   in this shape equal to the one in `other`, the term in this shape is the value in both
+    ///   cases. An equality that holds only where the value has this shape is not seen.
+    pub(super) fn in_common_with(self, other: Shape, facts: &Facts) -> Shape {
+        let is_one_size = |a: &Origin, b: &Origin| {
+            facts.is_equal(&Term::SizeOf(a.clone()), &Term::SizeOf(b.clone()))
+        };
         match (self, other) {
-            (Shape::Int(a), Shape::Int(b)) if a == b => Shape::Int(a),
-            (Shape::Array(a), Shape::Array(b)) if a == b => Shape::Array(a),
-            (Shape::Comparison(a), Shape::Comparison(b)) if a == b => Shape::Comparison(a),
+            (Shape::Int(a), Shape::Int(b)) if a == b || facts.is_equal(&a, &b) => Shape::Int(a),
+            (Shape::Array(a), Shape::Array(b)) if a == b || is_one_size(&a, &b) => Shape::Array(a),
             (Shape::Struct(a), Shape::Struct(b)) => {
-                Shape::Struct(merge_parts(a, b, Shape::in_common_with))
+                Shape::Struct(merge_parts(a, b, |a, b| a.in_common_with(b, facts)))
             }
             (Shape::Union(a), Shape::Union(b)) => {
-                Shape::Union(merge_parts(a, b, Variant::in_common_with))
+                Shape::Union(merge_parts(a, b, |a, b| a.in_common_with(b, facts)))
             }
-            // The two differ in what they say, or one of them says nothing. A `Bool` is a union, which
-            // may be known as the outcome of a comparison too.
+            // The two differ in what they say, or one of them says nothing.
             (Shape::Int(_), Shape::Int(_))
             | (Shape::Array(_), Shape::Array(_))
-            | (Shape::Comparison(_), Shape::Comparison(_) | Shape::Union(_))
-            | (Shape::Union(_), Shape::Comparison(_))
             | (Shape::Opaque, _)
             | (_, Shape::Opaque) => Shape::Opaque,
             _ => unreachable!("shapes of values of one type are of different kinds"),
         }
     }
 
+    /// This shape, for a value made only where `facts` hold. Where the value is a union, `facts`
+    /// are added to the facts of each variant.
+    pub(super) fn made_under(self, facts: &[Fact]) -> Shape {
+        let Shape::Union(mut variants) = self else {
+            return self;
+        };
+        for variant in &mut variants {
+            // Each fact is looked for among those the variant had before. A chain of `&&` carries
+            // every fact of its conditions through each of them, so `facts` can be long.
+            let is_new = |fact: &&Fact| !variant.facts.contains(fact);
+            let new_facts: Vec<Fact> = facts.iter().filter(is_new).cloned().collect();
+            variant.facts.extend(new_facts);
+        }
+        Shape::Union(variants)
+    }
+
     /// The shape of field `i` of a struct, or of the payload of variant `i` of a union, or `None`
     /// where nothing is known of the value.
-    fn part(&self, i: usize) -> Option<&Shape> {
+    pub(super) fn part(&self, i: usize) -> Option<&Shape> {
         match self {
             Shape::Struct(fields) => Some(&fields[i]),
             Shape::Union(variants) => Some(&variants[i].payload),
             Shape::Opaque => None,
-            _ => unreachable!("an `I64`, an array or a comparison has no part"),
+            _ => unreachable!("an `I64` or an array has no part"),
         }
     }
 
@@ -247,24 +269,32 @@ fn shape_of_part(
     }
 }
 
-/// The terms of a function's inputs, under facts about them. The arrays that the facts say have one
-/// size share an origin, and an `I64` they say equals a size has the term of that size. So two
-/// inputs that the facts say are equal have equal terms, whichever of them the body reads.
+/// The terms of a function's inputs, under facts about them. An `I64` that the facts say is a
+/// constant has the term of that constant, so the body is walked as if the constant were written in
+/// it. The arrays that the facts say have one size share an origin, and any other `I64` they say
+/// equals a size has the term of that size. So two inputs that the facts say are equal have equal
+/// terms, whichever of them the body reads, except that a constant and a size equal to it keep
+/// their own terms, which the facts relate.
 ///
 /// Facts state the equality of two arrays' sizes through an `I64` that equals both. Two inputs are
 /// equal in the facts exactly where every call passes equal terms for them (`observe_call`), so an
 /// `I64` that equals the size of one array of such a group equals the size of each.
 ///
-/// The terms decide what the pass can prove, and `versioning` relies on that growing with the facts:
-/// where more is known of the inputs, more of the terms coincide, and every proof still goes
-/// through.
+/// The terms decide what the pass can prove, and `versioning` relies on that growing with the
+/// facts: where more is known of the inputs, more of the terms coincide, and every proof still goes
+/// through. A constant and a size equal to it are different terms, and a proof that needs them
+/// equal goes through by the facts that relate them.
 ///
-/// Only equalities of leaves outside every union are read. One about a leaf inside a variant holds
-/// only where the union holds the variant, and the term of an input is used wherever the input is.
+/// An equality with a size is read only of leaves outside every union. One about a leaf inside a
+/// variant holds only where the union holds the variant, and the term of an array is used wherever
+/// an array of its group is. A constant is read of a leaf inside a union as well: it is the term of
+/// that leaf alone, which is read only where the union holds the variant.
 ///
 /// The default is the terms where nothing is known of the inputs.
 #[derive(Default)]
 pub(super) struct InputTerms {
+    /// The constant of each `I64` leaf known to be one.
+    constants: Map<Leaf, i64>,
     /// For each `I64` leaf that equals the size of an array leaf, the first array leaf it equals the
     /// size of.
     array_of_int: Map<Leaf, Leaf>,
@@ -287,6 +317,11 @@ impl InputTerms {
                 .map(|(pair, _)| pair)
         };
         let mut terms = InputTerms::default();
+        for (int, constant) in &facts.constants {
+            if let KnownConstant::Is(c) = constant {
+                terms.constants.insert(int.clone(), *c);
+            }
+        }
         for (int, array) in equalities() {
             keep_first(&mut terms.array_of_int, int, array);
         }
@@ -298,6 +333,9 @@ impl InputTerms {
 
     /// The term of the `I64` leaf `leaf`.
     pub(super) fn of_int(&self, leaf: &Leaf) -> Term {
+        if let Some(c) = self.constants.get(leaf) {
+            return Term::Const(*c);
+        }
         match self.array_of_int.get(leaf) {
             Some(array) => Term::SizeOf(Origin::Input(array.clone())),
             None => Term::Value(Origin::Input(leaf.clone())),

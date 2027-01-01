@@ -8,20 +8,23 @@
 //!
 //! - **Guards.** In an arm of a `match` on `int_lt(a, b)`, `int_leq(a, b)` or `int_eq(a, b)`, the
 //!   comparison came out the way the arm says; in an arm of a `match` on its `bool_neg`, the other
-//!   way.
+//!   way. `a && b` and `a || b` are `match`es giving a `Bool`, and an arm of a `match` on that
+//!   `Bool` has the facts common to every way the `Bool` can come out as the arm says.
 //! - **Checks already passed.** Past an operation that checks an index, the index is in range
 //!   (`BuiltinOp::range_checks`).
 //! - **What an operation computes.** `i + 1` is one more than `i` where it does not wrap around, an
 //!   `I64` converted from a `U8` is at most 255, and so on (`BodyWalk::bind_arithmetic`).
-//! - **Facts about a function's inputs** that hold at every call of the function.
+//! - **Facts about a function's inputs** that hold at every call of the function, such as that an
+//!   `I64` is one constant at all of them, as the step of a loop usually is.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
-//!   no smaller than 0 or 1, how that `I64` compares with the size of an array among the inputs or in
-//!   the result, and that an array in it has the size of one among the inputs.
+//!   one constant, or no smaller than 0 or 1, how that `I64` compares with the size of an array
+//!   among the inputs or in the result, and that an array in it has the size of one among the
+//!   inputs.
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
 //!
-//! Each is stated as `a <= b + c` for a constant `c`, and a comparison is proven by chaining such
-//! facts (`Facts`).
+//! Each is stated as `a <= b + c` for a constant `c`, or as `a != b`, and a comparison is proven by
+//! chaining such facts (`Facts`).
 //!
 //! The checks in a loop are proven from the facts about inputs. A loop is a function calling itself,
 //! with its counter and its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a
@@ -44,11 +47,13 @@
 //! only by calling it by name, which nothing outside the program reaches. Every function that takes no
 //! capture has facts about its result.
 //!
-//! A value inside an unboxed union is there only where the union holds its variant, and a fact about
-//! it holds only there. Such a fact is kept with the variant (`shape::Variant`). It joins the others
-//! in the arm of a `match` that the variant selects, and past an operation that reads the variant's
-//! payload and stops the program where the union holds another variant. So an iterator returned in an
-//! `Option` keeps its counter in range from one element to the next.
+//! A value inside an unboxed union is there only where the union holds its variant, and a fact
+//! about it holds only there. Such a fact is kept with the variant (`shape::Variant`). A `Bool` is
+//! a union of two variants with no payload, and what a comparison says where it gives true and
+//! where it gives false is kept with them in the same way. A fact kept with a variant joins the
+//! others in the arm of a `match` that the variant selects, and past an operation that reads the
+//! variant's payload and stops the program where the union holds another variant. So an iterator
+//! returned in an `Option` keeps its counter in range from one element to the next.
 //!
 //! Sizes are compared through the arrays they belong to. An array has the size of the array it was
 //! made from by an operation that keeps the size (`BuiltinOp::kept_sizes`, which `set` and `swap`
