@@ -2976,3 +2976,39 @@ fn test_bound_chosen_between_a_constant_and_an_equal_size_reads_unchecked() {
     );
     assert_no_read_checked(&dump, what);
 }
+
+/// A loop is not split on two relations that cannot hold together. Here the array `row` is known to
+/// have `used` elements and the array `key` to have `key_length`, so `used <= key.@size` and
+/// `key_length < row.@size` contradict each other, though each can hold by itself.
+#[test]
+fn test_loop_is_not_split_on_relations_that_contradict_each_other() {
+    let source = r#"
+        module Main;
+
+        mix : Array I64 -> Array I64;
+        mix = |key| (
+            let key_length = key.@size;
+            let (row, _, _) = loop((Array::fill(12, 1), 12, (1, 0, 30)), |(row, used, (i, j, k))|
+                if k <= 0 { break $ (row, used, (i, j, k)) };
+                let row = row.set(i, row.@(i) * 3 + row.@(i - 1) + key.@(j));
+                let (row, i) = if i + 1 >= 12 { (row.set(0, row.@(11)), 1) } else { (row, i + 1) };
+                let j = if j + 1 >= key_length { 0 } else { j + 1 };
+                continue $ (row, used, (i, j, k - 1))
+            );
+            row
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let row = mix(Array::from_map(args.@size + 3, |i| i));
+            println(row.@(5).to_string)
+        );
+    "#;
+    let what = "a loop mixing one array into another";
+    let dump = build_run_and_read_rc_ir(source, "max", "3121", what);
+    assert!(
+        !dump.contains("#verF"),
+        "a loop is split:\n{}",
+        bodies_containing(&dump, "#verF").join("\n")
+    );
+}

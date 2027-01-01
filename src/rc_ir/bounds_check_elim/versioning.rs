@@ -146,22 +146,22 @@ impl Condition {
     }
 
     /// The fact, over the terms of the inputs of the loop, that holds exactly where this condition
-    /// does not.
+    /// does, or, where `holds` is `false`, exactly where it does not.
     ///
     /// # Arguments
     /// * `terms` — the terms of the inputs, under what is known of them.
-    pub(super) fn failure(&self, terms: &InputTerms) -> Fact {
+    pub(super) fn fact_where(&self, holds: bool, terms: &InputTerms) -> Fact {
         let term = |operand: Operand| match operand {
             Operand::Zero => Term::Const(0),
             Operand::Int(int) => terms.of_int(int),
             Operand::SizeOf(array) => terms.of_size(array),
         };
         let (lhs, comparison, rhs) = self.comparison();
-        let facts = comparison.facts_where(false, &term(lhs), &term(rhs));
-        let Ok([failure]) = <[Fact; 1]>::try_from(facts) else {
-            unreachable!("an inequality fails exactly where one other inequality holds");
+        let facts = comparison.facts_where(holds, &term(lhs), &term(rhs));
+        let Ok([fact]) = <[Fact; 1]>::try_from(facts) else {
+            unreachable!("an inequality and its failure are each one inequality");
         };
-        failure
+        fact
     }
 }
 
@@ -305,10 +305,11 @@ fn conditions_worth_testing(
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
 /// test fails, the slow version runs and the test is pure cost.
 ///
-/// What `known` refutes is left out as well, such as a constant below 0, or an `I64` below a size
-/// equal to it. The test of it never holds, and yet a proof may choose it: under a contradiction
-/// every range check is proven, and the fixpoint keeps one that a call establishes by passing the
-/// same inputs on.
+/// No two of the facts contradict each other under `known`. A test of such facts never holds, and yet
+/// the proof would choose it: under a contradiction every range check is proven, and the fixpoint
+/// keeps one that a call establishes by passing the same inputs on. So an `I64` is below no size it
+/// equals, a constant larger than any array is at most no size, and where `m` and `n` are the sizes
+/// of `a` and `b`, `m < b.@size` is not taken beside `n <= a.@size`.
 ///
 /// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
 /// an `I64` or an array inside a union, which would take another test, of the variant the union
@@ -320,29 +321,50 @@ fn facts_a_test_may_add(
     program: ProgramFacts,
 ) -> LeafFacts {
     let no_calls_recorded = Map::default();
-    let entry = BodyWalk::new(program, &no_calls_recorded).enter(func, Some(known));
+    let mut entry = BodyWalk::new(program, &no_calls_recorded).enter(func, Some(known));
     let terms = InputTerms::under(known);
-    let is_refuted = |condition: Condition| entry.proves(&condition.failure(&terms));
-    let mut facts = LeafFacts::every_candidate(&own_subjects[&func.name].subjects);
-    facts.constants = known.constants.clone();
-    facts.lower_bounds.retain(|int, lower_bound| {
-        let known_bound = known.lower_bounds.get(int).copied();
+    // Whether `condition` can hold together with `known` and the conditions accepted before it.
+    let mut accept = |condition: Condition| {
+        let mark = entry.mark();
+        entry.add(&condition.fact_where(true, &terms));
+        let is_accepted = !entry.is_contradictory();
+        if !is_accepted {
+            entry.retract_to(mark);
+        }
+        is_accepted
+    };
+
+    let subjects = &own_subjects[&func.name].subjects;
+    let every_candidate = LeafFacts::every_candidate(subjects);
+    let mut facts = known.clone();
+    let mut ints: Vec<&Leaf> = every_candidate.lower_bounds.keys().collect();
+    ints.sort();
+    for int in ints {
         // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
-        *lower_bound = known_bound.unwrap_or(0);
-        known_bound.is_some() || !(int.is_in_union() || is_refuted(Condition::NonNeg(int.clone())))
+        let is_known = known.lower_bounds.contains_key(int);
+        if !is_known && !int.is_in_union() && accept(Condition::NonNeg(int.clone())) {
+            facts.lower_bounds.insert(int.clone(), 0);
+        }
+    }
+    let mut pairs: Vec<&(Leaf, Leaf)> = every_candidate.size_relations.keys().collect();
+    pairs.retain(|(int, array)| {
+        !int.is_in_union() && has_testable_size(func, array, program.type_env)
     });
-    facts.size_relations.retain(|(int, array), relations| {
-        let known_relations = known.size_relations.get(&(int.clone(), array.clone()));
-        *relations = known_relations.copied().unwrap_or(0);
-        if !int.is_in_union() && has_testable_size(func, array, program.type_env) {
-            if !is_refuted(Condition::Below(int.clone(), array.clone())) {
-                *relations |= LT | LE;
-            } else if !is_refuted(Condition::AtMost(int.clone(), array.clone())) {
-                *relations |= LE;
+    pairs.sort();
+    // The weaker conditions come first, so that none of them is left out for a stronger one.
+    for (relation, condition) in [
+        (LE, Condition::AtMost as fn(Leaf, Leaf) -> Condition),
+        (LT, Condition::Below),
+    ] {
+        for (int, array) in &pairs {
+            if accept(condition(int.clone(), array.clone())) {
+                *facts
+                    .size_relations
+                    .entry((int.clone(), array.clone()))
+                    .or_insert(0) |= relation;
             }
         }
-        *relations != 0
-    });
+    }
     facts
 }
 

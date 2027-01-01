@@ -62,7 +62,7 @@ pub(super) fn guard_of_loop_stopping_unless(
     let terms = InputTerms::under(known);
     let mut guard = None;
     for condition in conditions {
-        let failure = condition.failure(&terms);
+        let failure = condition.fact_where(false, &terms);
         let (mut walk, mut facts) = enter(&[failure.clone()]);
         let (scrutinee, arms, going_on_arm) = walk_to_guard(&mut walk, func, &mut facts)?;
         let scrutinee_shape = walk.shape_of(scrutinee);
