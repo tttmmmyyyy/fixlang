@@ -13,9 +13,17 @@ DEFAULT_SUPPRESSIONS = os.path.join(REPO_ROOT, 'valgrind.supp')
 # baseline of the uniqueness judgment.
 LEVELS = ['none', 'basic', 'max']
 
-# Valgrind does not implement AVX-512, GFNI, or the AMD extensions SSE4a, XOP, FMA4 and TBM, so a
-# program using them dies of SIGILL under it.
-CPU_FLAGS = [flag for feature in ['avx512.*', 'gfni', 'sse4a', 'xop', 'fma4', 'tbm']
+# Patterns of the CPU features whose instructions LLVM emits in ordinary code and Valgrind does not
+# implement, so that a program using them dies of SIGILL under it: the vector extensions after AVX2
+# (AVX-512, AVX10, AVX-VNNI and the like), GFNI, the wide forms of AES and PCLMULQDQ, SHA,
+# CMPccXADD, APX, and the AMD extensions SSE4a, XOP, FMA4 and TBM. `ValgrindCpu` in
+# src/build/cpu_features.rs lists the features Valgrind does implement; none of them matches.
+UNDECODABLE_FEATURES = [
+    '^avx[^2]', '^gfni$', '^vaes$', '^vpclmulqdq$', '^sha', '^cmpccxadd$',
+    '^(egpr|ndd|nf|ccmp|cf|zu|ppx|push2pop2|jmpabs)$',
+    '^sse4a$', '^xop$', '^fma4$', '^tbm$',
+]
+CPU_FLAGS = [flag for feature in UNDECODABLE_FEATURES
              for flag in ['--disable-cpu-feature', feature]]
 BUILD_TIMEOUT = 600
 RUN_TIMEOUT = 120
