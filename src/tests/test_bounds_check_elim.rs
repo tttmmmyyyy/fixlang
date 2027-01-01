@@ -2572,3 +2572,80 @@ fn test_loop_entered_with_two_steps_stops_at_the_read_past_the_end() {
         "Index out of range: index=10, size=10",
     );
 }
+
+/// An array keeps the size it has before a `match` whose arms both write to it at an index the
+/// function that made the matched value found, so the loop after the `match` reads it unchecked.
+#[test]
+fn test_loop_after_a_match_writing_at_a_found_index_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        type Found = unbox union { left : I64, right : I64 };
+
+        search : I64 -> I64 -> Array I64 -> Found;
+        search = |x, i, arr| (
+            if i >= arr.@size { undefined("none") };
+            if arr.@(i) == x { left(i) };
+            if arr.@(i) == x + 1 { right(i) };
+            search(x, i + 1, arr)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::from_map(args.@size + 7, |i| i * 2);
+            let n = arr.@size;
+            let arr = match search(args.@size * 3 + 3, 0, arr) {
+                left(i) => arr.set(i, 100),
+                right(i) => arr.set(i, 200)
+            };
+            let sum = loop((0, 0), |(i, s)| (
+                if i < n { continue $ (i + 1, s + arr.@(i)) } else { break $ s }
+            ));
+            println(sum.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(source, "max", "150", "a loop after a match");
+    assert!(
+        !dump.contains("#verF"),
+        "a loop is split, so its check was not proven:\n{}",
+        dump
+    );
+}
+
+/// What conditions joined by `&&` and `||` prove does not depend on the order they are written in:
+/// a read is unchecked whichever of the facts it needs is stated first.
+#[test]
+fn test_order_of_joined_conditions_does_not_matter() {
+    let guarded_reads = [
+        "if s % 3 == 0 { i < n } else { i <= n && i < n }",
+        "if s % 3 == 0 { i < n } else { i < n && i <= n }",
+        "!(i == n || i > m || m > n)",
+        "!(m > n || i > m || i == n)",
+        "!(i > m || i == n || m > n)",
+    ];
+    for guard in guarded_reads {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let params = Array::from_map(4, |k| k * 3 + args.@size);
+                let arr = Array::from_map(params.@(2), |i| i * 2);
+                let (i, m) = (params.@(0).bit_and(255), params.@(1).bit_and(255));
+                let s = params.@(3);
+                let n = arr.@size;
+                println((if {} {{ arr.@(i) }} else {{ 0 }}).to_string)
+            );
+            "#,
+            guard
+        );
+        let dump = build_run_and_read_rc_ir(&source, "max", "2", guard);
+        assert!(
+            !dump.contains("= array_check_range("),
+            "the read under `{}` is checked:\n{}",
+            guard,
+            dump
+        );
+    }
+}

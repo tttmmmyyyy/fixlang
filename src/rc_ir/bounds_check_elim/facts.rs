@@ -115,6 +115,11 @@ impl Fact {
         }
     }
 
+    /// Whether `other`, a fact about the same terms in the same way, holds wherever this one does.
+    pub(super) fn implies(&self, other: &Fact) -> bool {
+        self.in_common_with(other).as_ref() == Some(other)
+    }
+
     /// This fact with each term replaced by what `f` gives for it, or `None` where `f` gives nothing
     /// for one of them.
     pub(super) fn map_terms(&self, f: impl Fn(&Term) -> Option<Term>) -> Option<Fact> {
@@ -168,14 +173,15 @@ enum Change {
 /// facts on its way down a body, and takes back what an arm of a `match` added when it leaves the
 /// arm (`mark`, `retract_to`).
 ///
-/// Every fact has the form `a <= b + c`, where `c` is a constant: `a < b` is `a <= b - 1`, and `a`
-/// is non-negative where `0 <= a`. Facts are over the integers, so they chain by adding their
-/// constants, and a comparison is proven by a chain of facts from one side to the other.
+/// A fact has the form `a <= b + c`, where `c` is a constant: `a < b` is `a <= b - 1`, and `a` is
+/// non-negative where `0 <= a`. Facts are over the integers, so they chain by adding their
+/// constants, and a comparison is proven by a chain of facts from one side to the other. That two
+/// terms differ has no such form, and is kept aside until the facts put one at most the other.
 ///
 /// Facts that contradict each other hold only where no execution reaches, and every comparison
 /// follows from them. The fixpoint relies on that: it starts from candidates that may contradict
 /// each other, and a true candidate must survive the walks made under the false ones. Once a
-/// contradiction is found, no fact is added and no chain is looked for until it is taken back.
+/// contradiction is found, no fact of that form is added and no chain is looked for until it is taken back.
 ///
 /// The default holds no fact.
 pub(super) struct Facts {
@@ -298,7 +304,7 @@ impl Facts {
             Fact::Differ(a, b) => {
                 self.differing.push((a.clone(), b.clone()));
                 self.log.push(Change::Differ);
-                self.order_differing(a, b);
+                self.order_differing();
             }
         }
     }
@@ -309,16 +315,36 @@ impl Facts {
         self.differing.iter().any(is_this_pair)
     }
 
-    /// Add that one of `a` and `b`, which differ, is below the other where it is known to be at most
-    /// the other.
-    fn order_differing(&mut self, a: &Term, b: &Term) {
-        let (at_most, at_least) = (self.is_less_eq(a, b), self.is_less_eq(b, a));
-        if at_most {
-            self.add_less(a, b);
+    /// Add, of each pair of terms known to differ, that one is below the other where it is known to be
+    /// at most the other.
+    fn order_differing(&mut self) {
+        // Adding a fact looks at the pairs again.
+        if let Some((a, b)) = self.differing_to_order() {
+            self.add_less(&a, &b);
         }
-        if at_least {
-            self.add_less(b, a);
+    }
+
+    /// Two terms known to differ, the first of which is known to be at most the second and not to be
+    /// below it, where there are such.
+    fn differing_to_order(&self) -> Option<(Term, Term)> {
+        if self.is_contradictory {
+            return None;
         }
+        // The pairs of one body mostly share a term, as those of a chain of `i == c` do, so what each
+        // term is at most is found once.
+        let mut distances: Map<TermId, Map<TermId, i128>> = Map::default();
+        let both_ways = |(a, b): &(Term, Term)| [(a.clone(), b.clone()), (b.clone(), a.clone())];
+        self.differing.iter().flat_map(both_ways).find(|(a, b)| {
+            let numbers = self.number_of(a).zip(self.number_of(b));
+            let Some(((a_id, a_const), (b_id, b_const))) = numbers else {
+                return false;
+            };
+            let from_a = distances
+                .entry(a_id)
+                .or_insert_with(|| self.distances_from(a_id));
+            let distance = from_a.get(&b_id).map(|d| d + a_const - b_const);
+            distance == Some(0)
+        })
     }
 
     /// Add that `a <= b + c`.
@@ -326,9 +352,7 @@ impl Facts {
         let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
         self.record(a_id, b_id, c as i128 + b_const - a_const);
         self.find_exact_sums();
-        if c >= 0 && self.are_differing(a, b) {
-            self.order_differing(a, b);
-        }
+        self.order_differing();
     }
 
     /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`

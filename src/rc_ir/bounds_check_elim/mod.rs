@@ -22,8 +22,8 @@
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
 //!
-//! Each is stated as `a <= b + c` for a constant `c`, and a comparison is proven by chaining such
-//! facts (`Facts`).
+//! Each is stated as `a <= b + c` for a constant `c`, or as that `a` and `b` differ, and a comparison
+//! is proven by chaining such facts (`Facts`).
 //!
 //! The checks in a loop are proven from the facts about inputs. A loop is a function calling itself,
 //! with its counter and its bound among the inputs. `range(0, arr.@size).fold(s, f)` becomes such a

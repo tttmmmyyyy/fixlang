@@ -375,7 +375,8 @@ impl<'a> BodyWalk<'a> {
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them. Returns what the shapes of the values the arms evaluate to
     /// have in common, which is the shape of the value of the `match` whichever arm is taken. An arm
-    /// whose facts contradict each other gives no value, since no execution reaches its end.
+    /// whose facts contradict each other gives no value, since no execution reaches its end. Where
+    /// every arm is such, none goes past the `match` either, and `facts` are made to say so.
     ///
     /// # Examples
     /// `a || b` is `match a { true => true, false => b }`. Its value is false only where the second
@@ -398,7 +399,10 @@ impl<'a> BodyWalk<'a> {
             });
             true
         });
-        common.unwrap_or(Shape::Opaque)
+        common.unwrap_or_else(|| {
+            facts.add_contradiction();
+            Shape::Opaque
+        })
     }
 
     /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
