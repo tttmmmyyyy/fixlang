@@ -1,7 +1,7 @@
 //! What the pass knows of a value, shaped like the value (`Shape`), and the shapes of a function's
 //! inputs.
 
-use super::facts::{Facts, Inequality, Origin, Outcome, Term};
+use super::facts::{Fact, Facts, Origin, Term};
 use super::leaf_facts::{Leaf, LeafFacts, Place, EQ};
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
@@ -51,11 +51,10 @@ pub(super) enum Shape {
     Int(Term),
     /// An array or a punched array, whose size is the size of the arrays from this origin.
     Array(Origin),
-    /// A `Bool` that is true exactly where the comparison has this outcome.
-    Comparison(Outcome),
     /// An unboxed struct, with the shape of each field.
     Struct(Vec<Shape>),
-    /// An unboxed union, with what is known of it for each variant it may hold.
+    /// An unboxed union, with what is known of it for each variant it may hold. A `Bool` is one, and
+    /// where it is the result of a comparison, its variants have what each outcome says.
     Union(Vec<Variant>),
     /// A value the pass knows nothing of. A field of a struct and the payload of a variant may be
     /// `Opaque` whatever their types, and the variable they are read out into takes the shape of a
@@ -70,7 +69,7 @@ pub(super) struct Variant {
     pub(super) payload: Shape,
     /// Facts that hold where the union holds this variant. They may contradict each other where it
     /// never does, so they are used only where the union is known, or supposed, to hold it.
-    pub(super) facts: Vec<Inequality>,
+    pub(super) facts: Vec<Fact>,
     /// Whether the union is known not to hold this variant.
     pub(super) is_never_held: bool,
 }
@@ -94,8 +93,8 @@ impl Variant {
         if other.is_never_held {
             return self;
         }
-        let mut facts = self.facts;
-        facts.retain(|fact| other.facts.contains(fact));
+        let in_other = |fact: &Fact| other.facts.iter().find_map(|o| fact.in_common_with(o));
+        let facts = self.facts.iter().filter_map(in_other).collect();
         Variant {
             payload: self.payload.in_common_with(other.payload),
             facts,
@@ -110,23 +109,35 @@ impl Shape {
         match (self, other) {
             (Shape::Int(a), Shape::Int(b)) if a == b => Shape::Int(a),
             (Shape::Array(a), Shape::Array(b)) if a == b => Shape::Array(a),
-            (Shape::Comparison(a), Shape::Comparison(b)) if a == b => Shape::Comparison(a),
             (Shape::Struct(a), Shape::Struct(b)) => {
                 Shape::Struct(merge_parts(a, b, Shape::in_common_with))
             }
             (Shape::Union(a), Shape::Union(b)) => {
                 Shape::Union(merge_parts(a, b, Variant::in_common_with))
             }
-            // The two differ in what they say, or one of them says nothing. A `Bool` is a union, which
-            // may be known as the outcome of a comparison too.
+            // The two differ in what they say, or one of them says nothing.
             (Shape::Int(_), Shape::Int(_))
             | (Shape::Array(_), Shape::Array(_))
-            | (Shape::Comparison(_), Shape::Comparison(_) | Shape::Union(_))
-            | (Shape::Union(_), Shape::Comparison(_))
             | (Shape::Opaque, _)
             | (_, Shape::Opaque) => Shape::Opaque,
             _ => unreachable!("shapes of values of one type are of different kinds"),
         }
+    }
+
+    /// This shape of a value that is made only where `facts` hold. They join what holds where the value,
+    /// if it is a union, holds each variant.
+    pub(super) fn made_under(self, facts: &[Fact]) -> Shape {
+        let Shape::Union(mut variants) = self else {
+            return self;
+        };
+        for variant in &mut variants {
+            for fact in facts {
+                if !variant.facts.contains(fact) {
+                    variant.facts.push(fact.clone());
+                }
+            }
+        }
+        Shape::Union(variants)
     }
 
     /// The shape of field `i` of a struct, or of the payload of variant `i` of a union, or `None`
@@ -136,7 +147,7 @@ impl Shape {
             Shape::Struct(fields) => Some(&fields[i]),
             Shape::Union(variants) => Some(&variants[i].payload),
             Shape::Opaque => None,
-            _ => unreachable!("an `I64`, an array or a comparison has no part"),
+            _ => unreachable!("an `I64` or an array has no part"),
         }
     }
 

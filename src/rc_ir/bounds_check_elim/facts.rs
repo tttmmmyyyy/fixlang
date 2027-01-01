@@ -44,58 +44,84 @@ pub(super) enum Comparison {
     Equal,
 }
 
-/// An outcome of comparing two `I64`s, such as `a < b` being false.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Outcome {
-    /// The left operand of the comparison.
-    pub(super) lhs: Term,
-    /// How the operands are compared.
-    pub(super) comparison: Comparison,
-    /// The right operand of the comparison.
-    pub(super) rhs: Term,
-    /// The `Bool` the comparison gives.
-    pub(super) gives: bool,
-}
-
-impl Outcome {
-    /// This outcome where `holds` is true, and the opposite one where it is false.
-    pub(super) fn negated_unless(&self, holds: bool) -> Outcome {
-        Outcome {
-            gives: self.gives == holds,
-            ..self.clone()
+impl Comparison {
+    /// The facts that hold where comparing `a` with `b` gives `gives`, and only there.
+    pub(super) fn facts_where(self, gives: bool, a: &Term, b: &Term) -> Vec<Fact> {
+        match (self, gives) {
+            (Comparison::Less, true) => vec![Fact::less(a, b)],
+            (Comparison::Less, false) => vec![Fact::less_eq(b, a)],
+            (Comparison::LessEq, true) => vec![Fact::less_eq(a, b)],
+            (Comparison::LessEq, false) => vec![Fact::less(b, a)],
+            (Comparison::Equal, true) => vec![Fact::less_eq(a, b), Fact::less_eq(b, a)],
+            (Comparison::Equal, false) => vec![Fact::Differ(a.clone(), b.clone())],
         }
     }
 }
 
-/// The fact `lhs <= rhs + offset`.
+/// A fact about the values of two terms.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Inequality {
-    /// The side that is at most the other.
-    pub(super) lhs: Term,
-    /// The term on the other side.
-    pub(super) rhs: Term,
-    /// The constant added to `rhs`.
-    pub(super) offset: i64,
+pub(super) enum Fact {
+    /// `lhs <= rhs + offset`.
+    AtMost {
+        /// The side that is at most the other.
+        lhs: Term,
+        /// The term on the other side.
+        rhs: Term,
+        /// The constant added to `rhs`.
+        offset: i64,
+    },
+    /// The two differ.
+    Differ(Term, Term),
 }
 
-impl Inequality {
+impl Fact {
     /// The fact `a < b`.
-    pub(super) fn less(a: &Term, b: &Term) -> Inequality {
-        Inequality::at_most(a, b, -1)
+    pub(super) fn less(a: &Term, b: &Term) -> Fact {
+        Fact::at_most(a, b, -1)
     }
 
     /// The fact `a <= b`.
-    pub(super) fn less_eq(a: &Term, b: &Term) -> Inequality {
-        Inequality::at_most(a, b, 0)
+    pub(super) fn less_eq(a: &Term, b: &Term) -> Fact {
+        Fact::at_most(a, b, 0)
     }
 
     /// The fact `a <= b + c`.
-    pub(super) fn at_most(a: &Term, b: &Term, c: i64) -> Inequality {
-        Inequality {
+    pub(super) fn at_most(a: &Term, b: &Term, c: i64) -> Fact {
+        Fact::AtMost {
             lhs: a.clone(),
             rhs: b.clone(),
             offset: c,
         }
+    }
+
+    /// The strongest fact that follows both from this one and from `other`, where the two are about
+    /// the same terms in the same way.
+    ///
+    /// # Examples
+    /// `i < n` and `i <= n` have `i <= n` in common.
+    pub(super) fn in_common_with(&self, other: &Fact) -> Option<Fact> {
+        match (self, other) {
+            (
+                Fact::AtMost { lhs, rhs, offset },
+                Fact::AtMost {
+                    lhs: other_lhs,
+                    rhs: other_rhs,
+                    offset: other_offset,
+                },
+            ) if lhs == other_lhs && rhs == other_rhs => {
+                Some(Fact::at_most(lhs, rhs, *offset.max(other_offset)))
+            }
+            _ => (self == other).then(|| self.clone()),
+        }
+    }
+
+    /// This fact with each term replaced by what `f` gives for it, or `None` where `f` gives nothing
+    /// for one of them.
+    pub(super) fn map_terms(&self, f: impl Fn(&Term) -> Option<Term>) -> Option<Fact> {
+        Some(match self {
+            Fact::AtMost { lhs, rhs, offset } => Fact::at_most(&f(lhs)?, &f(rhs)?, *offset),
+            Fact::Differ(a, b) => Fact::Differ(f(a)?, f(b)?),
+        })
     }
 }
 
@@ -128,6 +154,8 @@ struct Sum {
 enum Change {
     /// A fact was added with the term on its left.
     AtMost(TermId),
+    /// A pair of terms was found to differ.
+    Differ,
     /// A sum was added.
     Sum,
     /// The sum at this position was found to be exact.
@@ -159,6 +187,9 @@ pub(super) struct Facts {
     sizes: Vec<TermId>,
     /// For each term `a`, at its number, the pairs `(b, c)` such that `a <= b + c`.
     at_most: Vec<Vec<(TermId, i128)>>,
+    /// The pairs of terms known to differ. Where one of a pair is known to be at most the other,
+    /// `at_most` says that it is below it.
+    differing: Vec<(Term, Term)>,
     /// The sums computed so far.
     sums: Vec<Sum>,
     /// Whether the facts were found to contradict each other.
@@ -175,6 +206,7 @@ impl Default for Facts {
             ids: [(zero, ZERO)].into_iter().collect(),
             sizes: vec![],
             at_most: vec![vec![]],
+            differing: vec![],
             sums: vec![],
             is_contradictory: false,
             log: vec![],
@@ -221,6 +253,9 @@ impl Facts {
                 Change::AtMost(a) => {
                     self.at_most[a].pop();
                 }
+                Change::Differ => {
+                    self.differing.pop();
+                }
                 Change::Sum => {
                     self.sums.pop();
                 }
@@ -257,15 +292,43 @@ impl Facts {
     }
 
     /// Add `fact`.
-    pub(super) fn add(&mut self, fact: &Inequality) {
-        self.add_at_most(&fact.lhs, &fact.rhs, fact.offset);
+    pub(super) fn add(&mut self, fact: &Fact) {
+        match fact {
+            Fact::AtMost { lhs, rhs, offset } => self.add_at_most(lhs, rhs, *offset),
+            Fact::Differ(a, b) => {
+                self.differing.push((a.clone(), b.clone()));
+                self.log.push(Change::Differ);
+                self.order_differing(a, b);
+            }
+        }
+    }
+
+    /// Whether `a` and `b` were added as terms that differ.
+    fn are_differing(&self, a: &Term, b: &Term) -> bool {
+        let is_this_pair = |(x, y): &(Term, Term)| (x, y) == (a, b) || (x, y) == (b, a);
+        self.differing.iter().any(is_this_pair)
+    }
+
+    /// Add that one of `a` and `b`, which differ, is below the other where it is known to be at most
+    /// the other.
+    fn order_differing(&mut self, a: &Term, b: &Term) {
+        let (at_most, at_least) = (self.is_less_eq(a, b), self.is_less_eq(b, a));
+        if at_most {
+            self.add_less(a, b);
+        }
+        if at_least {
+            self.add_less(b, a);
+        }
     }
 
     /// Add that `a <= b + c`.
     pub(super) fn add_at_most(&mut self, a: &Term, b: &Term, c: i64) {
-        let ((a, a_const), (b, b_const)) = (self.number(a), self.number(b));
-        self.record(a, b, c as i128 + b_const - a_const);
+        let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
+        self.record(a_id, b_id, c as i128 + b_const - a_const);
         self.find_exact_sums();
+        if c >= 0 && self.are_differing(a, b) {
+            self.order_differing(a, b);
+        }
     }
 
     /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`
@@ -412,6 +475,11 @@ impl Facts {
         distances
     }
 
+    /// Whether the facts contradict each other, so that no execution reaches the point they are of.
+    pub(super) fn is_contradictory(&self) -> bool {
+        self.is_contradictory
+    }
+
     /// What the facts say `a` is at most.
     pub(super) fn upper_bounds<'a>(&'a self, a: &'a Term) -> UpperBounds<'a> {
         UpperBounds {
@@ -451,37 +519,13 @@ impl Facts {
         self.is_less_eq(a, b) && self.is_less_eq(b, a)
     }
 
-    /// Add what holds where a comparison has `outcome`.
-    pub(super) fn assume(&mut self, outcome: &Outcome) {
-        let (a, b) = (&outcome.lhs, &outcome.rhs);
-        match (outcome.comparison, outcome.gives) {
-            (Comparison::Less, true) => self.add_less(a, b),
-            (Comparison::Less, false) => self.add_less_eq(b, a),
-            (Comparison::LessEq, true) => self.add_less_eq(a, b),
-            (Comparison::LessEq, false) => self.add_less(b, a),
-            (Comparison::Equal, true) => self.add_equal(a, b),
-            (Comparison::Equal, false) => {
-                let (at_most, at_least) = (self.is_less_eq(a, b), self.is_less_eq(b, a));
-                if at_most {
-                    self.add_less(a, b);
-                }
-                if at_least {
-                    self.add_less(b, a);
-                }
+    /// Whether `fact` follows from the facts.
+    pub(super) fn proves(&self, fact: &Fact) -> bool {
+        match fact {
+            Fact::AtMost { lhs, rhs, offset } => self.upper_bounds(lhs).is_at_most(rhs, *offset),
+            Fact::Differ(a, b) => {
+                self.are_differing(a, b) || self.is_less(a, b) || self.is_less(b, a)
             }
-        }
-    }
-
-    /// Whether it follows from the facts that a comparison has `outcome`.
-    pub(super) fn proves(&self, outcome: &Outcome) -> bool {
-        let (a, b) = (&outcome.lhs, &outcome.rhs);
-        match (outcome.comparison, outcome.gives) {
-            (Comparison::Less, true) => self.is_less(a, b),
-            (Comparison::Less, false) => self.is_less_eq(b, a),
-            (Comparison::LessEq, true) => self.is_less_eq(a, b),
-            (Comparison::LessEq, false) => self.is_less(b, a),
-            (Comparison::Equal, true) => self.is_equal(a, b),
-            (Comparison::Equal, false) => self.is_less(a, b) || self.is_less(b, a),
         }
     }
 }

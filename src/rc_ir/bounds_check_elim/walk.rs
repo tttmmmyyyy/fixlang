@@ -1,7 +1,7 @@
 //! The walk over one body under the facts of its function (`BodyWalk`): which range checks it proves,
 //! and what its calls and returns establish.
 
-use super::facts::{Comparison, Facts, Origin, Outcome, Term};
+use super::facts::{Comparison, Facts, Origin, Term};
 use super::leaf_facts::{InputSubjects, LeafFacts, SubjectGroup};
 use super::merging::RemainingCheck;
 use super::shape::{input_shape, shape_of_type, InputTerms, LeafKind, Shape, ValueKind, Variant};
@@ -172,7 +172,7 @@ impl<'a> BodyWalk<'a> {
                     self.add_size_limits(payload_ty, &variant.payload, facts);
                 }
             }
-            Shape::Int(_) | Shape::Comparison(_) | Shape::Opaque => {}
+            Shape::Int(_) | Shape::Opaque => {}
         }
     }
 
@@ -229,8 +229,8 @@ impl<'a> BodyWalk<'a> {
                     // The function returns what the arm taken evaluates to, under what the arm says.
                     RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                         self.add_global_sizes([scrutinee], facts);
-                        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
-                            walk.follow_to_returns(&arm.body, facts);
+                        self.all_arms(scrutinee, arms, facts, &mut |walk, i, facts| {
+                            walk.follow_to_returns(&arms[i].body, facts);
                             true
                         });
                         return;
@@ -314,7 +314,7 @@ impl<'a> BodyWalk<'a> {
                         Shape::Struct(_) | Shape::Opaque | Shape::Array(_) => {
                             self.unknown_shape(field)
                         }
-                        Shape::Int(_) | Shape::Comparison(_) | Shape::Union(_) => {
+                        Shape::Int(_) | Shape::Union(_) => {
                             unreachable!("`{}` is not a struct", container.name.to_string())
                         }
                     };
@@ -327,12 +327,6 @@ impl<'a> BodyWalk<'a> {
             }
             RcExpr::Ret(_) => None,
         }
-    }
-
-    /// Bind `x` to the shape of a value nothing is known of.
-    pub(super) fn bind_unknown(&mut self, x: &RcVar) {
-        let shape = self.unknown_shape(x);
-        self.shapes.insert(x.name.clone(), shape);
     }
 
     /// Bind `x` to the shape of `rhs`, adding to `facts` what holds once `rhs` is evaluated.
@@ -380,59 +374,70 @@ impl<'a> BodyWalk<'a> {
 
     /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
     /// leaving `facts` as it found them. Returns what the shapes of the values the arms evaluate to
-    /// have in common, which is the shape of the value of the `match` whichever arm is taken.
+    /// have in common, which is the shape of the value of the `match` whichever arm is taken. An arm
+    /// whose facts contradict each other gives no value, since no execution reaches its end.
+    ///
+    /// # Examples
+    /// `a || b` is `match a { true => true, false => b }`. Its value is false only where the second
+    /// arm is taken and `b` is false, so what both say of being false holds there.
     fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) -> Shape {
+        let scrutinee_shape = self.shape_of(scrutinee);
         let mut common: Option<Shape> = None;
-        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, facts| {
-            let shape = walk.follow(&arm.body, facts);
+        self.all_arms(scrutinee, arms, facts, &mut |walk, i, facts| {
+            let shape = walk.follow(&arms[i].body, facts);
+            if facts.is_contradictory() {
+                return true;
+            }
+            let shape = match variant_held_in_arm(&scrutinee_shape, arms, i) {
+                Some(held) => shape.made_under(&held.facts),
+                None => shape,
+            };
             common = Some(match common.take() {
                 Some(common) => common.in_common_with(shape),
                 None => shape,
             });
             true
         });
-        common.expect("a `match` has an arm")
+        common.unwrap_or(Shape::Opaque)
     }
 
     /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
     /// first `false` are not visited.
     ///
-    /// `visit` is called with the payload of the arm bound, and with `facts` extended by what the
-    /// variant of the arm says. `facts` is left as it was found.
+    /// `visit` is called with the position of the arm in `arms`, with the variable the arm binds
+    /// bound, and with `facts` extended by what the variant of the arm says. `facts` is left as it was
+    /// found.
     pub(super) fn all_arms(
         &mut self,
         scrutinee: &RcVar,
         arms: &[MatchArm],
         facts: &mut Facts,
-        visit: &mut impl FnMut(&mut BodyWalk<'a>, &MatchArm, &mut Facts) -> bool,
+        visit: &mut impl FnMut(&mut BodyWalk<'a>, usize, &mut Facts) -> bool,
     ) -> bool {
         let scrutinee_shape = self.shape_of(scrutinee);
-        let guard = match &scrutinee_shape {
-            Shape::Comparison(outcome) => Some(outcome),
-            _ => None,
-        };
-        arms.iter().enumerate().all(|(i, arm)| {
+        (0..arms.len()).all(|i| {
             let mark = facts.mark();
-            if let (Some(outcome), Some(value)) = (guard, bool_arm_value(arms, i)) {
-                facts.assume(&outcome.negated_unless(value));
+            if let Some(held) = variant_held_in_arm(&scrutinee_shape, arms, i) {
+                held.suppose_held(facts);
             }
-            self.bind_arm(&scrutinee_shape, arm, facts);
-            let answer = visit(self, arm, facts);
+            self.bind_arm(&scrutinee_shape, &arms[i]);
+            let answer = visit(self, i, facts);
             facts.retract_to(mark);
             answer
         })
     }
 
     /// Bind the variable `arm` binds, in a `match` on a value of shape `scrutinee_shape`. An arm of a
-    /// variant binds the payload, and what holds where the value holds the variant is added to
-    /// `facts`. A catch-all arm binds the whole value.
-    pub(super) fn bind_arm(&mut self, scrutinee_shape: &Shape, arm: &MatchArm, facts: &mut Facts) {
+    /// variant binds the payload, and a catch-all arm binds the whole value.
+    fn bind_arm(&mut self, scrutinee_shape: &Shape, arm: &MatchArm) {
         let Some(binder) = &arm.binder else {
             return;
         };
-        let shape = match arm.tag {
-            Some(tag) => suppose_held_payload(scrutinee_shape, tag, facts),
-            None => scrutinee_shape.clone(),
+        let shape = match (scrutinee_shape, arm.tag) {
+            (Shape::Union(variants), Some(tag)) => variants[tag].payload.clone(),
+            // The union is boxed.
+            (_, Some(_)) => Shape::Opaque,
+            (_, None) => scrutinee_shape.clone(),
         };
         let shape = shape.or(self.unknown_shape(binder));
         self.shapes.insert(binder.name.clone(), shape);
@@ -534,17 +539,20 @@ impl<'a> BodyWalk<'a> {
         };
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
-                return Shape::Comparison(Outcome {
-                    lhs: self.term_of(&args[0]),
-                    comparison,
-                    rhs: self.term_of(&args[1]),
-                    gives: true,
-                });
+                let (a, b) = (self.term_of(&args[0]), self.term_of(&args[1]));
+                let Shape::Union(mut variants) = self.unknown_shape(x) else {
+                    unreachable!("`{}` is not a `Bool`", x.name.to_string());
+                };
+                for (tag, variant) in variants.iter_mut().enumerate() {
+                    variant.facts = comparison.facts_where(tag == BOOL_TRUE_TAG, &a, &b);
+                }
+                return Shape::Union(variants);
             }
         }
         if op.is::<BoolNegOp>() {
-            if let Shape::Comparison(outcome) = self.shape_of(&args[0]) {
-                return Shape::Comparison(outcome.negated_unless(false));
+            if let Shape::Union(mut variants) = self.shape_of(&args[0]) {
+                variants.reverse();
+                return Shape::Union(variants);
             }
         }
         if x.ty.is_i64() {
@@ -755,8 +763,8 @@ fn suppose_held_payload(union: &Shape, variant_index: usize, facts: &mut Facts) 
             variant.suppose_held(facts);
             variant.payload.clone()
         }
-        // A `Bool` known by a comparison, whose payload holds nothing, or a boxed union.
-        Shape::Comparison(_) | Shape::Opaque => Shape::Opaque,
+        // The union is boxed.
+        Shape::Opaque => Shape::Opaque,
         Shape::Int(_) | Shape::Array(_) | Shape::Struct(_) => {
             unreachable!(
                 "the variant {} is read of a value that is not a union",
@@ -790,7 +798,7 @@ fn collect_sizes(
                 path.pop();
             }
         }
-        Shape::Int(_) | Shape::Comparison(_) | Shape::Union(_) | Shape::Opaque => {}
+        Shape::Int(_) | Shape::Union(_) | Shape::Opaque => {}
     }
 }
 
@@ -821,12 +829,27 @@ fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
     i64::try_from(max).ok()
 }
 
-/// The value of the `Bool` matched where arm `i` of `arms` is taken, where the arms say it.
-pub(super) fn bool_arm_value(arms: &[MatchArm], i: usize) -> Option<bool> {
-    match arms[i].tag {
-        Some(tag) => Some(tag == BOOL_TRUE_TAG),
-        // A catch-all arm beside one variant arm takes the other variant.
-        None if arms.len() == 2 => arms[1 - i].tag.map(|tag| tag != BOOL_TRUE_TAG),
-        None => None,
-    }
+/// What is known of a value of shape `scrutinee_shape` where arm `i` of `arms`, the arms of a `match`
+/// on it, is taken. `None` where nothing is known of the value, and where a catch-all arm stands for
+/// several variants.
+pub(super) fn variant_held_in_arm<'s>(
+    scrutinee_shape: &'s Shape,
+    arms: &[MatchArm],
+    i: usize,
+) -> Option<&'s Variant> {
+    let Shape::Union(variants) = scrutinee_shape else {
+        return None;
+    };
+    let tag = match arms[i].tag {
+        Some(tag) => tag,
+        None => {
+            let has_no_arm = |tag: &usize| arms.iter().all(|arm| arm.tag != Some(*tag));
+            let mut without_arm = (0..variants.len()).filter(has_no_arm);
+            let (Some(tag), None) = (without_arm.next(), without_arm.next()) else {
+                return None;
+            };
+            tag
+        }
+    };
+    Some(&variants[tag])
 }

@@ -1,7 +1,7 @@
 //! The facts the pass states of the leaves of a function's inputs and result, which the fixpoint finds
 //! (`LeafFacts`), and the leaves they are stated of.
 
-use super::facts::{Facts, Inequality, Origin, Term, UpperBounds};
+use super::facts::{Fact, Facts, Origin, Term, UpperBounds};
 use super::shape::{
     input_shape, int_term_at, size_origin_at, suppose_held, variant_at, InputTerms, Shape,
 };
@@ -400,7 +400,7 @@ impl LeafFacts {
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
         for (int, lower_bound) in &self.lower_bounds {
             if let Some(term) = int_term_at(shapes, int) {
-                let stated = [Inequality::less_eq(&Term::Const(*lower_bound), &term)];
+                let stated = [Fact::less_eq(&Term::Const(*lower_bound), &term)];
                 add_stated(stated, int.payload_place(), shapes, facts);
             }
         }
@@ -413,13 +413,13 @@ impl LeafFacts {
             let mut stated = vec![];
             if relations & EQ != 0 {
                 assert!(relations & LE != 0, "`EQ` is set without `LE`");
-                stated.push(Inequality::less_eq(&size, &term));
+                stated.push(Fact::less_eq(&size, &term));
             }
             if relations & LT != 0 {
-                stated.push(Inequality::less(&term, &size));
+                stated.push(Fact::less(&term, &size));
             }
             if relations & LE != 0 {
-                stated.push(Inequality::less_eq(&term, &size));
+                stated.push(Fact::less_eq(&term, &size));
             }
             add_stated(stated, payload_place_of_pair(int, array), shapes, facts);
         }
@@ -430,8 +430,8 @@ impl LeafFacts {
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
             let stated = [
-                Inequality::less_eq(&a_size, &b_size),
-                Inequality::less_eq(&b_size, &a_size),
+                Fact::less_eq(&a_size, &b_size),
+                Fact::less_eq(&b_size, &a_size),
             ];
             add_stated(stated, payload_place_of_pair(a, b), shapes, facts);
         }
@@ -478,7 +478,7 @@ impl LeafFacts {
 /// Add `stated` to the variant in `shapes` that has the payload at `payload_place`, as facts that
 /// hold where the payload is there, or to `facts` where `payload_place` is `None`.
 fn add_stated(
-    stated: impl IntoIterator<Item = Inequality>,
+    stated: impl IntoIterator<Item = Fact>,
     payload_place: Option<Place>,
     shapes: &mut [Shape],
     facts: &mut Facts,

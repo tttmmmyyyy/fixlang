@@ -2362,3 +2362,162 @@ fn test_index_passed_to_an_exported_function_from_c_is_checked() {
         "Index out of range: index=-1, size=7",
     );
 }
+
+/// A merge of two halves of an array stops where either half is used up, which it tests with one
+/// `||`. Its fast version reads both with no range check: where `i > mid || j > right` is false, both
+/// comparisons are.
+#[test]
+fn test_loop_guarded_by_either_of_two_comparisons_reads_unchecked_once_tested() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let mid = args.@size + 2;
+            let right = args.@size + 6;
+            let arr = Array::from_map(8, |k| if k < 4 { k * 2 + 1 } else { k * 2 - 6 });
+            let digits = loop((0, mid + 1, 0), |(i, j, acc)|
+                if i > mid || j > right { break $ acc };
+                let (x, y) = (arr.@(i), arr.@(j));
+                if x <= y { continue $ (i + 1, j, acc * 10 + x) }
+                else { continue $ (i, j + 1, acc * 10 + y) }
+            );
+            println(digits.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "1234567",
+        "a loop merging two halves of an array",
+    );
+    assert_check_dropped(
+        &version_bodies(&dump, "Std::loop", "#verF", "Std::I64"),
+        "array_check_range",
+        "the fast version of the loop merging the halves",
+    );
+}
+
+/// A loop that goes on where two comparisons joined by `&&` hold reads `arr.@(i)` with no range
+/// check, whichever of the two bounds the index.
+#[test]
+fn test_loop_guarded_by_both_of_two_comparisons_reads_unchecked() {
+    for guard in [
+        "i < arr.@size && s < limit",
+        "s < limit && i < arr.@size",
+        "!(i >= arr.@size || s >= limit)",
+    ] {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let limit = args.@size + 99;
+                let arr = Array::from_map(5, |i| i * 2);
+                let s = loop((0, 0), |(i, s)|
+                    if {} {{ continue $ (i + 1, s + arr.@(i)) }} else {{ break $ s }}
+                );
+                println(s.to_string)
+            );
+            "#,
+            guard
+        );
+        let what = format!("the loop going on where `{}`", guard);
+        let dump = build_run_and_read_rc_ir(&source, "max", "20", &what);
+        assert_check_dropped(
+            &loop_bodies(&dump, "Std::loop", "Std::I64"),
+            "array_check_range",
+            &what,
+        );
+    }
+}
+
+/// Where `a || b` is true, or `a && b` is false, either comparison may have given it, so a read there
+/// under what one of them says keeps its range check and stops past the end.
+#[test]
+fn test_guard_one_of_two_comparisons_may_have_given_stops() {
+    for (guard, on_true, on_false) in [
+        ("i < arr.@size || i == past", "arr.@(i)", "0"),
+        ("i >= arr.@size && i != past", "0", "arr.@(i)"),
+    ] {
+        let source = format!(
+            r#"
+            module Main;
+
+            main : IO () = (
+                let args = *get_args;
+                let past = args.@size + 4;
+                let arr = Array::from_map(5, |i| i * 2);
+                let s = Iterator::range(0, 9).fold(0, |i, s|
+                    s + (if {} {{ {} }} else {{ {} }})
+                );
+                println(s.to_string)
+            );
+            "#,
+            guard, on_true, on_false
+        );
+        test_source_fail(
+            &source,
+            runtime_checked_config(),
+            "Index out of range: index=5, size=5",
+        );
+    }
+}
+
+/// A loop whose `||` also leaves where a comparison the array has nothing to do with holds returns
+/// before it reaches the end of the array, though its bound is past that end.
+#[test]
+fn test_loop_leaving_by_the_other_comparison_returns() {
+    assert_loop_past_the_size_returns(
+        r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 9;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = loop((0, 0), |(i, t)|
+                if i >= n || t > 10 { break $ t };
+                continue $ (i + 1, t + arr.@(i))
+            );
+            println(total.to_string)
+        );
+    "#,
+        "Std::loop",
+        "12",
+        "the loop leaving once its total is large",
+    );
+}
+
+/// A loop whose guard leaves at either of two bounds, and that reads an array on every iteration,
+/// fails a check where both bounds are past the size of the array. So the entry of the loop says that
+/// its call of the slow version never returns.
+#[test]
+fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let n = args.@size + 3;
+            let arr = Array::from_map(5, |k| k * 3 + 1);
+            let total = loop((0, 0), |(k, t)|
+                if k < 0 || k >= n { break $ t };
+                continue $ (k + 1, t + arr.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let dump = build_run_and_read_rc_ir(
+        source,
+        "max",
+        "22",
+        "a loop leaving outside a range of its counter",
+    );
+    assert!(
+        says_slow_version_never_returns(&dump),
+        "the entry of the loop does not say that its slow version never returns:\n{}",
+        loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
+    );
+}
