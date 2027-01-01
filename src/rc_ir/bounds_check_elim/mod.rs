@@ -17,8 +17,8 @@
 //! - **Facts about a function's inputs** that hold at every call of the function, such as that an
 //!   `I64` is one constant at all of them, as the step of a loop mostly is.
 //! - **Facts about a function's result** that hold at every return of it: that an `I64` in it is
-//!   no smaller than 0 or 1, how that `I64` compares with the size of an array among the inputs or in
-//!   the result, and that an array in it has the size of one among the inputs.
+//!   one constant, or no smaller than 0 or 1, how that `I64` compares with the size of an array among
+//!   the inputs or in the result, and that an array in it has the size of one among the inputs.
 //! - **The sizes of the arrays in global values**: that one is no smaller than some constant, as a
 //!   table written as an array literal is (`GlobalSizes`).
 //!

@@ -78,7 +78,7 @@ pub(super) fn guard_of_loop_stopping_unless(
 
     for condition in conditions {
         let mut invariant = going_on_facts.clone();
-        invariant.push(failure_of(condition, known));
+        invariant.extend(failure_of(condition, known));
         let mut walk = BodyWalk::new(program, &no_calls_recorded);
         let mut facts = walk.enter(func, Some(known));
         invariant.iter().for_each(|fact| facts.add(fact));
@@ -133,11 +133,11 @@ fn computes_value(node: &RcExprNode) -> bool {
     })
 }
 
-/// The fact, over the terms of the inputs of a function, that `condition` does not hold.
+/// The facts, over the terms of the inputs of a function, that hold where `condition` does not.
 ///
 /// # Arguments
 /// * `known` — facts that hold of the inputs, which decide the term of each.
-fn failure_of(condition: &Condition, known: &LeafFacts) -> Fact {
+fn failure_of(condition: &Condition, known: &LeafFacts) -> Vec<Fact> {
     let terms = InputTerms::under(known);
     let term = |operand: Operand| match operand {
         Operand::Zero => Term::Const(0),
@@ -145,11 +145,7 @@ fn failure_of(condition: &Condition, known: &LeafFacts) -> Fact {
         Operand::SizeOf(array) => terms.of_size(array),
     };
     let (lhs, comparison, rhs) = condition.comparison();
-    let mut facts = comparison.facts_where(false, &term(lhs), &term(rhs));
-    let (Some(fact), None) = (facts.pop(), facts.pop()) else {
-        unreachable!("a condition compares by an order, whose failure is one fact");
-    };
-    fact
+    comparison.facts_where(false, &term(lhs), &term(rhs))
 }
 
 /// Whether evaluating `node` under `facts` never reaches its `Ret`, taking as given that a call of
@@ -188,14 +184,10 @@ fn never_returns(
                     }
                 }
                 RcExpr::Let(_, RcRhs::Match(scrutinee, arms), _) => {
-                    let every_arm_never_returns = walk.all_arms(
-                        scrutinee,
-                        arms,
-                        facts,
-                        &mut |walk: &mut BodyWalk, i: usize, facts: &mut Facts| {
-                            never_returns(walk, &arms[i].body, func, invariant, facts)
-                        },
-                    );
+                    let every_arm_never_returns =
+                        walk.all_arms(scrutinee, arms, facts, &mut |walk, arm, _, facts| {
+                            never_returns(walk, &arm.body, func, invariant, facts)
+                        });
                     if every_arm_never_returns {
                         return true;
                     }

@@ -52,7 +52,7 @@ impl Comparison {
             (Comparison::Less, false) => vec![Fact::less_eq(b, a)],
             (Comparison::LessEq, true) => vec![Fact::less_eq(a, b)],
             (Comparison::LessEq, false) => vec![Fact::less(b, a)],
-            (Comparison::Equal, true) => vec![Fact::less_eq(a, b), Fact::less_eq(b, a)],
+            (Comparison::Equal, true) => Fact::equal(a, b).to_vec(),
             (Comparison::Equal, false) => vec![Fact::Differ(a.clone(), b.clone())],
         }
     }
@@ -83,6 +83,11 @@ impl Fact {
     /// The fact `a <= b`.
     pub(super) fn less_eq(a: &Term, b: &Term) -> Fact {
         Fact::at_most(a, b, 0)
+    }
+
+    /// The facts that together say `a == b`.
+    pub(super) fn equal(a: &Term, b: &Term) -> [Fact; 2] {
+        [Fact::less_eq(a, b), Fact::less_eq(b, a)]
     }
 
     /// The fact `a <= b + c`.
@@ -288,8 +293,7 @@ impl Facts {
 
     /// Add that `a` equals `b`.
     pub(super) fn add_equal(&mut self, a: &Term, b: &Term) {
-        self.add_less_eq(a, b);
-        self.add_less_eq(b, a);
+        Fact::equal(a, b).iter().for_each(|fact| self.add(fact));
     }
 
     /// Add a contradiction, for a point no execution reaches.
@@ -351,8 +355,7 @@ impl Facts {
     pub(super) fn add_at_most(&mut self, a: &Term, b: &Term, c: i64) {
         let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
         self.record(a_id, b_id, c as i128 + b_const - a_const);
-        self.find_exact_sums();
-        self.order_differing();
+        self.record_consequences();
     }
 
     /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`
@@ -370,7 +373,13 @@ impl Facts {
             is_exact: false,
         });
         self.log.push(Change::Sum);
+        self.record_consequences();
+    }
+
+    /// Record what the facts now show of the sums computed so far and of the terms known to differ.
+    fn record_consequences(&mut self) {
         self.find_exact_sums();
+        self.order_differing();
     }
 
     /// The term `t` was computed from by adding a constant, where it was.

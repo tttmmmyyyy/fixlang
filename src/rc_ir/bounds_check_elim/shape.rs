@@ -145,7 +145,7 @@ impl Shape {
 
     /// The shape of field `i` of a struct, or of the payload of variant `i` of a union, or `None`
     /// where nothing is known of the value.
-    fn part(&self, i: usize) -> Option<&Shape> {
+    pub(super) fn part(&self, i: usize) -> Option<&Shape> {
         match self {
             Shape::Struct(fields) => Some(&fields[i]),
             Shape::Union(variants) => Some(&variants[i].payload),
@@ -261,11 +261,12 @@ fn shape_of_part(
     }
 }
 
-/// The terms of a function's inputs, under facts about them. The arrays that the facts say have one
-/// size share an origin, and an `I64` they say equals a size has the term of that size. So two
-/// inputs that the facts say are equal have equal terms, whichever of them the body reads. An `I64`
-/// they say is a constant has the term of that constant, so the body is walked as if the constant
-/// were written in it.
+/// The terms of a function's inputs, under facts about them. An `I64` that the facts say is a
+/// constant has the term of that constant, so the body is walked as if the constant were written in
+/// it. The arrays that the facts say have one size share an origin, and any other `I64` they say
+/// equals a size has the term of that size. So two inputs that the facts say are equal have equal
+/// terms, whichever of them the body reads, except that a constant and a size equal to it keep their
+/// own terms, which the facts relate.
 ///
 /// Facts state the equality of two arrays' sizes through an `I64` that equals both. Two inputs are
 /// equal in the facts exactly where every call passes equal terms for them (`observe_call`), so an
@@ -273,16 +274,18 @@ fn shape_of_part(
 ///
 /// The terms decide what the pass can prove, and `versioning` relies on that growing with the facts:
 /// where more is known of the inputs, more of the terms coincide, and every proof still goes
-/// through.
+/// through. Where a proof went by two terms that a constant now sets apart, it goes by the facts that
+/// relate them.
 ///
-/// Only equalities of leaves outside every union are read. One about a leaf inside a variant holds
-/// only where the union holds the variant, and the term of an input is used wherever the input is.
+/// An equality with a size is read only of leaves outside every union. One about a leaf inside a
+/// variant holds only where the union holds the variant, and the term of an array is used wherever
+/// an array of its group is. A constant is read of a leaf inside a union as well: it is the term of
+/// that leaf alone, which is read only where the union holds the variant.
 ///
 /// The default is the terms where nothing is known of the inputs.
 #[derive(Default)]
 pub(super) struct InputTerms {
-    /// The constants of the `I64` leaves known to be one. A leaf inside a union is among them: its
-    /// term is read only where the union holds the variant it is in.
+    /// The constants of the `I64` leaves known to be one.
     constants: Map<Leaf, i64>,
     /// For each `I64` leaf that equals the size of an array leaf, the first array leaf it equals the
     /// size of.

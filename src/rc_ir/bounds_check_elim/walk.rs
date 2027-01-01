@@ -228,9 +228,8 @@ impl<'a> BodyWalk<'a> {
                     RcExpr::Ret(x) => return self.observe_return(x, facts),
                     // The function returns what the arm taken evaluates to, under what the arm says.
                     RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
-                        self.add_global_sizes([scrutinee], facts);
-                        self.all_arms(scrutinee, arms, facts, &mut |walk, i, facts| {
-                            walk.follow_to_returns(&arms[i].body, facts);
+                        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, _, facts| {
+                            walk.follow_to_returns(&arm.body, facts);
                             true
                         });
                         return;
@@ -346,10 +345,7 @@ impl<'a> BodyWalk<'a> {
                 self.add_global_sizes(args, facts);
                 self.bind_builtin(x, op.as_ref(), args, facts)
             }
-            RcRhs::Match(scrutinee, arms) => {
-                self.add_global_sizes([scrutinee], facts);
-                self.follow_arms(scrutinee, arms, facts)
-            }
+            RcRhs::Match(scrutinee, arms) => self.follow_arms(scrutinee, arms, facts),
         };
         let shape = shape.or(self.unknown_shape(x));
         self.shapes.insert(x.name.clone(), shape);
@@ -372,8 +368,8 @@ impl<'a> BodyWalk<'a> {
         result
     }
 
-    /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says,
-    /// leaving `facts` as it found them. Returns what the shapes of the values the arms evaluate to
+    /// Walk each arm of a `match` on `scrutinee`, under `facts` and what the arm's variant says.
+    /// Returns what the shapes of the values the arms evaluate to
     /// have in common, which is the shape of the value of the `match` whichever arm is taken. An arm
     /// whose facts contradict each other gives no value, since no execution reaches its end. Where
     /// every arm is such, none goes past the `match` either, and `facts` are made to say so.
@@ -382,14 +378,13 @@ impl<'a> BodyWalk<'a> {
     /// `a || b` is `match a { true => true, false => b }`. Its value is false only where the second
     /// arm is taken and `b` is false, so what both say of being false holds there.
     fn follow_arms(&mut self, scrutinee: &RcVar, arms: &[MatchArm], facts: &mut Facts) -> Shape {
-        let scrutinee_shape = self.shape_of(scrutinee);
         let mut common: Option<Shape> = None;
-        self.all_arms(scrutinee, arms, facts, &mut |walk, i, facts| {
-            let shape = walk.follow(&arms[i].body, facts);
+        self.all_arms(scrutinee, arms, facts, &mut |walk, arm, held, facts| {
+            let shape = walk.follow(&arm.body, facts);
             if facts.is_contradictory() {
                 return true;
             }
-            let shape = match variant_held_in_arm(&scrutinee_shape, arms, i) {
+            let shape = match held {
                 Some(held) => shape.made_under(&held.facts),
                 None => shape,
             };
@@ -408,24 +403,26 @@ impl<'a> BodyWalk<'a> {
     /// Whether `visit` answers `true` for every arm of a `match` on `scrutinee`. The arms after the
     /// first `false` are not visited.
     ///
-    /// `visit` is called with the position of the arm in `arms`, with the variable the arm binds
-    /// bound, and with `facts` extended by what the variant of the arm says. `facts` is left as it was
-    /// found.
+    /// `visit` is called with the arm and what is known of the scrutinee where the arm is taken
+    /// (`variant_held_in_arm`), with the variable the arm binds bound, and with `facts` extended by what
+    /// that says. What an arm adds to `facts` is taken back.
     pub(super) fn all_arms(
         &mut self,
         scrutinee: &RcVar,
         arms: &[MatchArm],
         facts: &mut Facts,
-        visit: &mut impl FnMut(&mut BodyWalk<'a>, usize, &mut Facts) -> bool,
+        visit: &mut impl FnMut(&mut BodyWalk<'a>, &MatchArm, Option<&Variant>, &mut Facts) -> bool,
     ) -> bool {
+        self.add_global_sizes([scrutinee], facts);
         let scrutinee_shape = self.shape_of(scrutinee);
-        (0..arms.len()).all(|i| {
+        arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
-            if let Some(held) = variant_held_in_arm(&scrutinee_shape, arms, i) {
+            let held = variant_held_in_arm(&scrutinee_shape, arms, i);
+            if let Some(held) = held {
                 held.suppose_held(facts);
             }
-            self.bind_arm(&scrutinee_shape, &arms[i]);
-            let answer = visit(self, i, facts);
+            self.bind_arm(&scrutinee_shape, arm);
+            let answer = visit(self, arm, held, facts);
             facts.retract_to(mark);
             answer
         })
@@ -437,11 +434,10 @@ impl<'a> BodyWalk<'a> {
         let Some(binder) = &arm.binder else {
             return;
         };
-        let shape = match (scrutinee_shape, arm.tag) {
-            (Shape::Union(variants), Some(tag)) => variants[tag].payload.clone(),
-            // The union is boxed.
-            (_, Some(_)) => Shape::Opaque,
-            (_, None) => scrutinee_shape.clone(),
+        let shape = match arm.tag {
+            // Nothing is known of the payload of a boxed union.
+            Some(tag) => scrutinee_shape.part(tag).cloned().unwrap_or(Shape::Opaque),
+            None => scrutinee_shape.clone(),
         };
         let shape = shape.or(self.unknown_shape(binder));
         self.shapes.insert(binder.name.clone(), shape);

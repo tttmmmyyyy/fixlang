@@ -432,15 +432,17 @@ impl LeafFacts {
     /// the leaves are outside every union, and to the variant in `shapes` that has them otherwise.
     pub(super) fn add_to(&self, shapes: &mut [Shape], facts: &mut Facts) {
         for (int, constant) in &self.constants {
-            if let Some(term) = int_term_at(shapes, int) {
-                let stated = match constant {
-                    KnownConstant::Every => vec![Fact::less(&term, &term)],
-                    KnownConstant::Is(c) => vec![
-                        Fact::less_eq(&term, &Term::Const(*c)),
-                        Fact::less_eq(&Term::Const(*c), &term),
-                    ],
-                };
-                add_stated(stated, int.payload_place(), shapes, facts);
+            let Some(term) = int_term_at(shapes, int) else {
+                continue;
+            };
+            match (constant, int.payload_place()) {
+                (KnownConstant::Is(c), place) => {
+                    add_stated(Fact::equal(&term, &Term::Const(*c)), place, shapes, facts)
+                }
+                (KnownConstant::Every, Some(place)) => {
+                    variant_at(shapes, &place).is_never_held = true
+                }
+                (KnownConstant::Every, None) => facts.add_contradiction(),
             }
         }
         for (int, lower_bound) in &self.lower_bounds {
@@ -474,10 +476,7 @@ impl LeafFacts {
                 continue;
             };
             let (a_size, b_size) = (Term::SizeOf(a_origin), Term::SizeOf(b_origin));
-            let stated = [
-                Fact::less_eq(&a_size, &b_size),
-                Fact::less_eq(&b_size, &a_size),
-            ];
+            let stated = Fact::equal(&a_size, &b_size);
             add_stated(stated, payload_place_of_pair(a, b), shapes, facts);
         }
     }
