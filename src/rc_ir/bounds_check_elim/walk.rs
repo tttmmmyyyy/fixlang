@@ -425,8 +425,8 @@ impl<'a> BodyWalk<'a> {
     }
 
     /// Bind the variable of arm `i` of `arms`, the arms of a `match` on a value of shape
-    /// `scrutinee_shape`, and add to `facts` what holds where the arm is taken. Returns what is known
-    /// of the value there (`variant_held_in_arm`).
+    /// `scrutinee_shape`, and add to `facts` what holds where the arm is taken. Returns what is
+    /// known of the value there (`variant_held_in_arm`).
     pub(super) fn enter_arm<'s>(
         &mut self,
         scrutinee_shape: &'s Shape,

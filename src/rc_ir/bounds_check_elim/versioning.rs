@@ -237,9 +237,10 @@ fn calls_itself_alone(func: &RcFunc) -> bool {
 /// than `MAX_CONDITIONS_TO_CHOOSE_FROM`.
 ///
 /// The conditions start as every relation `func` keeps across its calls of itself that is not
-/// already known on entry, and each is then dropped where the rest still prove every check they
-/// all prove. A condition earlier in the order is tried first, so of a relation `Below` and the
-/// weaker `AtMost` that both prove the checks, `AtMost` is the one kept.
+/// already known on entry and that can hold together with the others (`facts_a_test_may_add`), and
+/// each is then dropped where the rest still prove every check they all prove. A condition earlier
+/// in the order is tried first, so of a relation `Below` and the weaker `AtMost` that both prove
+/// the checks, `AtMost` is the one kept.
 ///
 /// `Below` of an `I64` that no range check checks as an index is tried before all others. Such an
 /// `I64` is mostly the bound a counter stops at, which a loop over a whole array enters equal to the
@@ -305,11 +306,11 @@ fn conditions_worth_testing(
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
 /// test fails, the slow version runs and the test is pure cost.
 ///
-/// No two of the facts contradict each other under `known`. A test of such facts never holds, and yet
-/// the proof would choose it: under a contradiction every range check is proven, and the fixpoint
-/// keeps one that a call establishes by passing the same inputs on. So an `I64` is below no size it
-/// equals, a constant larger than any array is at most no size, and where `m` and `n` are the sizes
-/// of `a` and `b`, `m < b.@size` is not taken beside `n <= a.@size`.
+/// No two of the facts contradict each other under `known`. A test of such facts never holds, and
+/// yet the proof would choose it: under a contradiction every range check is proven, and the
+/// fixpoint keeps one that a call establishes by passing the same inputs on. So an `I64` is below
+/// no size it equals, a constant larger than any array is at most no size, and where `m` and `n`
+/// are the sizes of `a` and `b`, `m < b.@size` is not taken beside `n <= a.@size`.
 ///
 /// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
 /// an `I64` or an array inside a union, which would take another test, of the variant the union

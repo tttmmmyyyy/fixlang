@@ -110,8 +110,9 @@ impl Shape {
     /// What this shape and `other`, a shape of a value of the same type, both say of the value.
     ///
     /// # Arguments
-    /// * `facts` — facts that hold wherever the value has the shape `other`. A term that they show
-    ///   equal to the term in `other` is the value in either case.
+    /// * `facts` — facts that hold where the value has the shape `other`. Where they show the term
+    ///   in this shape equal to the one in `other`, the term in this shape is the value in both
+    ///   cases. An equality that holds only where the value has this shape is not seen.
     pub(super) fn in_common_with(self, other: Shape, facts: &Facts) -> Shape {
         let is_one_size = |a: &Origin, b: &Origin| {
             facts.is_equal(&Term::SizeOf(a.clone()), &Term::SizeOf(b.clone()))
@@ -141,8 +142,8 @@ impl Shape {
             return self;
         };
         for variant in &mut variants {
-            // `facts` names no fact twice, so each is looked for among the variant's own facts alone.
-            // A chain of `&&` carries every fact of its conditions through each of them.
+            // Each fact is looked for among those the variant had before. A chain of `&&` carries
+            // every fact of its conditions through each of them, so `facts` can be long.
             let is_new = |fact: &&Fact| !variant.facts.contains(fact);
             let new_facts: Vec<Fact> = facts.iter().filter(is_new).cloned().collect();
             variant.facts.extend(new_facts);

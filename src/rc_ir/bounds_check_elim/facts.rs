@@ -244,6 +244,11 @@ impl Default for Facts {
     }
 }
 
+/// The two ways to say that `a` differs from `b + c`: so does `b` from `a - c`.
+fn both_ways((a, b, c): (TermId, TermId, i128)) -> [(TermId, TermId, i128); 2] {
+    [(a, b, c), (b, a, -c)]
+}
+
 impl Facts {
     /// The number of `t`, or of 0 where `t` is a constant, and the constant to add to it.
     fn number(&mut self, t: &Term) -> (TermId, i128) {
@@ -333,13 +338,16 @@ impl Facts {
         if self.is_recorded_as_differing(a, b) {
             return;
         }
-        let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
-        let c = b_const - a_const;
-        self.differing.push((a_id, b_id, c));
+        let ((a, a_const), (b, b_const)) = (self.number(a), self.number(b));
+        let triple = (a, b, b_const - a_const);
+        self.differing.push(triple);
         self.log.push(Change::Differ);
-        // The facts said nothing new of the triples recorded before, so only this one is looked at.
-        for (a, b, c) in [(a_id, b_id, c), (b_id, a_id, -c)] {
-            if self.distances_from(a).get(&b) == Some(&c) && self.record(a, b, c - 1) {
+        // A triple changes nothing of what each term is at most, so the triples recorded before say
+        // nothing new, and only this one is looked at.
+        for (lhs, rhs, offset) in both_ways(triple) {
+            if self.distances_from(lhs).get(&rhs) == Some(&offset)
+                && self.record(lhs, rhs, offset - 1)
+            {
                 self.record_consequences();
             }
         }
@@ -348,9 +356,9 @@ impl Facts {
     /// Whether `a` and `b` were added as terms that differ.
     fn is_recorded_as_differing(&self, a: &Term, b: &Term) -> bool {
         let numbers = self.number_of(a).zip(self.number_of(b));
-        numbers.is_some_and(|((a_id, a_const), (b_id, b_const))| {
-            let c = b_const - a_const;
-            self.differing.contains(&(a_id, b_id, c)) || self.differing.contains(&(b_id, a_id, -c))
+        numbers.is_some_and(|((a, a_const), (b, b_const))| {
+            let ways = both_ways((a, b, b_const - a_const));
+            ways.iter().any(|way| self.differing.contains(way))
         })
     }
 
@@ -363,8 +371,8 @@ impl Facts {
         // The triples of one body mostly share a term, as those of a chain of `i == c` do, so what
         // each term is at most is found once.
         let mut distances: Map<TermId, Map<TermId, i128>> = Map::default();
-        let both_ways = |(a, b, c): &(TermId, TermId, i128)| [(*a, *b, *c), (*b, *a, -*c)];
-        self.differing.iter().flat_map(both_ways).find(|(a, b, c)| {
+        let triples = self.differing.iter().copied();
+        triples.flat_map(both_ways).find(|(a, b, c)| {
             let from_a = distances
                 .entry(*a)
                 .or_insert_with(|| self.distances_from(*a));
@@ -438,8 +446,8 @@ impl Facts {
         (Some(self.terms[id].clone()), offset)
     }
 
-    /// Record `a <= b + c`, unless the facts between the same terms say as much. Returns whether the
-    /// facts changed.
+    /// Record `a <= b + c`, unless the facts between the same terms say as much. Returns whether
+    /// the facts changed.
     fn record(&mut self, a: TermId, b: TermId, c: i128) -> bool {
         let is_known = |(b2, c2): &(TermId, i128)| *b2 == b && *c2 <= c;
         if self.is_contradictory || self.at_most[a].iter().any(is_known) {

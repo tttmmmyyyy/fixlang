@@ -2898,8 +2898,8 @@ fn test_difference_written_in_either_order_on_two_ways_reads_unchecked() {
 }
 
 /// The entry of a loop tests no relation that what is known of its inputs refutes. Here a constant
-/// that stands for "not reached" is larger than any array, and the entry tests the bound of the loop
-/// instead: only where that is past the size of the array does the slow version never return.
+/// that stands for "not reached" is larger than any array, and the entry tests the bound of the
+/// loop instead: only where that is past the size of the array does the slow version never return.
 #[test]
 fn test_loop_passing_on_a_huge_constant_is_split_on_its_bound() {
     let source = r#"
@@ -2925,7 +2925,8 @@ fn test_loop_passing_on_a_huge_constant_is_split_on_its_bound() {
 }
 
 /// A loop whose first iteration is sure to fail a check never returns once its guard goes on,
-/// whatever the guard compares: here, a bit of a number that changes from one iteration to the next.
+/// whatever the guard compares: here, a bit of a number that changes from one iteration to the
+/// next.
 #[test]
 fn test_slow_version_of_loop_failing_a_check_at_once_never_returns() {
     let source = r#"
@@ -3011,4 +3012,36 @@ fn test_loop_is_not_split_on_relations_that_contradict_each_other() {
         "a loop is split:\n{}",
         bodies_containing(&dump, "#verF").join("\n")
     );
+}
+
+/// A loop whose guard is a `match` on a boxed union, of which the pass knows nothing, is known never
+/// to return once the guard goes on, where its first iteration is sure to fail a check.
+#[test]
+fn test_slow_version_of_loop_guarded_by_a_boxed_union_never_returns() {
+    let source = r#"
+        module Main;
+
+        type Step = box union { more : I64, done : I64 };
+
+        run : Step -> I64 -> Array I64 -> I64 -> I64;
+        run = |step, k, weights, total| (
+            match step {
+                more(n) => (
+                    let total = total + weights.@(k);
+                    run(if n > 0 { more(n - 1) } else { done(n) }, k, weights, total)
+                ),
+                done(n) => total + n
+            }
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let weights = Array::from_map(5, |c| c * 10);
+            let first = if args.@size == 1 { done(7) } else { more(3) };
+            println(run(first, args.@size + 6, weights, 0).to_string)
+        );
+    "#;
+    let what = "a loop guarded by a boxed union";
+    let dump = build_run_and_read_rc_ir(source, "max", "7", what);
+    assert_slow_version_never_returns(&dump, "Main::run", what);
 }
