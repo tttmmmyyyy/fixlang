@@ -2556,14 +2556,14 @@ fn test_loop_entered_with_two_steps_stops_at_the_read_past_the_end() {
     let source = r#"
         module Main;
 
-        sum : Array I64 -> I64 -> I64 -> I64 -> I64 -> I64;
-        sum = |arr, end, step, i, s| (
-            if i == end { s } else { sum(arr, end, step, i + step, s + arr.@(i)) }
+        sum_from : Array I64 -> I64 -> I64 -> I64 -> I64 -> I64;
+        sum_from = |arr, end, step, i, s| (
+            if i == end { s } else { sum_from(arr, end, step, i + step, s + arr.@(i)) }
         );
 
         main : IO () = (
             let arr = Array::from_map(10, |i| i);
-            println((sum(arr, -1, -1, 9, 0) + sum(arr, 11, 1, 0, 0)).to_string)
+            println((sum_from(arr, -1, -1, 9, 0) + sum_from(arr, 11, 1, 0, 0)).to_string)
         );
     "#;
     test_source_fail(
