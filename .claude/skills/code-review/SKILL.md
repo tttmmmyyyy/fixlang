@@ -113,7 +113,7 @@ Run these aspects in this order, each in its own subagent. The **flag-only** asp
    When the branch under review **is** `main`, there is no split: the refactorings commit there too.
 8. **Record the correctness argument.** When `design-fit`'s correctness argument went through and the refutation found no counterexample against the change, write it into a dev doc on the branch under review and commit it on its own — `Record the correctness argument of <mechanism> in dev-docs`. A pull request body is fixed once the branch merges and sits away from the code, so the argument a later author needs before changing the mechanism is kept in the repository.
    - **The place**: `dev-docs/<YYYY-MM-DD>-<topic>/`, the change's own directory when it already has one, with the date the directory is made. A later review of the same branch revises the file it finds there rather than adding a second.
-   - **The content**: what the mechanism is, the property it keeps, the premises with how each is kept, the steps, and the counterexamples the refutation found that lie outside the change, each named by the issue it was filed as. The doc follows the `devdoc` skill, so a reader who knows nothing of the change can read it.
+   - **The content**: what the mechanism is, the properties the change has to keep, the premises with how each is kept, the steps, and the counterexamples the refutation found that lie outside the change, each named by the issue it was filed as. The doc follows the `devdoc` skill, so a reader who knows nothing of the change can read it.
    - **The code it argues about**: the argument the code has after the fixes of step 7. Name the commit it was written against at the head of the doc. The doc records the argument at that commit and is not revised when later changes move the code; what keeps the property after that is the assertions and the tests.
 9. **Record the checkpoint.** Take `git rev-parse --short HEAD` on the branch under review and write it to the `code-review-checkpoints` memory under that branch, in the format given in *Review Checkpoints* — replacing that branch's existing line, and adding the `MEMORY.md` pointer when the memory file is new. Record the cleanup pull request's number on the same line when there is one, and give each finding the line names as left the pile it went to. A branch whose review found nothing to change still gets its line updated: the point of the record is how far the review reached, and that advanced regardless.
 10. **Summarize.** For each editing aspect, give a one-line description of what it changed (or note it changed nothing); say what each test you committed pins, and name each proposal you dropped with the reason; say which findings you fixed, on which branch, and what each now does; surface the findings you left, each with the pile it went to — left as a finding, or reported — and the reason it is the author's; list every commit created, with its short hash and which branch it is on; and state the base ref the review covered, the cleanup pull request opened, and the checkpoint now recorded.
@@ -369,30 +369,42 @@ Compare the two by what can be counted: the concepts a reader must hold (types, 
 
 ### Can its correctness be proved in prose?
 
-Take the mechanism the change adds — an analysis, a transformation, an optimization, an invariant other code relies on — and write the argument that it is correct: a few paragraphs of plain prose, running from premises the code base states to the property the goal needs. Writing it is the test. A design that admits such an argument is one a reader can check, and one a later change can be checked against.
+**First list the properties the change has to keep.** An argument covers only the property someone thought to state, so the list comes before any argument. It has two sources:
+
+- **What the goal needs**: for each mechanism the change adds or alters, the property that makes it do its job.
+- **What other code takes for granted.** Take each thing whose content, form, order or timing the change alters — a returned value, a data structure, a file, a line of output, an exit status, the order in which steps run — and search for the code that reads it, the code outside the diff above all. Write down what each reader assumes about it. An assumption is often unstated in the reader: it shows as an `unwrap`, a comparison, a lookup by position, a case left out.
+
+An assumption spans the code from the place that establishes it to the place that uses it, so its argument shows that every step running in between keeps it. Each end can be right on its own terms while the pair is wrong: a step that rewrites a list may be free to reorder it, and a reader that takes the last entry for the newest was right about the list as it was first built. A note in the code or a document that something "still holds" is such an assumption too, to be checked against every step that runs today.
+
+Keep the list in proportion to the change. A property the change cannot affect stays off it, and a change whose results nothing else reads has only the first source.
+
+**Then argue each property on the list.** Write a few paragraphs of plain prose, running from premises the code base states to the property. Writing it is the test. A design that admits such an argument is one a reader can check, and one a later change can be checked against.
 
 **The shape of the argument counts as much as its existence.** A clean argument rests on a few premises, states one invariant, and reaches the goal in a short chain of steps, each using one fact. A tangled one needs many premises, splits into cases woven through each other, or reaches into code the mechanism does not own to patch up what that code might do. Tangle in the proof is tangle in the design: the next change will break one of the threads, and nobody reading the code will see which. So an argument that goes through but is tangled is a finding like one that does not go through, and the alternative to name is the design whose argument is clean — often one that moves the fact the proof keeps reaching for into the place that owns it.
 
-- **Name the premises.** Each step rests on a fact about the rest of the system: an invariant of the IR, a guarantee another pass makes, the contract of a function or an op. A premise the code checks — an assertion, a validator, a type — is solid. A premise kept only by convention — a comment, the habit of another module, a declaration elsewhere that happens to be right — is where the next counterexample will come from. List those.
+- **Name the premises.** Each step rests on a fact about the rest of the system: an invariant of a data structure, a guarantee another step makes, the contract of a function. A premise the code checks — an assertion, a validator, a type — is solid. A premise kept only by convention — a comment, the habit of another module, a declaration elsewhere that happens to be right — is where the next counterexample will come from. List those.
 - **Match the steps to the code.** A condition in the code that no step of the argument uses is either dead or guarding a case the argument missed. A step the argument needs and no code enforces is a bug or a missing check.
-- **Look past the mechanism.** The argument covers everything that runs on what the mechanism decided: a later pass that moves or deletes the nodes it relied on keeps the property only if its own argument says so.
+- **Look past the mechanism.** The argument covers everything that runs on what the mechanism decided: a later step that changes what the decision was based on keeps the property only if its own argument says so.
 
 The signs of a design with no such argument:
 
 - Conditions added one per counterexample, each arriving with its own reproduction in the history.
 - A predicate whose meaning can be stated only by listing its cases.
 - A second model of a fact the code base already models. The argument would have to show the two agree, and nothing keeps them agreeing.
-- A correctness that depends on code that runs later and does not know the mechanism exists: the argument then needs a premise about each such pass.
+- A correctness that depends on code that runs later and does not know the mechanism exists: the argument then needs a premise about each such piece of code.
 
-When the argument cannot be written, is tangled, or needs a premise kept only by convention, flag it: give the argument as far as it goes, the step where it stops, and a design whose argument goes through — often one that rests on a model the code base already has. When the argument goes through, give it in the report, with its premises. Whether it could be written is the judgment, so the orchestrator's summary says only that it went through and on which premises; the argument itself is written down in the change's dev doc (Procedure step 8), and the pull request body carries it from there (the `pr-message` skill's *The correctness argument*).
+When the argument cannot be written, is tangled, or needs a premise kept only by convention, flag it: give the argument as far as it goes, the step where it stops, and a design whose argument goes through — often one that rests on a model the code base already has. When the argument goes through, give it in the report, with its premises and the list of properties. Whether it could be written is the judgment, so the orchestrator's summary says only that it went through and on which premises; the argument itself is written down in the change's dev doc (Procedure step 8), and the pull request body carries it from there (the `pr-message` skill's *The correctness argument*).
 
 **An argument that goes through is then refuted by a reader who did not write it.** Its author
 cannot see its gaps: what the author knows about the code fills in the step the text leaves out.
-So the orchestrator hands the argument, its premises and the diff to a fresh subagent, with no
-account of how the change was made, and asks for a program that breaks it. The subagent opens every
-piece of code the argument cites and checks that it says what the argument claims. A counterexample
-it names is built and run before it counts; one that reproduces is a finding against the change,
-and one that does not is reported with the step that rules it out.
+So the orchestrator hands the list of properties, the arguments, their premises and the diff to a
+fresh subagent, with no account of how the change was made, and asks for two things. One is an input
+that breaks an argument: the subagent opens every piece of code the argument cites and checks that
+it says what the argument claims. The other is a property missing from the list: the subagent
+searches, on its own, for the code that reads what the change alters, and compares what that code
+assumes with the list. A missing property is argued before the review goes on. A counterexample is
+built and run before it counts; one that reproduces is a finding against the change, and one that
+does not is reported with the step that rules it out.
 
 ### What the implementation reveals about the design
 
@@ -414,8 +426,8 @@ Look for concrete evidence, in the code as written, that the chosen design fight
 
 ### Report
 
-- **Flagged for review**: the goal as you understood it; then the findings in the order of the four questions — the worth of the goal, the end state, the correctness argument, the evidence in the implementation — each with its evidence and the alternative with its rough cost.
-- If the goal is worth its cost and the design fits it well, say so in one line and flag nothing. A clean result here is the common case, not a failure to find something.
+- **Flagged for review**: the goal as you understood it; then the findings in the order of the four questions — the worth of the goal, the end state, the correctness argument, the evidence in the implementation — each with its evidence and the alternative with its rough cost. The list of properties is part of the report whether or not anything is flagged, so that the reader who refutes the argument can check it for gaps.
+- If the goal is worth its cost and the design fits it well, say so in one line beside the list of properties, and flag nothing. A clean result here is the common case, not a failure to find something.
 
 ---
 
