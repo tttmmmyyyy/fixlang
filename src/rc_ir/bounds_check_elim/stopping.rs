@@ -129,14 +129,14 @@ fn binds_computed_value(node: &RcExprNode) -> bool {
         RcExpr::Let(_, RcRhs::Builtin(op, _), _) => op.only_computes(),
         // The arms of `a || b` compute its value.
         RcExpr::Let(_, RcRhs::Match(_, arms), _) => {
-            arms.iter().all(|arm| computes_value(&arm.body))
+            arms.iter().all(|arm| only_computes_value(&arm.body))
         }
         _ => false,
     }
 }
 
 /// Whether evaluating `node` only computes a value (see `binds_computed_value`).
-fn computes_value(node: &RcExprNode) -> bool {
+fn only_computes_value(node: &RcExprNode) -> bool {
     grow_stack(|| {
         let mut node = node;
         while binds_computed_value(node) {

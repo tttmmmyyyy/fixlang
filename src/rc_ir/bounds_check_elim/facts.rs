@@ -328,7 +328,7 @@ impl Facts {
     }
 
     /// Whether `a` and `b` were added as terms that differ.
-    fn are_differing(&self, a: &Term, b: &Term) -> bool {
+    fn is_recorded_as_differing(&self, a: &Term, b: &Term) -> bool {
         let numbers = self.number_of(a).zip(self.number_of(b));
         numbers.is_some_and(|((a_id, a_const), (b_id, b_const))| {
             let c = b_const - a_const;
@@ -338,7 +338,7 @@ impl Facts {
 
     /// A triple `(a, b, c)` such that `a` is known to differ from `b + c` and to be at most `b + c`,
     /// and not to be below it, where there is one.
-    fn differing_to_order(&self) -> Option<(TermId, TermId, i128)> {
+    fn differing_at_bound(&self) -> Option<(TermId, TermId, i128)> {
         if self.is_contradictory {
             return None;
         }
@@ -382,7 +382,7 @@ impl Facts {
     /// Record what the facts now show of the sums computed so far and of the terms known to differ.
     fn record_consequences(&mut self) {
         self.find_exact_sums();
-        while let Some((a, b, c)) = self.differing_to_order() {
+        while let Some((a, b, c)) = self.differing_at_bound() {
             self.record(a, b, c - 1);
             self.find_exact_sums();
         }
@@ -572,7 +572,7 @@ impl Facts {
         match fact {
             Fact::AtMost { lhs, rhs, offset } => self.upper_bounds(lhs).is_at_most(rhs, *offset),
             Fact::Differ(a, b) => {
-                self.are_differing(a, b) || self.is_less(a, b) || self.is_less(b, a)
+                self.is_recorded_as_differing(a, b) || self.is_less(a, b) || self.is_less(b, a)
             }
         }
     }
