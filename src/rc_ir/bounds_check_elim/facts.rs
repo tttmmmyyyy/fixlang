@@ -324,10 +324,22 @@ impl Facts {
     pub(super) fn add(&mut self, fact: &Fact) {
         match fact {
             Fact::AtMost { lhs, rhs, offset } => self.add_at_most(lhs, rhs, *offset),
-            Fact::Differ(a, b) => {
-                let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
-                self.differing.push((a_id, b_id, b_const - a_const));
-                self.log.push(Change::Differ);
+            Fact::Differ(a, b) => self.add_differing(a, b),
+        }
+    }
+
+    /// Add that `a` differs from `b`.
+    fn add_differing(&mut self, a: &Term, b: &Term) {
+        if self.is_recorded_as_differing(a, b) {
+            return;
+        }
+        let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
+        let c = b_const - a_const;
+        self.differing.push((a_id, b_id, c));
+        self.log.push(Change::Differ);
+        // The facts said nothing new of the triples recorded before, so only this one is looked at.
+        for (a, b, c) in [(a_id, b_id, c), (b_id, a_id, -c)] {
+            if self.distances_from(a).get(&b) == Some(&c) && self.record(a, b, c - 1) {
                 self.record_consequences();
             }
         }
@@ -363,8 +375,9 @@ impl Facts {
     /// Add that `a <= b + c`.
     pub(super) fn add_at_most(&mut self, a: &Term, b: &Term, c: i64) {
         let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
-        self.record(a_id, b_id, c as i128 + b_const - a_const);
-        self.record_consequences();
+        if self.record(a_id, b_id, c as i128 + b_const - a_const) {
+            self.record_consequences();
+        }
     }
 
     /// Add that `value` is `base + offset`, wrapping around where that is no `I64`. Neither `base`
@@ -425,11 +438,12 @@ impl Facts {
         (Some(self.terms[id].clone()), offset)
     }
 
-    /// Record `a <= b + c`, unless the facts between the same terms say as much.
-    fn record(&mut self, a: TermId, b: TermId, c: i128) {
+    /// Record `a <= b + c`, unless the facts between the same terms say as much. Returns whether the
+    /// facts changed.
+    fn record(&mut self, a: TermId, b: TermId, c: i128) -> bool {
         let is_known = |(b2, c2): &(TermId, i128)| *b2 == b && *c2 <= c;
         if self.is_contradictory || self.at_most[a].iter().any(is_known) {
-            return;
+            return false;
         }
         // A chain from `b` back to `a` that adds up to less than 0 with this fact says that `a` is
         // less than itself.
@@ -437,13 +451,14 @@ impl Facts {
         if way_back.is_some_and(|d| c + d < 0) {
             self.is_contradictory = true;
             self.log.push(Change::Contradiction);
-            return;
+            return true;
         }
         if a == b {
-            return;
+            return false;
         }
         self.at_most[a].push((b, c));
         self.log.push(Change::AtMost(a));
+        true
     }
 
     /// Record what holds of each sum that the facts now show not to wrap around.

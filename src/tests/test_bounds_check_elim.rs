@@ -2896,3 +2896,83 @@ fn test_difference_written_in_either_order_on_two_ways_reads_unchecked() {
     let dump = build_run_and_read_rc_ir(source, "max", "31", what);
     assert_no_read_checked(&dump, what);
 }
+
+/// The entry of a loop tests no relation that what is known of its inputs refutes. Here a constant
+/// that stands for "not reached" is larger than any array, and the entry tests the bound of the loop
+/// instead: only where that is past the size of the array does the slow version never return.
+#[test]
+fn test_loop_passing_on_a_huge_constant_is_split_on_its_bound() {
+    let source = r#"
+        module Main;
+
+        count_reached : I64 -> I64 -> I64 -> Array I64 -> I64 -> I64;
+        count_reached = |i, n, unreached, dist, count| (
+            if i >= n { count };
+            let count = if dist.@(i) < unreached { count + 1 } else { count };
+            count_reached(i + 1, n, unreached, dist, count)
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let dist = Array::fill(args.@size + 7, I64::maximum).set(2, 5).set(4, 1);
+            println(count_reached(0, args.@size * 5, I64::maximum, dist, 0).to_string)
+        );
+    "#;
+    let what = "a loop passing on a constant no array is as large as";
+    let dump = build_run_and_read_rc_ir(source, "max", "2", what);
+    assert_split(&dump, "Main::count_reached", "Std::I64", what);
+    assert_slow_version_never_returns(&dump, "Main::count_reached", what);
+}
+
+/// A loop whose first iteration is sure to fail a check never returns once its guard goes on,
+/// whatever the guard compares: here, a bit of a number that changes from one iteration to the next.
+#[test]
+fn test_slow_version_of_loop_failing_a_check_at_once_never_returns() {
+    let source = r#"
+        module Main;
+
+        main : IO () = (
+            let args = *get_args;
+            let k = args.@size + 1;
+            let weights = Array::from_map(5, |c| c * 10);
+            let total = loop((23, 0), |(bits, total)|
+                if bits.bit_and(1) == 0 { break $ total };
+                continue $ (bits.shift_right(1), total + weights.@(k))
+            );
+            println(total.to_string)
+        );
+    "#;
+    let what = "a loop reading at one index while a bit is set";
+    let dump = build_run_and_read_rc_ir(source, "max", "60", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
+}
+
+/// A bound that is a constant on one way and the size of an array on the other is the size on both,
+/// where the array is known to have as many elements as the constant says.
+#[test]
+fn test_bound_chosen_between_a_constant_and_an_equal_size_reads_unchecked() {
+    let source = r#"
+        module Main;
+
+        sum_to : I64 -> I64 -> Bool -> Array I64 -> I64 -> I64;
+        sum_to = |i, n, by_n, arr, total| (
+            let bound = if by_n { n } else { arr.@size };
+            if i >= bound { total };
+            sum_to(i + 1, n, !by_n, arr, total + arr.@(i))
+        );
+
+        main : IO () = (
+            let args = *get_args;
+            let arr = Array::fill(100, args.@size + 2);
+            println(sum_to(0, 100, args.@size == 1, arr, 0).to_string)
+        );
+    "#;
+    let what = "a loop whose bound is chosen on each iteration";
+    let dump = build_run_and_read_rc_ir(source, "max", "300", what);
+    assert!(
+        dump.contains("fn Main::sum_to"),
+        "the loop is inlined:\n{}",
+        dump
+    );
+    assert_no_read_checked(&dump, what);
+}

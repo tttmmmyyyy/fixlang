@@ -65,8 +65,8 @@
 //! loop goes round (`ITERATIONS_EXPECTED`). A loop probing a hash table mostly ends in its first or
 //! second iteration.
 
-use super::facts::Comparison;
-use super::leaf_facts::{InputSubjects, Leaf, LeafFacts, Place, Relations, EQ, LE, LT};
+use super::facts::{Comparison, Fact, Term};
+use super::leaf_facts::{InputSubjects, Leaf, LeafFacts, Place, Relations, LE, LT};
 use super::shape::InputTerms;
 use super::stopping::{guard_of_loop_stopping_unless, Guard};
 use super::walk::BodyWalk;
@@ -143,6 +143,25 @@ impl Condition {
                 Operand::SizeOf(array),
             ),
         }
+    }
+
+    /// The fact, over the terms of the inputs of the loop, that holds exactly where this condition
+    /// does not.
+    ///
+    /// # Arguments
+    /// * `terms` — the terms of the inputs, under what is known of them.
+    pub(super) fn failure(&self, terms: &InputTerms) -> Fact {
+        let term = |operand: Operand| match operand {
+            Operand::Zero => Term::Const(0),
+            Operand::Int(int) => terms.of_int(int),
+            Operand::SizeOf(array) => terms.of_size(array),
+        };
+        let (lhs, comparison, rhs) = self.comparison();
+        let facts = comparison.facts_where(false, &term(lhs), &term(rhs));
+        let Ok([failure]) = <[Fact; 1]>::try_from(facts) else {
+            unreachable!("an inequality fails exactly where one other inequality holds");
+        };
+        failure
     }
 }
 
@@ -234,8 +253,8 @@ fn conditions_worth_testing(
     type_env: &TypeEnv,
 ) -> Option<Vec<Condition>> {
     let known = &analysis.input_facts[&func.name];
-    let start = facts_a_test_may_add(func, own_subjects, known, type_env);
     let program = analysis.program_facts(type_env);
+    let start = facts_a_test_may_add(func, own_subjects, known, program);
     let kept = kept_across_calls_of_itself(func, own_subjects, start, program);
     let gained: Set<FullName> = checks_entered_with(func, own_subjects, &kept, program)
         .proven
@@ -286,13 +305,10 @@ fn conditions_worth_testing(
 /// and the size one term, so the loop gives no reason to expect a test of it to hold, and where the
 /// test fails, the slow version runs and the test is pure cost.
 ///
-/// Where `known` says an `I64` equals a size, the `I64` below that size is left out as well. It is
-/// a contradiction, and taken as a fact it sustains itself: the `I64` and the size are one term, so
-/// a call passing them on establishes that term below itself. The fixpoint would keep it, and the
-/// test of it never holds.
-///
-/// Where `known` says that an `I64` is a constant, it also says whether the `I64` is non-negative,
-/// so that is left out of the facts a test may add.
+/// What `known` refutes is left out as well, such as a constant below 0, or an `I64` below a size
+/// equal to it. The test of it never holds, and yet a proof may choose it: under a contradiction
+/// every range check is proven, and the fixpoint keeps one that a call establishes by passing the
+/// same inputs on.
 ///
 /// Of some leaves, only what `known` states is among the facts, since the entry does not test them:
 /// an `I64` or an array inside a union, which would take another test, of the variant the union
@@ -301,27 +317,30 @@ fn facts_a_test_may_add(
     func: &RcFunc,
     own_subjects: &SubjectsOfItself,
     known: &LeafFacts,
-    type_env: &TypeEnv,
+    program: ProgramFacts,
 ) -> LeafFacts {
+    let no_calls_recorded = Map::default();
+    let entry = BodyWalk::new(program, &no_calls_recorded).enter(func, Some(known));
+    let terms = InputTerms::under(known);
+    let is_refuted = |condition: Condition| entry.proves(&condition.failure(&terms));
     let mut facts = LeafFacts::every_candidate(&own_subjects[&func.name].subjects);
     facts.constants = known.constants.clone();
     facts.lower_bounds.retain(|int, lower_bound| {
         let known_bound = known.lower_bounds.get(int).copied();
         // A test says of an `I64` alone no more than that it is non-negative (`Condition::NonNeg`).
         *lower_bound = known_bound.unwrap_or(0);
-        known_bound.is_some() || !(int.is_in_union() || known.constants.contains_key(int))
+        known_bound.is_some() || !(int.is_in_union() || is_refuted(Condition::NonNeg(int.clone())))
     });
     facts.size_relations.retain(|(int, array), relations| {
         let known_relations = known.size_relations.get(&(int.clone(), array.clone()));
-        let known_relations = known_relations.copied().unwrap_or(0);
-        let is_testable = !int.is_in_union() && has_testable_size(func, array, type_env);
-        *relations = if !is_testable {
-            known_relations
-        } else if known_relations & EQ != 0 {
-            EQ | LE
-        } else {
-            LT | LE
-        };
+        *relations = known_relations.copied().unwrap_or(0);
+        if !int.is_in_union() && has_testable_size(func, array, program.type_env) {
+            if !is_refuted(Condition::Below(int.clone(), array.clone())) {
+                *relations |= LT | LE;
+            } else if !is_refuted(Condition::AtMost(int.clone(), array.clone())) {
+                *relations |= LE;
+            }
+        }
         *relations != 0
     });
     facts

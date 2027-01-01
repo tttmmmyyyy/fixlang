@@ -83,8 +83,9 @@ impl Variant {
         self.facts.iter().for_each(|fact| facts.add(fact));
     }
 
-    /// What this and `other`, which are about one variant of one union, both say.
-    fn in_common_with(self, other: Variant) -> Variant {
+    /// What this and `other`, which are about one variant of one union, both say. `facts` are as in
+    /// `Shape::in_common_with`.
+    fn in_common_with(self, other: Variant, facts: &Facts) -> Variant {
         // Each is what one way to make the union says. A way that never makes this variant leaves
         // what the other says.
         if self.is_never_held {
@@ -97,10 +98,9 @@ impl Variant {
             let in_common = other.facts.iter().filter_map(|o| fact.in_common_with(o));
             in_common.reduce(|a, b| if b.implies(&a) { b } else { a })
         };
-        let facts = self.facts.iter().filter_map(strongest_in_common).collect();
         Variant {
-            payload: self.payload.in_common_with(other.payload),
-            facts,
+            facts: self.facts.iter().filter_map(strongest_in_common).collect(),
+            payload: self.payload.in_common_with(other.payload, facts),
             is_never_held: false,
         }
     }
@@ -108,15 +108,22 @@ impl Variant {
 
 impl Shape {
     /// What this shape and `other`, a shape of a value of the same type, both say of the value.
-    pub(super) fn in_common_with(self, other: Shape) -> Shape {
+    ///
+    /// # Arguments
+    /// * `facts` — facts that hold wherever the value has the shape `other`. A term that they show
+    ///   equal to the term in `other` is the value in either case.
+    pub(super) fn in_common_with(self, other: Shape, facts: &Facts) -> Shape {
+        let is_one_size = |a: &Origin, b: &Origin| {
+            facts.is_equal(&Term::SizeOf(a.clone()), &Term::SizeOf(b.clone()))
+        };
         match (self, other) {
-            (Shape::Int(a), Shape::Int(b)) if a == b => Shape::Int(a),
-            (Shape::Array(a), Shape::Array(b)) if a == b => Shape::Array(a),
+            (Shape::Int(a), Shape::Int(b)) if a == b || facts.is_equal(&a, &b) => Shape::Int(a),
+            (Shape::Array(a), Shape::Array(b)) if a == b || is_one_size(&a, &b) => Shape::Array(a),
             (Shape::Struct(a), Shape::Struct(b)) => {
-                Shape::Struct(merge_parts(a, b, Shape::in_common_with))
+                Shape::Struct(merge_parts(a, b, |a, b| a.in_common_with(b, facts)))
             }
             (Shape::Union(a), Shape::Union(b)) => {
-                Shape::Union(merge_parts(a, b, Variant::in_common_with))
+                Shape::Union(merge_parts(a, b, |a, b| a.in_common_with(b, facts)))
             }
             // The two differ in what they say, or one of them says nothing.
             (Shape::Int(_), Shape::Int(_))
@@ -134,11 +141,11 @@ impl Shape {
             return self;
         };
         for variant in &mut variants {
-            for fact in facts {
-                if !variant.facts.contains(fact) {
-                    variant.facts.push(fact.clone());
-                }
-            }
+            // `facts` names no fact twice, so each is looked for among the variant's own facts alone.
+            // A chain of `&&` carries every fact of its conditions through each of them.
+            let is_new = |fact: &&Fact| !variant.facts.contains(fact);
+            let new_facts: Vec<Fact> = facts.iter().filter(is_new).cloned().collect();
+            variant.facts.extend(new_facts);
         }
         Shape::Union(variants)
     }

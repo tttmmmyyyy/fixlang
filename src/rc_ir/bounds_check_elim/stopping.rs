@@ -12,7 +12,8 @@
 //! same two relations. No iteration entered with them returns, so the loop runs until a check stops
 //! the program.
 //!
-//! The proof thus takes two things as an invariant: what the guard at the head of the loop
+//! Where every path of the first iteration ends at a check that fails, that is the whole proof, and
+//! it may use all that the guard says where it goes on. Otherwise the proof takes two things as an invariant: what the guard at the head of the loop
 //! (`Guard`) says of the inputs where it goes on with the iteration, and that the relation in
 //! question fails. It walks the whole body under them. Every path must end at a check that fails,
 //! at a call of the loop with the invariant holding again, or at a point no execution reaches. The
@@ -23,13 +24,13 @@
 use super::facts::{Fact, Facts, Origin, Term};
 use super::leaf_facts::LeafFacts;
 use super::shape::{int_term_at, size_origin_at, InputTerms, Shape};
-use super::versioning::{Condition, Operand};
-use super::walk::{variant_held_in_arm, BodyWalk};
+use super::versioning::Condition;
+use super::walk::BodyWalk;
 use super::ProgramFacts;
 use crate::misc::{grow_stack, Map};
 use crate::rc_ir::ast::{
-    continuation_of, for_each_node, is_ret_of, map_continuation, tail_match, RcExpr, RcExprNode,
-    RcFunc, RcRhs,
+    continuation_of, for_each_node, is_ret_of, map_continuation, tail_match, MatchArm, RcExpr,
+    RcExprNode, RcFunc, RcRhs, RcVar,
 };
 
 /// The guard at the head of a loop: the `match` its body ends in, with nothing but computation
@@ -50,37 +51,49 @@ pub(super) fn guard_of_loop_stopping_unless(
     known: &LeafFacts,
     program: ProgramFacts,
 ) -> Option<Guard> {
-    let (guard, going_on_facts) = guard_of_loop(func, known, program)?;
-    // `never_returns` reads the arguments of each call itself, so the walk records no call.
+    // `never_returns` reads the arguments of each call itself, so the walks record no call.
     let no_calls_recorded = Map::default();
-    for condition in conditions {
-        let mut invariant = going_on_facts.clone();
-        invariant.extend(failure_of(condition, known));
+    let enter = |assumed: &[Fact]| {
         let mut walk = BodyWalk::new(program, &no_calls_recorded);
         let mut facts = walk.enter(func, Some(known));
-        invariant.iter().for_each(|fact| facts.add(fact));
-        if !never_returns(&mut walk, &func.body, func, &invariant, &mut facts) {
-            return None;
+        assumed.iter().for_each(|fact| facts.add(fact));
+        (walk, facts)
+    };
+    let terms = InputTerms::under(known);
+    let mut guard = None;
+    for condition in conditions {
+        let failure = condition.failure(&terms);
+        let (mut walk, mut facts) = enter(&[failure.clone()]);
+        let (scrutinee, arms, going_on_arm) = walk_to_guard(&mut walk, func, &mut facts)?;
+        let scrutinee_shape = walk.shape_of(scrutinee);
+        let going_on = walk.enter_arm(&scrutinee_shape, arms, going_on_arm, &mut facts);
+        let body = &arms[going_on_arm].body;
+        let stops_in_first_iteration = never_returns(&mut walk, body, func, None, &mut facts);
+        if !stops_in_first_iteration {
+            // What the guard says of a value local to the body says nothing of the inputs of the
+            // next call.
+            let going_on_facts = going_on.map_or(&[][..], |going_on| &going_on.facts);
+            let mut invariant: Vec<Fact> = going_on_facts.to_vec();
+            invariant.retain(is_of_inputs);
+            invariant.push(failure);
+            let (mut walk, mut facts) = enter(&invariant);
+            if !never_returns(&mut walk, &func.body, func, Some(&invariant), &mut facts) {
+                return None;
+            }
         }
+        guard = Some(Guard { going_on_arm });
     }
-    Some(guard)
+    guard
 }
 
-/// The guard of the loop `func`, and what it says of the inputs of `func` where it goes on with the
-/// iteration.
-///
-/// # Arguments
-/// * `known` — facts that hold of the inputs of `func` at every call of it.
-fn guard_of_loop(
-    func: &RcFunc,
-    known: &LeafFacts,
-    program: ProgramFacts,
-) -> Option<(Guard, Vec<Fact>)> {
-    // The walk ends at the guard, before any call.
-    let no_calls_recorded = Map::default();
-    let mut walk = BodyWalk::new(program, &no_calls_recorded);
-    let mut facts = walk.enter(func, Some(known));
-
+/// Walks the body of the loop `func` under `facts` down to its guard, and returns the scrutinee and
+/// the arms of the guard, with the position of the arm that goes on with the iteration. `None` where
+/// the body has no guard.
+fn walk_to_guard<'f>(
+    walk: &mut BodyWalk,
+    func: &'f RcFunc,
+    facts: &mut Facts,
+) -> Option<(&'f RcVar, &'f [MatchArm], usize)> {
     let mut node = &func.body;
     let (scrutinee, arms) = loop {
         match node.expr.as_ref() {
@@ -89,7 +102,7 @@ fn guard_of_loop(
             RcExpr::Let(x, RcRhs::Match(scrutinee, arms), k) if is_ret_of(k, &x.name) => {
                 break (scrutinee, arms)
             }
-            _ if binds_computed_value(node) => node = walk.step(node, &mut facts)?,
+            _ if binds_computed_value(node) => node = walk.step(node, facts)?,
             _ => return None,
         }
     };
@@ -97,11 +110,7 @@ fn guard_of_loop(
     let (Some(going_on_arm), None) = (arms_with_call.next(), arms_with_call.next()) else {
         return None;
     };
-    // What the guard says of a value local to the body says nothing of the inputs of the next call.
-    let scrutinee_shape = walk.shape_of(scrutinee);
-    let going_on = variant_held_in_arm(&scrutinee_shape, arms, going_on_arm)?;
-    let going_on_facts = going_on.facts.iter().filter(|fact| is_of_inputs(fact));
-    Some((Guard { going_on_arm }, going_on_facts.cloned().collect()))
+    Some((scrutinee, arms, going_on_arm))
 }
 
 /// Whether `fact` is about nothing but constants and the inputs of a function.
@@ -148,32 +157,18 @@ fn only_computes_value(node: &RcExprNode) -> bool {
     })
 }
 
-/// The facts, over the terms of the inputs of a function, that hold where `condition` does not.
-///
-/// # Arguments
-/// * `known` — facts that hold of the inputs, which decide the term of each.
-fn failure_of(condition: &Condition, known: &LeafFacts) -> Vec<Fact> {
-    let terms = InputTerms::under(known);
-    let term = |operand: Operand| match operand {
-        Operand::Zero => Term::Const(0),
-        Operand::Int(int) => terms.of_int(int),
-        Operand::SizeOf(array) => terms.of_size(array),
-    };
-    let (lhs, comparison, rhs) = condition.comparison();
-    comparison.facts_where(false, &term(lhs), &term(rhs))
-}
-
 /// Whether evaluating `node` under `facts` never reaches its `Ret`, taking as given that a call of
 /// `func` never returns where every fact of `invariant` holds of its inputs.
 ///
 /// # Arguments
 /// * `node` — a part of the body of the loop `func`.
-/// * `invariant` — facts about constants and terms of the inputs of `func`.
+/// * `invariant` — facts about constants and terms of the inputs of `func`. Where it is `None`, any
+///   call of `func` may return.
 fn never_returns(
     walk: &mut BodyWalk,
     node: &RcExprNode,
     func: &RcFunc,
-    invariant: &[Fact],
+    invariant: Option<&[Fact]>,
     facts: &mut Facts,
 ) -> bool {
     grow_stack(|| {
@@ -185,7 +180,8 @@ fn never_returns(
             match node.expr.as_ref() {
                 RcExpr::Let(_, RcRhs::App(callee, args), _) if callee.name == func.name.name => {
                     let inputs: Vec<Shape> = args.iter().map(|a| walk.shape_of(a)).collect();
-                    if invariant.iter().all(|fact| holds_of(fact, &inputs, facts)) {
+                    let holds = |fact: &Fact| holds_of(fact, &inputs, facts);
+                    if invariant.is_some_and(|invariant| invariant.iter().all(holds)) {
                         return true;
                     }
                 }

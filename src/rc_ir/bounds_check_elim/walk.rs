@@ -389,7 +389,7 @@ impl<'a> BodyWalk<'a> {
                 None => shape,
             };
             common = Some(match common.take() {
-                Some(common) => common.in_common_with(shape),
+                Some(common) => common.in_common_with(shape, facts),
                 None => shape,
             });
             true
@@ -417,15 +417,29 @@ impl<'a> BodyWalk<'a> {
         let scrutinee_shape = self.shape_of(scrutinee);
         arms.iter().enumerate().all(|(i, arm)| {
             let mark = facts.mark();
-            let held = variant_held_in_arm(&scrutinee_shape, arms, i);
-            if let Some(held) = held {
-                held.suppose_held(facts);
-            }
-            self.bind_arm(&scrutinee_shape, arm);
+            let held = self.enter_arm(&scrutinee_shape, arms, i, facts);
             let answer = visit(self, arm, held, facts);
             facts.retract_to(mark);
             answer
         })
+    }
+
+    /// Bind the variable of arm `i` of `arms`, the arms of a `match` on a value of shape
+    /// `scrutinee_shape`, and add to `facts` what holds where the arm is taken. Returns what is known
+    /// of the value there (`variant_held_in_arm`).
+    pub(super) fn enter_arm<'s>(
+        &mut self,
+        scrutinee_shape: &'s Shape,
+        arms: &[MatchArm],
+        i: usize,
+        facts: &mut Facts,
+    ) -> Option<&'s Variant> {
+        let held = variant_held_in_arm(scrutinee_shape, arms, i);
+        if let Some(held) = held {
+            held.suppose_held(facts);
+        }
+        self.bind_arm(scrutinee_shape, &arms[i]);
+        held
     }
 
     /// Bind the variable `arm` binds, in a `match` on a value of shape `scrutinee_shape`. An arm of a
@@ -837,7 +851,7 @@ fn max_of_narrow_unsigned(ty: &Arc<TypeNode>) -> Option<i64> {
 /// What is known of a value of shape `scrutinee_shape` where arm `i` of `arms`, the arms of a
 /// `match` on it, is taken. `None` where nothing is known of the value, and where a catch-all arm
 /// stands for several variants.
-pub(super) fn variant_held_in_arm<'s>(
+fn variant_held_in_arm<'s>(
     scrutinee_shape: &'s Shape,
     arms: &[MatchArm],
     i: usize,
