@@ -93,11 +93,11 @@ impl Variant {
         if other.is_never_held {
             return self;
         }
-        let strongest_in_other = |fact: &Fact| {
+        let strongest_in_common = |fact: &Fact| {
             let in_common = other.facts.iter().filter_map(|o| fact.in_common_with(o));
             in_common.reduce(|a, b| if b.implies(&a) { b } else { a })
         };
-        let facts = self.facts.iter().filter_map(strongest_in_other).collect();
+        let facts = self.facts.iter().filter_map(strongest_in_common).collect();
         Variant {
             payload: self.payload.in_common_with(other.payload),
             facts,

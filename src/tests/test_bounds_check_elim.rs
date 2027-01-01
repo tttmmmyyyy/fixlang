@@ -2663,8 +2663,8 @@ fn test_guard_stronger_on_one_of_two_ways_stops() {
             module Main;
 
             main : IO () = (
-                let params = *get_args;
-                let arr = Array::from_map(params.@size + 5, |i| i * 2);
+                let args = *get_args;
+                let arr = Array::from_map(args.@size + 5, |i| i * 2);
                 let n = arr.@size;
                 let s = Iterator::range(0, 9).fold({start}, |i, s|
                     s + (if {guard} { arr.@(i) } else { 0 })
