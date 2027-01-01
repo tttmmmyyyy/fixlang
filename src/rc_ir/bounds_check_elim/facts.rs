@@ -125,6 +125,14 @@ impl Fact {
         self.in_common_with(other).as_ref() == Some(other)
     }
 
+    /// The two terms this fact is about.
+    pub(super) fn terms(&self) -> [&Term; 2] {
+        match self {
+            Fact::AtMost { lhs, rhs, .. } => [lhs, rhs],
+            Fact::Differ(a, b) => [a, b],
+        }
+    }
+
     /// This fact with each term replaced by what `f` gives for it, or `None` where `f` gives nothing
     /// for one of them.
     pub(super) fn map_terms(&self, f: impl Fn(&Term) -> Option<Term>) -> Option<Fact> {
@@ -198,9 +206,9 @@ pub(super) struct Facts {
     sizes: Vec<TermId>,
     /// For each term `a`, at its number, the pairs `(b, c)` such that `a <= b + c`.
     at_most: Vec<Vec<(TermId, i128)>>,
-    /// The pairs of terms known to differ. Where one of a pair is known to be at most the other,
-    /// `at_most` says that it is below it.
-    differing: Vec<(Term, Term)>,
+    /// The triples `(a, b, c)` such that `a` differs from `b + c`. Where `a` is known to be at most
+    /// `b + c`, or at least that, `at_most` says that it is below it, or above it.
+    differing: Vec<(TermId, TermId, i128)>,
     /// The sums computed so far.
     sums: Vec<Sum>,
     /// Whether the facts were found to contradict each other.
@@ -306,49 +314,42 @@ impl Facts {
         match fact {
             Fact::AtMost { lhs, rhs, offset } => self.add_at_most(lhs, rhs, *offset),
             Fact::Differ(a, b) => {
-                self.differing.push((a.clone(), b.clone()));
+                let ((a_id, a_const), (b_id, b_const)) = (self.number(a), self.number(b));
+                self.differing.push((a_id, b_id, b_const - a_const));
                 self.log.push(Change::Differ);
-                self.order_differing();
+                self.record_consequences();
             }
         }
     }
 
     /// Whether `a` and `b` were added as terms that differ.
     fn are_differing(&self, a: &Term, b: &Term) -> bool {
-        let is_this_pair = |(x, y): &(Term, Term)| (x, y) == (a, b) || (x, y) == (b, a);
-        self.differing.iter().any(is_this_pair)
+        let numbers = self.number_of(a).zip(self.number_of(b));
+        numbers.is_some_and(|((a_id, a_const), (b_id, b_const))| {
+            let c = b_const - a_const;
+            self.differing.contains(&(a_id, b_id, c)) || self.differing.contains(&(b_id, a_id, -c))
+        })
     }
 
-    /// Add, of each pair of terms known to differ, that one is below the other where it is known to be
-    /// at most the other.
-    fn order_differing(&mut self) {
-        // Adding a fact looks at the pairs again.
-        if let Some((a, b)) = self.differing_to_order() {
-            self.add_less(&a, &b);
-        }
-    }
-
-    /// Two terms known to differ, the first of which is known to be at most the second and not to be
-    /// below it, where there are such.
-    fn differing_to_order(&self) -> Option<(Term, Term)> {
+    /// A triple `(a, b, c)` such that `a` is known to differ from `b + c` and to be at most `b + c`,
+    /// and not to be below it, where there is one.
+    fn differing_to_order(&self) -> Option<(TermId, TermId, i128)> {
         if self.is_contradictory {
             return None;
         }
-        // The pairs of one body mostly share a term, as those of a chain of `i == c` do, so what each
-        // term is at most is found once.
+        // The triples of one body mostly share a term, as those of a chain of `i == c` do, so what
+        // each term is at most is found once.
         let mut distances: Map<TermId, Map<TermId, i128>> = Map::default();
-        let both_ways = |(a, b): &(Term, Term)| [(a.clone(), b.clone()), (b.clone(), a.clone())];
-        self.differing.iter().flat_map(both_ways).find(|(a, b)| {
-            let numbers = self.number_of(a).zip(self.number_of(b));
-            let Some(((a_id, a_const), (b_id, b_const))) = numbers else {
-                return false;
-            };
-            let from_a = distances
-                .entry(a_id)
-                .or_insert_with(|| self.distances_from(a_id));
-            let distance = from_a.get(&b_id).map(|d| d + a_const - b_const);
-            distance == Some(0)
-        })
+        let both_ways = |(a, b, c): &(TermId, TermId, i128)| [(*a, *b, *c), (*b, *a, -*c)];
+        self.differing
+            .iter()
+            .flat_map(both_ways)
+            .find(|(a, b, c)| {
+                let from_a = distances
+                    .entry(*a)
+                    .or_insert_with(|| self.distances_from(*a));
+                from_a.get(b) == Some(c)
+            })
     }
 
     /// Add that `a <= b + c`.
@@ -379,7 +380,10 @@ impl Facts {
     /// Record what the facts now show of the sums computed so far and of the terms known to differ.
     fn record_consequences(&mut self) {
         self.find_exact_sums();
-        self.order_differing();
+        while let Some((a, b, c)) = self.differing_to_order() {
+            self.record(a, b, c - 1);
+            self.find_exact_sums();
+        }
     }
 
     /// The term `t` was computed from by adding a constant, where it was.

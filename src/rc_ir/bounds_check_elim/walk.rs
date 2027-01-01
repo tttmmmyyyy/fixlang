@@ -540,9 +540,7 @@ impl<'a> BodyWalk<'a> {
         if let Some(comparison) = comparison {
             if args[0].ty.is_i64() {
                 let (a, b) = (self.term_of(&args[0]), self.term_of(&args[1]));
-                let Shape::Union(mut variants) = self.unknown_shape(x) else {
-                    unreachable!("`{}` is not a `Bool`", x.name.to_string());
-                };
+                let mut variants = variants_of_bool(x, self.unknown_shape(x));
                 for (tag, variant) in variants.iter_mut().enumerate() {
                     variant.facts = comparison.facts_where(tag == BOOL_TRUE_TAG, &a, &b);
                 }
@@ -550,10 +548,9 @@ impl<'a> BodyWalk<'a> {
             }
         }
         if op.is::<BoolNegOp>() {
-            if let Shape::Union(mut variants) = self.shape_of(&args[0]) {
-                variants.reverse();
-                return Shape::Union(variants);
-            }
+            let mut variants = variants_of_bool(&args[0], self.shape_of(&args[0]));
+            variants.reverse();
+            return Shape::Union(variants);
         }
         if x.ty.is_i64() {
             return Shape::Int(self.bind_arithmetic(x, op, args, facts));
@@ -754,6 +751,14 @@ impl<'a> BodyWalk<'a> {
     }
 }
 
+/// What `shape`, the shape of the `Bool` `x`, says of each of its two variants.
+fn variants_of_bool(x: &RcVar, shape: Shape) -> Vec<Variant> {
+    match shape {
+        Shape::Union(variants) => variants,
+        _ => unreachable!("`{}` is not a `Bool`", x.name.to_string()),
+    }
+}
+
 /// The shape of the payload of the variant `variant_index` of a union of shape `union`, which is
 /// known to hold that variant, adding to `facts` what holds where it does.
 fn suppose_held_payload(union: &Shape, variant_index: usize, facts: &mut Facts) -> Shape {
@@ -837,8 +842,18 @@ pub(super) fn variant_held_in_arm<'s>(
     arms: &[MatchArm],
     i: usize,
 ) -> Option<&'s Variant> {
-    let Shape::Union(variants) = scrutinee_shape else {
-        return None;
+    let variants = match scrutinee_shape {
+        Shape::Union(variants) => variants,
+        // A boxed union, or a value the pass does not follow.
+        Shape::Opaque => return None,
+        Shape::Int(_) | Shape::Array(_) | Shape::Struct(_) => {
+            assert!(
+                arms[i].tag.is_none(),
+                "an arm selects the variant {:?} of a value that is not a union",
+                arms[i].tag
+            );
+            return None;
+        }
     };
     let tag = match arms[i].tag {
         Some(tag) => tag,

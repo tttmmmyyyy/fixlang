@@ -2490,6 +2490,17 @@ fn test_loop_leaving_by_the_other_comparison_returns() {
     );
 }
 
+/// Assert that the entry of the loop `loop_fn`, which returns an `I64`, says that its call of the
+/// slow version never returns, where `what` names the loop in a failure message.
+fn assert_slow_version_never_returns(dump: &str, loop_fn: &str, what: &str) {
+    assert!(
+        says_slow_version_never_returns(dump),
+        "the entry of {} does not say that its slow version never returns:\n{}",
+        what,
+        loop_bodies(dump, loop_fn, "Std::I64").join("\n")
+    );
+}
+
 /// A loop whose guard leaves at either of two bounds, and that reads an array on every iteration,
 /// fails a check where both bounds are past the size of the array. So the entry of the loop says that
 /// its call of the slow version never returns.
@@ -2509,17 +2520,15 @@ fn test_slow_version_of_loop_guarded_by_either_of_two_comparisons_never_returns(
             println(total.to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(
-        source,
-        "max",
-        "22",
-        "a loop leaving outside a range of its counter",
-    );
-    assert!(
-        says_slow_version_never_returns(&dump),
-        "the entry of the loop does not say that its slow version never returns:\n{}",
-        loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
-    );
+    let what = "a loop leaving outside a range of its counter";
+    let dump = build_run_and_read_rc_ir(source, "max", "22", what);
+    assert_slow_version_never_returns(&dump, "Std::loop", what);
+}
+
+/// Assert that `bodies`, those of the functions a loop became, are of one version of it, where `what`
+/// names the loop in a failure message.
+fn assert_one_version(bodies: &[String], what: &str) {
+    assert_eq!(bodies.len(), 1, "{} is split:\n{}", what, bodies.join("\n"));
 }
 
 /// A loop counting down to 0 reads `arr.@(i)` with no range check, in one version: every call passes
@@ -2546,7 +2555,7 @@ fn test_loop_counting_down_by_a_constant_step_reads_unchecked() {
     );
     let loops = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
     assert_check_dropped(&loops, "array_check_range", "the fold counting down");
-    assert_eq!(loops.len(), 1, "the fold is split:\n{}", loops.join("\n"));
+    assert_one_version(&loops, "the fold counting down");
 }
 
 /// A loop entered with a step of -1 and with a step of 1 keeps its range check: neither constant is
@@ -2612,6 +2621,18 @@ fn test_loop_after_a_match_writing_at_a_found_index_reads_unchecked() {
     );
 }
 
+/// Assert that no function in `dump` checks the index of a read, where `what` names the program in a
+/// failure message.
+fn assert_no_read_checked(dump: &str, what: &str) {
+    let checked = bodies_containing(dump, "= array_check_range(");
+    assert!(
+        checked.is_empty(),
+        "{} checks the index of a read:\n{}",
+        what,
+        checked.join("\n")
+    );
+}
+
 /// What conditions joined by `&&` and `||` prove does not depend on the order they are written in:
 /// a read is unchecked whichever of the facts it needs is stated first.
 #[test]
@@ -2640,13 +2661,9 @@ fn test_order_of_joined_conditions_does_not_matter() {
             "#,
             guard
         );
-        let dump = build_run_and_read_rc_ir(&source, "max", "2", guard);
-        assert!(
-            !dump.contains("= array_check_range("),
-            "the read under `{}` is checked:\n{}",
-            guard,
-            dump
-        );
+        let what = format!("the program reading under `{}`", guard);
+        let dump = build_run_and_read_rc_ir(&source, "max", "2", &what);
+        assert_no_read_checked(&dump, &what);
     }
 }
 
@@ -2654,9 +2671,10 @@ fn test_order_of_joined_conditions_does_not_matter() {
 /// holds of it whichever way made it: a read at `n`, the size of the array, stops.
 #[test]
 fn test_guard_stronger_on_one_of_two_ways_stops() {
-    for guard in [
-        "if s > 100 { i < n } else { i <= n }",
-        "if s > 100 { i <= n } else { i < n }",
+    // `start`, the first value of `s`, chooses the way that lets `n` through.
+    for (guard, start) in [
+        ("if s > 100 { i < n } else { i <= n }", "0"),
+        ("if s > 100 { i <= n } else { i < n }", "101"),
     ] {
         let source = r#"
             module Main;
@@ -2671,15 +2689,10 @@ fn test_guard_stronger_on_one_of_two_ways_stops() {
                 println(s.to_string)
             );
         "#
-        .replace("{guard}", guard);
-        // `s` chooses the way that lets `n` through.
-        let start = if guard.ends_with("i <= n }") {
-            "0"
-        } else {
-            "101"
-        };
+        .replace("{guard}", guard)
+        .replace("{start}", start);
         test_source_fail(
-            &source.replace("{start}", start),
+            &source,
             runtime_checked_config(),
             "Index out of range: index=6, size=6",
         );
@@ -2738,17 +2751,14 @@ fn test_read_at_a_constant_returned_by_recursion_is_unchecked() {
             println(row.@(column_after(0, arr)).to_string)
         );
     "#;
-    let dump = build_run_and_read_rc_ir(source, "max", "13", "a read at a constant returned");
+    let what = "the program reading at a constant returned";
+    let dump = build_run_and_read_rc_ir(source, "max", "13", what);
     assert!(
         dump.contains("fn Main::column_after"),
         "the function returning the constant is inlined:\n{}",
         dump
     );
-    assert!(
-        !dump.contains("= array_check_range("),
-        "the read at the constant is checked:\n{}",
-        dump
-    );
+    assert_no_read_checked(&dump, what);
 }
 
 /// A loop fails a check where its bound is past the size of the array, whatever else its guard asks:
@@ -2774,13 +2784,9 @@ fn test_slow_version_of_loop_whose_guard_asks_more_than_the_bound_never_returns(
             );
         "#
         .replace("{leaves}", leaves);
-        let dump = build_run_and_read_rc_ir(&source, "max", "26", leaves);
-        assert!(
-            says_slow_version_never_returns(&dump),
-            "the entry of the loop leaving at `{}` does not say that its slow version never returns:\n{}",
-            leaves,
-            loop_bodies(&dump, "Std::loop", "Std::I64").join("\n")
-        );
+        let what = format!("the loop leaving at `{}`", leaves);
+        let dump = build_run_and_read_rc_ir(&source, "max", "26", &what);
+        assert_slow_version_never_returns(&dump, "Std::loop", &what);
     }
 }
 
@@ -2803,8 +2809,7 @@ fn test_loop_counting_down_is_not_split_on_the_sign_of_its_step() {
     "#;
     let what = "a loop counting down over indices";
     let dump = build_run_and_read_rc_ir(source, "max", "33", what);
-    let loops = loop_bodies(&dump, "Std::Iterator::fold", "Std::I64");
-    assert_eq!(loops.len(), 1, "the fold is split:\n{}", loops.join("\n"));
+    assert_one_version(&loop_bodies(&dump, "Std::Iterator::fold", "Std::I64"), what);
 }
 
 /// A catch-all arm standing for two variants is taken for either of them: that a function never

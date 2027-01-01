@@ -49,7 +49,33 @@ pub(super) fn guard_of_loop_stopping_unless(
     known: &LeafFacts,
     program: ProgramFacts,
 ) -> Option<Guard> {
+    let (guard, going_on_facts) = guard_of_loop(func, known, program)?;
     // `never_returns` reads the arguments of each call itself, so the walk records no call.
+    let no_calls_recorded = Map::default();
+    for condition in conditions {
+        let mut invariant = going_on_facts.clone();
+        invariant.extend(failure_of(condition, known));
+        let mut walk = BodyWalk::new(program, &no_calls_recorded);
+        let mut facts = walk.enter(func, Some(known));
+        invariant.iter().for_each(|fact| facts.add(fact));
+        if !never_returns(&mut walk, &func.body, func, &invariant, &mut facts) {
+            return None;
+        }
+    }
+    Some(guard)
+}
+
+/// The guard of the loop `func`, and what it says of the inputs of `func` where it goes on with the
+/// iteration. `None` where the body has no guard, or where nothing is known of what the guard says.
+///
+/// # Arguments
+/// * `known` — facts that hold of the inputs of `func` at every call of it.
+fn guard_of_loop(
+    func: &RcFunc,
+    known: &LeafFacts,
+    program: ProgramFacts,
+) -> Option<(Guard, Vec<Fact>)> {
+    // The walk ends at the guard, before any call.
     let no_calls_recorded = Map::default();
     let mut walk = BodyWalk::new(program, &no_calls_recorded);
     let mut facts = walk.enter(func, Some(known));
@@ -74,19 +100,7 @@ pub(super) fn guard_of_loop_stopping_unless(
     let scrutinee_shape = walk.shape_of(scrutinee);
     let going_on = variant_held_in_arm(&scrutinee_shape, arms, going_on_arm)?;
     let going_on_facts = going_on.facts.iter().filter(|fact| is_of_inputs(fact));
-    let going_on_facts: Vec<Fact> = going_on_facts.cloned().collect();
-
-    for condition in conditions {
-        let mut invariant = going_on_facts.clone();
-        invariant.extend(failure_of(condition, known));
-        let mut walk = BodyWalk::new(program, &no_calls_recorded);
-        let mut facts = walk.enter(func, Some(known));
-        invariant.iter().for_each(|fact| facts.add(fact));
-        if !never_returns(&mut walk, &func.body, func, &invariant, &mut facts) {
-            return None;
-        }
-    }
-    Some(Guard { going_on_arm })
+    Some((Guard { going_on_arm }, going_on_facts.cloned().collect()))
 }
 
 /// Whether `fact` is about nothing but constants and the inputs of a function.
@@ -95,8 +109,7 @@ fn is_of_inputs(fact: &Fact) -> bool {
         Term::Const(_) => true,
         Term::SizeOf(origin) | Term::Value(origin) => matches!(origin, Origin::Input(_)),
     };
-    let of_inputs = fact.map_terms(|term| is_of_input(term).then(|| term.clone()));
-    of_inputs.is_some()
+    fact.terms().into_iter().all(is_of_input)
 }
 
 /// Whether `node` makes a call.
