@@ -1,10 +1,10 @@
-"""What the generators of programs, `shape_gen.py` and `alias_gen.py`, share."""
+"""What the program generators `shape_gen.py` and `alias_gen.py` share."""
 import random
 
-# Every checksum a program computes lies in [0, MOD), so that no operation overflows.
+# The programs reduce their checksums modulo MOD, so that no operation overflows.
 MOD = 1000003
 
-# What a threaded program has beside the prelude of its generator.
+# The declarations a threaded program has in addition to the prelude of its generator.
 THREADED_PRELUDE = r'''// Puts the objects `v` reaches into multi-threaded mode, as sending `v` to another thread does, and
 // returns `v`.
 send : a -> a;
@@ -22,14 +22,17 @@ class Generator:
         self.counter = 0
 
     def chance(self, p):
+        """True with the probability `p`."""
         return self.r.random() < p
 
     def fresh(self, prefix='v'):
+        """A variable name the program does not use yet."""
         self.counter += 1
         return '%s%d' % (prefix, self.counter)
 
     def preludes(self, prelude):
-        """The parts the program opens with: `prelude`, and what a threaded program has beside it."""
+        """The parts the program opens with: `prelude`, and `THREADED_PRELUDE` in a threaded
+        program."""
         return [prelude] + ([THREADED_PRELUDE] if self.threaded else [])
 
     def same_or_fresh(self, v):
@@ -38,7 +41,8 @@ class Generator:
         return v if self.chance(0.6) else self.fresh()
 
     def send(self, v):
-        """The variable the value of the variable `v` is bound to (`same_or_fresh`), and the statement
-        that puts the objects the value reaches into multi-threaded mode and binds it."""
+        """A statement that puts the objects the variable `v` reaches into multi-threaded mode and
+        binds the value again, to `v` or to a new variable. Returns the variable bound and the
+        statement."""
         w = self.same_or_fresh(v)
         return w, 'let %s = %s(%s);' % (w, self.r.choice(['send', 'mark_threaded']), v)

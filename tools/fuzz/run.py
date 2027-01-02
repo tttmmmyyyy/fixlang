@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generates programs with programs.py and judges each with common.examine: it builds the program with
-the compiler under test at each optimization level and with the reference compiler, runs the
+"""Generates programs with programs.py and judges each with common.examine: it builds the program
+with the compiler under test at each optimization level and with the reference compiler, runs the
 programs of the compiler under test under Valgrind MemCheck, and records a finding where a build
 fails, MemCheck reports an error, an exit code or the output differs from the reference's, or a
 probe that answered unique at `-O none` answers shared at a higher level.

@@ -1252,10 +1252,10 @@ pub(crate) fn cancel(prog: &RcProgram, type_env: &TypeEnv, develop_mode: bool) -
 
 /// Panic where a read of `prog` already lends its value (`BuiltinOp::lends`).
 ///
-/// A pass that decides which retains and releases to add, move or delete takes every value to hold
-/// a reference of its own, or one the caller holds. A lent value is kept alive by its container's
-/// reference alone, so a retain and a release of it that look like a pair may be what keeps it
-/// alive once the container is released.
+/// A pass that decides which retains and releases to add, move or delete relies on every value
+/// being kept alive by a reference of its own, or by one the caller holds. A lent value is kept
+/// alive by its container's reference alone. A retain and a release of it that look like a pair to
+/// delete may be what keeps it alive once the container is released.
 fn assert_nothing_lent(prog: &RcProgram) {
     for body in prog.bodies() {
         for_each_node(body, &mut |node| {

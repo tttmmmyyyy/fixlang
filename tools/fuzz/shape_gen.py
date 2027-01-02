@@ -234,6 +234,8 @@ class Env:
 
 
 class ShapeGen(Generator):
+    """The generator of one program over random types."""
+
     def __init__(self, seed):
         super().__init__(seed)
         # Half of the programs are dense: their statements mostly read a part out of a container,
@@ -686,8 +688,8 @@ class ShapeGen(Generator):
         lines.append('%slet %s = %s;' % (ind, c, upd))
 
     def s_send(self, env, lines, ind, depth):
-        """Puts the objects a variable reaches into multi-threaded mode, shadowing the variable or
-        leaving it alive beside the value returned."""
+        """Puts the objects a variable reaches into multi-threaded mode, and binds the value again:
+        under the same name, or under a new one beside it."""
         cands = [(v, t) for v, t in env.alive.items() if t not in (INT, BOOL)]
         if not cands:
             return self.s_value(env, lines, ind, depth)

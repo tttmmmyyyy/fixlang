@@ -1,14 +1,13 @@
 """Generates a deterministic, well-typed Fix program whose arrays have many names.
 
-`shape_gen.py` spreads over the shapes the language has. The programs here keep to one: an array held in
-tuples, structs, unions and other arrays, under several names at once, some of which hold it on one
-path of an `if` only. A name is read for the last time by a function that borrows it, and a
-container still holding the array is then updated in place. The reference counting of such a
-program depends on which names are one object, which is what the passes removing reference
-counting and uniqueness checks have to get right.
+The programs keep to one shape: an array held in tuples, structs, unions and other arrays, under
+several names at once, some of which hold it on one path of an `if` only. A function that borrows
+its parameter reads one of the names for the last time, and a container still holding the array is
+then updated in place. The passes that remove reference counting and uniqueness checks have to tell
+which of the names are one object.
 
-Every function prints a checksum of what it computed. Half of the programs are threaded: they also
-put values into multi-threaded mode.
+Every function returns a checksum of what it computed beside its result, and `main` prints the
+checksums. Half of the programs are threaded: they also put values into multi-threaded mode.
 """
 from generator import MOD, Generator
 
@@ -63,8 +62,9 @@ DESTRUCTURINGS = {
     'B': ('B { x : %s, y : %s }', 'AA'),
 }
 
-# The functions `ck_<key>` compute the checksum of a value. Each calls itself when `k` is positive, so
-# that it is not inlined, and only reads its second parameter, so that it borrows it.
+# The types the programs use, and for each type of `TYPES` the function `ck_<key>` computing the
+# checksum of a value. Each function calls itself when `k` is positive, so that it is not inlined,
+# and only reads its second parameter, so that it borrows it.
 PRELUDE = '''module Main;
 
 type B = box struct { x : Array I64, y : Array I64 };
@@ -112,6 +112,7 @@ class AliasGen(Generator):
         self.funcs = []  # (name, the keys of the parameter types, the key of the result type)
 
     def condition(self):
+        """A condition on the number `c`, which both holds and fails as `c` varies."""
         return 'c %% %d == %d' % (self.r.choice([2, 3, 5]), self.r.randrange(2))
 
     # ---- expressions ----------------------------------------------------------------------------
@@ -132,6 +133,7 @@ class AliasGen(Generator):
         return self.construct(env, t, max(depth - 1, 0))
 
     def array(self, env, depth):
+        """An array read out of a variable, made from another array, or made anew."""
         reads = [read.format(v=v) for v, u in env for read in ARRAY_READS.get(u, [])]
         if reads and self.chance(0.75):
             return self.r.choice(reads[-8:])
@@ -143,6 +145,7 @@ class AliasGen(Generator):
         return 'Array::fill(%d, c + %d)' % (self.r.randrange(1, 4), self.r.randrange(9))
 
     def construct(self, env, t, depth):
+        """A new value of the type `t`, which is any type but `A`."""
         sub = lambda u: self.expr(env, u, depth)
         if t == 'T':
             return '(%s, c)' % sub('A')
@@ -182,8 +185,8 @@ class AliasGen(Generator):
     # ---- statements -----------------------------------------------------------------------------
 
     def block(self, params, count):
-        """The lines of `count` statements, each binding variables or adding to the checksum `s`, and
-        the environment after them."""
+        """The environment after `count` statements that start from the variables `params`, and the
+        lines of the statements. Each statement binds variables or adds to the checksum `s`."""
         env, lines = list(params), ['let s = 0;']
         kinds = (['keep_update_use'] * 6 + ['update'] * 2 + ['bind'] * 5 + ['read', 'destructure', 'call']
                  + (['send'] if self.threaded else []))
@@ -192,11 +195,12 @@ class AliasGen(Generator):
         return env, lines
 
     def add_to_checksum(self, lines, *values):
+        """Adds the sum of `values`, expressions of type `I64`, to the checksum `s`."""
         lines.append('let s = (s * 7 + %s) %% %d;' % (' + '.join(values), MOD))
 
     def s_keep_update_use(self, env, lines):
-        """Names an array an unboxed container holds, keeps the name on one path only, reads it for the
-        last time, and then updates the array in the container."""
+        """Names an array an unboxed container holds, keeps it under a second name on one path only,
+        at times reads it under the first name, and then updates an array in the container."""
         holders = [x for x in env if x[1] in UNBOXED_HOLDERS]
         if not holders:
             return self.s_bind(env, lines)
@@ -233,16 +237,19 @@ class AliasGen(Generator):
             env.append((w, t))
 
     def s_bind(self, env, lines):
+        """Binds an expression of a random type to a new variable."""
         t = self.r.choice(list(TYPES)) if self.chance(0.6) else 'A'
         v = self.fresh()
         lines.append('let %s : %s = %s;' % (v, TYPES[t], self.expr(env, t, 2)))
         env.append((v, t))
 
     def s_read(self, env, lines):
+        """Adds the checksum of a variable to `s`."""
         v, t = self.r.choice(env[-7:])
         self.add_to_checksum(lines, 'ck_%s(1, %s)' % (t, v))
 
     def s_destructure(self, env, lines):
+        """Binds the two fields of a struct by a pattern."""
         structs = [x for x in env if x[1] in DESTRUCTURINGS]
         if not structs:
             return self.s_bind(env, lines)
@@ -253,6 +260,7 @@ class AliasGen(Generator):
         env += zip((a, b), types)
 
     def s_call(self, env, lines):
+        """Calls a function declared earlier, and adds the checksum it returns to `s`."""
         if not self.funcs:
             return self.s_bind(env, lines)
         func = self.r.choice(self.funcs)
@@ -272,8 +280,9 @@ class AliasGen(Generator):
     # ---- declarations ---------------------------------------------------------------------------
 
     def function(self, index):
-        """A function `f<index>` of a counter `k`, a number `c` the conditions read, and one to three
-        values. It calls itself, so that it is not inlined, and returns a value and a checksum."""
+        """The declaration of a function `f<index>` of a counter `k`, a number `c` the conditions
+        read, and one to three values. The function calls itself, so that it is not inlined, and
+        returns a value and a checksum."""
         name = 'f%d' % index
         param_types = [self.r.choice(list(TYPES)) for _ in range(self.r.randrange(1, 4))]
         result_type = self.r.choice(list(TYPES))
@@ -295,8 +304,8 @@ class AliasGen(Generator):
         return '%s : %s;\n%s = |k, c, %s| (\n%s);' % (name, signature, name, names, body)
 
     def main(self):
-        """Calls each function three times, so that its conditions take both paths, and prints the
-        checksums."""
+        """The declaration of `main`, which calls each function with three values of `c`, so that
+        its conditions take both paths, and prints the checksums."""
         lines = ['let n = (*IO::get_args).@size;']
         for name, param_types, result_type in self.funcs:
             for i in range(3):
@@ -309,6 +318,7 @@ class AliasGen(Generator):
         return 'main : IO ();\nmain = (\n%s);' % ''.join('    %s\n' % line for line in lines)
 
     def program(self):
+        """The text of the program."""
         parts = self.preludes(PRELUDE)
         parts += [self.function(i) for i in range(self.r.randrange(5, 10))]
         parts.append(self.main())

@@ -11,11 +11,11 @@
 //! rules place the nodes: (a) before a non-last use of an `Own` operand, insert a `Retain`; (b) after
 //! the last use of a `Borrow` operand, insert a `Release`; (c) a variable that becomes dead without
 //! being consumed — an unused binding, or one a sibling match arm uses but this arm does not — is
-//! released at the earliest point it is dead. `BuiltinOp::borrows_operand` says which operands an op
-//! borrows; every operand of another right-hand side is owned. Within one statement, a borrowed
-//! operand counts as used after every owned one, and the owned ones are used from left to right, so
-//! a variable the statement both owns and borrows is retained before it and released after it.
-//! `RcState` is `Unknown` (always sound).
+//! released at the earliest point it is dead. `BuiltinOp::borrows_operand` says which operands an
+//! op borrows; every operand of another right-hand side is owned. Within one statement, a borrowed
+//! operand counts as used after every owned one, and the owned ones are used from left to right. So
+//! a variable the statement both owns and borrows is retained before it, and released after it where
+//! nothing uses the variable later. `RcState` is `Unknown` (always sound).
 //! Reference counting is skipped for fully-unboxed values (they have no boxed leaf, so
 //! `Retain`/`Release` would generate no code).
 
@@ -617,9 +617,9 @@ mod tests {
     use crate::rc_ir::ast::RcExpr;
     use crate::rc_ir::test_op::TestOp;
 
-    /// A variable a statement both borrows and consumes is retained before the statement and released
-    /// after it, whichever of the two operands comes first: the borrowed one is read until the
-    /// statement ends, so the one reference cannot serve both.
+    /// A variable that a statement both borrows and consumes is retained before the statement and
+    /// released after it, whichever of the two operands comes first. The borrowed operand is read
+    /// until the statement ends, so one reference cannot serve both.
     #[test]
     fn retains_a_variable_a_statement_both_borrows_and_consumes() {
         let array_ty = type_tyapp(make_array_ty(), make_i64_ty());

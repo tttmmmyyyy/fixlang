@@ -22,9 +22,9 @@
 //! throughout, since a global's objects are never freed.
 //!
 //! The pass runs after every pass that moves or deletes reference counting, so it reads the
-//! counting that code generation emits. Those passes take a value to hold a reference of its own,
-//! which a lent one does not, so each pass that
-//! decides which of it to move or delete stops at a program that already lends one.
+//! counting that code generation emits. Those passes rely on every value holding a reference of its
+//! own, which a lent value lacks, so each of them that decides what to move or delete panics on a
+//! program that already lends a value.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -739,15 +739,15 @@ mod tests {
         prog
     }
 
-    /// Cancellation, which deletes reference counting, stops at a lent value, which holds no
-    /// reference of its own.
+    /// Cancellation, which deletes reference counting, panics on a lent value, since the value
+    /// holds no reference of its own.
     #[test]
     #[should_panic(expected = "`x` is lent by")]
     fn a_lent_value_stops_cancellation() {
         cancel(&lending_prog(), &type_env(), true);
     }
 
-    /// Borrow-ification, which adds and deletes reference counting, stops at a lent value.
+    /// Borrow-ification, which adds and deletes reference counting, panics on a lent value.
     #[test]
     #[should_panic(expected = "`x` is lent by")]
     fn a_lent_value_stops_borrow_ification() {

@@ -1,4 +1,4 @@
-//! A builtin operation for a test, which declares of its operands what the test says.
+//! A builtin operation for tests. The test chooses what the operation declares about its operands.
 
 use crate::ast::builtin_op::{unique_check_on_boxed_leaf, BuiltinOp};
 use crate::ast::name::FullName;
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::sync::Arc;
 
-/// An operation that owns its operands, except for what the methods below make it declare. It
-/// generates no code.
+/// An operation that owns and consumes all its operands, until the methods below make it declare
+/// otherwise. It exists for its declarations alone: generating code for it panics.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TestOp {
     /// The names of the operands.
@@ -23,7 +23,7 @@ pub struct TestOp {
     borrowed: Option<usize>,
     /// The operand whose first boxed leaf the operation tests for uniqueness.
     unique_checked: Option<usize>,
-    /// The operand the operation declares its result to be.
+    /// The operand the operation returns as its result.
     passed_through: Option<usize>,
 }
 

@@ -10,8 +10,9 @@ from shape_gen import ShapeGen
 
 
 def generate(seed):
-    """The program of `seed`, and whether it is threaded, so that only a build with `--threaded`
-    accepts it. An even seed is given to `ShapeGen` and an odd one to `AliasGen`."""
+    """The program of `seed`, and whether it is threaded: only a build with `--threaded` accepts a
+    threaded program. `ShapeGen` writes the programs of the even seeds, `AliasGen` those of the odd
+    ones."""
     gen = (ShapeGen if seed % 2 == 0 else AliasGen)(seed)
     return gen.program(), gen.threaded
 

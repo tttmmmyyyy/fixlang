@@ -16,11 +16,11 @@
 //! bind a variable exactly over an unboxed scrutinee; a read of a payload known to be the variant
 //! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
 //! operand names match its argument list, and the operation consumes the value it declares it
-//! tests for uniqueness; a closure value targets a closure-ABI function and stores the capture layout that function
-//! projects; the container of a `DestructureUnboxed` is an unboxed struct, and the node names each
-//! of its fields; no `Release` names a value its read
-//! lends; and reference counting is never the only thing between a call and the return of its
-//! result, where it would take the call out of tail position.
+//! tests for uniqueness; a closure value targets a closure-ABI function and stores the capture
+//! layout that function projects; the container of a `DestructureUnboxed` is an unboxed struct, and
+//! the node names each of its fields; no `Release` names a value its read lends; and reference
+//! counting is never the only thing between a call and the return of its result, where it would
+//! take the call out of tail position.
 //!
 //! It also checks that types agree where two meet: every use of a variable carries the type its
 //! binding gives it, a move's result has the type of its source, a call's arguments and result have

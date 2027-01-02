@@ -10,11 +10,11 @@ optimization makes a value shared that is unique without optimization.
 
 ## The programs
 
-Two generators write the programs: `shape_gen.py` those of the even seeds, `alias_gen.py` those of the odd
-ones.
+Two generators write the programs: `shape_gen.py` writes those of the even seeds, and `alias_gen.py`
+those of the odd ones.
 
-`shape_gen.py` declares random struct and union types, boxed and unboxed, nested in one another and in
-arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
+`shape_gen.py` declares random struct and union types, boxed and unboxed, nested in one another and
+in arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
 the union itself directly, in a tuple, or as the result of a function; some structs have a single
 field, the shape `unwrap_newtype` rewrites. The functions and `main` it writes build values of
 those types, read parts out of them, update them in place or after a copy, also through index
@@ -31,16 +31,16 @@ object, which nothing else refers to. `main` prints one checksum of the values a
 `alias_gen.py` keeps to one shape: an array held in tuples, structs, unions and other arrays, under
 several names at once, some of which hold it on one path only. A function that borrows its
 parameter reads one of the names for the last time, and a container still holding the array is then
-updated in place. Which names are one object is what decides whether a retain can be removed and
-whether an update can skip its uniqueness check. Its functions call one another, and `main` prints
-the checksums of each.
+updated in place. Whether a retain can be removed, and whether an update can skip its uniqueness
+check, depends on which names are one object. The functions call one another, and `main` prints the
+checksums of each.
 
 Every array is non-empty, every index is reduced modulo the size, and the numbers stay far below the
 bounds of `I64`, so a program neither overflows nor aborts.
 
 Half of the programs of each generator are threaded: they put values into multi-threaded mode, as
-sending them to another thread does, and go on using them in the one thread there is. Every build
-of such a program is given `--threaded`.
+sending them to another thread does, and go on using them in the same thread. Every build of such a
+program is given `--threaded`.
 
 ## The uniqueness probes
 
@@ -59,8 +59,8 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 
 ## Scripts
 
-- `programs.py SEED` prints one Fix program, determined by the seed. `shape_gen.py` and `alias_gen.py` are
-  the generators it chooses from, and `generator.py` holds what they share.
+- `programs.py SEED` prints one Fix program, determined by the seed. `shape_gen.py` and
+  `alias_gen.py` are the generators it chooses from, and `generator.py` holds what they share.
 - `run.py` generates the programs of a range of seeds, judges each, and records the result of each
   seed.
 - `reduce.py` shrinks a failing program, dropping top-level definitions and then lines, as long as
@@ -71,10 +71,10 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 The compiler under test builds each program at `-O none`, `-O basic` and `-O max`, with
 `--develop-mode`, so that the compiler's own checks — the validation of the RC IR between passes,
 the checks of the reference-counting optimizations — stop a build or a run where they fail. The
-reference compiler builds it at `-O none`, where the fewest optimizations can go wrong. All builds disable the CPU features whose instructions
-Valgrind does not implement, such as AVX-512 and AVX-VNNI (`UNDECODABLE_FEATURES` in `common.py`).
-Each program of the compiler under test runs under MemCheck, and the reference compiler's runs
-natively.
+reference compiler builds it at `-O none`, where the fewest optimizations can go wrong. All builds
+disable the CPU features whose instructions Valgrind does not implement, such as AVX-512 and
+AVX-VNNI (`UNDECODABLE_FEATURES` in `common.py`). Each program of the compiler under test runs under
+MemCheck, and the reference compiler's runs natively.
 
 ## Running
 
@@ -96,7 +96,7 @@ Each program is run with three argument lists — none, one, and three arguments
 computes with their count.
 
 To reduce the program of a finding, give the kind of failure, the level it showed at, and the
-arguments it failed with, and `--threaded` when `run.py` marked the finding `(threaded)`:
+arguments it failed with. Add `--threaded` when `run.py` marked the finding `(threaded)`:
 
 ```
 python3 tools/fuzz/reduce.py target/release/fix ../fuzz-out/123/main.fix min.fix \
@@ -138,9 +138,9 @@ each program as `<seed>/main.fix`. The field `status` is one of:
 | `timeout` | A program ran for more than two minutes. |
 
 `threaded` says whether the program was built with `--threaded`. `outs` lists, per argument list,
-the output of the reference's program and that of the program of each level. For a seed that passed, the build products are deleted; for any other seed,
-`<seed>/<level>/` holds the build of the compiler under test at that level, and `<seed>/ref/` that
-of the reference.
+the output of the reference's program and that of the program of each level. For a seed that passed,
+the build products are deleted; for any other seed, `<seed>/<level>/` holds the build of the
+compiler under test at that level, and `<seed>/ref/` that of the reference.
 
 At the end, `run.py` prints the seeds it ran and the number of seeds of each status:
 
@@ -181,7 +181,7 @@ then merging them with `llvm-profdata merge` and exporting them with `llvm-cov e
 giving both the test binary and `fix` as objects. The tools are those under `$LLVM_SYS_231_PREFIX`.
 
 The listed lines that matter are those of a shape a program can have: the dumps of intermediate
-representations and the exported functions are out of the generator's reach.
+representations and the exported functions are out of the generators' reach.
 
 ## Requirements
 

@@ -648,9 +648,8 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
     }
 }
 
-/// The `(arg index, leaf path)` pairs a builtin op consumes: every boxed leaf of an operand it owns,
-/// except one it passes through to its result. Anything else at an owning position is moved into
-/// the op.
+/// The `(arg index, leaf path)` pairs a builtin op consumes: every boxed leaf of the operands it
+/// owns, except the leaves it passes through to its result.
 pub(crate) fn builtin_consumed_leaves(
     op: &dyn BuiltinOp,
     result_ty: &Arc<TypeNode>,

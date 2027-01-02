@@ -32,6 +32,8 @@ def levels_judging(kind, level):
 
 
 def interesting(fix, ref, supp, work, text, threaded, kind, level, args):
+    """Whether the program `text` is interesting, as the module documentation defines it. Builds it
+    in a directory under `work`, which is removed afterwards."""
     d = tempfile.mkdtemp(dir=work)
     try:
         r = examine(fix, ref, supp, text, threaded, d, [args], levels_judging(kind, level))
