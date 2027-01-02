@@ -518,7 +518,7 @@ impl<'c, 'm> Generator<'c, 'm> {
                 .const_null()
                 .as_basic_value_enum()
         } else {
-            let capture_tys: Vec<Arc<TypeNode>> = captures.iter().map(|c| c.ty.clone()).collect();
+            let capture_tys = types_of(captures);
             let dyn_ty = make_dynamic_object_ty();
             let capture_obj = create_obj(
                 dyn_ty.clone(),

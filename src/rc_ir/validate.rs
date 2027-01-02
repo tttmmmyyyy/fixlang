@@ -386,7 +386,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 func.fn_ty.is_arrow(),
             );
         }
-        let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
+        let param_tys = types_of(&func.params);
         self.agree_all(
             &func.fn_ty.get_lambda_srcs(),
             &param_tys,
@@ -658,8 +658,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 // end alone would leave every projection reading the wrong slot.
                 match self.capture_layouts.get(fref) {
                     Some(layout) => {
-                        let stored: Vec<Arc<TypeNode>> =
-                            caps.iter().map(|c| c.ty.clone()).collect();
+                        let stored = types_of(caps);
                         if *layout != stored {
                             panic!(
                                 "[RC IR validate] {}: closure stores captures {:?} where `{}` projects {:?}, in `{}`",
@@ -679,7 +678,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                             panic!(
                                 "[RC IR validate] {}: closure stores captures {:?} where `{}` projects none, in `{}`",
                                 self.stage,
-                                caps.iter().map(|c| c.ty.clone()).collect::<Vec<_>>(),
+                                types_of(caps),
                                 fref.name.to_string(),
                                 self.location,
                             );
