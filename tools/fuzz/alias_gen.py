@@ -312,7 +312,7 @@ class AliasGen(Generator):
                 args = ', '.join(self.expr([], t, 1) for t in param_types)
                 lines.append('let c = n + %d;' % i)
                 lines.append('let (r, s) = %s(%d, c, %s);' % (name, i, args))
-                lines.append('println("%s %d " + s.to_string + " " + h%s(0, r).to_string);;' % (
+                lines.append('println("%s %d " + s.to_string + " " + ck_%s(0, r).to_string);;' % (
                     name, i, result_type))
         lines.append('pure()')
         return 'main : IO ();\nmain = (\n%s);' % ''.join('    %s\n' % line for line in lines)
