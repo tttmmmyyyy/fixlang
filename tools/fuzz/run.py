@@ -30,6 +30,8 @@ ARG_SETS = [[], ['x'], ['x', 'y', 'z']]
 
 
 def one(out, fix, ref, supp, seed):
+    """Generates the program of `seed` in the directory `out`/`seed` and judges it. Returns the
+    record of the seed that `results.jsonl` holds."""
     d = os.path.join(out, str(seed))
     os.makedirs(d, exist_ok=True)
     text, threaded = generate(seed)

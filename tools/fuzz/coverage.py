@@ -35,6 +35,8 @@ def llvm_tool(name):
 
 
 def collect(a):
+    """Builds the program of each seed in `a.lo..a.hi` at each of `LEVELS` with the instrumented
+    compiler `a.fix`, and writes the lines of the compiler the builds ran to `a.out`/coverage.lcov."""
     out = os.path.abspath(a.out)
     prof = os.path.join(out, 'prof')
     os.makedirs(prof, exist_ok=True)
