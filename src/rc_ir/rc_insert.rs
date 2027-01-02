@@ -21,11 +21,10 @@
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::parse::sourcefile::Span;
 use crate::rc_ir::ast::{
-    MatchArm, Ownership, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
+    types_of, MatchArm, Ownership, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
 };
 use std::mem;
 use std::sync::Arc;
@@ -446,7 +445,7 @@ fn rhs_operands(rhs: &RcRhs, type_env: &TypeEnv) -> Vec<(RcVar, Ownership)> {
         }
         RcRhs::Closure(_, caps) => caps.iter().map(|c| (c.clone(), Ownership::Own)).collect(),
         RcRhs::Builtin(op, args) => {
-            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+            let arg_tys = types_of(args);
             args.iter()
                 .enumerate()
                 .map(|(i, a)| {
@@ -611,18 +610,19 @@ mod tests {
     use super::RcInserter;
     use crate::ast::name::FullName;
     use crate::ast::type_env::TypeEnv;
-    use crate::ast::types::type_tyapp;
-    use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty};
+
+    use crate::fixstd::builtin::builtin_tycons;
     use crate::misc::{Map, Set};
     use crate::rc_ir::ast::RcExpr;
     use crate::rc_ir::test_op::TestOp;
+    use crate::rc_ir::test_program::array_of_i64;
 
     /// A variable that a statement both borrows and consumes is retained before the statement and
     /// released after it, whichever of the two operands comes first. The borrowed operand is read
     /// until the statement ends, so one reference cannot serve both.
     #[test]
     fn retains_a_variable_a_statement_both_borrows_and_consumes() {
-        let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
+        let array_ty = array_of_i64();
         let type_env = TypeEnv::new(builtin_tycons(), Map::default());
         for borrowed in [0, 1] {
             // let r = op(x, x); ret r

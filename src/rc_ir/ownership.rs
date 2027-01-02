@@ -25,7 +25,8 @@ use crate::ast::types::TypeNode;
 use crate::constants::{CLOSURE_CAPTURE_IDX, CLOSURE_FIELD_COUNT};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar, VarPath,
+    returned_var, types_of, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
+    RcVar, VarPath,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -351,7 +352,7 @@ pub(crate) fn alias_step(
                 .collect(),
         ),
         Some(Binding::Builtin(op, args, result_ty)) => {
-            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+            let arg_tys = types_of(args);
             let decl = op.result_prov(result_ty, &arg_tys, type_env);
             if let Some(j) = op.operand_holding_result(&arg_tys, type_env) {
                 assert!(
@@ -407,7 +408,7 @@ pub(crate) fn read_container<'a>(
 ) -> Option<&'a RcVar> {
     match vars.bindings.get(var)? {
         Binding::Builtin(op, args, _) => {
-            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+            let arg_tys = types_of(args);
             let j = op.operand_holding_result(&arg_tys, type_env)?;
             assert!(
                 op.borrows_operand(j, &arg_tys, type_env),
@@ -637,7 +638,7 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
             }
         }
         RcRhs::Builtin(op, args) => {
-            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+            let arg_tys = types_of(args);
             let consumed = builtin_consumed_leaves(&**op, result_ty, &arg_tys, type_env);
             out.extend(
                 consumed
@@ -1040,8 +1041,8 @@ mod tests {
     use crate::ast::type_env::TypeEnv;
     use crate::ast::typedecl::Field;
     use crate::ast::types::{
-        kind_arrow, kind_star, make_tyvar, tycon, type_arrow, type_tyapp, type_tycon,
-        type_tyvar_star, TyCon, TyConInfo, TyConVariant, TypeNode,
+        kind_arrow, kind_star, make_tyvar, type_arrow, type_tyapp, type_tyvar_star, TyConInfo,
+        TyConVariant, TypeNode,
     };
     use crate::constants::{CLOSURE_CAPTURE_IDX, CLOSURE_FIELD_COUNT, CLOSURE_FUNPTR_IDX};
     use crate::fixstd::builtin::{
@@ -1053,39 +1054,10 @@ mod tests {
     use crate::rc_ir::ast::{FieldPath, RcVar, VarPath};
     use crate::rc_ir::leaf_map::boxed_leaf_paths;
     use crate::rc_ir::provenance::{sole_origin, LeafOrigin, Provenance};
+    use crate::rc_ir::test_program::{
+        array_of_i64, local_var, test_ty, test_tycon, test_tycon_info,
+    };
     use std::sync::Arc;
-
-    /// The type `Test::<name>`, of a declaration these tests make themselves. It takes no type
-    /// argument.
-    fn test_ty(name: &str) -> Arc<TypeNode> {
-        type_tycon(&tycon(FullName::from_strs(&["Test"], name)))
-    }
-
-    /// A declaration taking no type argument, holding the named fields in the order given.
-    fn test_tycon_info(
-        variant: TyConVariant,
-        is_unbox: bool,
-        fields: Vec<(&str, Arc<TypeNode>)>,
-    ) -> TyConInfo {
-        TyConInfo {
-            kind: kind_star(),
-            variant,
-            is_unbox,
-            tyvars: vec![],
-            fields: fields
-                .into_iter()
-                .map(|(name, ty)| Field::make(name.to_string(), ty, None))
-                .collect(),
-            source: None,
-            document: None,
-            punched_from: None,
-        }
-    }
-
-    /// `Array I64`.
-    fn array_of_i64() -> Arc<TypeNode> {
-        type_tyapp(make_array_ty(), make_i64_ty())
-    }
 
     /// A type environment holding the built-in type constructors, `Std::PunchedArray` as `std.fix`
     /// declares it, and one declaration of each kind a unit walk distinguishes.
@@ -1163,7 +1135,7 @@ mod tests {
                 ),
             ),
         ] {
-            tycons.insert(TyCon::new(FullName::from_strs(&["Test"], name)), tycon_info);
+            tycons.insert(test_tycon(name), tycon_info);
         }
         TypeEnv::new(tycons, Map::default())
     }
@@ -1314,14 +1286,9 @@ mod tests {
         assert_eq!(as_arg_projection(&sources(vec![])), None);
     }
 
-    /// A local variable of the given type.
-    fn typed_var(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar::without_source(FullName::local(name), ty)
-    }
-
     /// A local variable of type `I64`.
     fn var(name: &str) -> RcVar {
-        typed_var(name, make_i64_ty())
+        local_var(name, make_i64_ty())
     }
 
     /// A table of the given bindings, recording each variable's type as `VarTable::of` does. A
@@ -1439,7 +1406,7 @@ mod tests {
     #[test]
     fn a_unit_read_out_of_a_container_keeps_the_containers_origin() {
         let type_env = type_env();
-        let nested = |name: &str| typed_var(name, test_ty("Nested"));
+        let nested = |name: &str| local_var(name, test_ty("Nested"));
         let vars = table(vec![
             (nested("p"), Binding::Producer),
             (nested("q"), Binding::Producer),
@@ -1468,7 +1435,7 @@ mod tests {
     #[test]
     fn a_value_whose_leaves_disagree_is_a_join_under_its_own_name() {
         let type_env = type_env();
-        let twins = |name: &str| typed_var(name, test_ty("Twins"));
+        let twins = |name: &str| local_var(name, test_ty("Twins"));
         let vars = table(vec![
             (twins("a"), Binding::Producer),
             (twins("b"), Binding::Producer),
@@ -1513,8 +1480,8 @@ mod tests {
     #[test]
     fn a_union_holds_the_references_of_every_field_of_its_payload() {
         let type_env = type_env();
-        let scrutinee = typed_var("u", test_ty("TwinChoice"));
-        let payload = typed_var("p", test_ty("Twins"));
+        let scrutinee = local_var("u", test_ty("TwinChoice"));
+        let payload = local_var("p", test_ty("Twins"));
         let vars = table(vec![
             (scrutinee.clone(), Binding::Param),
             (

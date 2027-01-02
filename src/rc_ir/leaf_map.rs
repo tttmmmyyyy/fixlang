@@ -296,48 +296,31 @@ impl<T: Copy> LeafKey<T> {
 #[cfg(test)]
 mod tests {
     use super::boxed_leaf_paths;
-    use crate::ast::name::FullName;
+
     use crate::ast::type_env::TypeEnv;
-    use crate::ast::typedecl::Field;
-    use crate::ast::types::{
-        kind_star, tycon, type_tyapp, type_tycon, TyCon, TyConInfo, TyConVariant, TypeNode,
-    };
-    use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty};
+
+    use crate::ast::types::{TyCon, TyConInfo, TyConVariant, TypeNode};
+    use crate::fixstd::builtin::{builtin_tycons, make_i64_ty};
     use crate::misc::{Map, Set};
+    use crate::rc_ir::test_program::{array_of_i64, test_ty, test_tycon, test_tycon_info};
     use std::sync::Arc;
 
     /// `Test::S`, the type the declarations below declare.
     fn s_tycon() -> TyCon {
-        TyCon::new(FullName::from_strs(&["Test"], "S"))
+        test_tycon("S")
     }
 
     /// The type `Test::S`.
     fn s_ty() -> Arc<TypeNode> {
-        type_tycon(&tycon(s_tycon().name))
+        test_ty("S")
     }
 
     /// An unboxed struct `Test::S` holding `Array I64` and `I64`, the array at field
     /// `array_index`.
     fn s_info(array_index: usize) -> TyConInfo {
-        let mut fields = vec![Field::make("n".to_string(), make_i64_ty(), None)];
-        fields.insert(
-            array_index,
-            Field::make(
-                "a".to_string(),
-                type_tyapp(make_array_ty(), make_i64_ty()),
-                None,
-            ),
-        );
-        TyConInfo {
-            kind: kind_star(),
-            variant: TyConVariant::Struct,
-            is_unbox: true,
-            tyvars: vec![],
-            fields,
-            source: None,
-            document: None,
-            punched_from: None,
-        }
+        let mut fields = vec![("n", make_i64_ty())];
+        fields.insert(array_index, ("a", array_of_i64()));
+        test_tycon_info(TyConVariant::Struct, true, fields)
     }
 
     /// The built-in type constructors and `Test::S` with its array at field `array_index`.
@@ -373,32 +356,13 @@ mod tests {
     /// call asked about that type while the newtype was still a struct.
     #[test]
     fn test_boxed_leaf_paths_follow_unwrapped_newtypes() {
-        let w_tycon = TyCon::new(FullName::from_strs(&["Test"], "W"));
-        let w_info = TyConInfo {
-            kind: kind_star(),
-            variant: TyConVariant::Struct,
-            is_unbox: true,
-            tyvars: vec![],
-            fields: vec![Field::make(
-                "a".to_string(),
-                type_tyapp(make_array_ty(), make_i64_ty()),
-                None,
-            )],
-            source: None,
-            document: None,
-            punched_from: None,
-        };
-        let s_info = TyConInfo {
-            fields: vec![
-                Field::make(
-                    "w".to_string(),
-                    type_tycon(&tycon(w_tycon.name.clone())),
-                    None,
-                ),
-                Field::make("n".to_string(), make_i64_ty(), None),
-            ],
-            ..s_info(0)
-        };
+        let w_tycon = test_tycon("W");
+        let w_info = test_tycon_info(TyConVariant::Struct, true, vec![("a", array_of_i64())]);
+        let s_info = test_tycon_info(
+            TyConVariant::Struct,
+            true,
+            vec![("w", test_ty("W")), ("n", make_i64_ty())],
+        );
         let mut tycons = builtin_tycons();
         tycons.insert(w_tycon.clone(), w_info);
         tycons.insert(s_tycon(), s_info);

@@ -36,7 +36,7 @@ use crate::constants::{BOOL_TRUE_TAG, IS_UNIQUE_FLAG_FIELD, IS_UNIQUE_VALUE_FIEL
 use crate::fixstd::builtin::{ArrayIsStorageUniqueOp, IsUniqueOp, IS_UNIQUE_VALUE_ARG};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+    types_of, FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::leaf_aliases::LeafAliases;
 use crate::rc_ir::leaf_map::{LeafKey, LeafMap};
@@ -641,7 +641,7 @@ impl<'a> Interpreter<'a> {
             RcRhs::Var(y) => self.prov_of(y),
             RcRhs::Builtin(op, args) => {
                 let arg_provs: Vec<Provenance> = args.iter().map(|a| self.prov_of(a)).collect();
-                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 // `is_unique` is the one operation that answers a uniqueness question rather than
                 // acting on it, so its result is what makes a branch's condition readable as a fact
                 // about a value (`interpret_match` refines the `true` arm with it), and it is also

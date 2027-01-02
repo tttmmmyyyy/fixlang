@@ -51,6 +51,11 @@ impl RcVar {
     }
 }
 
+/// The types of `vars`, in their order.
+pub fn types_of(vars: &[RcVar]) -> Vec<Arc<TypeNode>> {
+    vars.iter().map(|v| v.ty.clone()).collect()
+}
+
 /// A reference to a top-level RC IR function: a lifted lambda body, a global function, or an
 /// uncurried function.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
