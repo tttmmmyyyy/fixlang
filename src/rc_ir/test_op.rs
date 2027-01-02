@@ -102,7 +102,7 @@ impl BuiltinOp for TestOp {
         let leaf = boxed_leaf_paths(&arg_tys[i], type_env)
             .into_iter()
             .next()
-            .expect("the operand unique_checked for uniqueness has a boxed leaf");
+            .expect("the operand checked for uniqueness has a boxed leaf");
         unique_check_on_boxed_leaf(i, leaf, arg_tys, type_env)
     }
 
