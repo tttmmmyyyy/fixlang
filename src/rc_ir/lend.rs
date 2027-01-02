@@ -23,7 +23,8 @@
 //!
 //! The pass runs after every pass that moves or deletes reference counting, so it reads the
 //! counting that code generation emits. Those passes take a value to hold a reference of its own,
-//! which a lent one does not, so they stop at a program that already lends one.
+//! which a lent one does not, so each pass that
+//! decides which of it to move or delete stops at a program that already lends one.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;

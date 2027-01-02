@@ -11,8 +11,11 @@
 //! rules place the nodes: (a) before a non-last use of an `Own` operand, insert a `Retain`; (b) after
 //! the last use of a `Borrow` operand, insert a `Release`; (c) a variable that becomes dead without
 //! being consumed — an unused binding, or one a sibling match arm uses but this arm does not — is
-//! released at the earliest point it is dead. Only the read-getters borrow (see
-//! `BuiltinOp::borrows_operand`); everything else owns. `RcState` is `Unknown` (always sound).
+//! released at the earliest point it is dead. `BuiltinOp::borrows_operand` says which operands an op
+//! borrows; every operand of another right-hand side is owned. Within one statement, a borrowed
+//! operand counts as used after every owned one, and the owned ones are used from left to right, so
+//! a variable the statement both owns and borrows is retained before it and released after it.
+//! `RcState` is `Unknown` (always sound).
 //! Reference counting is skipped for fully-unboxed values (they have no boxed leaf, so
 //! `Retain`/`Release` would generate no code).
 
@@ -205,10 +208,8 @@ impl<'a> RcInserter<'a> {
         let (cont, live_cont) = self.insert_into_expr(cont, live_after);
 
         // Operand reference counting. A borrowed operand is read for as long as the statement runs,
-        // so it counts as used after every owned one, wherever it stands among the operands: a
-        // variable the statement both owns and borrows is retained for the owned use and released
-        // after the statement. Among the owned uses of one variable, the last (right-most) moves and
-        // the earlier ones retain.
+        // so it counts as used after every owned one, wherever it stands among the operands. Among
+        // the owned uses of one variable, the last (right-most) moves and the earlier ones retain.
         let operands = rhs_operands(&rhs, self.type_env);
         let (borrowed, owned): (Vec<_>, Vec<_>) = operands
             .iter()
