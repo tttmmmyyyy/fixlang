@@ -61,7 +61,7 @@ jobs:
       # and no two days try the same program. A seed started just before the minutes run out may
       # take up to 64 minutes more (4 builds of 600 s and 12 runs of 120 s, `common.py`), and the
       # job's timeout leaves room for that. The compiler under test is its own reference: the
-      # outputs at `-O none` and `-O basic` are compared with the output at `-O max`.
+      # outputs at `-O basic` and `-O max` are compared with the output at `-O none`.
       - name: Run the fuzzer
         env:
           FIRST_SEED: ${{ inputs.first_seed }}

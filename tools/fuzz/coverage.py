@@ -23,7 +23,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CPU_FLAGS, LEVELS
+from common import LEVELS, build_command
 from programs import generate
 
 
@@ -48,8 +48,8 @@ def collect(a):
         text, threaded = generate(seed)
         with open(os.path.join(d, 'main.fix'), 'w') as f:
             f.write(text)
-        p = subprocess.run([fix, 'build', '-f', 'main.fix', '-o', 'prog', '-O', level, '--develop-mode']
-                           + (['--threaded'] if threaded else []) + CPU_FLAGS, cwd=d, env=env, capture_output=True, text=True)
+        cmd = build_command(fix, level, threaded, develop=True)
+        p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True)
         return seed, level, p.returncode
 
     jobs = [(s, lv) for s in range(a.lo, a.hi) for lv in LEVELS]

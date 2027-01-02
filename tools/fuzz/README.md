@@ -60,7 +60,7 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 ## Scripts
 
 - `programs.py SEED` prints one Fix program, determined by the seed. `gen.py` and `alias_gen.py` are
-  the generators it chooses from.
+  the generators it chooses from, and `generator.py` holds what they share.
 - `run.py` generates the programs of a range of seeds, judges each, and records the result of each
   seed.
 - `reduce.py` shrinks a failing program, dropping top-level definitions and then lines, as long as
@@ -71,7 +71,7 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 The compiler under test builds each program at `-O none`, `-O basic` and `-O max`, with
 `--develop-mode`, so that the compiler's own checks — the validation of the RC IR between passes,
 the checks of the reference-counting optimizations — stop a build or a run where they fail. The
-reference compiler builds it at `-O max`. All builds disable the CPU features whose instructions
+reference compiler builds it at `-O none`, where the fewest optimizations can go wrong. All builds disable the CPU features whose instructions
 Valgrind does not implement, such as AVX-512 and AVX-VNNI (`UNDECODABLE_FEATURES` in `common.py`).
 Each program of the compiler under test runs under MemCheck, and the reference compiler's runs
 natively.
@@ -137,8 +137,8 @@ each program as `<seed>/main.fix`. The field `status` is one of:
 | `ref_build_fail` | The reference compiler failed to build the program, so it was not checked. `log` is its output. |
 | `timeout` | A program ran for more than two minutes. |
 
-`threaded` says whether the program was built with `--threaded`. `outs` lists, per argument list, the output of the reference's program and that of the program of
-each level. For a seed that passed, the build products are deleted; for any other seed,
+`threaded` says whether the program was built with `--threaded`. `outs` lists, per argument list,
+the output of the reference's program and that of the program of each level. For a seed that passed, the build products are deleted; for any other seed,
 `<seed>/<level>/` holds the build of the compiler under test at that level, and `<seed>/ref/` that
 of the reference.
 
@@ -156,8 +156,8 @@ Its exit status is 0 when every seed passed, and 1 otherwise.
 The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, for
 165 minutes. Each day owns a range of a million seeds that the date decides, and the campaign
 starts seeds from the first of the range, so that each day tries other programs. The compiler under
-test is its own reference, which compares the outputs at `-O none` and `-O basic` with the output
-at `-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
+test is its own reference, which compares the outputs at `-O basic` and `-O max` with the output
+at `-O none`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
 `results.jsonl` of the run and the directory of each seed that did not pass. A run started by hand
 (`workflow_dispatch`) can name the first seed and the minutes.
 
