@@ -285,6 +285,7 @@ impl CloneKey for BorrowKey {
 /// accordingly, and annotate every output version with the parameter units it borrows
 /// (`RcFunc::borrowed_units`).
 pub(crate) fn borrow_ify(prog: &RcProgram, type_env: &TypeEnv, develop_mode: bool) -> RcProgram {
+    assert_nothing_lent(prog);
     let bodies: Map<FuncRef, LevellingFacts> = prog
         .funcs
         .values()
@@ -1249,12 +1250,36 @@ pub(crate) fn cancel(prog: &RcProgram, type_env: &TypeEnv, develop_mode: bool) -
     })
 }
 
+/// Panic where a read of `prog` already lends its value (`BuiltinOp::lends`).
+///
+/// A pass that decides which retains and releases to add, move or delete takes every value to hold
+/// a reference of its own, or one the caller holds. A lent value is kept alive by its container's
+/// reference alone, so a retain and a release of it that look like a pair may be what keeps it
+/// alive once the container is released.
+fn assert_nothing_lent(prog: &RcProgram) {
+    for body in prog.bodies() {
+        for_each_node(body, &mut |node| {
+            if let RcExpr::Let(x, RcRhs::Builtin(op, _), _) = node.expr.as_ref() {
+                assert!(
+                    !op.lends(),
+                    "`{}` is lent by `{}`: `lend_reads` runs after every pass that rewrites \
+                     reference counting",
+                    x.name.to_string(),
+                    op.name(),
+                );
+            }
+        });
+    }
+}
+
 /// `prog` with every function body and global initializer replaced by what `rewrite` makes of it,
-/// given the table of the variables the body binds.
+/// given the table of the variables the body binds. `rewrite` changes the reference counting, so no
+/// read of `prog` may lend its value yet.
 pub(crate) fn rewrite_bodies(
     prog: &RcProgram,
     rewrite: impl Fn(&VarTable, &RcExprNode) -> RcExprNode,
 ) -> RcProgram {
+    assert_nothing_lent(prog);
     let funcs = prog
         .funcs
         .values()

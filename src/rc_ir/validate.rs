@@ -15,8 +15,8 @@
 //! select variants of a union and select them all unless a catch-all arm follows, and its arms
 //! bind a variable exactly over an unboxed scrutinee; a read of a payload known to be the variant
 //! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
-//! operand names match its argument list, and the operation consumes the value whose uniqueness it
-//! tests; a closure value targets a closure-ABI function and stores the capture layout that function
+//! operand names match its argument list, and the operation consumes the value it declares it
+//! tests for uniqueness; a closure value targets a closure-ABI function and stores the capture layout that function
 //! projects; the container of a `DestructureUnboxed` is an unboxed struct, and the node names each
 //! of its fields; no `Release` names a value its read
 //! lends; and reference counting is never the only thing between a call and the return of its
@@ -746,7 +746,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                         );
                     }
                 }
-                // An op that tests whether a value is unique consumes that value. A use of it after the
+                // An op that declares it tests whether a value is unique consumes that value. A use of it after the
                 // op then forces a retain before the op, which the test sees. Borrowing the value, or
                 // declaring it passed through to the result, would leave that retain out, and the test
                 // would answer that a value still used elsewhere is unique.

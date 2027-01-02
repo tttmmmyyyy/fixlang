@@ -128,11 +128,6 @@ impl VarTable {
 
 /// Record every local variable's `Binding` and type (and any closure value's target function) in a
 /// function body.
-///
-/// Panics where a read lends its value (`BuiltinOp::lends`). The readers of a `VarTable` take every
-/// bound value to hold a reference of its own, or one the caller holds. A lent value is kept alive
-/// by its container's reference alone, so a retain and a release of it that look like a pair may be
-/// what keeps it alive once the container is released.
 fn collect_bindings(node: &RcExprNode, vars: &mut VarTable) {
     match node.expr.as_ref() {
         RcExpr::Ret(_) => {}
@@ -140,13 +135,6 @@ fn collect_bindings(node: &RcExprNode, vars: &mut VarTable) {
             let binding = match rhs {
                 RcRhs::Var(y) => Binding::Move(y.clone()),
                 RcRhs::Builtin(op, args) => {
-                    assert!(
-                        !op.lends(),
-                        "`{}` is lent by `{}`: `lend_reads` runs after every pass that analyzes \
-                         reference counting",
-                        x.name.to_string(),
-                        op.name(),
-                    );
                     Binding::Builtin(op.clone(), args.clone(), x.ty.clone())
                 }
                 RcRhs::Closure(fref, _) => {
