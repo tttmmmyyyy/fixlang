@@ -12,7 +12,7 @@ Before some updates of a container, the program checks whether the container is 
 `probe <id> <0 or 1>` to the standard error. `run.py` compares these lines across optimization
 levels. Half of the programs are threaded: they also put values into multi-threaded mode.
 """
-from generator import MOD, THREADED_PRELUDE, Generator
+from generator import MOD, Generator
 
 # How deep an expression nests, and how many declarations a program has.
 MAX_DEPTH = 3
@@ -1066,7 +1066,7 @@ class Gen(Generator):
 
     def program(self):
         self.declare_types()
-        parts = [PRELUDE] + ([THREADED_PRELUDE] if self.threaded else [])
+        parts = self.preludes(PRELUDE)
         parts.append('\n'.join(d.declaration() for d in self.decls))
         for t in self.weighed[1:]:
             parts.append('impl %s : Weigh {\n    weigh = |v| %s %% 97;\n}' % (t.fix, self.ck(t, 'v')))

@@ -10,7 +10,7 @@ counting and uniqueness checks have to get right.
 Every function prints a checksum of what it computed. Half of the programs are threaded: they also
 put values into multi-threaded mode.
 """
-from generator import MOD, THREADED_PRELUDE, Generator
+from generator import MOD, Generator
 
 # The types of the variables: a one- or two-letter key -> the Fix type.
 TYPES = {
@@ -54,6 +54,14 @@ ARRAY_UPDATES = {
 # The unboxed types of `TYPES` that hold an array: updating the array there tests the uniqueness of
 # the array alone.
 UNBOXED_HOLDERS = ['T', 'P', 'S', 'U', 'O']
+
+# For each struct type with two fields holding arrays, the pattern binding the two fields, and the
+# types of the two.
+DESTRUCTURINGS = {
+    'P': ('(%s, %s)', 'AA'),
+    'S': ('S { p : %s, b : %s, n : _ }', 'PB'),
+    'B': ('B { x : %s, y : %s }', 'AA'),
+}
 
 # The functions `h<key>` compute the checksum of a value. Each calls itself when `k` is positive, so
 # that it is not inlined, and only reads its second parameter, so that it borrows it.
@@ -219,7 +227,7 @@ class AliasGen(Generator):
         if self.chance(0.3):
             updated = 'if %s { %s } else { %s }' % (
                 self.condition(), updated, v if self.chance(0.6) else self.expr(env, t, 1))
-        w = v if self.chance(0.6) else self.fresh()
+        w = self.same_or_fresh(v)
         lines.append('let %s = %s;' % (w, updated))
         if w != v:
             env.append((w, t))
@@ -235,16 +243,12 @@ class AliasGen(Generator):
         self.add_to_checksum(lines, 'h%s(1, %s)' % (t, v))
 
     def s_destructure(self, env, lines):
-        structs = [x for x in env if x[1] in ('P', 'S', 'B')]
+        structs = [x for x in env if x[1] in DESTRUCTURINGS]
         if not structs:
             return self.s_bind(env, lines)
         v, t = self.r.choice(structs)
         a, b = self.fresh(), self.fresh()
-        pattern, types = {
-            'P': ('(%s, %s)', 'AA'),
-            'B': ('B { x : %s, y : %s }', 'AA'),
-            'S': ('S { p : %s, b : %s, n : _ }', 'PB'),
-        }[t]
+        pattern, types = DESTRUCTURINGS[t]
         lines.append('let %s = %s;' % (pattern % (a, b), v))
         env += zip((a, b), types)
 
@@ -305,7 +309,7 @@ class AliasGen(Generator):
         return 'main : IO ();\nmain = (\n%s);' % ''.join('    %s\n' % line for line in lines)
 
     def program(self):
-        parts = [PRELUDE] + ([THREADED_PRELUDE] if self.threaded else [])
+        parts = self.preludes(PRELUDE)
         parts += [self.function(i) for i in range(self.r.randrange(5, 10))]
         parts.append(self.main())
         return '\n\n'.join(part.strip('\n') for part in parts) + '\n'

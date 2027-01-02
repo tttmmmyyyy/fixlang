@@ -614,7 +614,7 @@ mod tests {
     use crate::ast::types::type_tyapp;
     use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty};
     use crate::misc::{Map, Set};
-    use crate::rc_ir::ast::{RcExpr, RcExprNode, RcRhs, RcVar};
+    use crate::rc_ir::ast::RcExpr;
     use crate::rc_ir::test_op::OperandsOp;
 
     /// A variable a statement both borrows and consumes is retained before the statement and released
@@ -622,21 +622,13 @@ mod tests {
     /// statement ends, so the one reference cannot serve both.
     #[test]
     fn retains_a_variable_a_statement_both_borrows_and_consumes() {
-        let array = |name: &str| {
-            RcVar::without_source(
-                FullName::local(name),
-                type_tyapp(make_array_ty(), make_i64_ty()),
-            )
-        };
+        let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
         let type_env = TypeEnv::new(builtin_tycons(), Map::default());
         for borrowed in [0, 1] {
             // let r = op(x, x); ret r
-            let op = OperandsOp::new(&["x", "x"]).borrowing(borrowed);
-            let body = RcExprNode::without_source(RcExpr::Let(
-                array("r"),
-                RcRhs::Builtin(Box::new(op), vec![array("x"), array("x")]),
-                RcExprNode::without_source(RcExpr::Ret(array("r"))),
-            ));
+            let body = OperandsOp::new(&["x", "x"])
+                .borrowing(borrowed)
+                .into_body(&array_ty);
             let inserter = RcInserter {
                 type_env: &type_env,
                 vars: Map::default(),

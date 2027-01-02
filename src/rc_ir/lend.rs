@@ -581,6 +581,7 @@ mod tests {
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
     use crate::rc_ir::borrow::{borrow_ify, cancel};
+    use crate::rc_ir::test_program::prog;
     use std::sync::Arc;
 
     /// `Array I64`, a boxed value.
@@ -630,11 +631,9 @@ mod tests {
     /// The program of the one function `f(c : Test::Holder)` whose body is `body`, after
     /// `lend_reads`.
     fn lent_prog(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcProgram {
-        let name = FuncRef {
-            name: FullName::local("f"),
-        };
+        let name = FullName::local("f");
         let func = RcFunc::new(
-            name.clone(),
+            FuncRef { name: name.clone() },
             type_arrow(holder_ty(), ret_ty.clone()),
             vec![var_of("c", holder_ty())],
             None,
@@ -642,12 +641,7 @@ mod tests {
             body,
             None,
         );
-        let prog = RcProgram {
-            roots: [name.name.clone()].into_iter().collect(),
-            funcs: [(name, func)].into_iter().collect(),
-            globals: vec![],
-        };
-        lend_reads(&prog, &type_env())
+        lend_reads(&prog(vec![func], vec![], &[name]), &type_env())
     }
 
     /// The body `lend_reads` leaves of the function `f(c : Test::Holder)` whose body is `body`.

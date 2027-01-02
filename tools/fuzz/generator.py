@@ -4,7 +4,7 @@ import random
 # Every checksum a program computes lies in [0, MOD), so that no operation overflows.
 MOD = 1000003
 
-# What a threaded program has beside `PRELUDE`.
+# What a threaded program has beside the prelude of its generator.
 THREADED_PRELUDE = r'''// Puts the objects `v` reaches into multi-threaded mode, as sending `v` to another thread does, and
 // returns `v`.
 send : a -> a;
@@ -28,8 +28,17 @@ class Generator:
         self.counter += 1
         return '%s%d' % (prefix, self.counter)
 
+    def preludes(self, prelude):
+        """The parts the program opens with: `prelude`, and what a threaded program has beside it."""
+        return [prelude] + ([THREADED_PRELUDE] if self.threaded else [])
+
+    def same_or_fresh(self, v):
+        """The variable a new value made from the variable `v` is bound to: `v` itself, or a new one
+        that leaves `v` alive beside it."""
+        return v if self.chance(0.6) else self.fresh()
+
     def send(self, v):
         """A statement putting the objects the variable `v` reaches into multi-threaded mode, and the
-        variable it binds the value to: `v` itself, or a new one that leaves `v` alive beside it."""
-        w = v if self.chance(0.6) else self.fresh()
+        variable it binds the value to (`same_or_fresh`)."""
+        w = self.same_or_fresh(v)
         return w, 'let %s = %s(%s);' % (w, self.r.choice(['send', 'mark_threaded']), v)

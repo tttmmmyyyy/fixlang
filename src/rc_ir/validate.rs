@@ -2096,14 +2096,7 @@ mod tests {
     /// Checks the body `let r = op(x); ret r`, where `op` tests whether `x`, an array, is unique.
     fn check_uniqueness_test(op: OperandsOp) {
         let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
-        let x = var_of("x", array_ty.clone());
-        let r = var_of("r", array_ty);
-        let body = RcExprNode::without_source(RcExpr::Let(
-            r.clone(),
-            RcRhs::Builtin(Box::new(op), vec![x.clone()]),
-            RcExprNode::without_source(RcExpr::Ret(r)),
-        ));
-        check(&body, &[x]);
+        check(&op.into_body(&array_ty), &[var_of("x", array_ty)]);
     }
 
     /// An op that consumes the value whose uniqueness it tests passes.

@@ -5,7 +5,7 @@ use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::generator::{Generator, Object};
-use crate::rc_ir::ast::UniqueCheckOperand;
+use crate::rc_ir::ast::{RcExpr, RcExprNode, RcRhs, RcVar, UniqueCheckOperand};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtShape;
 use crate::rc_ir::provenance::{LeafOrigin, Provenance};
@@ -61,6 +61,18 @@ impl OperandsOp {
             ..self
         }
     }
+
+    /// The body `let r = <this operation>; ret r`, whose operands and result are of type `ty`.
+    pub fn into_body(self, ty: &Arc<TypeNode>) -> RcExprNode {
+        let var = |name: &FullName| RcVar::without_source(name.clone(), ty.clone());
+        let operands = self.operands.iter().map(var).collect();
+        let result = var(&FullName::local("r"));
+        RcExprNode::without_source(RcExpr::Let(
+            result.clone(),
+            RcRhs::Builtin(Box::new(self), operands),
+            RcExprNode::without_source(RcExpr::Ret(result)),
+        ))
+    }
 }
 
 #[typetag::serde]
@@ -87,7 +99,10 @@ impl BuiltinOp for OperandsOp {
         type_env: &TypeEnv,
     ) -> Option<UniqueCheckOperand> {
         let i = self.tested?;
-        let leaf = boxed_leaf_paths(&arg_tys[i], type_env).into_iter().next()?;
+        let leaf = boxed_leaf_paths(&arg_tys[i], type_env)
+            .into_iter()
+            .next()
+            .expect("the operand tested for uniqueness has a boxed leaf");
         unique_check_on_boxed_leaf(i, leaf, arg_tys, type_env)
     }
 
