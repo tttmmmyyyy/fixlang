@@ -1,0 +1,35 @@
+"""What the generators of programs, `gen.py` and `alias_gen.py`, share."""
+import random
+
+# Every checksum a program computes lies in [0, MOD), so that no operation overflows.
+MOD = 1000003
+
+# What a threaded program has beside `PRELUDE`.
+THREADED_PRELUDE = r'''// Puts the objects `v` reaches into multi-threaded mode, as sending `v` to another thread does, and
+// returns `v`.
+send : a -> a;
+send = |v| pack_for_thread(v).bind(unpack_from_thread).unsafe_perform;
+'''
+
+
+class Generator:
+    """The generator of the program of one seed. Half of the programs are threaded: they put values
+    into multi-threaded mode, and only a build with `--threaded` accepts them."""
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.threaded = self.chance(0.5)
+        self.counter = 0
+
+    def chance(self, p):
+        return self.r.random() < p
+
+    def fresh(self, prefix='v'):
+        self.counter += 1
+        return '%s%d' % (prefix, self.counter)
+
+    def send(self, v):
+        """A statement putting the objects the variable `v` reaches into multi-threaded mode, and the
+        variable it binds the value to: `v` itself, or a new one that leaves `v` alive beside it."""
+        w = v if self.chance(0.6) else self.fresh()
+        return w, 'let %s = %s(%s);' % (w, self.r.choice(['send', 'mark_threaded']), v)

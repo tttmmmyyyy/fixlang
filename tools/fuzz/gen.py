@@ -12,10 +12,7 @@ Before some updates of a container, the program checks whether the container is 
 `probe <id> <0 or 1>` to the standard error. `run.py` compares these lines across optimization
 levels. Half of the programs are threaded: they also put values into multi-threaded mode.
 """
-import random
-
-# Every `I64` the program computes lies in [0, MOD), so that no operation overflows.
-MOD = 1000003
+from generator import MOD, THREADED_PRELUDE, Generator
 
 # How deep an expression nests, and how many declarations a program has.
 MAX_DEPTH = 3
@@ -214,14 +211,6 @@ heaviest = |xs| xs.to_iter.fold(xs.@(0), |x, best| heavier(x, best));
 '''
 
 
-# What a threaded program has beside `PRELUDE`.
-THREADED_PRELUDE = r'''// Puts the objects `v` reaches into multi-threaded mode, as sending `v` to another thread does, and
-// returns `v`.
-send : a -> a;
-send = |v| pack_for_thread(v).bind(unpack_from_thread).unsafe_perform;
-'''
-
-
 class Env:
     """The variables in scope: name -> type, in binding order. A variable the generator has
     consumed is gone from `alive`; it stays bound in Fix, but the generator no longer uses it, so
@@ -244,17 +233,13 @@ class Env:
         self.alive.pop(name, None)
 
 
-class Gen:
+class Gen(Generator):
     def __init__(self, seed):
-        self.r = random.Random(seed)
+        super().__init__(seed)
         # Half of the programs are dense: their statements mostly read a part out of a container,
         # update the container and use the part read, and their expressions mostly use variables
         # again. The other half spread over the shapes the language has.
         self.dense = self.chance(0.5)
-        # Half of the programs are threaded: they put values into multi-threaded mode, and only a
-        # build with `--threaded` accepts them.
-        self.threaded = self.chance(0.5)
-        self.counter = 0
         self.probe_counter = 0
         self.decls = []  # the declared types
         self.used = {}  # key -> type, every type whose checksum the program computes
@@ -262,17 +247,10 @@ class Gen:
         self.globals = []  # (name, type)
         self.weighed = [INT]  # the types implementing `Weigh`
 
-    # ---- randomness and names -----------------------------------------------------------------
-
-    def chance(self, p):
-        return self.r.random() < p
+    # ---- randomness -----------------------------------------------------------------------------
 
     def choice(self, xs):
         return self.r.choice(xs)
-
-    def fresh(self, prefix='v'):
-        self.counter += 1
-        return '%s%d' % (prefix, self.counter)
 
     def small(self):
         return str(self.r.randint(0, 9))
@@ -714,8 +692,8 @@ class Gen:
         if not cands:
             return self.s_value(env, lines, ind, depth)
         v, t = self.choice(cands)
-        w = v if self.chance(0.6) else self.fresh()
-        lines.append('%slet %s = %s(%s);' % (ind, w, self.choice(['send', 'mark_threaded']), v))
+        w, statement = self.send(v)
+        lines.append(ind + statement)
         env.bind(w, t)
 
     def s_exchange(self, env, lines, ind, depth):

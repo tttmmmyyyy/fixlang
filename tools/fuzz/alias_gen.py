@@ -10,9 +10,7 @@ counting and uniqueness checks have to get right.
 Every function prints a checksum of what it computed. Half of the programs are threaded: they also
 put values into multi-threaded mode.
 """
-import random
-
-from gen import MOD, THREADED_PRELUDE
+from generator import MOD, THREADED_PRELUDE, Generator
 
 # The types of the variables: a one- or two-letter key -> the Fix type.
 TYPES = {
@@ -67,7 +65,7 @@ type U = unbox union { a : Array I64, p : (Array I64, Array I64), b : B, e : () 
 type BU = box union { a : Array I64, p : (Array I64, Array I64) };
 
 hA : I64 -> Array I64 -> I64;
-hA = |k, v| if k > 0 { hA(k - 1, v) } else { (v.@(0) * 7 + v.@(v.@size - 1) + v.@size) % 1000003 };
+hA = |k, v| if k > 0 { hA(k - 1, v) } else { (v.@(0) * 7 + v.@(v.@size - 1) + v.@size) % MOD };
 
 hT : I64 -> (Array I64, I64) -> I64;
 hT = |k, v| if k > 0 { hT(k - 1, v) } else { hA(0, v.@0) + v.@1 };
@@ -94,25 +92,16 @@ hO = |k, v| if k > 0 { hO(k - 1, v) } else { match v { some(z) => hA(0, z), none
 
 hV : I64 -> Array (Array I64, Array I64) -> I64;
 hV = |k, v| if k > 0 { hV(k - 1, v) } else { hP(0, v.@(0)) + hP(0, v.@(v.@size - 1)) };
-'''
+'''.replace('MOD', str(MOD))
 
 
-class AliasGen:
+class AliasGen(Generator):
     """The generator of one program. An environment is a list of the variables in scope, each a pair
     of its name and the key of its type, in binding order."""
 
     def __init__(self, seed):
-        self.r = random.Random(seed)
-        self.threaded = self.chance(0.5)
-        self.counter = 0
+        super().__init__(seed)
         self.funcs = []  # (name, the keys of the parameter types, the key of the result type)
-
-    def chance(self, p):
-        return self.r.random() < p
-
-    def fresh(self):
-        self.counter += 1
-        return 'v%d' % self.counter
 
     def condition(self):
         return 'c %% %d == %d' % (self.r.choice([2, 3, 5]), self.r.randrange(2))
@@ -271,8 +260,8 @@ class AliasGen:
     def s_send(self, env, lines):
         """Puts a variable into multi-threaded mode, under its own name or beside it."""
         v, t = self.r.choice(env)
-        w = v if self.chance(0.6) else self.fresh()
-        lines.append('let %s = %s(%s);' % (w, self.r.choice(['send', 'mark_threaded']), v))
+        w, statement = self.send(v)
+        lines.append(statement)
         if w != v:
             env.append((w, t))
 
