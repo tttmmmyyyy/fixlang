@@ -204,23 +204,27 @@ impl<'a> RcInserter<'a> {
         );
         let (cont, live_cont) = self.insert_into_expr(cont, live_after);
 
-        // Operand reference counting. Walk operands in reverse evaluation order so that, for a
-        // variable used more than once, the last (right-most) use moves and the earlier uses retain.
+        // Operand reference counting. A borrowed operand is read for as long as the statement runs,
+        // so it counts as used after every owned one, wherever it stands among the operands: a
+        // variable the statement both owns and borrows is retained for the owned use and released
+        // after the statement. Among the owned uses of one variable, the last (right-most) moves and
+        // the earlier ones retain.
         let operands = rhs_operands(&rhs, self.type_env);
-        let mut live_after_operand = live_cont.clone();
-        let mut retains_before = vec![]; // Own operand used later -> retain before the statement.
+        let (borrowed, owned): (Vec<_>, Vec<_>) = operands
+            .iter()
+            .filter(|(v, _)| v.name.is_local())
+            .partition(|(_, ownership)| *ownership == Ownership::Borrow);
+        let mut used_later = live_cont.clone();
         let mut releases_after = vec![]; // Borrow operand at its last use -> release after it.
-        for (v, ownership) in operands.iter().rev() {
-            if v.name.is_local() {
-                let used_later = live_after_operand.contains(&v.name);
-                if *ownership == Ownership::Borrow {
-                    if !used_later && self.needs_rc(v) {
-                        releases_after.push(v.clone());
-                    }
-                } else if used_later && self.needs_rc(v) {
-                    retains_before.push(v.clone());
-                }
-                live_after_operand.insert(v.name.clone());
+        for (v, _) in borrowed.into_iter().rev() {
+            if used_later.insert(v.name.clone()) && self.needs_rc(v) {
+                releases_after.push(v.clone());
+            }
+        }
+        let mut retains_before = vec![]; // Own operand used later -> retain before the statement.
+        for (v, _) in owned.into_iter().rev() {
+            if !used_later.insert(v.name.clone()) && self.needs_rc(v) {
+                retains_before.push(v.clone());
             }
         }
 
@@ -597,6 +601,64 @@ fn collect_vars(node: &RcExprNode, vars: &mut Map<FullName, RcVar>) {
         RcExpr::Retain(v, _, _, k) | RcExpr::Release(v, _, _, k) | RcExpr::Eval(v, k) => {
             record_if_local(vars, v);
             collect_vars(k, vars);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RcInserter;
+    use crate::ast::name::FullName;
+    use crate::ast::type_env::TypeEnv;
+    use crate::ast::types::type_tyapp;
+    use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty};
+    use crate::misc::{Map, Set};
+    use crate::rc_ir::ast::{RcExpr, RcExprNode, RcRhs, RcVar};
+    use crate::rc_ir::test_op::OperandsOp;
+
+    /// A variable a statement both borrows and consumes is retained before the statement and released
+    /// after it, whichever of the two operands comes first: the borrowed one is read until the
+    /// statement ends, so the one reference cannot serve both.
+    #[test]
+    fn retains_a_variable_a_statement_both_borrows_and_consumes() {
+        let array = |name: &str| {
+            RcVar::without_source(
+                FullName::local(name),
+                type_tyapp(make_array_ty(), make_i64_ty()),
+            )
+        };
+        let type_env = TypeEnv::new(builtin_tycons(), Map::default());
+        for borrowed in [0, 1] {
+            // let r = op(x, x); ret r
+            let op = OperandsOp::new(&["x", "x"]).borrowing(borrowed);
+            let body = RcExprNode::without_source(RcExpr::Let(
+                array("r"),
+                RcRhs::Builtin(Box::new(op), vec![array("x"), array("x")]),
+                RcExprNode::without_source(RcExpr::Ret(array("r"))),
+            ));
+            let inserter = RcInserter {
+                type_env: &type_env,
+                vars: Map::default(),
+            };
+            let (body, _) = inserter.insert_into_expr(body, &Set::default());
+            let x = FullName::local("x");
+            let RcExpr::Retain(retained, _, _, statement) = body.expr.as_ref() else {
+                panic!(
+                    "no retain precedes the statement borrowing operand {}",
+                    borrowed
+                );
+            };
+            let RcExpr::Let(_, _, after) = statement.expr.as_ref() else {
+                panic!("the statement should follow one retain");
+            };
+            let RcExpr::Release(released, _, _, end) = after.expr.as_ref() else {
+                panic!(
+                    "no release follows the statement borrowing operand {}",
+                    borrowed
+                );
+            };
+            assert!(retained.name == x && released.name == x);
+            assert!(matches!(end.expr.as_ref(), RcExpr::Ret(_)));
         }
     }
 }

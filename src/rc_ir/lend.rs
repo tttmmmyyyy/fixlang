@@ -22,7 +22,8 @@
 //! throughout, since a global's objects are never freed.
 //!
 //! The pass runs after every pass that moves or deletes reference counting, so it reads the
-//! counting that code generation emits.
+//! counting that code generation emits. Those passes take a value to hold a reference of its own,
+//! which a lent one does not; `VarTable`, through which they read a body, stops at a lent value.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -578,6 +579,7 @@ mod tests {
     use crate::rc_ir::ast::{
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
+    use crate::rc_ir::ownership::VarTable;
     use std::sync::Arc;
 
     /// `Array I64`, a boxed value.
@@ -712,5 +714,22 @@ mod tests {
             !read_lends(&lent),
             "the read should retain the array returned after the container's count reached zero"
         );
+    }
+
+    /// A pass that analyzes reference counting stops at a lent value, which holds no reference of
+    /// its own.
+    #[test]
+    #[should_panic(expected = "`x` is lent by")]
+    fn lent_values_stop_a_pass_that_analyzes_reference_counting() {
+        // let x = c.0; release x; ret c
+        let body = read_then(RcExprNode::without_source(RcExpr::Release(
+            var_of("x", array_ty()),
+            vec![],
+            RcState::Unknown,
+            RcExprNode::without_source(RcExpr::Ret(var_of("c", holder_ty()))),
+        )));
+        let lent = lent_body(body, holder_ty());
+        assert!(read_lends(&lent), "the read should lend the array");
+        VarTable::body_only(&lent);
     }
 }

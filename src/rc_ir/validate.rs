@@ -15,9 +15,10 @@
 //! select variants of a union and select them all unless a catch-all arm follows, and its arms
 //! bind a variable exactly over an unboxed scrutinee; a read of a payload known to be the variant
 //! the union holds sits in the arm that selected that variant; a `Builtin` operation's embedded
-//! operand names match its argument list; a closure value targets a closure-ABI function and
-//! stores the capture layout that function projects; the container of a `DestructureUnboxed` is an
-//! unboxed struct, and the node names each of its fields; no `Release` names a value its read
+//! operand names match its argument list, and the operation consumes the value whose uniqueness it
+//! tests; a closure value targets a closure-ABI function and stores the capture layout that function
+//! projects; the container of a `DestructureUnboxed` is an unboxed struct, and the node names each
+//! of its fields; no `Release` names a value its read
 //! lends; and reference counting is never the only thing between a call and the return of its
 //! result, where it would take the call out of tail position.
 //!
@@ -39,7 +40,7 @@ use crate::rc_ir::ast::{
     for_each_node, returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcVar,
 };
-use crate::rc_ir::ownership::{names_every_field, rc_units};
+use crate::rc_ir::ownership::{names_every_field, passthrough_arg_leaves, rc_units};
 use std::sync::Arc;
 
 /// Check the well-formedness of every function and global, panicking on the first violation. A
@@ -745,6 +746,26 @@ impl<'a, 'b> Validator<'a, 'b> {
                         );
                     }
                 }
+                // An op that tests whether a value is unique consumes that value. A use of it after the
+                // op then forces a retain before the op, which the test sees. Borrowing the value, or
+                // declaring it passed through to the result, would leave that retain out, and the test
+                // would answer that a value still used elsewhere is unique.
+                if let Some(check) = op.unique_check_operand(&arg_tys, self.type_env) {
+                    let i = check.container_index;
+                    if op.borrows_operand(i, &arg_tys, self.type_env)
+                        || passthrough_arg_leaves(&**op, &x.ty, args, self.type_env)
+                            .contains(&(i, check.path.clone()))
+                    {
+                        panic!(
+                            "[RC IR validate] {}: `{}` tests whether `{}` is unique without consuming \
+                             it, in `{}`",
+                            self.stage,
+                            op.name(),
+                            args[i].name.to_string(),
+                            self.location,
+                        );
+                    }
+                }
                 for a in args {
                     self.use_var(a);
                 }
@@ -893,6 +914,7 @@ mod tests {
         FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcState,
         RcVar,
     };
+    use crate::rc_ir::test_op::OperandsOp;
     use std::sync::Arc;
 
     /// A type environment holding the built-in type constructors, two unboxed types — `Test::Pair`,
@@ -2072,5 +2094,48 @@ mod tests {
             body,
         );
         validate_prog(vec![g, f]);
+    }
+
+    /// Checks the body `let r = op(x); ret r`, where `op` tests whether `x`, an array, is unique.
+    fn check_uniqueness_test(op: OperandsOp) {
+        let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
+        let x = var_of("x", array_ty.clone());
+        let r = var_of("r", array_ty);
+        let body = RcExprNode::without_source(RcExpr::Let(
+            r.clone(),
+            RcRhs::Builtin(Box::new(op), vec![x.clone()]),
+            RcExprNode::without_source(RcExpr::Ret(r)),
+        ));
+        check(&body, &[x]);
+    }
+
+    /// An op that consumes the value whose uniqueness it tests passes.
+    #[test]
+    fn accepts_a_uniqueness_test_that_consumes_the_value() {
+        check_uniqueness_test(OperandsOp::new(&["x"]).testing_uniqueness_of(0));
+    }
+
+    /// An op that borrows the value whose uniqueness it tests is caught: no retain precedes it for
+    /// a later use of the value, so the test would answer that a value still used is unique.
+    #[test]
+    #[should_panic(expected = "tests whether `x` is unique without consuming it")]
+    fn rejects_a_uniqueness_test_that_borrows_the_value() {
+        check_uniqueness_test(
+            OperandsOp::new(&["x"])
+                .testing_uniqueness_of(0)
+                .borrowing(0),
+        );
+    }
+
+    /// An op that passes the value whose uniqueness it tests through to its result is caught, for
+    /// the same reason: a value passed through is not consumed.
+    #[test]
+    #[should_panic(expected = "tests whether `x` is unique without consuming it")]
+    fn rejects_a_uniqueness_test_that_passes_the_value_through() {
+        check_uniqueness_test(
+            OperandsOp::new(&["x"])
+                .testing_uniqueness_of(0)
+                .passing_through(0),
+        );
     }
 }
