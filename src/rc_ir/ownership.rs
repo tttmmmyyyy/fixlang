@@ -637,7 +637,8 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
             }
         }
         RcRhs::Builtin(op, args) => {
-            let consumed = builtin_consumed_leaves(&**op, result_ty, args, type_env);
+            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+            let consumed = builtin_consumed_leaves(&**op, result_ty, &arg_tys, type_env);
             out.extend(
                 consumed
                     .into_iter()
@@ -653,14 +654,13 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
 pub(crate) fn builtin_consumed_leaves(
     op: &dyn BuiltinOp,
     result_ty: &Arc<TypeNode>,
-    args: &[RcVar],
+    arg_tys: &[Arc<TypeNode>],
     type_env: &TypeEnv,
 ) -> Vec<(usize, FieldPath)> {
-    let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-    let passthrough = passthrough_arg_leaves(op, result_ty, args, type_env);
+    let passthrough = passthrough_arg_leaves(op, result_ty, arg_tys, type_env);
     let mut consumed = vec![];
     for (i, arg_ty) in arg_tys.iter().enumerate() {
-        if op.borrows_operand(i, &arg_tys, type_env) {
+        if op.borrows_operand(i, arg_tys, type_env) {
             continue;
         }
         for leaf in boxed_leaf_paths(arg_ty, type_env) {
@@ -702,11 +702,10 @@ fn resolve_callee_params<'a>(
 fn passthrough_arg_leaves(
     op: &dyn BuiltinOp,
     result_ty: &Arc<TypeNode>,
-    args: &[RcVar],
+    arg_tys: &[Arc<TypeNode>],
     type_env: &TypeEnv,
 ) -> Set<(usize, FieldPath)> {
-    let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-    let decl = op.result_prov(result_ty, &arg_tys, type_env);
+    let decl = op.result_prov(result_ty, arg_tys, type_env);
     decl.leaves().filter_map(as_arg_projection).collect()
 }
 

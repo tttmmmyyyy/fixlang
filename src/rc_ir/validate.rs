@@ -750,7 +750,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 // (`BuiltinOp::unique_check_operand`).
                 if let Some(check) = op.unique_check_operand(&arg_tys, self.type_env) {
                     let i = check.container_index;
-                    if !builtin_consumed_leaves(&**op, &x.ty, args, self.type_env)
+                    if !builtin_consumed_leaves(&**op, &x.ty, &arg_tys, self.type_env)
                         .contains(&(i, check.path.clone()))
                     {
                         panic!(
