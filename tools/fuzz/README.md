@@ -10,6 +10,9 @@ optimization makes a value shared that is unique without optimization.
 
 ## The programs
 
+Two generators write the programs: `gen.py` those of the even seeds, `alias_gen.py` those of the odd
+ones.
+
 `gen.py` declares random struct and union types, boxed and unboxed, nested in one another and in
 arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
 the union itself directly, in a tuple, or as the result of a function; some structs have a single
@@ -23,11 +26,21 @@ name, and then uses the part read: the shape in which a wrong reference count sh
 after free, a leak, or an update made in place on an object another reference still reads. Another
 statement keeps a field of an unboxed container on one path only, or in a union beside another value,
 before it updates that field in the container. The container is often made on the spot around a new
-object, which nothing else refers to.
+object, which nothing else refers to. `main` prints one checksum of the values alive at its end.
 
-`main` prints one checksum of the values alive at its end. Every `I64` the program computes lies in
-`[0, 1000003)`, every array is non-empty and every index is reduced modulo the size, so a program
-neither overflows nor aborts.
+`alias_gen.py` keeps to one shape: an array held in tuples, structs, unions and other arrays, under
+several names at once, some of which hold it on one path only. A function that borrows its
+parameter reads one of the names for the last time, and a container still holding the array is then
+updated in place. Which names are one object is what decides whether a retain can be removed and
+whether an update can skip its uniqueness check. Its functions call one another, and `main` prints
+the checksums of each.
+
+Every array is non-empty, every index is reduced modulo the size, and the numbers stay far below the
+bounds of `I64`, so a program neither overflows nor aborts.
+
+Half of the programs of each generator are threaded: they put values into multi-threaded mode, as
+sending them to another thread does, and go on using them in the one thread there is. Every build
+of such a program is given `--threaded`.
 
 ## The uniqueness probes
 
@@ -46,7 +59,8 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 
 ## Scripts
 
-- `gen.py SEED` prints one Fix program, determined by the seed.
+- `programs.py SEED` prints one Fix program, determined by the seed. `gen.py` and `alias_gen.py` are
+  the generators it chooses from.
 - `run.py` generates the programs of a range of seeds, judges each, and records the result of each
   seed.
 - `reduce.py` shrinks a failing program, dropping top-level definitions and then lines, as long as
@@ -82,7 +96,7 @@ Each program is run with three argument lists — none, one, and three arguments
 computes with their count.
 
 To reduce the program of a finding, give the kind of failure, the level it showed at, and the
-arguments it failed with:
+arguments it failed with, and `--threaded` when `run.py` marked the finding `(threaded)`:
 
 ```
 python3 tools/fuzz/reduce.py target/release/fix ../fuzz-out/123/main.fix min.fix \
@@ -123,7 +137,7 @@ each program as `<seed>/main.fix`. The field `status` is one of:
 | `ref_build_fail` | The reference compiler failed to build the program, so it was not checked. `log` is its output. |
 | `timeout` | A program ran for more than two minutes. |
 
-`outs` lists, per argument list, the output of the reference's program and that of the program of
+`threaded` says whether the program was built with `--threaded`. `outs` lists, per argument list, the output of the reference's program and that of the program of
 each level. For a seed that passed, the build products are deleted; for any other seed,
 `<seed>/<level>/` holds the build of the compiler under test at that level, and `<seed>/ref/` that
 of the reference.
@@ -167,7 +181,7 @@ then merging them with `llvm-profdata merge` and exporting them with `llvm-cov e
 giving both the test binary and `fix` as objects. The tools are those under `$LLVM_SYS_231_PREFIX`.
 
 The listed lines that matter are those of a shape a program can have: the dumps of intermediate
-representations, the threaded build and the exported functions are out of the generator's reach.
+representations and the exported functions are out of the generator's reach.
 
 ## Requirements
 

@@ -39,15 +39,18 @@ PROBE_LINE = re.compile(r'^probe (\d+) ([01])$', re.M)
 KINDS = ['panic', 'build_fail', 'memcheck', 'exit', 'output', 'unique']
 
 
-def build(fix, d, text, level, develop=False):
+def build(fix, d, text, level, threaded, develop=False):
     """Writes `text` to `d/main.fix` and builds it with `fix` at the optimization level `level`
-    into `d/prog`, with the compiler's own checks turned on when `develop` holds. Returns whether
-    the build succeeded, and the tail of the compiler's output."""
+    into `d/prog`, with multi-threading enabled when `threaded` holds and the compiler's own checks
+    turned on when `develop` holds. Returns whether the build succeeded, and the tail of the
+    compiler's output."""
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, 'main.fix'), 'w') as f:
         f.write(text)
     shutil.rmtree(os.path.join(d, '.fixlang'), ignore_errors=True)
     cmd = [fix, 'build', '-f', 'main.fix', '-o', 'prog', '-O', level] + CPU_FLAGS
+    if threaded:
+        cmd.append('--threaded')
     if develop:
         cmd.append('--develop-mode')
     try:
@@ -89,13 +92,14 @@ def uniqueness_losses(base, other):
     return sorted(pid for pid, us in base.items() if us == {'1'} and '0' in other.get(pid, set()))
 
 
-def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
+def examine(fix, ref, supp, text, threaded, d, arg_sets, levels=LEVELS):
     """Builds `text` in subdirectories of `d` with the compiler under test at each of `levels` (a
-    sublist of `LEVELS`), its own checks turned on, and with the reference compiler at `max`, runs each program with each
-    argument list in `arg_sets`, and judges the runs. Returns a dict whose `status` is `pass`, `FINDING`, `ref_build_fail` or
-    `timeout`; a finding lists its `problems`, each with a `kind` from `KINDS`."""
+    sublist of `LEVELS`), its own checks turned on, and with the reference compiler at `max`, runs
+    each program with each argument list in `arg_sets`, and judges the runs. Every build enables
+    multi-threading when `threaded` holds. Returns a dict whose `status` is `pass`, `FINDING`,
+    `ref_build_fail` or `timeout`; a finding lists its `problems`, each with a `kind` from `KINDS`."""
     res = {}
-    ok_r, log_r = build(ref, os.path.join(d, 'ref'), text, 'max')
+    ok_r, log_r = build(ref, os.path.join(d, 'ref'), text, 'max', threaded)
     if not ok_r:
         res['status'] = 'ref_build_fail'
         res['log'] = log_r
@@ -103,7 +107,7 @@ def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
     problems = []
     built = []
     for level in levels:
-        ok, log = build(fix, os.path.join(d, level), text, level, develop=True)
+        ok, log = build(fix, os.path.join(d, level), text, level, threaded, develop=True)
         if ok:
             built.append(level)
         else:

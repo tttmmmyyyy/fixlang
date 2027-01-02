@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generates a deterministic, well-typed Fix program from a seed.
 
 The program declares random struct and union types, boxed and unboxed: some take a type parameter,
@@ -11,12 +10,9 @@ its end.
 
 Before some updates of a container, the program checks whether the container is unique and writes
 `probe <id> <0 or 1>` to the standard error. `run.py` compares these lines across optimization
-levels.
-
-Usage: gen.py SEED > main.fix
+levels. Half of the programs are threaded: they also put values into multi-threaded mode.
 """
 import random
-import sys
 
 # Every `I64` the program computes lies in [0, MOD), so that no operation overflows.
 MOD = 1000003
@@ -218,6 +214,14 @@ heaviest = |xs| xs.to_iter.fold(xs.@(0), |x, best| heavier(x, best));
 '''
 
 
+# What a threaded program has beside `PRELUDE`.
+THREADED_PRELUDE = r'''// Puts the objects `v` reaches into multi-threaded mode, as sending `v` to another thread does, and
+// returns `v`.
+send : a -> a;
+send = |v| pack_for_thread(v).bind(unpack_from_thread).unsafe_perform;
+'''
+
+
 class Env:
     """The variables in scope: name -> type, in binding order. A variable the generator has
     consumed is gone from `alive`; it stays bound in Fix, but the generator no longer uses it, so
@@ -247,6 +251,9 @@ class Gen:
         # update the container and use the part read, and their expressions mostly use variables
         # again. The other half spread over the shapes the language has.
         self.dense = self.chance(0.5)
+        # Half of the programs are threaded: they put values into multi-threaded mode, and only a
+        # build with `--threaded` accepts them.
+        self.threaded = self.chance(0.5)
         self.counter = 0
         self.probe_counter = 0
         self.decls = []  # the declared types
@@ -663,6 +670,8 @@ class Gen:
                  + ['call', 'partial'])
         if self.dense:
             kinds += ['read_update_use'] * 8 + ['update'] * 4
+        if self.threaded:
+            kinds += ['send'] * 3
         if depth < 2:
             kinds += ['loop', 'fold', 'fix', 'match']
         getattr(self, 's_' + self.choice(kinds))(env, lines, ind, depth)
@@ -697,6 +706,17 @@ class Gen:
             return self.s_value(env, lines, ind, depth)
         self.probe(c, ct, lines, ind)
         lines.append('%slet %s = %s;' % (ind, c, upd))
+
+    def s_send(self, env, lines, ind, depth):
+        """Puts the objects a variable reaches into multi-threaded mode, shadowing the variable or
+        leaving it alive beside the value returned."""
+        cands = [(v, t) for v, t in env.alive.items() if t not in (INT, BOOL)]
+        if not cands:
+            return self.s_value(env, lines, ind, depth)
+        v, t = self.choice(cands)
+        w = v if self.chance(0.6) else self.fresh()
+        lines.append('%slet %s = %s(%s);' % (ind, w, self.choice(['send', 'mark_threaded']), v))
+        env.bind(w, t)
 
     def s_exchange(self, env, lines, ind, depth):
         """Takes a field or an element out of a container by `ixchg`, leaving another value in its
@@ -1068,7 +1088,8 @@ class Gen:
 
     def program(self):
         self.declare_types()
-        parts = [PRELUDE, '\n'.join(d.declaration() for d in self.decls)]
+        parts = [PRELUDE] + ([THREADED_PRELUDE] if self.threaded else [])
+        parts.append('\n'.join(d.declaration() for d in self.decls))
         for t in self.weighed[1:]:
             parts.append('impl %s : Weigh {\n    weigh = |v| %s %% 97;\n}' % (t.fix, self.ck(t, 'v')))
         for i in range(self.r.randint(*NUM_GLOBALS)):
@@ -1084,7 +1105,3 @@ class Gen:
                     done.add(key)
                     parts.append(self.ck_definition(self.used[key]))
         return '\n\n'.join(parts) + '\n'
-
-
-if __name__ == '__main__':
-    print(Gen(int(sys.argv[1])).program(), end='')

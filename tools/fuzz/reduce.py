@@ -2,11 +2,11 @@
 """Line-based reducer for a failing Fix program.
 
 Usage: reduce.py FIX_UNDER_TEST IN.fix OUT.fix --reference FIX --kind KIND [--level LEVEL]
-                 [--args x ...] [--suppressions FILE] [--jobs 6]
+                 [--threaded] [--args x ...] [--suppressions FILE] [--jobs 6]
 
 A candidate is interesting when the reference compiler builds it and common.examine, run with the
 args, reports a problem of the kind KIND (one of common.KINDS) at the optimization level LEVEL
-(any level when LEVEL is not given).
+(any level when LEVEL is not given). With --threaded, every build enables multi-threading.
 
 OUT.fix holds the smallest interesting program found so far. The candidates are built in the
 directory OUT.fix.work, which is removed at the end.
@@ -31,10 +31,10 @@ def levels_judging(kind, level):
     return [level]
 
 
-def interesting(fix, ref, supp, work, text, kind, level, args):
+def interesting(fix, ref, supp, work, text, threaded, kind, level, args):
     d = tempfile.mkdtemp(dir=work)
     try:
-        r = examine(fix, ref, supp, text, d, [args], levels_judging(kind, level))
+        r = examine(fix, ref, supp, text, threaded, d, [args], levels_judging(kind, level))
         return any(p['kind'] == kind and level in (None, p['level']) for p in r.get('problems', []))
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -48,6 +48,7 @@ def main():
     ap.add_argument('--reference', required=True, help='the reference compiler')
     ap.add_argument('--kind', choices=KINDS, required=True)
     ap.add_argument('--level', choices=LEVELS, help='the optimization level the failure must show at')
+    ap.add_argument('--threaded', action='store_true', help='build the program with --threaded')
     ap.add_argument('--args', nargs='*', default=[], help='the arguments to run the program with')
     ap.add_argument('--suppressions', default=DEFAULT_SUPPRESSIONS,
                     help="Valgrind's suppression file (default: the repository's valgrind.supp)")
@@ -66,7 +67,8 @@ def main():
 def reduce(a, fix, ref, supp, work):
     with open(a.inp) as f:
         lines = f.read().split('\n')
-    test = lambda ls: interesting(fix, ref, supp, work, '\n'.join(ls), a.kind, a.level, a.args)
+    test = lambda ls: interesting(fix, ref, supp, work, '\n'.join(ls), a.threaded, a.kind, a.level,
+                                  a.args)
     if not test(lines):
         sys.exit('the input is not interesting')
     ex = ThreadPoolExecutor(a.jobs)
