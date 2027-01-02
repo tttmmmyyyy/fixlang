@@ -233,7 +233,7 @@ class Env:
         self.alive.pop(name, None)
 
 
-class Gen(Generator):
+class ShapeGen(Generator):
     def __init__(self, seed):
         super().__init__(seed)
         # Half of the programs are dense: their statements mostly read a part out of a container,

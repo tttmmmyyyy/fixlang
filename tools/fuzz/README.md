@@ -10,10 +10,10 @@ optimization makes a value shared that is unique without optimization.
 
 ## The programs
 
-Two generators write the programs: `gen.py` those of the even seeds, `alias_gen.py` those of the odd
+Two generators write the programs: `shape_gen.py` those of the even seeds, `alias_gen.py` those of the odd
 ones.
 
-`gen.py` declares random struct and union types, boxed and unboxed, nested in one another and in
+`shape_gen.py` declares random struct and union types, boxed and unboxed, nested in one another and in
 arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
 the union itself directly, in a tuple, or as the result of a function; some structs have a single
 field, the shape `unwrap_newtype` rewrites. The functions and `main` it writes build values of
@@ -59,7 +59,7 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 
 ## Scripts
 
-- `programs.py SEED` prints one Fix program, determined by the seed. `gen.py` and `alias_gen.py` are
+- `programs.py SEED` prints one Fix program, determined by the seed. `shape_gen.py` and `alias_gen.py` are
   the generators it chooses from, and `generator.py` holds what they share.
 - `run.py` generates the programs of a range of seeds, judges each, and records the result of each
   seed.

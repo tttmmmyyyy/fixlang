@@ -34,7 +34,7 @@ use crate::rc_ir::ast::{
     for_each_node, map_continuation, FieldPath, RcExpr, RcExprNode, RcProgram, RcRhs, RcState,
     RcVar, VarPath,
 };
-use crate::rc_ir::borrow::{rc_of_units, rewrite_bodies, BodyModel};
+use crate::rc_ir::borrow::{rc_of_units, rewrite_reference_counting, BodyModel};
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::ownership::{all_owned_units, origin, rc_units, read_container, Origin};
 use std::iter;
@@ -44,7 +44,7 @@ use std::sync::Arc;
 /// `prog` with every read that can lend its value (see the module documentation) lending it.
 pub(crate) fn lend_reads(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     let owned_units = all_owned_units(prog, type_env);
-    rewrite_bodies(prog, |vars, body| {
+    rewrite_reference_counting(prog, |vars, body| {
         let model = BodyModel {
             vars,
             prog,
@@ -630,7 +630,7 @@ mod tests {
 
     /// The program of the one function `f(c : Test::Holder)` whose body is `body`, after
     /// `lend_reads`.
-    fn lent_prog(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcProgram {
+    fn prog_after_lend_reads(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcProgram {
         let name = FullName::local("f");
         let func = RcFunc::new(
             FuncRef { name: name.clone() },
@@ -645,8 +645,8 @@ mod tests {
     }
 
     /// The body `lend_reads` leaves of the function `f(c : Test::Holder)` whose body is `body`.
-    fn lent_body(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcExprNode {
-        only_body(&lent_prog(body, ret_ty)).clone()
+    fn body_after_lend_reads(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcExprNode {
+        only_body(&prog_after_lend_reads(body, ret_ty)).clone()
     }
 
     /// The body of the one function of `prog`.
@@ -681,7 +681,7 @@ mod tests {
                 RcExprNode::without_source(RcExpr::Ret(var_of("g", closure_ty.clone()))),
             )),
         )));
-        let lent = lent_body(body, closure_ty);
+        let lent = body_after_lend_reads(body, closure_ty);
         assert!(read_lends(&lent), "the read should lend the captured array");
         let RcExpr::Let(_, _, after_read) = lent.expr.as_ref() else {
             unreachable!("`read_lends` saw the read");
@@ -715,7 +715,7 @@ mod tests {
                 RcExprNode::without_source(RcExpr::Ret(var_of("x", array_ty()))),
             )),
         )));
-        let lent = lent_body(body, array_ty());
+        let lent = body_after_lend_reads(body, array_ty());
         assert!(
             !read_lends(&lent),
             "the read should retain the array returned after the container's count reached zero"
@@ -731,7 +731,7 @@ mod tests {
             RcState::Unknown,
             RcExprNode::without_source(RcExpr::Ret(var_of("c", holder_ty()))),
         )));
-        let prog = lent_prog(body, holder_ty());
+        let prog = prog_after_lend_reads(body, holder_ty());
         assert!(
             read_lends(only_body(&prog)),
             "the read should lend the array"

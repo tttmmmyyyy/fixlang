@@ -16,47 +16,47 @@ use std::sync::Arc;
 /// An operation that owns its operands, except for what the methods below make it declare. It
 /// generates no code.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct OperandsOp {
+pub struct TestOp {
     /// The names of the operands.
     operands: Vec<FullName>,
     /// The operand the operation borrows.
     borrowed: Option<usize>,
     /// The operand whose first boxed leaf the operation tests for uniqueness.
-    tested: Option<usize>,
+    unique_checked: Option<usize>,
     /// The operand the operation declares its result to be.
     passed_through: Option<usize>,
 }
 
-impl OperandsOp {
+impl TestOp {
     /// An operation on the local variables `operands`.
-    pub fn new(operands: &[&str]) -> OperandsOp {
-        OperandsOp {
+    pub fn new(operands: &[&str]) -> TestOp {
+        TestOp {
             operands: operands.iter().map(|name| FullName::local(name)).collect(),
             borrowed: None,
-            tested: None,
+            unique_checked: None,
             passed_through: None,
         }
     }
 
     /// This operation borrowing operand `i`.
-    pub fn borrowing(self, i: usize) -> OperandsOp {
-        OperandsOp {
+    pub fn borrowing(self, i: usize) -> TestOp {
+        TestOp {
             borrowed: Some(i),
             ..self
         }
     }
 
-    /// This operation testing whether operand `i` is unique.
-    pub fn testing_uniqueness_of(self, i: usize) -> OperandsOp {
-        OperandsOp {
-            tested: Some(i),
+    /// This operation checking whether operand `i` is unique.
+    pub fn checking_uniqueness_of(self, i: usize) -> TestOp {
+        TestOp {
+            unique_checked: Some(i),
             ..self
         }
     }
 
     /// This operation passing operand `i` through to its result.
-    pub fn passing_through(self, i: usize) -> OperandsOp {
-        OperandsOp {
+    pub fn passing_through(self, i: usize) -> TestOp {
+        TestOp {
             passed_through: Some(i),
             ..self
         }
@@ -76,7 +76,7 @@ impl OperandsOp {
 }
 
 #[typetag::serde]
-impl BuiltinOp for OperandsOp {
+impl BuiltinOp for TestOp {
     fn generate<'c, 'm>(&self, _gc: &mut Generator<'c, 'm>, _ty: &Arc<TypeNode>) -> Object<'c> {
         unreachable!("a test reading the declarations of an operation generates no code")
     }
@@ -86,7 +86,7 @@ impl BuiltinOp for OperandsOp {
     }
 
     fn name(&self) -> String {
-        "operands_op".to_string()
+        "test_op".to_string()
     }
 
     fn borrows_operand(&self, i: usize, _arg_tys: &[Arc<TypeNode>], _type_env: &TypeEnv) -> bool {
@@ -98,11 +98,11 @@ impl BuiltinOp for OperandsOp {
         arg_tys: &[Arc<TypeNode>],
         type_env: &TypeEnv,
     ) -> Option<UniqueCheckOperand> {
-        let i = self.tested?;
+        let i = self.unique_checked?;
         let leaf = boxed_leaf_paths(&arg_tys[i], type_env)
             .into_iter()
             .next()
-            .expect("the operand tested for uniqueness has a boxed leaf");
+            .expect("the operand unique_checked for uniqueness has a boxed leaf");
         unique_check_on_boxed_leaf(i, leaf, arg_tys, type_env)
     }
 

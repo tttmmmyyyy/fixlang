@@ -1,6 +1,6 @@
 """Generates a deterministic, well-typed Fix program whose arrays have many names.
 
-`gen.py` spreads over the shapes the language has. The programs here keep to one: an array held in
+`shape_gen.py` spreads over the shapes the language has. The programs here keep to one: an array held in
 tuples, structs, unions and other arrays, under several names at once, some of which hold it on one
 path of an `if` only. A name is read for the last time by a function that borrows it, and a
 container still holding the array is then updated in place. The reference counting of such a
@@ -63,7 +63,7 @@ DESTRUCTURINGS = {
     'B': ('B { x : %s, y : %s }', 'AA'),
 }
 
-# The functions `h<key>` compute the checksum of a value. Each calls itself when `k` is positive, so
+# The functions `ck_<key>` compute the checksum of a value. Each calls itself when `k` is positive, so
 # that it is not inlined, and only reads its second parameter, so that it borrows it.
 PRELUDE = '''module Main;
 
@@ -72,34 +72,34 @@ type S = struct { p : (Array I64, Array I64), b : B, n : I64 };
 type U = unbox union { a : Array I64, p : (Array I64, Array I64), b : B, e : () };
 type BU = box union { a : Array I64, p : (Array I64, Array I64) };
 
-hA : I64 -> Array I64 -> I64;
-hA = |k, v| if k > 0 { hA(k - 1, v) } else { (v.@(0) * 7 + v.@(v.@size - 1) + v.@size) % MOD };
+ck_A : I64 -> Array I64 -> I64;
+ck_A = |k, v| if k > 0 { ck_A(k - 1, v) } else { (v.@(0) * 7 + v.@(v.@size - 1) + v.@size) % MOD };
 
-hT : I64 -> (Array I64, I64) -> I64;
-hT = |k, v| if k > 0 { hT(k - 1, v) } else { hA(0, v.@0) + v.@1 };
+ck_T : I64 -> (Array I64, I64) -> I64;
+ck_T = |k, v| if k > 0 { ck_T(k - 1, v) } else { ck_A(0, v.@0) + v.@1 };
 
-hP : I64 -> (Array I64, Array I64) -> I64;
-hP = |k, v| if k > 0 { hP(k - 1, v) } else { hA(0, v.@0) + 3 * hA(0, v.@1) };
+ck_P : I64 -> (Array I64, Array I64) -> I64;
+ck_P = |k, v| if k > 0 { ck_P(k - 1, v) } else { ck_A(0, v.@0) + 3 * ck_A(0, v.@1) };
 
-hB : I64 -> B -> I64;
-hB = |k, v| if k > 0 { hB(k - 1, v) } else { hA(0, v.@x) + 5 * hA(1, v.@y) };
+ck_B : I64 -> B -> I64;
+ck_B = |k, v| if k > 0 { ck_B(k - 1, v) } else { ck_A(0, v.@x) + 5 * ck_A(1, v.@y) };
 
-hS : I64 -> S -> I64;
-hS = |k, v| if k > 0 { hS(k - 1, v) } else { hP(0, v.@p) + 5 * hB(1, v.@b) };
+ck_S : I64 -> S -> I64;
+ck_S = |k, v| if k > 0 { ck_S(k - 1, v) } else { ck_P(0, v.@p) + 5 * ck_B(1, v.@b) };
 
-hU : I64 -> U -> I64;
-hU = |k, v| if k > 0 { hU(k - 1, v) } else {
-    match v { a(z) => hA(0, z), p(z) => hP(1, z), b(z) => hB(0, z), e(_) => 1 }
+ck_U : I64 -> U -> I64;
+ck_U = |k, v| if k > 0 { ck_U(k - 1, v) } else {
+    match v { a(z) => ck_A(0, z), p(z) => ck_P(1, z), b(z) => ck_B(0, z), e(_) => 1 }
 };
 
-hBU : I64 -> BU -> I64;
-hBU = |k, v| if k > 0 { hBU(k - 1, v) } else { match v { a(z) => hA(0, z), p(z) => hP(1, z) } };
+ck_BU : I64 -> BU -> I64;
+ck_BU = |k, v| if k > 0 { ck_BU(k - 1, v) } else { match v { a(z) => ck_A(0, z), p(z) => ck_P(1, z) } };
 
-hO : I64 -> Option (Array I64) -> I64;
-hO = |k, v| if k > 0 { hO(k - 1, v) } else { match v { some(z) => hA(0, z), none(_) => 2 } };
+ck_O : I64 -> Option (Array I64) -> I64;
+ck_O = |k, v| if k > 0 { ck_O(k - 1, v) } else { match v { some(z) => ck_A(0, z), none(_) => 2 } };
 
-hV : I64 -> Array (Array I64, Array I64) -> I64;
-hV = |k, v| if k > 0 { hV(k - 1, v) } else { hP(0, v.@(0)) + hP(0, v.@(v.@size - 1)) };
+ck_V : I64 -> Array (Array I64, Array I64) -> I64;
+ck_V = |k, v| if k > 0 { ck_V(k - 1, v) } else { ck_P(0, v.@(0)) + ck_P(0, v.@(v.@size - 1)) };
 '''.replace('MOD', str(MOD))
 
 
@@ -214,10 +214,10 @@ class AliasGen(Generator):
         lines.append('let %s : %s = if %s { %s } else { %s };' % (
             kept, TYPES[kept_type], self.condition(), then_value, else_value))
         if self.chance(0.67):
-            self.add_to_checksum(lines, self.r.choice(['hA(1, %s)', '%s.@(0)']) % array)
+            self.add_to_checksum(lines, self.r.choice(['ck_A(1, %s)', '%s.@(0)']) % array)
         f = 'set(0, c + %d)' % self.r.randrange(1000) if self.chance(0.7) else 'push_back(c)'
         lines.append('let %s = %s;' % (v, self.r.choice(ARRAY_UPDATES[t]).format(v=v, f=f)))
-        self.add_to_checksum(lines, 'h%s(0, %s)' % (kept_type, kept), 'h%s(0, %s)' % (t, v))
+        self.add_to_checksum(lines, 'ck_%s(0, %s)' % (kept_type, kept), 'ck_%s(0, %s)' % (t, v))
         env.append((kept, kept_type))
 
     def s_update(self, env, lines):
@@ -240,7 +240,7 @@ class AliasGen(Generator):
 
     def s_read(self, env, lines):
         v, t = self.r.choice(env[-7:])
-        self.add_to_checksum(lines, 'h%s(1, %s)' % (t, v))
+        self.add_to_checksum(lines, 'ck_%s(1, %s)' % (t, v))
 
     def s_destructure(self, env, lines):
         structs = [x for x in env if x[1] in DESTRUCTURINGS]
@@ -286,7 +286,7 @@ class AliasGen(Generator):
             head.append('if k > 0 { %s(k - 1, c + 1, %s) };' % (name, next_args))
         env, lines = self.block(params, self.r.randrange(4, 13))
         used = self.r.sample(env, min(len(env), 3))
-        self.add_to_checksum(lines, *['h%s(0, %s)' % (t, v) for v, t in used])
+        self.add_to_checksum(lines, *['ck_%s(0, %s)' % (t, v) for v, t in used])
         result = '(%s, s)' % self.expr(env, result_type, 1)
         self.funcs.append((name, param_types, result_type))
         signature = ' -> '.join(['I64', 'I64'] + [TYPES[t] for t in param_types]

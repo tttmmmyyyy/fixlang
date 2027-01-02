@@ -1232,7 +1232,7 @@ fn node_id(node: &RcExprNode) -> NodeId {
 /// functions own — the complement of their `RcFunc::borrowed_units`, set by borrow-ification.
 pub(crate) fn cancel(prog: &RcProgram, type_env: &TypeEnv, develop_mode: bool) -> RcProgram {
     let owned_units = all_owned_units(prog, type_env);
-    rewrite_bodies(prog, |vars, body| {
+    rewrite_reference_counting(prog, |vars, body| {
         let mut analysis = CancelAnalysis {
             model: BodyModel {
                 vars,
@@ -1275,7 +1275,7 @@ fn assert_nothing_lent(prog: &RcProgram) {
 /// `prog` with every function body and global initializer replaced by what `rewrite` makes of it,
 /// given the table of the variables the body binds. `rewrite` changes the reference counting, so no
 /// read of `prog` may lend its value yet.
-pub(crate) fn rewrite_bodies(
+pub(crate) fn rewrite_reference_counting(
     prog: &RcProgram,
     rewrite: impl Fn(&VarTable, &RcExprNode) -> RcExprNode,
 ) -> RcProgram {
@@ -1725,7 +1725,7 @@ fn drop_nodes_inner(node: &RcExprNode, to_delete: &Set<NodeId>) -> RcExprNode {
 /// ```
 pub(crate) fn sink_retains(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     let owned_units = all_owned_units(prog, type_env);
-    rewrite_bodies(prog, |vars, body| {
+    rewrite_reference_counting(prog, |vars, body| {
         let sinker = RetainSinker {
             model: BodyModel {
                 vars,

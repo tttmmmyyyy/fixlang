@@ -615,7 +615,7 @@ mod tests {
     use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty};
     use crate::misc::{Map, Set};
     use crate::rc_ir::ast::RcExpr;
-    use crate::rc_ir::test_op::OperandsOp;
+    use crate::rc_ir::test_op::TestOp;
 
     /// A variable a statement both borrows and consumes is retained before the statement and released
     /// after it, whichever of the two operands comes first: the borrowed one is read until the
@@ -626,7 +626,7 @@ mod tests {
         let type_env = TypeEnv::new(builtin_tycons(), Map::default());
         for borrowed in [0, 1] {
             // let r = op(x, x); ret r
-            let body = OperandsOp::new(&["x", "x"])
+            let body = TestOp::new(&["x", "x"])
                 .borrowing(borrowed)
                 .into_body(&array_ty);
             let inserter = RcInserter {

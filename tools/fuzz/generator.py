@@ -1,4 +1,4 @@
-"""What the generators of programs, `gen.py` and `alias_gen.py`, share."""
+"""What the generators of programs, `shape_gen.py` and `alias_gen.py`, share."""
 import random
 
 # Every checksum a program computes lies in [0, MOD), so that no operation overflows.
@@ -38,7 +38,7 @@ class Generator:
         return v if self.chance(0.6) else self.fresh()
 
     def send(self, v):
-        """A statement putting the objects the variable `v` reaches into multi-threaded mode, and the
-        variable it binds the value to (`same_or_fresh`)."""
+        """The variable the value of the variable `v` is bound to (`same_or_fresh`), and the statement
+        that puts the objects the value reaches into multi-threaded mode and binds it."""
         w = self.same_or_fresh(v)
         return w, 'let %s = %s(%s);' % (w, self.r.choice(['send', 'mark_threaded']), v)

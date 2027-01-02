@@ -6,13 +6,13 @@ Usage: programs.py SEED > main.fix
 import sys
 
 from alias_gen import AliasGen
-from gen import Gen
+from shape_gen import ShapeGen
 
 
 def generate(seed):
     """The program of `seed`, and whether it is threaded, so that only a build with `--threaded`
-    accepts it. An even seed is given to `Gen` and an odd one to `AliasGen`."""
-    gen = (Gen if seed % 2 == 0 else AliasGen)(seed)
+    accepts it. An even seed is given to `ShapeGen` and an odd one to `AliasGen`."""
+    gen = (ShapeGen if seed % 2 == 0 else AliasGen)(seed)
     return gen.program(), gen.threaded
 
 

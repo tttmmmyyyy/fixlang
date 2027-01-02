@@ -911,7 +911,7 @@ mod tests {
         FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs, RcState,
         RcVar,
     };
-    use crate::rc_ir::test_op::OperandsOp;
+    use crate::rc_ir::test_op::TestOp;
     use std::sync::Arc;
 
     /// A type environment holding the built-in type constructors, two unboxed types — `Test::Pair`,
@@ -2094,37 +2094,33 @@ mod tests {
     }
 
     /// Checks the body `let r = op(x); ret r`, where `op` tests whether `x`, an array, is unique.
-    fn check_uniqueness_test(op: OperandsOp) {
+    fn validate_unique_check(op: TestOp) {
         let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
         check(&op.into_body(&array_ty), &[var_of("x", array_ty)]);
     }
 
     /// An op that consumes the value whose uniqueness it tests passes.
     #[test]
-    fn accepts_a_uniqueness_test_that_consumes_the_value() {
-        check_uniqueness_test(OperandsOp::new(&["x"]).testing_uniqueness_of(0));
+    fn accepts_a_unique_check_that_consumes_the_value() {
+        validate_unique_check(TestOp::new(&["x"]).checking_uniqueness_of(0));
     }
 
     /// An op that borrows the value whose uniqueness it tests is caught: no retain precedes it for
     /// a later use of the value, so the test would answer that a value still used is unique.
     #[test]
     #[should_panic(expected = "tests whether `x` is unique without consuming it")]
-    fn rejects_a_uniqueness_test_that_borrows_the_value() {
-        check_uniqueness_test(
-            OperandsOp::new(&["x"])
-                .testing_uniqueness_of(0)
-                .borrowing(0),
-        );
+    fn rejects_a_unique_check_that_borrows_the_value() {
+        validate_unique_check(TestOp::new(&["x"]).checking_uniqueness_of(0).borrowing(0));
     }
 
     /// An op that passes the value whose uniqueness it tests through to its result is caught, for
     /// the same reason: a value passed through is not consumed.
     #[test]
     #[should_panic(expected = "tests whether `x` is unique without consuming it")]
-    fn rejects_a_uniqueness_test_that_passes_the_value_through() {
-        check_uniqueness_test(
-            OperandsOp::new(&["x"])
-                .testing_uniqueness_of(0)
+    fn rejects_a_unique_check_that_passes_the_value_through() {
+        validate_unique_check(
+            TestOp::new(&["x"])
+                .checking_uniqueness_of(0)
                 .passing_through(0),
         );
     }
