@@ -580,7 +580,7 @@ mod tests {
     use crate::rc_ir::ast::{
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
-    use crate::rc_ir::borrow::cancel;
+    use crate::rc_ir::borrow::{borrow_ify, cancel};
     use std::sync::Arc;
 
     /// `Array I64`, a boxed value.
@@ -728,11 +728,8 @@ mod tests {
         );
     }
 
-    /// A pass that rewrites reference counting stops at a lent value, which holds no reference of
-    /// its own.
-    #[test]
-    #[should_panic(expected = "`x` is lent by")]
-    fn lent_values_stop_a_pass_that_rewrites_reference_counting() {
+    /// A program one read of which lends its value, `x`.
+    fn lending_prog() -> RcProgram {
         // let x = c.0; release x; ret c
         let body = read_then(RcExprNode::without_source(RcExpr::Release(
             var_of("x", array_ty()),
@@ -740,11 +737,26 @@ mod tests {
             RcState::Unknown,
             RcExprNode::without_source(RcExpr::Ret(var_of("c", holder_ty()))),
         )));
-        let lent = lent_prog(body, holder_ty());
+        let prog = lent_prog(body, holder_ty());
         assert!(
-            read_lends(only_body(&lent)),
+            read_lends(only_body(&prog)),
             "the read should lend the array"
         );
-        cancel(&lent, &type_env(), true);
+        prog
+    }
+
+    /// Cancellation, which deletes reference counting, stops at a lent value, which holds no
+    /// reference of its own.
+    #[test]
+    #[should_panic(expected = "`x` is lent by")]
+    fn a_lent_value_stops_cancellation() {
+        cancel(&lending_prog(), &type_env(), true);
+    }
+
+    /// Borrow-ification, which adds and deletes reference counting, stops at a lent value.
+    #[test]
+    #[should_panic(expected = "`x` is lent by")]
+    fn a_lent_value_stops_borrow_ification() {
+        borrow_ify(&lending_prog(), &type_env(), true);
     }
 }
