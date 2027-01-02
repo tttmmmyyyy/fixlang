@@ -25,18 +25,16 @@
 
 use crate::ast::builtin_op::BuiltinOp;
 use crate::ast::type_env::TypeEnv;
-use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    for_each_node, map_children, FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram,
-    RcRhs, RcVar,
+    for_each_node, map_children, types_of, FuncRef, RcExpr, RcExprNode, RcFunc, RcGlobalInit,
+    RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::provenance::{
     analyze_program, leaf_is_unique, resolve, ProvenanceAnalysis, Uniqueness,
 };
 use crate::rc_ir::rename::copy_tag;
 use crate::rc_ir::specialization::{callers_of, specializable_callee, CloneKey, CloneRegistry};
-use std::sync::Arc;
 
 /// What identifies one clone of a function: the uniqueness of each of its parameters. A closure
 /// capture is not part of it — `input_uniqueness` supplies the capture's, which is always dynamic.
@@ -233,7 +231,7 @@ impl<'a> Specializer<'a> {
         args: &[RcVar],
         inputs: &[Uniqueness],
     ) -> Box<dyn BuiltinOp> {
-        let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+        let arg_tys = types_of(args);
         let Some(check) = op.unique_check_operand(&arg_tys, self.type_env) else {
             return op.clone();
         };
@@ -269,7 +267,7 @@ fn funcs_reaching_unique_check(prog: &RcProgram, type_env: &TypeEnv) -> Set<Func
         let mut callees_of_func = vec![];
         for_each_node(&func.body, &mut |node| match node.expr.as_ref() {
             RcExpr::Let(_, RcRhs::Builtin(op, args), _) => {
-                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 if op.unique_check_operand(&arg_tys, type_env).is_some() {
                     reaches_unique_check.insert(fref.clone());
                 }

@@ -570,60 +570,38 @@ mod tests {
     use super::lend_reads;
     use crate::ast::name::FullName;
     use crate::ast::type_env::TypeEnv;
-    use crate::ast::typedecl::Field;
-    use crate::ast::types::{
-        kind_star, tycon, type_arrow, type_tyapp, type_tycon, TyCon, TyConInfo, TyConVariant,
-        TypeNode,
-    };
-    use crate::fixstd::builtin::{builtin_tycons, make_array_ty, make_i64_ty, StructGetOp};
-    use crate::misc::Map;
-    use crate::rc_ir::ast::{
-        FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
-    };
-    use crate::rc_ir::borrow::{borrow_ify, cancel};
-    use crate::rc_ir::test_program::prog;
-    use std::sync::Arc;
 
-    /// `Array I64`, a boxed value.
-    fn array_ty() -> Arc<TypeNode> {
-        type_tyapp(make_array_ty(), make_i64_ty())
-    }
+    use crate::ast::types::{type_arrow, TyConVariant, TypeNode};
+    use crate::fixstd::builtin::{builtin_tycons, make_i64_ty, StructGetOp};
+    use crate::misc::Map;
+    use crate::rc_ir::ast::{FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState};
+    use crate::rc_ir::borrow::{borrow_ify, cancel};
+    use crate::rc_ir::test_program::{
+        array_of_i64, local_var, prog, test_ty, test_tycon, test_tycon_info,
+    };
+    use std::sync::Arc;
 
     /// `Test::Holder`, the boxed struct of one `Array I64` field that `type_env` declares.
     fn holder_ty() -> Arc<TypeNode> {
-        type_tycon(&tycon(FullName::from_strs(&["Test"], "Holder")))
+        test_ty("Holder")
     }
 
     /// A type environment holding the built-in type constructors and `Test::Holder`.
     fn type_env() -> TypeEnv {
         let mut tycons = builtin_tycons();
         tycons.insert(
-            TyCon::new(FullName::from_strs(&["Test"], "Holder")),
-            TyConInfo {
-                kind: kind_star(),
-                variant: TyConVariant::Struct,
-                is_unbox: false,
-                tyvars: vec![],
-                fields: vec![Field::make("held".to_string(), array_ty(), None)],
-                source: None,
-                document: None,
-                punched_from: None,
-            },
+            test_tycon("Holder"),
+            test_tycon_info(TyConVariant::Struct, false, vec![("held", array_of_i64())]),
         );
         TypeEnv::new(tycons, Map::default())
-    }
-
-    /// A local variable of the given type.
-    fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar::without_source(FullName::local(name), ty)
     }
 
     /// `let x = <getter of field 0>(c); k`, where `c` is a `Test::Holder` and `x` its array.
     fn read_then(k: RcExprNode) -> RcExprNode {
         let read = StructGetOp::of_field(&FullName::local("c"), 0);
         RcExprNode::without_source(RcExpr::Let(
-            var_of("x", array_ty()),
-            RcRhs::Builtin(Box::new(read), vec![var_of("c", holder_ty())]),
+            local_var("x", array_of_i64()),
+            RcRhs::Builtin(Box::new(read), vec![local_var("c", holder_ty())]),
             k,
         ))
     }
@@ -635,7 +613,7 @@ mod tests {
         let func = RcFunc::new(
             FuncRef { name: name.clone() },
             type_arrow(holder_ty(), ret_ty.clone()),
-            vec![var_of("c", holder_ty())],
+            vec![local_var("c", holder_ty())],
             None,
             ret_ty,
             body,
@@ -672,13 +650,13 @@ mod tests {
             name: FullName::local("target"),
         };
         let body = read_then(RcExprNode::without_source(RcExpr::Let(
-            var_of("g", closure_ty.clone()),
-            RcRhs::Closure(target, vec![var_of("x", array_ty())]),
+            local_var("g", closure_ty.clone()),
+            RcRhs::Closure(target, vec![local_var("x", array_of_i64())]),
             RcExprNode::without_source(RcExpr::Release(
-                var_of("c", holder_ty()),
+                local_var("c", holder_ty()),
                 vec![],
                 RcState::Unknown,
-                RcExprNode::without_source(RcExpr::Ret(var_of("g", closure_ty.clone()))),
+                RcExprNode::without_source(RcExpr::Ret(local_var("g", closure_ty.clone()))),
             )),
         )));
         let lent = body_after_lend_reads(body, closure_ty);
@@ -703,7 +681,7 @@ mod tests {
     #[test]
     fn keeps_the_reference_of_a_value_used_after_its_container_may_have_been_freed() {
         // let x = c.0; release c; retain c; ret x
-        let c = || var_of("c", holder_ty());
+        let c = || local_var("c", holder_ty());
         let body = read_then(RcExprNode::without_source(RcExpr::Release(
             c(),
             vec![],
@@ -712,10 +690,10 @@ mod tests {
                 c(),
                 vec![],
                 RcState::Unknown,
-                RcExprNode::without_source(RcExpr::Ret(var_of("x", array_ty()))),
+                RcExprNode::without_source(RcExpr::Ret(local_var("x", array_of_i64()))),
             )),
         )));
-        let lent = body_after_lend_reads(body, array_ty());
+        let lent = body_after_lend_reads(body, array_of_i64());
         assert!(
             !read_lends(&lent),
             "the read should retain the array returned after the container's count reached zero"
@@ -726,10 +704,10 @@ mod tests {
     fn lending_prog() -> RcProgram {
         // let x = c.0; release x; ret c
         let body = read_then(RcExprNode::without_source(RcExpr::Release(
-            var_of("x", array_ty()),
+            local_var("x", array_of_i64()),
             vec![],
             RcState::Unknown,
-            RcExprNode::without_source(RcExpr::Ret(var_of("c", holder_ty()))),
+            RcExprNode::without_source(RcExpr::Ret(local_var("c", holder_ty()))),
         )));
         let prog = prog_after_lend_reads(body, holder_ty());
         assert!(

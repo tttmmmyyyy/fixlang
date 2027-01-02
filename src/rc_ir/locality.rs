@@ -46,8 +46,8 @@ use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram, RcRhs,
-    RcState, RcTarget, RcVar,
+    types_of, FieldPath, FuncRef, MatchArm, RcExpr, RcExprNode, RcFunc, RcGlobalInit, RcProgram,
+    RcRhs, RcState, RcTarget, RcVar,
 };
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, LeafKey, LeafMap};
 use crate::rc_ir::rename::copy_tag;
@@ -703,7 +703,7 @@ impl<'a> Walk<'a> {
             RcRhs::Var(y) => (self.shape_of(y), None),
             RcRhs::Builtin(op, args) => {
                 let arg_shapes: Vec<ExtShape> = args.iter().map(|a| self.shape_of(a)).collect();
-                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 let declared = op.result_locality(&result.ty, &arg_tys, self.type_env);
                 // An op that reads its result out of an operand (`lend_reads` lends that result
                 // while the operand lives on) declares the result taken out of that operand.

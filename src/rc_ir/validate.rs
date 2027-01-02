@@ -37,8 +37,8 @@ use crate::ast::types::TypeNode;
 use crate::fixstd::builtin::{CaptureProjectOp, NoStorageValueOp, UnionAsOp};
 use crate::misc::{grow_stack, Map, Set};
 use crate::rc_ir::ast::{
-    for_each_node, returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
-    RcVar,
+    for_each_node, returned_var, types_of, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc,
+    RcProgram, RcRhs, RcVar,
 };
 use crate::rc_ir::ownership::{builtin_consumed_leaves, names_every_field, rc_units};
 use std::sync::Arc;
@@ -386,7 +386,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 func.fn_ty.is_arrow(),
             );
         }
-        let param_tys: Vec<Arc<TypeNode>> = func.params.iter().map(|p| p.ty.clone()).collect();
+        let param_tys = types_of(&func.params);
         self.agree_all(
             &func.fn_ty.get_lambda_srcs(),
             &param_tys,
@@ -605,7 +605,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                     &callee.ty,
                     &format!("the type of the callee `{}`", callee.name.to_string()),
                 );
-                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 self.agree_all(
                     &callee.ty.get_lambda_srcs(),
                     &arg_tys,
@@ -658,8 +658,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 // end alone would leave every projection reading the wrong slot.
                 match self.capture_layouts.get(fref) {
                     Some(layout) => {
-                        let stored: Vec<Arc<TypeNode>> =
-                            caps.iter().map(|c| c.ty.clone()).collect();
+                        let stored = types_of(caps);
                         if *layout != stored {
                             panic!(
                                 "[RC IR validate] {}: closure stores captures {:?} where `{}` projects {:?}, in `{}`",
@@ -679,7 +678,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                             panic!(
                                 "[RC IR validate] {}: closure stores captures {:?} where `{}` projects none, in `{}`",
                                 self.stage,
-                                caps.iter().map(|c| c.ty.clone()).collect::<Vec<_>>(),
+                                types_of(caps),
                                 fref.name.to_string(),
                                 self.location,
                             );
@@ -733,7 +732,7 @@ impl<'a, 'b> Validator<'a, 'b> {
                 // read the declaration leaf by leaf and follow the single source back to the object
                 // the leaf belongs to; a leaf declaring two sources would let one name stand for two
                 // objects, and `cancel` pairs a release with a retain by name.
-                let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 let prov = op.result_prov(&x.ty, &arg_tys, self.type_env);
                 for origins in prov.leaves() {
                     if origins.len() > 1 {
@@ -897,14 +896,11 @@ mod tests {
     use crate::ast::builtin_op::BuiltinOp;
     use crate::ast::name::FullName;
     use crate::ast::type_env::TypeEnv;
-    use crate::ast::typedecl::Field;
-    use crate::ast::types::{
-        kind_star, tycon, type_arrow, type_func, type_tyapp, type_tycon, TyCon, TyConInfo,
-        TyConVariant, TypeNode,
-    };
+
+    use crate::ast::types::{type_arrow, type_func, TyConVariant, TypeNode};
     use crate::fixstd::builtin::{
-        builtin_tycons, make_array_ty, make_dynamic_object_ty, make_i64_ty, make_ptr_ty,
-        CaptureProjectOp, NullPtrLitOp, StructGetOp, UnionAsOp,
+        builtin_tycons, make_dynamic_object_ty, make_i64_ty, make_ptr_ty, CaptureProjectOp,
+        NullPtrLitOp, StructGetOp, UnionAsOp,
     };
     use crate::misc::{Map, Set};
     use crate::rc_ir::ast::{
@@ -912,6 +908,9 @@ mod tests {
         RcVar,
     };
     use crate::rc_ir::test_op::TestOp;
+    use crate::rc_ir::test_program::{
+        array_of_i64, local_var, prog, test_ty, test_tycon, test_tycon_info,
+    };
     use std::sync::Arc;
 
     /// A type environment holding the built-in type constructors, two unboxed types — `Test::Pair`,
@@ -920,92 +919,50 @@ mod tests {
     /// unboxed one, a struct from a union, and the variants of a union.
     fn type_env() -> TypeEnv {
         let mut tycons = builtin_tycons();
-        tycons.insert(
-            TyCon::new(FullName::from_strs(&["Test"], "Pair")),
-            TyConInfo {
-                kind: kind_star(),
-                variant: TyConVariant::Struct,
-                is_unbox: true,
-                tyvars: vec![],
-                fields: vec![
-                    Field::make(
-                        "fst".to_string(),
-                        type_tyapp(make_array_ty(), make_i64_ty()),
-                        None,
-                    ),
-                    Field::make("snd".to_string(), make_i64_ty(), None),
-                ],
-                source: None,
-                document: None,
-                punched_from: None,
-            },
-        );
-        tycons.insert(
-            TyCon::new(FullName::from_strs(&["Test"], "Either")),
-            TyConInfo {
-                kind: kind_star(),
-                variant: TyConVariant::Union,
-                is_unbox: true,
-                tyvars: vec![],
-                fields: vec![
-                    Field::make(
-                        "left".to_string(),
-                        type_tyapp(make_array_ty(), make_i64_ty()),
-                        None,
-                    ),
-                    Field::make("right".to_string(), make_i64_ty(), None),
-                ],
-                source: None,
-                document: None,
-                punched_from: None,
-            },
-        );
-        tycons.insert(
-            TyCon::new(FullName::from_strs(&["Test"], "Boxed")),
-            TyConInfo {
-                kind: kind_star(),
-                variant: TyConVariant::Union,
-                is_unbox: false,
-                tyvars: vec![],
-                fields: vec![
-                    Field::make("zero".to_string(), make_i64_ty(), None),
-                    Field::make("one".to_string(), make_i64_ty(), None),
-                ],
-                source: None,
-                document: None,
-                punched_from: None,
-            },
-        );
+        for (name, tycon_info) in [
+            (
+                "Pair",
+                test_tycon_info(
+                    TyConVariant::Struct,
+                    true,
+                    vec![("fst", array_of_i64()), ("snd", make_i64_ty())],
+                ),
+            ),
+            (
+                "Either",
+                test_tycon_info(
+                    TyConVariant::Union,
+                    true,
+                    vec![("left", array_of_i64()), ("right", make_i64_ty())],
+                ),
+            ),
+            (
+                "Boxed",
+                test_tycon_info(
+                    TyConVariant::Union,
+                    false,
+                    vec![("zero", make_i64_ty()), ("one", make_i64_ty())],
+                ),
+            ),
+        ] {
+            tycons.insert(test_tycon(name), tycon_info);
+        }
         TypeEnv::new(tycons, Map::default())
     }
 
     /// `Test::Either`, the unboxed union `type_env` declares.
     fn either_ty() -> Arc<TypeNode> {
-        type_tycon(&tycon(FullName::from_strs(&["Test"], "Either")))
+        test_ty("Either")
     }
 
     /// `Test::Pair`, the unboxed struct `type_env` declares.
     fn pair_ty() -> Arc<TypeNode> {
-        type_tycon(&tycon(FullName::from_strs(&["Test"], "Pair")))
+        test_ty("Pair")
     }
 
     /// A local variable of type `I64`, which is unboxed and so holds no reference-counting unit.
     fn var(name: &str) -> RcVar {
-        var_of(name, make_i64_ty())
-    }
-
-    /// A local variable of the given type, carrying no source location or debug name.
-    fn var_of(name: &str, ty: Arc<TypeNode>) -> RcVar {
-        RcVar::without_source(FullName::local(name), ty)
-    }
-
-    /// A program with no functions and no globals, for a check that names none of its own.
-    fn empty_prog() -> RcProgram {
-        RcProgram {
-            funcs: Map::default(),
-            globals: vec![],
-            roots: Set::default(),
-        }
+        local_var(name, make_i64_ty())
     }
 
     /// A function of type `fn_ty`, which fixes the ABI and the result type; `capture` is the
@@ -1039,12 +996,7 @@ mod tests {
             .name
             .name
             .clone();
-        let funcs = funcs.into_iter().map(|f| (f.name.clone(), f)).collect();
-        let prog = RcProgram {
-            funcs,
-            globals: vec![],
-            roots: [root].into_iter().collect(),
-        };
+        let prog = prog(funcs, vec![], &[root]);
         validate(&prog, &type_env(), "test");
     }
 
@@ -1061,7 +1013,7 @@ mod tests {
             .map(|g| (g.name.clone(), g.ty.clone()))
             .collect();
         let type_env = type_env();
-        let prog = empty_prog();
+        let prog = RcProgram::default();
         let capture_layouts = Map::default();
         let mut bound_in = Map::default();
         let mut v = Validator::new(
@@ -1101,7 +1053,7 @@ mod tests {
     fn call_then(result: &str, k: RcExprNode) -> RcExprNode {
         RcExprNode::without_source(RcExpr::Let(
             ptr_var(result),
-            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("p")]),
+            RcRhs::App(local_var("g", ptr_func_ty()), vec![ptr_var("p")]),
             k,
         ))
     }
@@ -1165,7 +1117,7 @@ mod tests {
         // let x = g(p); retain q; let y = g(x); ret y
         let last = RcExprNode::without_source(RcExpr::Let(
             ptr_var("y"),
-            RcRhs::App(var_of("g", ptr_func_ty()), vec![ptr_var("x")]),
+            RcRhs::App(local_var("g", ptr_func_ty()), vec![ptr_var("x")]),
             RcExprNode::without_source(RcExpr::Ret(ptr_var("y"))),
         ));
         check_tail_calls_of(call_then("x", retain_then(last)));
@@ -1361,16 +1313,13 @@ mod tests {
     /// A local variable of a boxed type, standing for a boxed scrutinee or container: the checks
     /// it is used in read whether the type is boxed and nothing else of it.
     fn boxed_var(name: &str) -> RcVar {
-        var_of(name, make_dynamic_object_ty())
+        local_var(name, make_dynamic_object_ty())
     }
 
     /// A variable of `Test::Boxed`, a boxed union of two variants, standing for a boxed scrutinee
     /// whose arms select variants.
     fn boxed_union_var(name: &str) -> RcVar {
-        var_of(
-            name,
-            type_tycon(&tycon(FullName::from_strs(&["Test"], "Boxed"))),
-        )
+        local_var(name, test_ty("Boxed"))
     }
 
     /// A catch-all arm binding nothing and evaluating to `ret`, which the match on a boxed union
@@ -1506,17 +1455,17 @@ mod tests {
             .collect();
         let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("s", either_ty()), arms),
+            RcRhs::Match(local_var("s", either_ty()), arms),
             RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var_of("s", either_ty()), var("c")]);
+        check(&body, &[local_var("s", either_ty()), var("c")]);
     }
 
     /// A lifted closure function `f` reading captured value `cap_idx` of a capture object laid out as
     /// `cap_tys`, out of `read_var` — its capture parameter, in a well-formed function. It disposes of
     /// the capture it owns, so its reference counting balances.
     fn projecting_func(read_var: &RcVar, cap_idx: usize, cap_tys: Vec<Arc<TypeNode>>) -> RcFunc {
-        let capture = var_of("cap", make_dynamic_object_ty());
+        let capture = local_var("cap", make_dynamic_object_ty());
         let proj = Box::new(CaptureProjectOp {
             assumed_state: RcState::Unknown,
             cap_name: read_var.name.clone(),
@@ -1546,14 +1495,14 @@ mod tests {
     fn closure_building_func(stored: RcVar) -> RcFunc {
         let closure_ty = type_arrow(make_i64_ty(), make_i64_ty());
         let body = RcExprNode::without_source(RcExpr::Let(
-            var_of("cl", closure_ty.clone()),
+            local_var("cl", closure_ty.clone()),
             RcRhs::Closure(
                 FuncRef {
                     name: FullName::local("f"),
                 },
                 vec![stored.clone()],
             ),
-            RcExprNode::without_source(RcExpr::Ret(var_of("cl", closure_ty.clone()))),
+            RcExprNode::without_source(RcExpr::Ret(local_var("cl", closure_ty.clone()))),
         ));
         func(
             "g",
@@ -1568,9 +1517,9 @@ mod tests {
     /// the one capture layout agree.
     #[test]
     fn accepts_a_closure_whose_captures_match_the_projected_layout() {
-        let capture = var_of("cap", make_dynamic_object_ty());
+        let capture = local_var("cap", make_dynamic_object_ty());
         validate_prog(vec![
-            closure_building_func(var_of("v", make_ptr_ty())),
+            closure_building_func(local_var("v", make_ptr_ty())),
             projecting_func(&capture, 0, vec![make_ptr_ty()]),
         ]);
     }
@@ -1581,11 +1530,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "is the target of a closure")]
     fn rejects_a_closure_targeting_a_borrowing_version() {
-        let capture = var_of("cap", make_dynamic_object_ty());
+        let capture = local_var("cap", make_dynamic_object_ty());
         let mut target = projecting_func(&capture, 0, vec![make_ptr_ty()]);
         target.borrowed_units.insert((FullName::local("p"), vec![]));
         validate_prog(vec![
-            closure_building_func(var_of("v", make_ptr_ty())),
+            closure_building_func(local_var("v", make_ptr_ty())),
             target,
         ]);
     }
@@ -1596,8 +1545,10 @@ mod tests {
     #[should_panic(expected = "is used as a value")]
     fn rejects_a_borrowing_function_named_as_a_value() {
         // `g` returns `f` itself rather than calling it.
-        let body =
-            RcExprNode::without_source(RcExpr::Ret(var_of("f", type_func(vec![], make_i64_ty()))));
+        let body = RcExprNode::without_source(RcExpr::Ret(local_var(
+            "f",
+            type_func(vec![], make_i64_ty()),
+        )));
         let mut target = func(
             "f",
             type_func(vec![], make_i64_ty()),
@@ -1616,9 +1567,9 @@ mod tests {
     #[should_panic(expected = "closure stores captures")]
     fn rejects_a_closure_whose_captures_differ_from_the_projected_layout() {
         // `f` projects one captured `I64`, while the closure value stores one `Ptr`.
-        let capture = var_of("cap", make_dynamic_object_ty());
+        let capture = local_var("cap", make_dynamic_object_ty());
         validate_prog(vec![
-            closure_building_func(var_of("v", make_ptr_ty())),
+            closure_building_func(local_var("v", make_ptr_ty())),
             projecting_func(&capture, 0, vec![make_i64_ty()]),
         ]);
     }
@@ -1638,7 +1589,7 @@ mod tests {
     #[should_panic(expected = "of a 1-slot capture")]
     fn rejects_a_capture_projection_past_the_layout() {
         // The projection reads slot 1 of a capture object laid out with one slot.
-        let capture = var_of("cap", make_dynamic_object_ty());
+        let capture = local_var("cap", make_dynamic_object_ty());
         validate_prog(vec![projecting_func(&capture, 1, vec![make_i64_ty()])]);
     }
 
@@ -1649,11 +1600,11 @@ mod tests {
     fn rejects_destructure_of_an_unboxed_container_leaving_a_field_out() {
         // destructure p { 1 -> s }; ret s   (p : Test::Pair; field 0 is left out)
         let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
-            var_of("p", pair_ty()),
+            local_var("p", pair_ty()),
             vec![(1, var("s"))],
             RcExprNode::without_source(RcExpr::Ret(var("s"))),
         ));
-        check(&body, &[var_of("p", pair_ty())]);
+        check(&body, &[local_var("p", pair_ty())]);
     }
 
     /// A `DestructureUnboxed` of a boxed container is caught: a boxed container keeps its fields,
@@ -1672,7 +1623,7 @@ mod tests {
 
     /// A pointer, standing for a value of a type other than `I64` in the checks of type agreement.
     fn ptr_var(name: &str) -> RcVar {
-        var_of(name, make_ptr_ty())
+        local_var(name, make_ptr_ty())
     }
 
     /// A use of a variable at a type other than the one its binding gives it is caught.
@@ -1706,7 +1657,7 @@ mod tests {
     #[should_panic(expected = "takes and those it is applied to differ")]
     fn rejects_a_call_with_an_argument_of_another_type() {
         // let r = f(q); ret r   (f : I64 -> I64, q : Ptr)
-        let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
+        let f = local_var("f", type_arrow(make_i64_ty(), make_i64_ty()));
         let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::App(f.clone(), vec![ptr_var("q")]),
@@ -1720,7 +1671,7 @@ mod tests {
     #[should_panic(expected = "a call's result type and its callee's differ")]
     fn rejects_a_call_bound_at_another_type_than_its_result() {
         // let r : Ptr = f(p); ret r   (f : I64 -> I64)
-        let f = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
+        let f = local_var("f", type_arrow(make_i64_ty(), make_i64_ty()));
         let body = RcExprNode::without_source(RcExpr::Let(
             ptr_var("r"),
             RcRhs::App(f.clone(), vec![var("p")]),
@@ -1759,10 +1710,10 @@ mod tests {
         };
         let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("s", pair_ty()), vec![arm]),
+            RcRhs::Match(local_var("s", pair_ty()), vec![arm]),
             RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var_of("s", pair_ty()), var("c")]);
+        check(&body, &[local_var("s", pair_ty()), var("c")]);
     }
 
     /// A `DestructureUnboxed` binding a field to a variable of another type than the field is
@@ -1774,19 +1725,19 @@ mod tests {
     fn rejects_destructure_binding_a_field_at_another_type() {
         // destructure p { 0 -> a : I64, 1 -> s }; ret s   (field 0 of Test::Pair is Array I64)
         let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
-            var_of("p", pair_ty()),
+            local_var("p", pair_ty()),
             vec![(0, var("a")), (1, var("s"))],
             RcExprNode::without_source(RcExpr::Ret(var("s"))),
         ));
-        check(&body, &[var_of("p", pair_ty())]);
+        check(&body, &[local_var("p", pair_ty())]);
     }
 
     /// A closure value bound to a variable of another type than its target function's is caught.
     #[test]
     #[should_panic(expected = "a closure's type and its target function's differ")]
     fn rejects_a_closure_of_another_type_than_its_target() {
-        let capture = var_of("cap", make_dynamic_object_ty());
-        let mut builder = closure_building_func(var_of("v", make_ptr_ty()));
+        let capture = local_var("cap", make_dynamic_object_ty());
+        let mut builder = closure_building_func(local_var("v", make_ptr_ty()));
         builder.fn_ty = type_func(vec![make_ptr_ty()], make_i64_ty());
         builder.ret_ty = make_i64_ty();
         builder.body = RcExprNode::without_source(RcExpr::Let(
@@ -1795,7 +1746,7 @@ mod tests {
                 FuncRef {
                     name: FullName::local("f"),
                 },
-                vec![var_of("v", make_ptr_ty())],
+                vec![local_var("v", make_ptr_ty())],
             ),
             RcExprNode::without_source(RcExpr::Ret(var("cl"))),
         ));
@@ -1872,7 +1823,7 @@ mod tests {
             None,
             RcExprNode::without_source(RcExpr::Ret(var("p"))),
         );
-        let callee = var_of("f", type_arrow(make_i64_ty(), make_i64_ty()));
+        let callee = local_var("f", type_arrow(make_i64_ty(), make_i64_ty()));
         let body = RcExprNode::without_source(RcExpr::Let(
             var("r"),
             RcRhs::App(callee, vec![var("q")]),
@@ -1912,7 +1863,7 @@ mod tests {
         // (variant 1 of Test::Either carries an I64)
         let left = MatchArm {
             tag: Some(0),
-            binder: Some(var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
+            binder: Some(local_var("l", array_of_i64())),
             body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
         };
         let arm = MatchArm {
@@ -1922,10 +1873,10 @@ mod tests {
         };
         let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("e", either_ty()), vec![left, arm]),
+            RcRhs::Match(local_var("e", either_ty()), vec![left, arm]),
             RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var_of("e", either_ty()), var("c")]);
+        check(&body, &[local_var("e", either_ty()), var("c")]);
     }
 
     /// A call of a variable whose type is no function type is caught.
@@ -1991,10 +1942,10 @@ mod tests {
         };
         let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("e", either_ty()), vec![arm]),
+            RcRhs::Match(local_var("e", either_ty()), vec![arm]),
             RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var_of("e", either_ty())]);
+        check(&body, &[local_var("e", either_ty())]);
     }
 
     /// A variant arm over a scrutinee that is no union is caught: a struct carries no tag to select
@@ -2006,7 +1957,7 @@ mod tests {
         let arms = vec![
             MatchArm {
                 tag: Some(0),
-                binder: Some(var_of("a", type_tyapp(make_array_ty(), make_i64_ty()))),
+                binder: Some(local_var("a", array_of_i64())),
                 body: RcExprNode::without_source(RcExpr::Ret(var("c"))),
             },
             MatchArm {
@@ -2017,10 +1968,10 @@ mod tests {
         ];
         let body = RcExprNode::without_source(RcExpr::Let(
             var("m"),
-            RcRhs::Match(var_of("s", pair_ty()), arms),
+            RcRhs::Match(local_var("s", pair_ty()), arms),
             RcExprNode::without_source(RcExpr::Ret(var("m"))),
         ));
-        check(&body, &[var_of("s", pair_ty()), var("c")]);
+        check(&body, &[local_var("s", pair_ty()), var("c")]);
     }
 
     /// A variant arm selecting a variant past the union's last is caught.
@@ -2050,14 +2001,11 @@ mod tests {
     fn rejects_destructure_of_a_union() {
         // destructure e { 0 -> l, 1 -> r }; ret r   (e : Test::Either)
         let body = RcExprNode::without_source(RcExpr::DestructureUnboxed(
-            var_of("e", either_ty()),
-            vec![
-                (0, var_of("l", type_tyapp(make_array_ty(), make_i64_ty()))),
-                (1, var("r")),
-            ],
+            local_var("e", either_ty()),
+            vec![(0, local_var("l", array_of_i64())), (1, var("r"))],
             RcExprNode::without_source(RcExpr::Ret(var("r"))),
         ));
-        check(&body, &[var_of("e", either_ty())]);
+        check(&body, &[local_var("e", either_ty())]);
     }
 
     /// A closure value targeting a func-ABI function is caught: the function takes no capture
@@ -2074,14 +2022,14 @@ mod tests {
             RcExprNode::without_source(RcExpr::Ret(var("p"))),
         );
         let body = RcExprNode::without_source(RcExpr::Let(
-            var_of("cl", fty.clone()),
+            local_var("cl", fty.clone()),
             RcRhs::Closure(
                 FuncRef {
                     name: FullName::local("f"),
                 },
                 vec![],
             ),
-            RcExprNode::without_source(RcExpr::Ret(var_of("cl", fty.clone()))),
+            RcExprNode::without_source(RcExpr::Ret(local_var("cl", fty.clone()))),
         ));
         let g = func(
             "g",
@@ -2095,8 +2043,8 @@ mod tests {
 
     /// Checks the body `let r = op(x); ret r`, where `op` tests whether `x`, an array, is unique.
     fn validate_unique_check(op: TestOp) {
-        let array_ty = type_tyapp(make_array_ty(), make_i64_ty());
-        check(&op.into_body(&array_ty), &[var_of("x", array_ty)]);
+        let array_ty = array_of_i64();
+        check(&op.into_body(&array_ty), &[local_var("x", array_ty)]);
     }
 
     /// An op that consumes the value whose uniqueness it tests passes.

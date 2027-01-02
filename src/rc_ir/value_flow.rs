@@ -22,7 +22,9 @@ use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
 use crate::ast::types::TypeNode;
 use crate::misc::{grow_stack, Map, Set};
-use crate::rc_ir::ast::{FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar};
+use crate::rc_ir::ast::{
+    types_of, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcVar,
+};
 use crate::rc_ir::leaf_map::boxed_leaf_paths;
 use crate::rc_ir::locality::ExtCond;
 use std::sync::Arc;
@@ -230,7 +232,7 @@ impl<'a> GraphBuilder<'a> {
         match rhs {
             RcRhs::Var(y) => self.add_part_of(x, y, &[]),
             RcRhs::Builtin(op, args) => {
-                let arg_tys: Vec<_> = args.iter().map(|a| a.ty.clone()).collect();
+                let arg_tys = types_of(args);
                 let declared = op.result_locality(&x.ty, &arg_tys, self.type_env);
                 let mut from_all = vec![];
                 for path in boxed_leaf_paths(&x.ty, self.type_env) {
