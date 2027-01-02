@@ -204,7 +204,7 @@ class AliasGen(Generator):
         array, kept = self.fresh(), self.fresh()
         lines.append('let %s = %s;' % (array, self.r.choice(ARRAY_READS[t]).format(v=v)))
         other = self.expr(env, 'A', 0)
-        kept_type, here, elsewhere = self.r.choice([
+        kept_type, then_value, else_value = self.r.choice([
             ('A', array, other),
             ('A', '(if %s { %s } else { %s })' % (self.condition(), array, other), array),
             ('T', '(%s, c)' % array, '(%s, 1)' % other),
@@ -212,7 +212,7 @@ class AliasGen(Generator):
             ('O', 'Option::some(%s)' % array, 'Option::none()'),
         ])
         lines.append('let %s : %s = if %s { %s } else { %s };' % (
-            kept, TYPES[kept_type], self.condition(), here, elsewhere))
+            kept, TYPES[kept_type], self.condition(), then_value, else_value))
         if self.chance(0.67):
             self.add_to_checksum(lines, self.r.choice(['hA(1, %s)', '%s.@(0)']) % array)
         f = 'set(0, c + %d)' % self.r.randrange(1000) if self.chance(0.7) else 'push_back(c)'
