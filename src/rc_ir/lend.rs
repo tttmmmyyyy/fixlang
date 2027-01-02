@@ -22,7 +22,9 @@
 //! throughout, since a global's objects are never freed.
 //!
 //! The pass runs after every pass that moves or deletes reference counting, so it reads the
-//! counting that code generation emits.
+//! counting that code generation emits. Those passes rely on every value holding a reference of its
+//! own, which a lent value lacks, so each of them that decides what to move or delete panics on a
+//! program that already lends a value.
 
 use crate::ast::name::FullName;
 use crate::ast::type_env::TypeEnv;
@@ -32,7 +34,7 @@ use crate::rc_ir::ast::{
     for_each_node, map_continuation, FieldPath, RcExpr, RcExprNode, RcProgram, RcRhs, RcState,
     RcVar, VarPath,
 };
-use crate::rc_ir::borrow::{rc_of_units, rewrite_bodies, BodyModel};
+use crate::rc_ir::borrow::{rc_of_units, rewrite_reference_counting, BodyModel};
 use crate::rc_ir::leaf_map::{boxed_leaf_paths, boxed_leaves_under};
 use crate::rc_ir::ownership::{all_owned_units, origin, rc_units, read_container, Origin};
 use std::iter;
@@ -42,7 +44,7 @@ use std::sync::Arc;
 /// `prog` with every read that can lend its value (see the module documentation) lending it.
 pub(crate) fn lend_reads(prog: &RcProgram, type_env: &TypeEnv) -> RcProgram {
     let owned_units = all_owned_units(prog, type_env);
-    rewrite_bodies(prog, |vars, body| {
+    rewrite_reference_counting(prog, |vars, body| {
         let model = BodyModel {
             vars,
             prog,
@@ -578,6 +580,8 @@ mod tests {
     use crate::rc_ir::ast::{
         FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs, RcState, RcVar,
     };
+    use crate::rc_ir::borrow::{borrow_ify, cancel};
+    use crate::rc_ir::test_program::prog;
     use std::sync::Arc;
 
     /// `Array I64`, a boxed value.
@@ -624,13 +628,12 @@ mod tests {
         ))
     }
 
-    /// The body `lend_reads` leaves of the function `f(c : Test::Holder)` whose body is `body`.
-    fn lent_body(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcExprNode {
-        let name = FuncRef {
-            name: FullName::local("f"),
-        };
+    /// The program of the one function `f(c : Test::Holder)` whose body is `body`, after
+    /// `lend_reads`.
+    fn prog_after_lend_reads(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcProgram {
+        let name = FullName::local("f");
         let func = RcFunc::new(
-            name.clone(),
+            FuncRef { name: name.clone() },
             type_arrow(holder_ty(), ret_ty.clone()),
             vec![var_of("c", holder_ty())],
             None,
@@ -638,12 +641,17 @@ mod tests {
             body,
             None,
         );
-        let prog = RcProgram {
-            funcs: [(name.clone(), func)].into_iter().collect(),
-            globals: vec![],
-            roots: [name.name.clone()].into_iter().collect(),
-        };
-        lend_reads(&prog, &type_env()).funcs[&name].body.clone()
+        lend_reads(&prog(vec![func], vec![], &[name]), &type_env())
+    }
+
+    /// The body `lend_reads` leaves of the function `f(c : Test::Holder)` whose body is `body`.
+    fn body_after_lend_reads(body: RcExprNode, ret_ty: Arc<TypeNode>) -> RcExprNode {
+        only_body(&prog_after_lend_reads(body, ret_ty)).clone()
+    }
+
+    /// The body of the one function of `prog`.
+    fn only_body(prog: &RcProgram) -> &RcExprNode {
+        prog.bodies().next().expect("the program has one function")
     }
 
     /// Whether the read `read_then` opens `body` with lends its value.
@@ -673,7 +681,7 @@ mod tests {
                 RcExprNode::without_source(RcExpr::Ret(var_of("g", closure_ty.clone()))),
             )),
         )));
-        let lent = lent_body(body, closure_ty);
+        let lent = body_after_lend_reads(body, closure_ty);
         assert!(read_lends(&lent), "the read should lend the captured array");
         let RcExpr::Let(_, _, after_read) = lent.expr.as_ref() else {
             unreachable!("`read_lends` saw the read");
@@ -707,10 +715,42 @@ mod tests {
                 RcExprNode::without_source(RcExpr::Ret(var_of("x", array_ty()))),
             )),
         )));
-        let lent = lent_body(body, array_ty());
+        let lent = body_after_lend_reads(body, array_ty());
         assert!(
             !read_lends(&lent),
             "the read should retain the array returned after the container's count reached zero"
         );
+    }
+
+    /// A program one read of which lends its value, `x`.
+    fn lending_prog() -> RcProgram {
+        // let x = c.0; release x; ret c
+        let body = read_then(RcExprNode::without_source(RcExpr::Release(
+            var_of("x", array_ty()),
+            vec![],
+            RcState::Unknown,
+            RcExprNode::without_source(RcExpr::Ret(var_of("c", holder_ty()))),
+        )));
+        let prog = prog_after_lend_reads(body, holder_ty());
+        assert!(
+            read_lends(only_body(&prog)),
+            "the read should lend the array"
+        );
+        prog
+    }
+
+    /// Cancellation, which deletes reference counting, panics on a lent value, since the value
+    /// holds no reference of its own.
+    #[test]
+    #[should_panic(expected = "`x` is lent by")]
+    fn a_lent_value_stops_cancellation() {
+        cancel(&lending_prog(), &type_env(), true);
+    }
+
+    /// Borrow-ification, which adds and deletes reference counting, panics on a lent value.
+    #[test]
+    #[should_panic(expected = "`x` is lent by")]
+    fn a_lent_value_stops_borrow_ification() {
+        borrow_ify(&lending_prog(), &type_env(), true);
     }
 }

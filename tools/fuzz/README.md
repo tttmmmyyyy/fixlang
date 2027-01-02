@@ -10,8 +10,11 @@ optimization makes a value shared that is unique without optimization.
 
 ## The programs
 
-`gen.py` declares random struct and union types, boxed and unboxed, nested in one another and in
-arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
+Two generators write the programs: `shape_gen.py` writes those of the even seeds, and `alias_gen.py`
+those of the odd ones.
+
+`shape_gen.py` declares random struct and union types, boxed and unboxed, nested in one another and
+in arrays, tuples and function types. Some take a type parameter; some unions are recursive, holding
 the union itself directly, in a tuple, or as the result of a function; some structs have a single
 field, the shape `unwrap_newtype` rewrites. The functions and `main` it writes build values of
 those types, read parts out of them, update them in place or after a copy, also through index
@@ -23,11 +26,21 @@ name, and then uses the part read: the shape in which a wrong reference count sh
 after free, a leak, or an update made in place on an object another reference still reads. Another
 statement keeps a field of an unboxed container on one path only, or in a union beside another value,
 before it updates that field in the container. The container is often made on the spot around a new
-object, which nothing else refers to.
+object, which nothing else refers to. `main` prints one checksum of the values alive at its end.
 
-`main` prints one checksum of the values alive at its end. Every `I64` the program computes lies in
-`[0, 1000003)`, every array is non-empty and every index is reduced modulo the size, so a program
-neither overflows nor aborts.
+`alias_gen.py` keeps to one shape: an array held in tuples, structs, unions and other arrays, under
+several names at once, some of which hold it on one path only. A function that borrows its
+parameter reads one of the names for the last time, and a container still holding the array is then
+updated in place. Whether a retain can be removed, and whether an update can skip its uniqueness
+check, depends on which names are one object. The functions call one another, and `main` prints the
+checksums of each.
+
+Every array is non-empty, every index is reduced modulo the size, and the numbers stay far below the
+bounds of `I64`, so a program neither overflows nor aborts.
+
+Half of the programs of each generator are threaded: they put values into multi-threaded mode, as
+sending them to another thread does, and go on using them in the same thread. Every build of such a
+program is given `--threaded`.
 
 ## The uniqueness probes
 
@@ -46,7 +59,8 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 
 ## Scripts
 
-- `gen.py SEED` prints one Fix program, determined by the seed.
+- `programs.py SEED` prints one Fix program, determined by the seed. `shape_gen.py` and
+  `alias_gen.py` are the generators it chooses from, and `generator.py` holds what they share.
 - `run.py` generates the programs of a range of seeds, judges each, and records the result of each
   seed.
 - `reduce.py` shrinks a failing program, dropping top-level definitions and then lines, as long as
@@ -57,10 +71,10 @@ or the RC IR, as long as the pass does not also run at `-O none`.
 The compiler under test builds each program at `-O none`, `-O basic` and `-O max`, with
 `--develop-mode`, so that the compiler's own checks — the validation of the RC IR between passes,
 the checks of the reference-counting optimizations — stop a build or a run where they fail. The
-reference compiler builds it at `-O max`. All builds disable the CPU features whose instructions
-Valgrind does not implement, such as AVX-512 and AVX-VNNI (`UNDECODABLE_FEATURES` in `common.py`).
-Each program of the compiler under test runs under MemCheck, and the reference compiler's runs
-natively.
+reference compiler builds it at `-O none`, where the fewest optimizations can go wrong. All builds
+disable the CPU features whose instructions Valgrind does not implement, such as AVX-512 and
+AVX-VNNI (`UNDECODABLE_FEATURES` in `common.py`). Each program of the compiler under test runs under
+MemCheck, and the reference compiler's runs natively.
 
 ## Running
 
@@ -82,7 +96,7 @@ Each program is run with three argument lists — none, one, and three arguments
 computes with their count.
 
 To reduce the program of a finding, give the kind of failure, the level it showed at, and the
-arguments it failed with:
+arguments it failed with. Add `--threaded` when `run.py` marked the finding `(threaded)`:
 
 ```
 python3 tools/fuzz/reduce.py target/release/fix ../fuzz-out/123/main.fix min.fix \
@@ -121,12 +135,12 @@ each program as `<seed>/main.fix`. The field `status` is one of:
 | `pass` | Every build succeeded, and every run was clean and agreed with the reference. |
 | `FINDING` | `problems` lists each failure, with its `kind`, its `level`, and the log, stderr, exit codes, outputs or probes behind it. |
 | `ref_build_fail` | The reference compiler failed to build the program, so it was not checked. `log` is its output. |
-| `timeout` | A program ran for more than two minutes. |
+| `timeout` | A program ran for more than two minutes, and nothing had failed before that. |
 
-`outs` lists, per argument list, the output of the reference's program and that of the program of
-each level. For a seed that passed, the build products are deleted; for any other seed,
-`<seed>/<level>/` holds the build of the compiler under test at that level, and `<seed>/ref/` that
-of the reference.
+`threaded` says whether the program was built with `--threaded`. `outs` lists, per argument list,
+the output of the reference's program and that of the program of each level. For a seed that passed,
+the build products are deleted; for any other seed, `<seed>/<level>/` holds the build of the
+compiler under test at that level, and `<seed>/ref/` that of the reference.
 
 At the end, `run.py` prints the seeds it ran and the number of seeds of each status:
 
@@ -142,8 +156,8 @@ Its exit status is 0 when every seed passed, and 1 otherwise.
 The workflow `.github/workflows/fuzz.yml` runs a campaign against main every day at 18:00 UTC, for
 165 minutes. Each day owns a range of a million seeds that the date decides, and the campaign
 starts seeds from the first of the range, so that each day tries other programs. The compiler under
-test is its own reference, which compares the outputs at `-O none` and `-O basic` with the output
-at `-O max`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
+test is its own reference, which compares the outputs at `-O basic` and `-O max` with the output
+at `-O none`. A seed that does not pass fails the run, and the artifact `fuzz-out` holds the
 `results.jsonl` of the run and the directory of each seed that did not pass. A run started by hand
 (`workflow_dispatch`) can name the first seed and the minutes.
 
@@ -167,7 +181,7 @@ then merging them with `llvm-profdata merge` and exporting them with `llvm-cov e
 giving both the test binary and `fix` as objects. The tools are those under `$LLVM_SYS_231_PREFIX`.
 
 The listed lines that matter are those of a shape a program can have: the dumps of intermediate
-representations, the threaded build and the exported functions are out of the generator's reach.
+representations and the exported functions are out of the generators' reach.
 
 ## Requirements
 

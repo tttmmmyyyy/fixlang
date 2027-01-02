@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generates programs with gen.py and judges each with common.examine: it builds the program with
-the compiler under test at each optimization level and with the reference compiler, runs the
+"""Generates programs with programs.py and judges each with common.examine: it builds the program
+with the compiler under test at each optimization level and with the reference compiler, runs the
 programs of the compiler under test under Valgrind MemCheck, and records a finding where a build
 fails, MemCheck reports an error, an exit code or the output differs from the reference's, or a
 probe that answered unique at `-O none` answers shared at a higher level.
@@ -23,7 +23,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
 from common import DEFAULT_SUPPRESSIONS, LEVELS, examine, is_inside_repository, resolve_compiler
-from gen import Gen
+from programs import generate
 
 # Each program is run with each of these argument lists; `main` reads their count.
 ARG_SETS = [[], ['x'], ['x', 'y', 'z']]
@@ -32,15 +32,16 @@ ARG_SETS = [[], ['x'], ['x', 'y', 'z']]
 def one(out, fix, ref, supp, seed):
     d = os.path.join(out, str(seed))
     os.makedirs(d, exist_ok=True)
-    text = Gen(seed).program()
+    text, threaded = generate(seed)
     with open(os.path.join(d, 'main.fix'), 'w') as f:
         f.write(text)
-    r = examine(fix, ref, supp, text, d, ARG_SETS)
+    r = examine(fix, ref, supp, text, threaded, d, ARG_SETS)
     if r['status'] == 'pass':
         # Keep the source, drop the build products.
         for sub in LEVELS + ['ref']:
             shutil.rmtree(os.path.join(d, sub), ignore_errors=True)
     r['seed'] = seed
+    r['threaded'] = threaded
     return r
 
 
@@ -87,7 +88,8 @@ def main():
                 counts[r['status']] = counts.get(r['status'], 0) + 1
                 if r['status'] == 'FINDING':
                     kinds = sorted({'%s@%s' % (p['kind'], p['level']) for p in r['problems']})
-                    print('FINDING seed', r['seed'], ' '.join(kinds), flush=True)
+                    print('FINDING seed', r['seed'], ' '.join(kinds),
+                          *(['(threaded)'] if r['threaded'] else []), flush=True)
                     stopped = stopped or a.stop_on_finding
     print('seeds %d to %d' % (a.lo, next_seed - 1), flush=True)
     print('counts', counts, flush=True)

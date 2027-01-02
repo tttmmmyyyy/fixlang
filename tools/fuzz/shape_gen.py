@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generates a deterministic, well-typed Fix program from a seed.
 
 The program declares random struct and union types, boxed and unboxed: some take a type parameter,
@@ -11,15 +10,9 @@ its end.
 
 Before some updates of a container, the program checks whether the container is unique and writes
 `probe <id> <0 or 1>` to the standard error. `run.py` compares these lines across optimization
-levels.
-
-Usage: gen.py SEED > main.fix
+levels. Half of the programs are threaded: they also put values into multi-threaded mode.
 """
-import random
-import sys
-
-# Every `I64` the program computes lies in [0, MOD), so that no operation overflows.
-MOD = 1000003
+from generator import MOD, Generator
 
 # How deep an expression nests, and how many declarations a program has.
 MAX_DEPTH = 3
@@ -240,14 +233,15 @@ class Env:
         self.alive.pop(name, None)
 
 
-class Gen:
+class ShapeGen(Generator):
+    """The generator of one program over random types."""
+
     def __init__(self, seed):
-        self.r = random.Random(seed)
+        super().__init__(seed)
         # Half of the programs are dense: their statements mostly read a part out of a container,
         # update the container and use the part read, and their expressions mostly use variables
         # again. The other half spread over the shapes the language has.
         self.dense = self.chance(0.5)
-        self.counter = 0
         self.probe_counter = 0
         self.decls = []  # the declared types
         self.used = {}  # key -> type, every type whose checksum the program computes
@@ -255,17 +249,10 @@ class Gen:
         self.globals = []  # (name, type)
         self.weighed = [INT]  # the types implementing `Weigh`
 
-    # ---- randomness and names -----------------------------------------------------------------
-
-    def chance(self, p):
-        return self.r.random() < p
+    # ---- randomness -----------------------------------------------------------------------------
 
     def choice(self, xs):
         return self.r.choice(xs)
-
-    def fresh(self, prefix='v'):
-        self.counter += 1
-        return '%s%d' % (prefix, self.counter)
 
     def small(self):
         return str(self.r.randint(0, 9))
@@ -663,6 +650,8 @@ class Gen:
                  + ['call', 'partial'])
         if self.dense:
             kinds += ['read_update_use'] * 8 + ['update'] * 4
+        if self.threaded:
+            kinds += ['send'] * 3
         if depth < 2:
             kinds += ['loop', 'fold', 'fix', 'match']
         getattr(self, 's_' + self.choice(kinds))(env, lines, ind, depth)
@@ -697,6 +686,17 @@ class Gen:
             return self.s_value(env, lines, ind, depth)
         self.probe(c, ct, lines, ind)
         lines.append('%slet %s = %s;' % (ind, c, upd))
+
+    def s_send(self, env, lines, ind, depth):
+        """Puts the objects a variable reaches into multi-threaded mode, and binds the value again:
+        under the same name, or under a new one beside it."""
+        cands = [(v, t) for v, t in env.alive.items() if t not in (INT, BOOL)]
+        if not cands:
+            return self.s_value(env, lines, ind, depth)
+        v, t = self.choice(cands)
+        w, statement = self.send(v)
+        lines.append(ind + statement)
+        env.bind(w, t)
 
     def s_exchange(self, env, lines, ind, depth):
         """Takes a field or an element out of a container by `ixchg`, leaving another value in its
@@ -1068,7 +1068,8 @@ class Gen:
 
     def program(self):
         self.declare_types()
-        parts = [PRELUDE, '\n'.join(d.declaration() for d in self.decls)]
+        parts = self.preludes(PRELUDE)
+        parts.append('\n'.join(d.declaration() for d in self.decls))
         for t in self.weighed[1:]:
             parts.append('impl %s : Weigh {\n    weigh = |v| %s %% 97;\n}' % (t.fix, self.ck(t, 'v')))
         for i in range(self.r.randint(*NUM_GLOBALS)):
@@ -1084,7 +1085,3 @@ class Gen:
                     done.add(key)
                     parts.append(self.ck_definition(self.used[key]))
         return '\n\n'.join(parts) + '\n'
-
-
-if __name__ == '__main__':
-    print(Gen(int(sys.argv[1])).program(), end='')

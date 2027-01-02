@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -10,7 +11,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 DEFAULT_SUPPRESSIONS = os.path.join(REPO_ROOT, 'valgrind.supp')
 
 # The optimization levels the compiler under test builds each program at. The first is the
-# baseline of the uniqueness judgment.
+# baseline of the uniqueness judgment. It is also the level of the reference compiler's build, since
+# the fewest optimizations can go wrong there.
 LEVELS = ['none', 'basic', 'max']
 
 # Patterns of the CPU features whose instructions LLVM emits in ordinary code and Valgrind does not
@@ -30,7 +32,8 @@ RUN_TIMEOUT = 120
 
 # The exit code MemCheck gives the program's process when it reports an error.
 MEMCHECK_ERROR_EXIT = 99
-SIGILL_EXIT = 132
+# The exit code `subprocess` gives a process that died of SIGILL.
+SIGILL_EXIT = -signal.SIGILL
 
 # The line a probe of the generated program writes to the standard error.
 PROBE_LINE = re.compile(r'^probe (\d+) ([01])$', re.M)
@@ -39,19 +42,30 @@ PROBE_LINE = re.compile(r'^probe (\d+) ([01])$', re.M)
 KINDS = ['panic', 'build_fail', 'memcheck', 'exit', 'output', 'unique']
 
 
-def build(fix, d, text, level, develop=False):
-    """Writes `text` to `d/main.fix` and builds it with `fix` at the optimization level `level`
-    into `d/prog`, with the compiler's own checks turned on when `develop` holds. Returns whether
-    the build succeeded, and the tail of the compiler's output."""
+def build_command(fix, level, threaded, develop):
+    """The command building `main.fix` of the current directory into `prog` with `fix` at the
+    optimization level `level`, with multi-threading enabled when `threaded` holds and the
+    compiler's own checks turned on when `develop` holds."""
+    cmd = [fix, 'build', '-f', 'main.fix', '-o', 'prog', '-O', level] + CPU_FLAGS
+    if threaded:
+        cmd.append('--threaded')
+    if develop:
+        cmd.append('--develop-mode')
+    return cmd
+
+
+def build(fix, d, text, level, threaded, develop=False):
+    """Writes `text` to `d/main.fix` and builds it into `d/prog` with `fix` at the optimization
+    level `level`. `threaded` enables multi-threading, and `develop` the compiler's own checks.
+    Returns whether the build succeeded, and the tail of the compiler's output."""
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, 'main.fix'), 'w') as f:
         f.write(text)
     shutil.rmtree(os.path.join(d, '.fixlang'), ignore_errors=True)
-    cmd = [fix, 'build', '-f', 'main.fix', '-o', 'prog', '-O', level] + CPU_FLAGS
-    if develop:
-        cmd.append('--develop-mode')
+    cmd = build_command(fix, level, threaded, develop)
     try:
-        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, errors='backslashreplace',
+                           timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
         return False, 'build timeout'
     ok = p.returncode == 0 and os.path.exists(os.path.join(d, 'prog'))
@@ -61,7 +75,8 @@ def build(fix, d, text, level, develop=False):
 def run(cmd, cwd):
     """Runs `cmd` in `cwd`. Returns the exit code (or 'timeout'), stdout and stderr."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors='backslashreplace',
+                           timeout=RUN_TIMEOUT)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 'timeout', '', ''
@@ -89,21 +104,30 @@ def uniqueness_losses(base, other):
     return sorted(pid for pid, us in base.items() if us == {'1'} and '0' in other.get(pid, set()))
 
 
-def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
+def examine(fix, ref, supp, text, threaded, d, arg_sets, levels=LEVELS):
     """Builds `text` in subdirectories of `d` with the compiler under test at each of `levels` (a
-    sublist of `LEVELS`), its own checks turned on, and with the reference compiler at `max`, runs each program with each
-    argument list in `arg_sets`, and judges the runs. Returns a dict whose `status` is `pass`, `FINDING`, `ref_build_fail` or
-    `timeout`; a finding lists its `problems`, each with a `kind` from `KINDS`."""
+    sublist of `LEVELS`), its own checks turned on, and with the reference compiler at the first of
+    `LEVELS`, runs each program with each argument list in `arg_sets`, and judges the runs. Every
+    build enables multi-threading when `threaded` holds. Returns a dict whose `status` is `pass`,
+    `FINDING`, `ref_build_fail` or `timeout`; a finding lists its `problems`, each with a `kind`
+    from `KINDS`."""
     res = {}
-    ok_r, log_r = build(ref, os.path.join(d, 'ref'), text, 'max')
+    ok_r, log_r = build(ref, os.path.join(d, 'ref'), text, LEVELS[0], threaded)
     if not ok_r:
         res['status'] = 'ref_build_fail'
         res['log'] = log_r
         return res
     problems = []
+
+    def judged(status):
+        """The result of a seed that ended in `status`, or in a finding when a problem was seen."""
+        if problems:
+            return dict(res, status='FINDING', problems=problems)
+        return dict(res, status=status)
+
     built = []
     for level in levels:
-        ok, log = build(fix, os.path.join(d, level), text, level, develop=True)
+        ok, log = build(fix, os.path.join(d, level), text, level, threaded, develop=True)
         if ok:
             built.append(level)
         else:
@@ -113,14 +137,12 @@ def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
     for args in arg_sets:
         rc_r, out_r, _ = run(['./prog'] + args, os.path.join(d, 'ref'))
         if rc_r == 'timeout':
-            res['status'] = 'timeout'
-            return res
+            return judged('timeout')
         runs = {}
         for level in built:
             rc, out, err = run(memcheck_cmd(supp, args), os.path.join(d, level))
             if rc == 'timeout':
-                res['status'] = 'timeout'
-                return res
+                return judged('timeout')
             runs[level] = (rc, out, err)
             if rc == MEMCHECK_ERROR_EXIT:
                 problems.append({'kind': 'memcheck', 'level': level, 'args': args, 'stderr': err[-4000:]})
@@ -140,10 +162,7 @@ def examine(fix, ref, supp, text, d, arg_sets, levels=LEVELS):
                     if lost:
                         problems.append({'kind': 'unique', 'level': level, 'args': args, 'probes': lost})
     res['outs'] = outs
-    res['status'] = 'FINDING' if problems else 'pass'
-    if problems:
-        res['problems'] = problems
-    return res
+    return judged('pass')
 
 
 def resolve_compiler(name):

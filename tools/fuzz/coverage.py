@@ -23,8 +23,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from common import CPU_FLAGS, LEVELS
-from gen import Gen
+from common import LEVELS, build_command
+from programs import generate
 
 
 def llvm_tool(name):
@@ -45,10 +45,11 @@ def collect(a):
         seed, level = job
         d = os.path.join(out, 'progs', '%d-%s' % (seed, level))
         os.makedirs(d, exist_ok=True)
+        text, threaded = generate(seed)
         with open(os.path.join(d, 'main.fix'), 'w') as f:
-            f.write(Gen(seed).program())
-        p = subprocess.run([fix, 'build', '-f', 'main.fix', '-o', 'prog', '-O', level, '--develop-mode']
-                           + CPU_FLAGS, cwd=d, env=env, capture_output=True, text=True)
+            f.write(text)
+        cmd = build_command(fix, level, threaded, develop=True)
+        p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True)
         return seed, level, p.returncode
 
     jobs = [(s, lv) for s in range(a.lo, a.hi) for lv in LEVELS]

@@ -638,21 +638,38 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
         }
         RcRhs::Builtin(op, args) => {
             let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-            let passthrough = passthrough_arg_leaves(&**op, result_ty, args, type_env);
-            for (i, a) in args.iter().enumerate() {
-                if op.borrows_operand(i, &arg_tys, type_env) {
-                    continue;
-                }
-                for leaf in boxed_leaf_paths(&a.ty, type_env) {
-                    // An argument leaf that the op passes through to its result is not consumed;
-                    // anything else at an owning position is moved into the op.
-                    if !passthrough.contains(&(i, leaf.clone())) {
-                        out.push((a.name.clone(), leaf));
-                    }
-                }
+            let consumed = builtin_consumed_leaves(&**op, result_ty, &arg_tys, type_env);
+            out.extend(
+                consumed
+                    .into_iter()
+                    .map(|(i, leaf)| (args[i].name.clone(), leaf)),
+            );
+        }
+    }
+}
+
+/// The `(arg index, leaf path)` pairs a builtin op consumes: every boxed leaf of the operands it
+/// owns, except the leaves it passes through to its result.
+pub(crate) fn builtin_consumed_leaves(
+    op: &dyn BuiltinOp,
+    result_ty: &Arc<TypeNode>,
+    arg_tys: &[Arc<TypeNode>],
+    type_env: &TypeEnv,
+) -> Vec<(usize, FieldPath)> {
+    let passthrough = passthrough_arg_leaves(op, result_ty, arg_tys, type_env);
+    let mut consumed = vec![];
+    for (i, arg_ty) in arg_tys.iter().enumerate() {
+        if op.borrows_operand(i, arg_tys, type_env) {
+            continue;
+        }
+        for leaf in boxed_leaf_paths(arg_ty, type_env) {
+            let leaf = (i, leaf);
+            if !passthrough.contains(&leaf) {
+                consumed.push(leaf);
             }
         }
     }
+    consumed
 }
 
 /// The parameters of a directly-called callee: a closure value built in this function, or a
@@ -684,11 +701,10 @@ fn resolve_callee_params<'a>(
 fn passthrough_arg_leaves(
     op: &dyn BuiltinOp,
     result_ty: &Arc<TypeNode>,
-    args: &[RcVar],
+    arg_tys: &[Arc<TypeNode>],
     type_env: &TypeEnv,
 ) -> Set<(usize, FieldPath)> {
-    let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-    let decl = op.result_prov(result_ty, &arg_tys, type_env);
+    let decl = op.result_prov(result_ty, arg_tys, type_env);
     decl.leaves().filter_map(as_arg_projection).collect()
 }
 
