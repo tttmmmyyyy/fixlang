@@ -637,22 +637,40 @@ pub(crate) fn rhs_consumes<F: Fn(&RcVar, &FieldPath) -> bool>(
             }
         }
         RcRhs::Builtin(op, args) => {
-            let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
-            let passthrough = passthrough_arg_leaves(&**op, result_ty, args, type_env);
-            for (i, a) in args.iter().enumerate() {
-                if op.borrows_operand(i, &arg_tys, type_env) {
-                    continue;
-                }
-                for leaf in boxed_leaf_paths(&a.ty, type_env) {
-                    // An argument leaf that the op passes through to its result is not consumed;
-                    // anything else at an owning position is moved into the op.
-                    if !passthrough.contains(&(i, leaf.clone())) {
-                        out.push((a.name.clone(), leaf));
-                    }
-                }
+            let consumed = builtin_consumed_leaves(&**op, result_ty, args, type_env);
+            out.extend(
+                consumed
+                    .into_iter()
+                    .map(|(i, leaf)| (args[i].name.clone(), leaf)),
+            );
+        }
+    }
+}
+
+/// The `(arg index, leaf path)` pairs a builtin op consumes: every boxed leaf of an operand it owns,
+/// except one it passes through to its result. Anything else at an owning position is moved into
+/// the op.
+pub(crate) fn builtin_consumed_leaves(
+    op: &dyn BuiltinOp,
+    result_ty: &Arc<TypeNode>,
+    args: &[RcVar],
+    type_env: &TypeEnv,
+) -> Vec<(usize, FieldPath)> {
+    let arg_tys: Vec<Arc<TypeNode>> = args.iter().map(|a| a.ty.clone()).collect();
+    let passthrough = passthrough_arg_leaves(op, result_ty, args, type_env);
+    let mut consumed = vec![];
+    for (i, arg_ty) in arg_tys.iter().enumerate() {
+        if op.borrows_operand(i, &arg_tys, type_env) {
+            continue;
+        }
+        for leaf in boxed_leaf_paths(arg_ty, type_env) {
+            let leaf = (i, leaf);
+            if !passthrough.contains(&leaf) {
+                consumed.push(leaf);
             }
         }
     }
+    consumed
 }
 
 /// The parameters of a directly-called callee: a closure value built in this function, or a
@@ -681,7 +699,7 @@ fn resolve_callee_params<'a>(
 /// Dropping an argument leaf's consume is sound exactly when the result aliases that leaf, and a
 /// result leaf with a single argument leaf behind it aliases it. A leaf that joins an argument with
 /// another source aliases nothing, so it keeps its consume.
-pub(crate) fn passthrough_arg_leaves(
+fn passthrough_arg_leaves(
     op: &dyn BuiltinOp,
     result_ty: &Arc<TypeNode>,
     args: &[RcVar],

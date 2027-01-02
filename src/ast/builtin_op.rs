@@ -138,6 +138,11 @@ pub trait BuiltinOp: DynClone + Send + Sync {
     /// Whether the branch exists depends on those types, so an op that emits one declares it through
     /// `unique_check_on_boxed_leaf`, which is where that dependence is stated. Readers may then take
     /// a declared check to be one the op really emits.
+    ///
+    /// The op consumes the leaf it names here: it neither borrows the operand (`borrows_operand`)
+    /// nor passes the leaf through to its result (`result_prov`). A use of the value after the op
+    /// then forces a retain before it, which the check sees. Without that retain, the check would
+    /// answer that a value still used elsewhere is unique.
     fn unique_check_operand(
         &self,
         _arg_tys: &[Arc<TypeNode>],

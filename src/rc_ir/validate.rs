@@ -40,7 +40,7 @@ use crate::rc_ir::ast::{
     for_each_node, returned_var, FieldPath, FuncRef, RcExpr, RcExprNode, RcFunc, RcProgram, RcRhs,
     RcVar,
 };
-use crate::rc_ir::ownership::{names_every_field, passthrough_arg_leaves, rc_units};
+use crate::rc_ir::ownership::{builtin_consumed_leaves, names_every_field, rc_units};
 use std::sync::Arc;
 
 /// Check the well-formedness of every function and global, panicking on the first violation. A
@@ -746,15 +746,12 @@ impl<'a, 'b> Validator<'a, 'b> {
                         );
                     }
                 }
-                // An op that declares it tests whether a value is unique consumes that value. A use of it after the
-                // op then forces a retain before the op, which the test sees. Borrowing the value, or
-                // declaring it passed through to the result, would leave that retain out, and the test
-                // would answer that a value still used elsewhere is unique.
+                // An op consumes the value it declares it tests for uniqueness
+                // (`BuiltinOp::unique_check_operand`).
                 if let Some(check) = op.unique_check_operand(&arg_tys, self.type_env) {
                     let i = check.container_index;
-                    if op.borrows_operand(i, &arg_tys, self.type_env)
-                        || passthrough_arg_leaves(&**op, &x.ty, args, self.type_env)
-                            .contains(&(i, check.path.clone()))
+                    if !builtin_consumed_leaves(&**op, &x.ty, args, self.type_env)
+                        .contains(&(i, check.path.clone()))
                     {
                         panic!(
                             "[RC IR validate] {}: `{}` tests whether `{}` is unique without consuming \
