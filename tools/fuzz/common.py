@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -31,7 +32,8 @@ RUN_TIMEOUT = 120
 
 # The exit code MemCheck gives the program's process when it reports an error.
 MEMCHECK_ERROR_EXIT = 99
-SIGILL_EXIT = 132
+# The exit code `subprocess` gives a process that died of SIGILL.
+SIGILL_EXIT = -signal.SIGILL
 
 # The line a probe of the generated program writes to the standard error.
 PROBE_LINE = re.compile(r'^probe (\d+) ([01])$', re.M)
@@ -62,7 +64,8 @@ def build(fix, d, text, level, threaded, develop=False):
     shutil.rmtree(os.path.join(d, '.fixlang'), ignore_errors=True)
     cmd = build_command(fix, level, threaded, develop)
     try:
-        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+        p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, errors='backslashreplace',
+                           timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
         return False, 'build timeout'
     ok = p.returncode == 0 and os.path.exists(os.path.join(d, 'prog'))
@@ -72,7 +75,8 @@ def build(fix, d, text, level, threaded, develop=False):
 def run(cmd, cwd):
     """Runs `cmd` in `cwd`. Returns the exit code (or 'timeout'), stdout and stderr."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors='backslashreplace',
+                           timeout=RUN_TIMEOUT)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 'timeout', '', ''
@@ -114,6 +118,13 @@ def examine(fix, ref, supp, text, threaded, d, arg_sets, levels=LEVELS):
         res['log'] = log_r
         return res
     problems = []
+
+    def judged(status):
+        """The result of a seed that ended in `status`, or in a finding when a problem was seen."""
+        if problems:
+            return dict(res, status='FINDING', problems=problems)
+        return dict(res, status=status)
+
     built = []
     for level in levels:
         ok, log = build(fix, os.path.join(d, level), text, level, threaded, develop=True)
@@ -126,14 +137,12 @@ def examine(fix, ref, supp, text, threaded, d, arg_sets, levels=LEVELS):
     for args in arg_sets:
         rc_r, out_r, _ = run(['./prog'] + args, os.path.join(d, 'ref'))
         if rc_r == 'timeout':
-            res['status'] = 'timeout'
-            return res
+            return judged('timeout')
         runs = {}
         for level in built:
             rc, out, err = run(memcheck_cmd(supp, args), os.path.join(d, level))
             if rc == 'timeout':
-                res['status'] = 'timeout'
-                return res
+                return judged('timeout')
             runs[level] = (rc, out, err)
             if rc == MEMCHECK_ERROR_EXIT:
                 problems.append({'kind': 'memcheck', 'level': level, 'args': args, 'stderr': err[-4000:]})
@@ -153,10 +162,7 @@ def examine(fix, ref, supp, text, threaded, d, arg_sets, levels=LEVELS):
                     if lost:
                         problems.append({'kind': 'unique', 'level': level, 'args': args, 'probes': lost})
     res['outs'] = outs
-    res['status'] = 'FINDING' if problems else 'pass'
-    if problems:
-        res['problems'] = problems
-    return res
+    return judged('pass')
 
 
 def resolve_compiler(name):
